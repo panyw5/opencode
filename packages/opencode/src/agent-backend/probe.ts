@@ -35,16 +35,17 @@ export async function probeChannelOptions(
   const ref = input.config.managed
   if (ref && ref.advisor !== input.advisor) throw new Error("Managed adapter does not match the selected advisor")
   const lease = ref ? await manager.acquire(ref.advisor, ref.version) : undefined
+  const live = new AcpTranscript()
   const client = new AcpAgentClient({
     config: applyAdapterLease(input.config, lease),
     cwd: input.cwd,
-    onEvent: () => {},
+    onEvent: (event) => live.apply(event),
     requestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
   })
   try {
     log.info(`options start advisor=${input.advisor} managed=${!!ref} cwd=${input.cwd}`)
     await client.start(input.signal, {})
-    const options = channelOptions(client, input.advisor)
+    const options = channelOptions(client, input.advisor, live.commands)
     log.info(
       `options ready advisor=${input.advisor} models=${options.models.length} modes=${options.modes.length} model=${options.model ?? "none"}`,
     )

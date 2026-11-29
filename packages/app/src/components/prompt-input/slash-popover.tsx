@@ -4,6 +4,7 @@ import { Icon } from "@opencode-ai/ui/icon"
 import { ProviderIcon } from "@opencode-ai/ui/provider-icon"
 import { ProviderChip, type ProviderChipProps } from "../provider-chip"
 import { ChannelBrandIcon } from "../channel-brand-icon"
+import { ChannelIcon } from "../session-channel-picker"
 import { ExtraAgentBrandIcon } from "../extra-agent-brand-icon"
 import { getDirectory, getFilename } from "@opencode-ai/core/util/path"
 import { atCategories, type AtCategory, type AtReference } from "./at-references"
@@ -35,7 +36,7 @@ export interface SlashCommand {
   title: string
   description?: string
   keybind?: string
-  type: "builtin" | "custom" | "extra-agent"
+  type: "builtin" | "custom" | "extra-agent" | "channel"
   source?: "command" | "mcp" | "skill"
   agentId?: string
 }
@@ -269,14 +270,16 @@ export const PromptPopover: Component<PromptPopoverProps> = (props) => {
                       <div class="flex items-center gap-2 min-w-0">
                         <span
                           class="size-[18px] shrink-0 flex items-center justify-center overflow-hidden"
-                          title={cmd.type === "extra-agent" ? cmd.agentId : "OpenCode"}
+                          title={cmd.agentId ?? "OpenCode"}
                         >
-                          <Show
-                            when={cmd.type === "extra-agent" && cmd.agentId}
-                            fallback={<ProviderIcon id="opencode" class="size-4" aria-hidden="true" />}
-                          >
-                            {(agentId) => <ExtraAgentBrandIcon id={agentId()} />}
-                          </Show>
+                          <Switch fallback={<ProviderIcon id="opencode" class="size-4" aria-hidden="true" />}>
+                            <Match when={cmd.type === "extra-agent" && cmd.agentId}>
+                              {(agentId) => <ExtraAgentBrandIcon id={agentId()} />}
+                            </Match>
+                            <Match when={cmd.type === "channel" && cmd.agentId}>
+                              {(agentId) => <ChannelIcon id={agentId()} class="size-4" />}
+                            </Match>
+                          </Switch>
                         </span>
                         <span class="whitespace-nowrap">/{cmd.trigger}</span>
                         <Show when={cmd.description}>

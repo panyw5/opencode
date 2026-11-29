@@ -22,12 +22,21 @@ export const ChannelOption = Schema.Struct({
   name: Schema.String,
 })
 
+/** A slash command the ACP agent advertises via available_commands_update. */
+export const ChannelCommand = Schema.Struct({
+  name: Schema.String,
+  description: Schema.optional(Schema.String),
+  /** Placeholder text the agent suggests for the command argument. */
+  hint: Schema.optional(Schema.String),
+}).annotate({ identifier: "ChannelCommand" })
+
 export const ChannelOptions = Schema.Struct({
   advisor: Advisor,
   model: Schema.optional(Schema.String),
   mode: Schema.optional(Schema.String),
   models: Schema.Array(ChannelOption),
   modes: Schema.Array(ChannelOption),
+  commands: Schema.Array(ChannelCommand),
 }).annotate({ identifier: "ChannelOptions" })
 export type ChannelOptions = Schema.Schema.Type<typeof ChannelOptions>
 

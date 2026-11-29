@@ -1,3 +1,4 @@
+import type { AvailableCommand } from "@agentclientprotocol/sdk"
 import type { AcpAgentClient } from "./acp-client"
 import type { Advisor } from "@/session/external-schema"
 import type { ChannelOptions } from "@/session/channel-schema"
@@ -29,12 +30,21 @@ export function modeOptions(client: AcpAgentClient) {
   return (client.modes?.availableModes ?? []).map((item) => ({ id: item.id, name: item.name ?? item.id }))
 }
 
-export function channelOptions(client: AcpAgentClient, advisor: Advisor): ChannelOptions {
+export function commandOptions(commands?: AvailableCommand[]): ChannelOptions["commands"] {
+  return (commands ?? []).map((item) => ({
+    name: item.name,
+    ...(item.description ? { description: item.description } : {}),
+    ...(item.input?.hint ? { hint: item.input.hint } : {}),
+  }))
+}
+
+export function channelOptions(client: AcpAgentClient, advisor: Advisor, commands?: AvailableCommand[]): ChannelOptions {
   return {
     advisor,
     ...(client.model ? { model: client.model } : {}),
     ...(client.mode ? { mode: client.mode } : {}),
     models: modelOptions(client),
     modes: modeOptions(client),
+    commands: commandOptions(commands),
   }
 }

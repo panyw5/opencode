@@ -54,6 +54,7 @@ import {
   ChannelSessionPicker,
   ChannelToggles,
   readyChannels,
+  type ChannelID,
 } from "@/components/session-channel-picker"
 import { createChannelBrandIconElement } from "@/components/channel-brand-icon"
 import { DialogSelectModelUnpaid } from "@/components/dialog-select-model-unpaid"
@@ -128,7 +129,7 @@ import { createSessionPill, readSessionPill } from "./prompt-input/session-pill"
 import { sessionReferencePart } from "./prompt-input/session-reference-clipboard"
 import { type SessionHistoryEntry } from "@/context/session-history"
 import { active as sessionActiveMessage, working as sessionWorking } from "@/pages/session/session-working"
-import type { AssistantMessage, Part } from "@opencode-ai/sdk/v2/client"
+import type { AssistantMessage, ChannelOptions, Part } from "@opencode-ai/sdk/v2/client"
 import { createInputUndoEntry, createInputUndoState, recordInputUndo, stepInputUndo } from "./prompt-input/input-undo"
 import { workspaceKey } from "@/pages/layout/helpers"
 import { uiPerfTriggerDown, uiPerfOpen } from "@/utils/ui-perf"
@@ -1469,6 +1470,29 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     onSelect: handleAtSelect,
   })
 
+  // Slash commands the external ACP agent advertises for this channel session
+  // (or for the channel picked on a draft). session.channel reuses the already
+  // spawned channel process; channelOptions runs a one-off probe.
+  const [channelCommands, setChannelCommands] = createSignal<ChannelOptions["commands"]>([])
+  let channelCommandsKey = ""
+  createEffect(() => {
+    const advisor = sessionChannel() ?? draftChannel()
+    const sessionID = sessionChannel() ? params.id : undefined
+    const key = advisor ? `${advisor}|${sessionID ?? "draft"}` : ""
+    if (key === channelCommandsKey) return
+    channelCommandsKey = key
+    setChannelCommands([])
+    if (!advisor) return
+    const request = sessionID
+      ? sdk.client.session.channel({ sessionID })
+      : sdk.client.agentBackend.channelOptions({ advisor: advisor as ChannelID })
+    request
+      .then((result) => {
+        if (channelCommandsKey === key) setChannelCommands(result.data?.commands ?? [])
+      })
+      .catch((error) => console.warn(`[channel] commands load failed advisor=${advisor} error=${String(error)}`))
+  })
+
   const slashCommands = createMemo<SlashCommand[]>(() => {
     const integration = extraAgentIntegration()
     const caps = extraAgentCaps()
@@ -1503,7 +1527,16 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       source: cmd.source,
     }))
 
-    return [...custom, ...builtin]
+    const channel = channelCommands().map((cmd) => ({
+      id: `channel.${cmd.name}`,
+      trigger: cmd.name,
+      title: cmd.name,
+      description: cmd.description ?? cmd.hint,
+      type: "channel" as const,
+      agentId: currentChannel(),
+    }))
+
+    return [...channel, ...custom, ...builtin]
   })
 
   const handleSlashSelect = (cmd: SlashCommand | undefined) => {
@@ -1511,7 +1544,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     promptProbe.select(cmd.id)
     closePopover()
 
-    if (cmd.type === "custom" || cmd.type === "extra-agent") {
+    if (cmd.type === "custom" || cmd.type === "extra-agent" || cmd.type === "channel") {
       const text = `/${cmd.trigger} `
       setEditorText(text)
       resetInputUndo([{ type: "text", content: text, start: 0, end: text.length }], text.length)

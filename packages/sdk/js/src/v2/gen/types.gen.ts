@@ -1834,22 +1834,26 @@ export type Config = {
     enabled?: boolean
     binaryPath?: string
     configHome?: string
+    context?: "none" | "files" | "skills" | "task" | "recent"
   }
   external_agents?: {
     codex?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
     }
     claude?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
     }
     dsh?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
       defaults?: {
         profile?: string
         working_directory?: string
@@ -1864,31 +1868,37 @@ export type Config = {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
     }
     cline?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
     }
     droid?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
     }
     qoder?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
     }
     antigravity?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
     }
     devin?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
     }
   }
   server?: ServerConfig
@@ -2173,6 +2183,12 @@ export type GlobalEvent = {
     | SyncEventSessionNextCompactionEnded
 }
 
+export type ChannelCommand = {
+  name: string
+  description?: string
+  hint?: string
+}
+
 export type ChannelOptions = {
   advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin"
   model?: string
@@ -2185,6 +2201,7 @@ export type ChannelOptions = {
     id: string
     name: string
   }>
+  commands: Array<ChannelCommand>
 }
 
 export type AgentSession = {
@@ -3285,22 +3302,26 @@ export type Config7 = {
     enabled?: boolean
     binaryPath?: string
     configHome?: string
+    context?: "none" | "files" | "skills" | "task" | "recent"
   }
   external_agents?: {
     codex?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
     }
     claude?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
     }
     dsh?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
       defaults?: {
         profile?: string
         working_directory?: string
@@ -3315,31 +3336,37 @@ export type Config7 = {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
     }
     cline?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
     }
     droid?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
     }
     qoder?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
     }
     antigravity?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
     }
     devin?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
     }
   }
   server?: ServerConfig

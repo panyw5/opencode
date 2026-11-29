@@ -34,7 +34,7 @@ export const CHANNEL_IDS = [
   "antigravity",
   "devin",
 ] as const
-type ChannelID = (typeof CHANNEL_IDS)[number]
+export type ChannelID = (typeof CHANNEL_IDS)[number]
 export const CHANNEL_LABELS: Record<string, string> = {
   codex: "Codex",
   claude: "Claude Code",

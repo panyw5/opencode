@@ -1,5 +1,9 @@
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Semaphore } from "effect"
-import type { RequestPermissionRequest, RequestPermissionResponse } from "@agentclientprotocol/sdk"
+import type {
+  AvailableCommand,
+  RequestPermissionRequest,
+  RequestPermissionResponse,
+} from "@agentclientprotocol/sdk"
 import * as Log from "@opencode-ai/core/util/log"
 import { Config } from "@/config/config"
 import { EffectBridge } from "@/effect/bridge"
@@ -23,7 +27,7 @@ import { AcpAgentClient, AcpAuthenticationRequired } from "./acp-client"
 import { AcpTranscript } from "./acp-transcript"
 import { applyAdapterLease, managedAgents } from "./install"
 import { acpMcpServers, type McpConfig } from "./mcp-servers"
-import { modeOptions, modelOptions } from "./options"
+import { commandOptions, modeOptions, modelOptions } from "./options"
 import type { AcpConfig } from "./schema"
 
 const log = Log.create({ service: "agent-backend.channel" })
@@ -45,6 +49,8 @@ type Entry = {
   projector?: Projector
   bridge?: EffectBridge.Shape
   publishing: Promise<void>
+  /** Slash commands the agent last advertised via available_commands_update. */
+  commands: AvailableCommand[]
   timer?: ReturnType<typeof setTimeout>
   abort?: AbortController
   release?: () => Promise<void>
@@ -269,6 +275,8 @@ export const layer = Layer.effect(
           }),
         onEvent: (event) => {
           const target = holder.entry
+          if (target && event.update.sessionUpdate === "available_commands_update")
+            target.commands = event.update.availableCommands
           if (!target?.live) {
             replay.apply(event)
             return
@@ -300,6 +308,7 @@ export const layer = Layer.effect(
         permissionPolicy: selection.permission ?? "deny",
         ruleset: session.permission ? [...session.permission] : [],
         publishing: Promise.resolve(),
+        commands: [],
         busy: false,
         lastUsed: Date.now(),
         release: lease ? () => lease.release() : undefined,
@@ -563,6 +572,7 @@ export const layer = Layer.effect(
         mode: entry.client.mode ?? channel.mode,
         models: modelOptions(entry.client),
         modes: modeOptions(entry.client),
+        commands: commandOptions(entry.commands),
       } satisfies ChannelOptions
     })
 

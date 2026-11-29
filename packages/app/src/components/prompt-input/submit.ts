@@ -46,6 +46,8 @@ export type FollowupDraft = {
   model: { providerID: string; modelID: string }
   variant?: string
   gptProBackground?: boolean
+  /** Session runs on an external ACP channel; "/name" text belongs to the agent, not OpenCode commands. */
+  channel?: { advisor: string }
 }
 
 type FollowupSendInput = {
@@ -220,7 +222,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
 
   const [head, ...tail] = text.split(" ")
   const cmd = head?.startsWith("/") ? head.slice(1) : undefined
-  const customCommand = cmd && input.sync.data.command.find((item) => item.name === cmd)
+  const customCommand = cmd && !input.draft.channel && input.sync.data.command.find((item) => item.name === cmd)
   if (cmd && customCommand) {
     if (
       input.draft.context.some((item) => item.type === "session") ||
@@ -620,13 +622,23 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       return
     }
 
+    const activeChannel = input.info()?.channel ?? (!params.id ? local.channel.current() : undefined)
+    if (activeChannel) {
+      diagnose("channel-resolved", {
+        advisor: activeChannel.advisor,
+        model: activeChannel.model ?? "default",
+        source: input.info()?.channel ? "session" : "draft",
+      })
+    }
     const hookControlCommand = mode === "normal" ? sessionHookControlCommand(text) : undefined
     if (
       mode === "normal" &&
       (currentContext.some((item) => item.type === "session") ||
         currentPrompt.some((part) => part.type === "session")) &&
       (hookControlCommand ||
-        (text.startsWith("/") && sync.data.command.some((item) => item.name === text.split(" ")[0].slice(1))))
+        (!activeChannel &&
+          text.startsWith("/") &&
+          sync.data.command.some((item) => item.name === text.split(" ")[0].slice(1))))
     ) {
       showToast({ title: language.t("prompt.session.commandUnsupported") })
       return
@@ -677,14 +689,6 @@ export function createPromptSubmit(input: PromptSubmitInput) {
 
     const openclaw = server.current?.integration === "openclaw"
     const genericagent = server.current?.integration === "genericagent"
-    const activeChannel = input.info()?.channel ?? (!params.id ? local.channel.current() : undefined)
-    if (activeChannel) {
-      diagnose("channel-resolved", {
-        advisor: activeChannel.advisor,
-        model: activeChannel.model ?? "default",
-        source: input.info()?.channel ? "session" : "draft",
-      })
-    }
     const currentModel =
       (activeChannel
         ? {
@@ -1054,7 +1058,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
               early &&
               mode === "normal" &&
               !prepared &&
-              !sync.data.command.some((cmd) => text.split(" ")[0] === `/${cmd.name}`)
+              (activeChannel || !sync.data.command.some((cmd) => text.split(" ")[0] === `/${cmd.name}`))
             ) {
               const entry = pendingSessionSubmissions.entries[submissionKey]!
               prepared = {
@@ -1200,6 +1204,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             model,
             variant,
             gptProBackground,
+            ...(activeChannel ? { channel: { advisor: activeChannel.advisor } } : {}),
           }
 
           const scopeResetAction = () => {
@@ -1274,7 +1279,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             return
           }
 
-          if (text.startsWith("/")) {
+          if (text.startsWith("/") && !activeChannel) {
             const [cmdName, ...args] = text.split(" ")
             const commandName = cmdName.slice(1)
             const customCommand = sync.data.command.find((c) => c.name === commandName)

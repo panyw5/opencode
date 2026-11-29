@@ -27598,6 +27598,10 @@
               },
               "configHome": {
                 "type": "string"
+              },
+              "context": {
+                "type": "string",
+                "enum": ["none", "files", "skills", "task", "recent"]
               }
             },
             "additionalProperties": false
@@ -27616,6 +27620,10 @@
                   },
                   "configHome": {
                     "type": "string"
+                  },
+                  "context": {
+                    "type": "string",
+                    "enum": ["none", "files", "skills", "task", "recent"]
                   }
                 },
                 "additionalProperties": false
@@ -27631,6 +27639,10 @@
                   },
                   "configHome": {
                     "type": "string"
+                  },
+                  "context": {
+                    "type": "string",
+                    "enum": ["none", "files", "skills", "task", "recent"]
                   }
                 },
                 "additionalProperties": false
@@ -27646,6 +27658,10 @@
                   },
                   "configHome": {
                     "type": "string"
+                  },
+                  "context": {
+                    "type": "string",
+                    "enum": ["none", "files", "skills", "task", "recent"]
                   },
                   "defaults": {
                     "type": "object",
@@ -27705,6 +27721,10 @@
                   },
                   "configHome": {
                     "type": "string"
+                  },
+                  "context": {
+                    "type": "string",
+                    "enum": ["none", "files", "skills", "task", "recent"]
                   }
                 },
                 "additionalProperties": false
@@ -27720,6 +27740,10 @@
                   },
                   "configHome": {
                     "type": "string"
+                  },
+                  "context": {
+                    "type": "string",
+                    "enum": ["none", "files", "skills", "task", "recent"]
                   }
                 },
                 "additionalProperties": false
@@ -27735,6 +27759,10 @@
                   },
                   "configHome": {
                     "type": "string"
+                  },
+                  "context": {
+                    "type": "string",
+                    "enum": ["none", "files", "skills", "task", "recent"]
                   }
                 },
                 "additionalProperties": false
@@ -27750,6 +27778,10 @@
                   },
                   "configHome": {
                     "type": "string"
+                  },
+                  "context": {
+                    "type": "string",
+                    "enum": ["none", "files", "skills", "task", "recent"]
                   }
                 },
                 "additionalProperties": false
@@ -27765,6 +27797,10 @@
                   },
                   "configHome": {
                     "type": "string"
+                  },
+                  "context": {
+                    "type": "string",
+                    "enum": ["none", "files", "skills", "task", "recent"]
                   }
                 },
                 "additionalProperties": false
@@ -27780,6 +27816,10 @@
                   },
                   "configHome": {
                     "type": "string"
+                  },
+                  "context": {
+                    "type": "string",
+                    "enum": ["none", "files", "skills", "task", "recent"]
                   }
                 },
                 "additionalProperties": false
@@ -28727,6 +28767,22 @@
         "required": ["directory", "payload"],
         "additionalProperties": false
       },
+      "ChannelCommand": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "hint": {
+            "type": "string"
+          }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+      },
       "ChannelOptions": {
         "type": "object",
         "properties": {
@@ -28771,9 +28827,15 @@
               "required": ["id", "name"],
               "additionalProperties": false
             }
+          },
+          "commands": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChannelCommand"
+            }
           }
         },
-        "required": ["advisor", "models", "modes"],
+        "required": ["advisor", "models", "modes", "commands"],
         "additionalProperties": false
       },
       "AgentSession": {
@@ -32351,6 +32413,10 @@
               },
               "configHome": {
                 "type": "string"
+              },
+              "context": {
+                "type": "string",
+                "enum": ["none", "files", "skills", "task", "recent"]
               }
             },
             "additionalProperties": false
@@ -32369,6 +32435,10 @@
                   },
                   "configHome": {
                     "type": "string"
+                  },
+                  "context": {
+                    "type": "string",
+                    "enum": ["none", "files", "skills", "task", "recent"]
                   }
                 },
                 "additionalProperties": false
@@ -32384,6 +32454,10 @@
                   },
                   "configHome": {
                     "type": "string"
+                  },
+                  "context": {
+                    "type": "string",
+                    "enum": ["none", "files", "skills", "task", "recent"]
                   }
                 },
                 "additionalProperties": false
@@ -32399,6 +32473,10 @@
                   },
                   "configHome": {
                     "type": "string"
+                  },
+                  "context": {
+                    "type": "string",
+                    "enum": ["none", "files", "skills", "task", "recent"]
                   },
                   "defaults": {
                     "type": "object",
@@ -32458,6 +32536,10 @@
                   },
                   "configHome": {
                     "type": "string"
+                  },
+                  "context": {
+                    "type": "string",
+                    "enum": ["none", "files", "skills", "task", "recent"]
                   }
                 },
                 "additionalProperties": false
@@ -32473,6 +32555,10 @@
                   },
                   "configHome": {
                     "type": "string"
+                  },
+                  "context": {
+                    "type": "string",
+                    "enum": ["none", "files", "skills", "task", "recent"]
                   }
                 },
                 "additionalProperties": false
@@ -32488,6 +32574,10 @@
                   },
                   "configHome": {
                     "type": "string"
+                  },
+                  "context": {
+                    "type": "string",
+                    "enum": ["none", "files", "skills", "task", "recent"]
                   }
                 },
                 "additionalProperties": false
@@ -32503,6 +32593,10 @@
                   },
                   "configHome": {
                     "type": "string"
+                  },
+                  "context": {
+                    "type": "string",
+                    "enum": ["none", "files", "skills", "task", "recent"]
                   }
                 },
                 "additionalProperties": false
@@ -32518,6 +32612,10 @@
                   },
                   "configHome": {
                     "type": "string"
+                  },
+                  "context": {
+                    "type": "string",
+                    "enum": ["none", "files", "skills", "task", "recent"]
                   }
                 },
                 "additionalProperties": false
@@ -32533,6 +32631,10 @@
                   },
                   "configHome": {
                     "type": "string"
+                  },
+                  "context": {
+                    "type": "string",
+                    "enum": ["none", "files", "skills", "task", "recent"]
                   }
                 },
                 "additionalProperties": false
