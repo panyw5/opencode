@@ -33,7 +33,7 @@ export function makeTranscriptProjector(input: {
   const lock = Semaphore.makeUnsafe(1)
   const pending = new Map<string, TranscriptItem>()
   const written = new Map<string, string>()
-  const parts = new Map<string, { id: PartID; messageID: MessageID; start: number }>()
+  const parts = new Map<string, { id: PartID; messageID: MessageID; start: number; end?: number }>()
   const assistants: MessageV2.Assistant[] = []
   let userID: MessageID
   let assistant: MessageV2.Assistant
@@ -90,8 +90,15 @@ export function makeTranscriptProjector(input: {
           initialized = true
         }
         for (const item of items) pending.set(item.id, { ...pending.get(item.id), ...item })
+        // Streaming chunk kinds carry no explicit end signal — only the latest
+        // transcript entry can still be open, so anything followed by a newer
+        // item is closed by position.
+        const lastKey = [...pending.keys()].at(-1)
         for (const [key, item] of pending) {
-          const signature = JSON.stringify([item, final])
+          const streamingChunk = item.kind === "message" || item.kind === "reasoning" || item.kind === "thinking"
+          const closed =
+            final || item.status === "completed" || item.status === "error" || (streamingChunk && key !== lastKey)
+          const signature = JSON.stringify([item, final, closed])
           if (written.get(key) === signature) continue
           if (item.kind === "user") {
             if (userItems === "ignore" || written.has(key) || key === "user:initial") {
@@ -103,11 +110,14 @@ export function makeTranscriptProjector(input: {
             continue
           }
           const ref = parts.get(key) ?? { id: PartID.ascending(), messageID: assistant.id, start: Date.now() }
+          // The first close timestamp wins — later flushes (incl. final) must not
+          // push the end past when the chunk was actually superseded.
+          if (closed && ref.end === undefined) ref.end = Date.now()
           parts.set(key, ref)
           const base = { id: ref.id, sessionID: session.id, messageID: ref.messageID }
           const time = {
             start: ref.start,
-            ...(final || item.status === "completed" || item.status === "error" ? { end: Date.now() } : {}),
+            ...(ref.end !== undefined ? { end: ref.end } : {}),
           }
           const completedText =
             item.kind === "status" &&

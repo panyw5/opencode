@@ -1363,6 +1363,19 @@ export const layer: Layer.Layer<
           })
         }
 
+        // Open-ended text/reasoning parts (e.g. external transcripts that never
+        // stamped an end) also mark the turn interrupted for prompt replay and
+        // keep stale elapsed times; close them alongside the message.
+        for (const part of message.parts) {
+          if (
+            (part.type === "text" || part.type === "reasoning") &&
+            part.time?.start !== undefined &&
+            part.time.end === undefined
+          ) {
+            yield* updatePart({ ...part, time: { start: part.time.start, end: now } })
+          }
+        }
+
         if (message.info.time.completed) return
         yield* updateMessage({
           ...message.info,
