@@ -755,6 +755,35 @@ it.instance(
   { config: { lsp: true } },
 )
 
+it.instance(
+  "folds the legacy top-level pi block into external_agents.pi",
+  Effect.gen(function* () {
+    const config = yield* Config.use.get()
+    expect(config.pi).toBeUndefined()
+    expect(config.external_agents?.pi).toEqual({ enabled: true, model: "provider/pi-model" })
+  }),
+  { config: { pi: { enabled: true, model: "provider/pi-model" } } },
+)
+
+it.instance(
+  "external_agents.pi wins per field over the legacy pi block",
+  Effect.gen(function* () {
+    const config = yield* Config.use.get()
+    expect(config.pi).toBeUndefined()
+    expect(config.external_agents?.pi).toEqual({
+      enabled: true,
+      model: "new-model",
+      configHome: "/legacy/home",
+    })
+  }),
+  {
+    config: {
+      pi: { enabled: false, model: "old-model", configHome: "/legacy/home" },
+      external_agents: { pi: { enabled: true, model: "new-model" } },
+    },
+  },
+)
+
 test("loads project config from Git Bash and MSYS2 paths on Windows", async () => {
   // Git Bash and MSYS2 both use /<drive>/... paths on Windows.
   await check((dir) => {

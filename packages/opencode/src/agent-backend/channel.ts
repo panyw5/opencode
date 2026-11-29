@@ -1,9 +1,5 @@
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Semaphore } from "effect"
-import type {
-  AvailableCommand,
-  RequestPermissionRequest,
-  RequestPermissionResponse,
-} from "@agentclientprotocol/sdk"
+import type { AvailableCommand, RequestPermissionRequest, RequestPermissionResponse } from "@agentclientprotocol/sdk"
 import * as Log from "@opencode-ai/core/util/log"
 import { Config } from "@/config/config"
 import { EffectBridge } from "@/effect/bridge"

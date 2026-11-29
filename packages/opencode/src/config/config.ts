@@ -200,7 +200,10 @@ export const Info = Schema.Struct({
       }),
       context: Schema.optional(ConsultContextLevel),
     }),
-  ).annotate({ description: "Local Pi external advisor executable and configuration directory" }),
+  ).annotate({
+    description:
+      "Local Pi external advisor executable and configuration directory. Deprecated: use external_agents.pi instead; this block is folded into external_agents.pi at load time.",
+  }),
   external_agents: Schema.optional(
     Schema.Struct({
       codex: Schema.optional(ExternalAgentConfig),
@@ -212,6 +215,7 @@ export const Info = Schema.Struct({
       qoder: Schema.optional(ExternalAgentConfig),
       antigravity: Schema.optional(ExternalAgentConfig),
       devin: Schema.optional(ExternalAgentConfig),
+      pi: Schema.optional(ExternalAgentConfig),
     }),
   ).annotate({ description: "Local external advisor executables and configuration directories" }),
   server: Schema.optional(ConfigServer.Server).annotate({
@@ -1000,6 +1004,15 @@ export const layer = Layer.effect(
             perms[tool] = action
           }
           result.permission = mergeDeep(perms, result.permission ?? {})
+        }
+
+        // Legacy top-level `pi` folds into `external_agents.pi`; the unified key wins per field.
+        if (result.pi) {
+          result.external_agents = {
+            ...result.external_agents,
+            pi: { ...result.pi, ...result.external_agents?.pi },
+          }
+          delete result.pi
         }
 
         if (!result.username) result.username = os.userInfo().username

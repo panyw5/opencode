@@ -1911,6 +1911,13 @@ export type Config = {
       model?: string
       context?: "none" | "files" | "skills" | "task" | "recent"
     }
+    pi?: {
+      enabled?: boolean
+      binaryPath?: string
+      configHome?: string
+      model?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
+    }
   }
   server?: ServerConfig
   command?: {
@@ -3383,6 +3390,13 @@ export type Config7 = {
       context?: "none" | "files" | "skills" | "task" | "recent"
     }
     devin?: {
+      enabled?: boolean
+      binaryPath?: string
+      configHome?: string
+      model?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
+    }
+    pi?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string

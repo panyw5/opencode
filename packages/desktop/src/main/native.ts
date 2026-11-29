@@ -32,6 +32,7 @@ import {
   HERMES_CONFIG_KEY,
   GROK_CONFIG_KEY,
   OPENCLAW_CONFIG_KEY,
+  PI_CONFIG_KEY,
   QODER_CONFIG_KEY,
 } from "./constants"
 import { getStore } from "./store"
@@ -414,7 +415,7 @@ export function setHermesConfig(config: HermesConfig) {
 }
 
 const cliAgentConfigKeys: Record<CliAgentID, string> = {
-  pi: "piConfig",
+  pi: PI_CONFIG_KEY,
   codex: CODEX_CONFIG_KEY,
   claude: CLAUDE_CONFIG_KEY,
   grok: GROK_CONFIG_KEY,

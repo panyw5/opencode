@@ -4466,7 +4466,7 @@ export default function ConfigPage() {
                 setCliAgentLoading(id, { config: true, info: true })
                 const config = {
                   ...(await cliAgents.get(id)),
-                  ...(id === "pi" ? cfg().pi : cfg().external_agents?.[id]),
+                  ...cfg().external_agents?.[id],
                 }
                 if (run !== cliAgentsRun) return
                 if (cliAgentDirty(id)) {
@@ -7294,21 +7294,17 @@ export default function ConfigPage() {
     const perfStart = performance.now()
     console.info(`[config-cli-agents] persist enabled id=${id} enabled=${enabled}`)
     try {
-      if (id === "pi") {
-        await patchConfig({ pi: { ...cfg().pi, enabled } })
-      } else {
-        await patchConfig({
-          external_agents: {
-            ...cfg().external_agents,
-            [id]: { ...cfg().external_agents?.[id], enabled },
-          },
-        })
-      }
+      await patchConfig({
+        external_agents: {
+          ...cfg().external_agents,
+          [id]: { ...cfg().external_agents?.[id], enabled },
+        },
+      })
       const perfPatch = performance.now()
       console.info(`[config-cli-agents] patch done id=${id} ms=${(perfPatch - perfStart).toFixed(1)}`)
       if (platform.cliAgents) {
         const stored = await platform.cliAgents.get(id)
-        const overlay = id === "pi" ? cfg().pi : cfg().external_agents?.[id]
+        const overlay = cfg().external_agents?.[id]
         const next = { ...stored, ...overlay, enabled }
         await platform.cliAgents.set(id, next)
         setCliAgentConfigs(id, next)
@@ -7497,12 +7493,7 @@ export default function ConfigPage() {
     setState("cliAgents", id, "test", undefined)
     try {
       const config = cliAgentInput(id)
-      if (id === "pi") {
-        await patchConfig({
-          pi: { ...config, binaryPath: config.binaryPath ?? "", configHome: config.configHome ?? "" },
-        })
-      }
-      if (id === "codex" || id === "claude" || id === "dsh" || id === "grok") {
+      if (id === "pi" || id === "codex" || id === "claude" || id === "dsh" || id === "grok") {
         console.info("[config] saving external runtime config advisor=" + id)
         await patchConfig({
           external_agents: {

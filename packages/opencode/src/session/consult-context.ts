@@ -37,7 +37,8 @@ const TEXT_MIMES = new Set([
   "application/x-sh",
   "application/toml",
 ])
-const TEXT_EXTENSIONS = /\.(md|markdown|txt|ts|tsx|js|jsx|mjs|cjs|py|rs|go|java|c|h|cpp|hpp|cs|rb|sh|bash|zsh|fish|json|jsonc|yaml|yml|toml|xml|html|css|scss|less|sql|tex|wls|wl|m|nb|ini|cfg|conf|env|csv|tsv|log|diff|patch|vue|svelte)$/i
+const TEXT_EXTENSIONS =
+  /\.(md|markdown|txt|ts|tsx|js|jsx|mjs|cjs|py|rs|go|java|c|h|cpp|hpp|cs|rb|sh|bash|zsh|fish|json|jsonc|yaml|yml|toml|xml|html|css|scss|less|sql|tex|wls|wl|m|nb|ini|cfg|conf|env|csv|tsv|log|diff|patch|vue|svelte)$/i
 
 export interface FileEntry {
   path: string
@@ -118,7 +119,11 @@ const materializeFiles = Effect.fnUntraced(function* (parts: readonly MessageV2.
       const label = part.filename?.trim() || (part.url.startsWith("data:") ? "attachment" : part.url)
       const decoded = decodeDataText(part)
       if (decoded === undefined) {
-        entries.push({ path: label, kind: "other", note: `external or non-file resource (${part.mime}) — content not embedded` })
+        entries.push({
+          path: label,
+          kind: "other",
+          note: `external or non-file resource (${part.mime}) — content not embedded`,
+        })
         continue
       }
       if (inlined >= FILES_TOTAL_LIMIT) {
@@ -152,7 +157,10 @@ const materializeFiles = Effect.fnUntraced(function* (parts: readonly MessageV2.
         path: resolved,
         kind: "directory",
         entries: listing.slice(0, DIRECTORY_ENTRIES_LIMIT).map((e) => e.name + (e.type === "directory" ? "/" : "")),
-        note: listing.length > DIRECTORY_ENTRIES_LIMIT ? `…and ${listing.length - DIRECTORY_ENTRIES_LIMIT} more` : undefined,
+        note:
+          listing.length > DIRECTORY_ENTRIES_LIMIT
+            ? `…and ${listing.length - DIRECTORY_ENTRIES_LIMIT} more`
+            : undefined,
       })
       continue
     }
@@ -253,9 +261,7 @@ export const build = Effect.fn("ConsultContext.build")(function* (input: {
   if (level >= rank("skills")) {
     const skills = Option.getOrUndefined(yield* Effect.serviceOption(Skill.Service))
     if (skills) {
-      pkg.skills = (yield* skills
-        .available()
-        .pipe(Effect.catch(() => Effect.succeed([] as Skill.Info[]))))
+      pkg.skills = (yield* skills.available().pipe(Effect.catch(() => Effect.succeed([] as Skill.Info[]))))
         .filter((skill) => skill.location !== "<built-in>")
         .map((skill) => ({
           name: skill.name,
@@ -332,13 +338,12 @@ export function serialize(pkg: Package, prompt: string): string {
 export function levelFor(
   config:
     | {
-        pi?: { context?: unknown }
         external_agents?: Record<string, { context?: unknown } | undefined>
       }
     | undefined,
   advisor: string,
 ): Level {
-  const configured = advisor === "pi" ? config?.pi?.context : config?.external_agents?.[advisor]?.context
+  const configured = config?.external_agents?.[advisor]?.context
   return isLevel(configured) ? configured : DEFAULT_LEVEL
 }
 

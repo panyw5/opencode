@@ -10,7 +10,7 @@ import { PiTranscript } from "@/pi/transcript"
 import { attachExternalTranscript } from "@/session/external"
 import { which } from "@/util/which"
 import { registerAdvisorIntervention } from "./advisor-intervention"
-import { pickModel } from "./external-cli"
+import { pickModel, resolveAdvisorConfig } from "./external-cli"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import * as Tool from "./tool"
 import DESCRIPTION from "./pi_consult.txt"
@@ -60,7 +60,7 @@ export const PiConsultTool = Tool.define(
           Effect.gen(function* () {
             const instance = yield* InstanceState.context
             const bridge = yield* EffectBridge.make()
-            const config = (yield* configs.get()).pi
+            const config = resolveAdvisorConfig("pi", yield* configs.get())
             if (config?.enabled === false) throw new Error("Pi integration is disabled")
             const model = pickModel(params.model, config?.model)
             const prompt = params.prompt.trim()

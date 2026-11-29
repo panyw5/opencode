@@ -31,7 +31,7 @@ const homes = {
 } as const
 
 export function resolveExternalAgentConfig(
-  id: ExternalCliID,
+  id: Advisor,
   config?: ExternalCliConfig,
   env: NodeJS.ProcessEnv = process.env,
 ) {
@@ -85,16 +85,24 @@ export function resolveExternalCli(
     base,
     expand(effective.configHome?.trim() || env[variable]?.trim() || path.join(homedir(), folder)),
   )
-  return { binary, home, env: { [variable]: home }, model: effective.model?.trim() || undefined, defaults: effective.defaults }
+  return {
+    binary,
+    home,
+    env: { [variable]: home },
+    model: effective.model?.trim() || undefined,
+    defaults: effective.defaults,
+  }
 }
 
-/** Per-advisor runtime config: `pi` lives in the top-level `pi` block; other
-    advisors merge the desktop-store env overlay with file config. */
+/** Per-advisor runtime config: merges the desktop-store env overlay with file
+    config. Every advisor lives under `external_agents` (the config loader folds
+    the legacy top-level `pi` block into `external_agents.pi`). */
 export function resolveAdvisorConfig(
   advisor: Advisor,
-  info?: Pick<Config.Info, "external_agents" | "pi">,
+  info?: Pick<Config.Info, "external_agents">,
+  env?: NodeJS.ProcessEnv,
 ) {
-  return advisor === "pi" ? info?.pi : resolveExternalAgentConfig(advisor, info?.external_agents?.[advisor])
+  return resolveExternalAgentConfig(advisor, info?.external_agents?.[advisor], env)
 }
 
 /** First non-blank model in precedence order (call param → backend config →

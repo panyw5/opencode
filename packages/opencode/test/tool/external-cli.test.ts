@@ -4,7 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Schema } from "effect"
 import { Config } from "@/config/config"
-import { resolveExternalCli, externalTurnFailure } from "@/tool/external-cli"
+import { resolveExternalCli, resolveAdvisorConfig, externalTurnFailure } from "@/tool/external-cli"
 import { parseCodexJsonl, applyCodexJsonlLine, createCodexLiveState } from "@/tool/codex_consult"
 import { parseClaudeJsonl } from "@/tool/claude_consult"
 import { applyDshJsonlLine, createDshJsonState, dshCapabilities, type DshEventItem } from "@/tool/dsh-protocol"
@@ -69,6 +69,27 @@ describe("external CLI runtime configuration", () => {
     expect(Schema.decodeUnknownSync(Config.Info)({ pi: { model: "provider/pi-model" } }).pi?.model).toBe(
       "provider/pi-model",
     )
+    expect(
+      Schema.decodeUnknownSync(Config.Info)({ external_agents: { pi: { model: "provider/pi-model" } } })
+        .external_agents?.pi?.model,
+    ).toBe("provider/pi-model")
+  })
+
+  test("pi resolves through external_agents like every other advisor, desktop env included", () => {
+    const env = {
+      OPENCODE_EXTERNAL_AGENTS: JSON.stringify({
+        pi: { enabled: true, binaryPath: "/configured/pi", model: "env-pi-model" },
+      }),
+    }
+    expect(resolveAdvisorConfig("pi", undefined, env)).toEqual({
+      enabled: true,
+      binaryPath: "/configured/pi",
+      model: "env-pi-model",
+    })
+    expect(
+      resolveAdvisorConfig("pi", { external_agents: { pi: { model: "file-model" } } }, env)?.model,
+    ).toBe("file-model")
+    expect(resolveAdvisorConfig("antigravity", { external_agents: {} }, env)).toEqual({})
   })
 
   test("desktop startup defaults migrate, but live backend overrides win, including empty paths", () => {

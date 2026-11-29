@@ -27856,6 +27856,28 @@
                   }
                 },
                 "additionalProperties": false
+              },
+              "pi": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "binaryPath": {
+                    "type": "string"
+                  },
+                  "configHome": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "context": {
+                    "type": "string",
+                    "enum": ["none", "files", "skills", "task", "recent"]
+                  }
+                },
+                "additionalProperties": false
               }
             },
             "additionalProperties": false
@@ -32681,6 +32703,28 @@
                 "additionalProperties": false
               },
               "devin": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "binaryPath": {
+                    "type": "string"
+                  },
+                  "configHome": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "context": {
+                    "type": "string",
+                    "enum": ["none", "files", "skills", "task", "recent"]
+                  }
+                },
+                "additionalProperties": false
+              },
+              "pi": {
                 "type": "object",
                 "properties": {
                   "enabled": {

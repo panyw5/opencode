@@ -20,7 +20,7 @@ const log = Log.create({ service: "agent-backend" })
 export function acpBackend(
   advisor: Advisor,
   config: AcpConfig,
-  info?: Pick<Config.Info, "mcp" | "agent_channels" | "external_agents" | "pi">,
+  info?: Pick<Config.Info, "mcp" | "agent_channels" | "external_agents">,
 ): AgentBackend {
   return {
     advisor,
