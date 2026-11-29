@@ -1,5 +1,13 @@
+import { readFile } from "node:fs/promises"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Semaphore } from "effect"
-import type { AvailableCommand, RequestPermissionRequest, RequestPermissionResponse } from "@agentclientprotocol/sdk"
+import type {
+  AvailableCommand,
+  ContentBlock,
+  RequestPermissionRequest,
+  RequestPermissionResponse,
+} from "@agentclientprotocol/sdk"
 import * as Log from "@opencode-ai/core/util/log"
 import { Config } from "@/config/config"
 import { EffectBridge } from "@/effect/bridge"
@@ -470,11 +478,13 @@ export const layer = Layer.effect(
       entry.projector = projector
 
       const prompt = [text || "Continue.", context].filter(Boolean).join("\n\n")
+      const supportsImage = Boolean(entry.client.capabilities?.promptCapabilities?.image)
+      const blocks = yield* promptBlocks(input.parts, prompt, supportsImage)
       const timeout = info.agent_channels?.timeout_ms ?? DEFAULT_TIMEOUT_MS
       log.info(
-        `prompt session=${session.id} advisor=${channel.advisor} chars=${prompt.length} consults=${others.length} model=${modelID}`,
+        `prompt session=${session.id} advisor=${channel.advisor} chars=${prompt.length} blocks=${blocks.length} consults=${others.length} model=${modelID}`,
       )
-      const outcome = yield* Effect.exit(Effect.promise(() => entry.client.prompt(prompt, abort.signal, timeout)))
+      const outcome = yield* Effect.exit(Effect.promise(() => entry.client.prompt(blocks, abort.signal, timeout)))
 
       if (entry.timer) {
         clearTimeout(entry.timer)
@@ -626,6 +636,106 @@ function promptText(parts: PromptInput["parts"]) {
     .filter((value): value is string => Boolean(value))
   const references = files.length ? ["Referenced files:", ...files.map((file) => `- ${file}`)].join("\n") : ""
   return [text, references].filter(Boolean).join("\n\n")
+}
+
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+
+const EXT_MIME: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".bmp": "image/bmp",
+  ".avif": "image/avif",
+  ".svg": "image/svg+xml",
+  ".tif": "image/tiff",
+  ".tiff": "image/tiff",
+  ".heic": "image/heic",
+}
+
+/** Composer file mentions arrive as text/plain regardless of the real type, so
+    sniff the filename extension as a fallback for image detection. */
+function imageMime(part: { mime: string; filename?: string }) {
+  if (part.mime.startsWith("image/")) return part.mime
+  return EXT_MIME[path.extname(part.filename ?? "").toLowerCase()]
+}
+
+/** Convert an image file attachment into an ACP content block. data: URLs pass
+    through directly, file:// URLs are read and re-encoded, remote URLs degrade
+    to resource links the agent can fetch itself. Unreadable or oversized files
+    are dropped so a cleaned-up temp file never fails the prompt. */
+function imageBlock(part: { mime: string; filename?: string; url: string }, mime: string) {
+  return Effect.tryPromise({
+    try: async (): Promise<ContentBlock | undefined> => {
+      const url = part.url
+      if (url.startsWith("data:")) {
+        const comma = url.indexOf(",")
+        if (comma <= 5 || !url.slice(5, comma).endsWith(";base64")) return undefined
+        if (url.length - comma - 1 > (MAX_IMAGE_BYTES * 4) / 3) {
+          log.warn("dropping oversized image attachment", { url: "<data-url>", filename: part.filename })
+          return undefined
+        }
+        return { type: "image", data: url.slice(comma + 1), mimeType: mime }
+      }
+      if (url.startsWith("file:")) {
+        const data = await readFile(fileURLToPath(url))
+        if (data.length > MAX_IMAGE_BYTES) {
+          log.warn("dropping oversized image attachment", { url, filename: part.filename })
+          return undefined
+        }
+        return { type: "image", data: data.toString("base64"), mimeType: mime, uri: url }
+      }
+      return { type: "resource_link", uri: url, name: part.filename ?? url, mimeType: mime }
+    },
+    catch: (error) => new Error(error instanceof Error ? error.message : String(error)),
+  }).pipe(
+    Effect.tapError((error) =>
+      Effect.sync(() => log.warn("dropping unreadable image attachment", { url: part.url, error: error.message })),
+    ),
+    Effect.catch(() => Effect.succeed(undefined)),
+  )
+}
+
+function promptBlocks(parts: PromptInput["parts"], text: string, supportsImage: boolean) {
+  const images = parts.flatMap((part) => {
+    if (part.type !== "file") return []
+    const mime = imageMime(part)
+    return mime ? [{ part, mime }] : []
+  })
+  if (!images.length) return Effect.succeed<ContentBlock[]>([{ type: "text", text }])
+  // Agents that do not advertise promptCapabilities.image get a resource link
+  // they can read themselves instead of a raw image block.
+  if (!supportsImage)
+    return Effect.succeed<ContentBlock[]>(
+      [
+        { type: "text" as const, text },
+        ...images
+          .filter((item) => item.part.url.startsWith("file:"))
+          .map(
+            (item): ContentBlock => ({
+              type: "resource_link",
+              uri: item.part.url,
+              name: item.part.filename ?? item.part.url,
+              mimeType: item.mime,
+            }),
+          ),
+      ],
+      ).pipe(
+        Effect.tap((blocks) =>
+          Effect.sync(() =>
+            log.info(`attachments images=${images.length} sent=${blocks.length - 1} mode=resource_link`),
+          ),
+        ),
+      )
+  return Effect.forEach(images, (item) => imageBlock(item.part, item.mime)).pipe(
+    Effect.map((items) => [{ type: "text" as const, text }, ...items.filter((item) => item !== undefined)]),
+    Effect.tap((blocks) =>
+      Effect.sync(() =>
+        log.info(`attachments images=${images.length} sent=${blocks.length - 1}`),
+      ),
+    ),
+  )
 }
 
 function consultContext(result: ConsultMentions.Result) {

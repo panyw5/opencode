@@ -13,6 +13,7 @@ import {
   type ListSessionsResponse,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
+  type ContentBlock,
   type SessionConfigOption,
   type SessionModeState,
   type SessionModelState,
@@ -347,16 +348,19 @@ export class AcpAgentClient {
     this.mode = mode
   }
 
-  async prompt(message: string, signal: AbortSignal, timeout: number) {
+  async prompt(content: string | ContentBlock[], signal: AbortSignal, timeout: number) {
     const connection = this.connection
     const sessionId = this.sessionID
     if (!connection || !sessionId) throw new Error("ACP client is not ready")
-    log.info(`prompt session=${sessionId} chars=${message.length}`)
+    const blocks: ContentBlock[] = typeof content === "string" ? [{ type: "text", text: content }] : content
+    const kinds = blocks.map((block) => block.type).join("+")
+    const chars = blocks.reduce((sum, block) => sum + (block.type === "text" ? block.text.length : 0), 0)
+    log.info(`prompt session=${sessionId} blocks=${blocks.length} kinds=${kinds} chars=${chars}`)
     const result = await this.bounded(
       () =>
         connection.prompt({
           sessionId,
-          prompt: [{ type: "text", text: message }],
+          prompt: blocks,
         }),
       signal,
       timeout,
