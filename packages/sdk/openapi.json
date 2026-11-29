@@ -26109,6 +26109,9 @@
               "websearch": {
                 "$ref": "#/components/schemas/PermissionActionConfig"
               },
+              "generate_image": {
+                "$ref": "#/components/schemas/PermissionActionConfig"
+              },
               "codex_consult": {
                 "$ref": "#/components/schemas/PermissionActionConfig"
               },
@@ -27599,6 +27602,9 @@
               "configHome": {
                 "type": "string"
               },
+              "model": {
+                "type": "string"
+              },
               "context": {
                 "type": "string",
                 "enum": ["none", "files", "skills", "task", "recent"]
@@ -27621,6 +27627,9 @@
                   "configHome": {
                     "type": "string"
                   },
+                  "model": {
+                    "type": "string"
+                  },
                   "context": {
                     "type": "string",
                     "enum": ["none", "files", "skills", "task", "recent"]
@@ -27640,6 +27649,9 @@
                   "configHome": {
                     "type": "string"
                   },
+                  "model": {
+                    "type": "string"
+                  },
                   "context": {
                     "type": "string",
                     "enum": ["none", "files", "skills", "task", "recent"]
@@ -27657,6 +27669,9 @@
                     "type": "string"
                   },
                   "configHome": {
+                    "type": "string"
+                  },
+                  "model": {
                     "type": "string"
                   },
                   "context": {
@@ -27722,6 +27737,9 @@
                   "configHome": {
                     "type": "string"
                   },
+                  "model": {
+                    "type": "string"
+                  },
                   "context": {
                     "type": "string",
                     "enum": ["none", "files", "skills", "task", "recent"]
@@ -27739,6 +27757,9 @@
                     "type": "string"
                   },
                   "configHome": {
+                    "type": "string"
+                  },
+                  "model": {
                     "type": "string"
                   },
                   "context": {
@@ -27760,6 +27781,9 @@
                   "configHome": {
                     "type": "string"
                   },
+                  "model": {
+                    "type": "string"
+                  },
                   "context": {
                     "type": "string",
                     "enum": ["none", "files", "skills", "task", "recent"]
@@ -27777,6 +27801,9 @@
                     "type": "string"
                   },
                   "configHome": {
+                    "type": "string"
+                  },
+                  "model": {
                     "type": "string"
                   },
                   "context": {
@@ -27798,6 +27825,9 @@
                   "configHome": {
                     "type": "string"
                   },
+                  "model": {
+                    "type": "string"
+                  },
                   "context": {
                     "type": "string",
                     "enum": ["none", "files", "skills", "task", "recent"]
@@ -27815,6 +27845,9 @@
                     "type": "string"
                   },
                   "configHome": {
+                    "type": "string"
+                  },
+                  "model": {
                     "type": "string"
                   },
                   "context": {
@@ -32414,6 +32447,9 @@
               "configHome": {
                 "type": "string"
               },
+              "model": {
+                "type": "string"
+              },
               "context": {
                 "type": "string",
                 "enum": ["none", "files", "skills", "task", "recent"]
@@ -32436,6 +32472,9 @@
                   "configHome": {
                     "type": "string"
                   },
+                  "model": {
+                    "type": "string"
+                  },
                   "context": {
                     "type": "string",
                     "enum": ["none", "files", "skills", "task", "recent"]
@@ -32455,6 +32494,9 @@
                   "configHome": {
                     "type": "string"
                   },
+                  "model": {
+                    "type": "string"
+                  },
                   "context": {
                     "type": "string",
                     "enum": ["none", "files", "skills", "task", "recent"]
@@ -32472,6 +32514,9 @@
                     "type": "string"
                   },
                   "configHome": {
+                    "type": "string"
+                  },
+                  "model": {
                     "type": "string"
                   },
                   "context": {
@@ -32537,6 +32582,9 @@
                   "configHome": {
                     "type": "string"
                   },
+                  "model": {
+                    "type": "string"
+                  },
                   "context": {
                     "type": "string",
                     "enum": ["none", "files", "skills", "task", "recent"]
@@ -32554,6 +32602,9 @@
                     "type": "string"
                   },
                   "configHome": {
+                    "type": "string"
+                  },
+                  "model": {
                     "type": "string"
                   },
                   "context": {
@@ -32575,6 +32626,9 @@
                   "configHome": {
                     "type": "string"
                   },
+                  "model": {
+                    "type": "string"
+                  },
                   "context": {
                     "type": "string",
                     "enum": ["none", "files", "skills", "task", "recent"]
@@ -32592,6 +32646,9 @@
                     "type": "string"
                   },
                   "configHome": {
+                    "type": "string"
+                  },
+                  "model": {
                     "type": "string"
                   },
                   "context": {
@@ -32613,6 +32670,9 @@
                   "configHome": {
                     "type": "string"
                   },
+                  "model": {
+                    "type": "string"
+                  },
                   "context": {
                     "type": "string",
                     "enum": ["none", "files", "skills", "task", "recent"]
@@ -32630,6 +32690,9 @@
                     "type": "string"
                   },
                   "configHome": {
+                    "type": "string"
+                  },
+                  "model": {
                     "type": "string"
                   },
                   "context": {

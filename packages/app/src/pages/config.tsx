@@ -1231,12 +1231,14 @@ function cliAgentCfg(
     hasFileApiKey?: boolean
     apiKeyEnvSet?: boolean
     baseUrlEnvSet?: boolean
+    consultModel?: string
   },
 ) {
   return {
     enabled: input?.enabled ?? false,
     binaryPath: input?.binaryPath ?? "",
     configHome: input?.configHome ?? "",
+    consultModel: input?.consultModel ?? "",
     dshDefaults: dshDefaultsForm(input?.defaults),
     provider: input?.provider ?? "deepseek-official",
     model: input?.model ?? "deepseek-v4-flash",
@@ -2908,7 +2910,16 @@ function CliAgentEditor(props: {
   pluginsShowDisabled?: boolean
   pluginsExpandedId?: string
   onChange: (
-    key: "enabled" | "binaryPath" | "configHome" | "provider" | "model" | "baseURL" | "apiKey" | "clearApiKey",
+    key:
+      | "enabled"
+      | "binaryPath"
+      | "configHome"
+      | "consultModel"
+      | "provider"
+      | "model"
+      | "baseURL"
+      | "apiKey"
+      | "clearApiKey",
     value: string | boolean,
   ) => void
   onSave: () => void
@@ -2967,6 +2978,17 @@ function CliAgentEditor(props: {
                 onChange={(value) => props.onChange("configHome", value)}
               />
             </AgentSettingsField>
+            <Show when={!isDsh()}>
+              <AgentSettingsField>
+                <TextField
+                  type="text"
+                  label={language.t("config.claws.cliAgent.model")}
+                  value={props.form.consultModel}
+                  disabled={props.busy || props.form.saving || props.form.testing}
+                  onChange={(value) => props.onChange("consultModel", value)}
+                />
+              </AgentSettingsField>
+            </Show>
           </AgentSettingsGrid>
           <AgentSettingsDetails title={language.t("agentSettings.help")}>
             <p>
@@ -2975,6 +2997,9 @@ function CliAgentEditor(props: {
               })}
             </p>
             <p>{language.t("config.claws.cliAgent.configHomeDescription")}</p>
+            <Show when={!isDsh()}>
+              <p>{language.t("config.claws.cliAgent.modelDescription")}</p>
+            </Show>
           </AgentSettingsDetails>
         </AgentSettingsCard>
       </AgentSettingsGrid>
@@ -4461,6 +4486,7 @@ export default function ConfigPage() {
                     provider: dsh?.provider || "deepseek-official",
                     model: dsh?.model || "deepseek-v4-flash",
                     baseURL: dsh?.baseURL || "",
+                    consultModel: config.model ?? "",
                   }),
                 )
                 setCliAgentLoading(id, "config", false)
@@ -6129,7 +6155,8 @@ export default function ConfigPage() {
     const baseDirty =
       form.enabled !== (config.enabled ?? false) ||
       form.binaryPath.trim() !== (config.binaryPath?.trim() ?? "") ||
-      form.configHome.trim() !== (config.configHome?.trim() ?? "")
+      form.configHome.trim() !== (config.configHome?.trim() ?? "") ||
+      form.consultModel.trim() !== (config.model?.trim() ?? "")
     if (id !== "dsh") return baseDirty
     const info = cliAgentInfo[id]?.dsh
     const providerDirty = form.provider.trim() !== (info?.provider?.trim() || "deepseek-official")
@@ -7254,6 +7281,7 @@ export default function ConfigPage() {
       enabled: form.enabled,
       binaryPath: form.binaryPath.trim() || undefined,
       configHome: form.configHome.trim() || undefined,
+      model: form.consultModel.trim() || undefined,
       ...(id === "dsh" ? { defaults: dshDefaultsInput(form.dshDefaults) } : {}),
     }
   }
@@ -7303,7 +7331,16 @@ export default function ConfigPage() {
 
   function setCliAgent(
     id: CliAgentID,
-    key: "enabled" | "binaryPath" | "configHome" | "provider" | "model" | "baseURL" | "apiKey" | "clearApiKey",
+    key:
+      | "enabled"
+      | "binaryPath"
+      | "configHome"
+      | "consultModel"
+      | "provider"
+      | "model"
+      | "baseURL"
+      | "apiKey"
+      | "clearApiKey",
     value: string | boolean,
   ) {
     if (!state.cliAgents[id]) setState("cliAgents", id, cliAgentCfg())

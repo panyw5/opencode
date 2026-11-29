@@ -310,8 +310,9 @@ export class AcpAgentClient {
     const option = this.configOptions?.find((item) => item.category === category || item.id === category)
     if (!option || option.type !== "select") return false
     const values = option.options.flatMap((item) => ("options" in item ? item.options : [item]))
-    if (!values.some((item) => item.value === value))
-      throw new Error(`ACP agent does not advertise requested ${category} ${value}`)
+    // A coarse select (e.g. model family) can coexist with a fine-grained
+    // models/modes list; fall through so the caller can try that namespace.
+    if (!values.some((item) => item.value === value)) return false
     if (option.currentValue !== value)
       await connection.setSessionConfigOption({ sessionId: this.sessionID, configId: option.id, value })
     return true

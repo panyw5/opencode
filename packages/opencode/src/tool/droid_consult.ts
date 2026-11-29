@@ -471,24 +471,26 @@ export const DroidConsultTool = Tool.define(
         return Effect.gen(function* () {
           const ins = yield* InstanceState.context
           const workingDirectory = resolveWorkingDirectory(params.working_directory, ins.directory)
+
+          const runtime = resolveExternalCli("droid", (yield* configs.get()).external_agents?.droid)
+          const bin = runtime.binary
+          const model = params.model?.trim() || runtime.model
+          // Droid resolves ~/.factory under FACTORY_HOME_OVERRIDE (the home root,
+          // not the config dir), so inject the resolved home's parent directory.
+          const env = { ...runtime.env, FACTORY_HOME_OVERRIDE: path.dirname(runtime.home) }
+          log.info("runtime resolved advisor=droid binary=" + bin + " home=" + runtime.home)
+
           yield* ctx.ask({
             permission: "droid_consult",
             patterns: [workingDirectory],
             always: ["*"],
             metadata: {
               working_directory: workingDirectory,
-              model: params.model,
+              model,
               prompt_preview: params.prompt.slice(0, 200),
             },
           })
           yield* assertExternalDirectoryEffect(ctx, workingDirectory, { kind: "directory" })
-
-          const runtime = resolveExternalCli("droid", (yield* configs.get()).external_agents?.droid)
-          const bin = runtime.binary
-          // Droid resolves ~/.factory under FACTORY_HOME_OVERRIDE (the home root,
-          // not the config dir), so inject the resolved home's parent directory.
-          const env = { ...runtime.env, FACTORY_HOME_OVERRIDE: path.dirname(runtime.home) }
-          log.info("runtime resolved advisor=droid binary=" + bin + " home=" + runtime.home)
           const prompt = params.prompt.trim()
           if (!prompt) throw new Error("prompt must be a non-empty string")
 
@@ -517,7 +519,7 @@ export const DroidConsultTool = Tool.define(
                   bin,
                   config_home: runtime.home,
                   working_directory: workingDirectory,
-                  model: params.model,
+                  model,
                   timeout_ms: timeoutMs,
                   tools: TOOL_ACCESS,
                   permission_mode: PERMISSION_MODE,
@@ -608,10 +610,10 @@ export const DroidConsultTool = Tool.define(
           log.info("starting droid consult", {
             bin,
             cwd: workingDirectory,
-            model: params.model,
+            model,
             timeoutMs,
           })
-          let result = yield* runProcess(buildDroidExecArgs({ prompt, workingDirectory, model: params.model }))
+          let result = yield* runProcess(buildDroidExecArgs({ prompt, workingDirectory, model }))
           if (result.exit.kind === "abort") throw new Error("Droid consultation was aborted")
           if (result.exit.kind === "timeout") throw new Error(`Droid consultation timed out after ${timeoutMs}ms`)
 
@@ -656,7 +658,7 @@ export const DroidConsultTool = Tool.define(
                   sessionId,
                   prompt: command.message,
                   workingDirectory,
-                  model: params.model,
+                  model,
                 }),
               )
             } finally {
@@ -699,7 +701,7 @@ export const DroidConsultTool = Tool.define(
             `permission_mode: ${PERMISSION_MODE}`,
             `working_directory: ${workingDirectory}`,
             sessionId ? `session_id: ${sessionId}` : undefined,
-            params.model ? `model: ${params.model}` : undefined,
+            model ? `model: ${model}` : undefined,
             "</droid_consult>",
           ]
             .filter(Boolean)
@@ -715,7 +717,7 @@ export const DroidConsultTool = Tool.define(
               session_id: sessionId,
               config_home: runtime.home,
               stop_reason: live.stopReason,
-              model: params.model,
+              model,
               exit_code: result.exit.code,
               preview: body,
               transcript: live.transcript.length ? live.transcript : parsed.transcript,

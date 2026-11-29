@@ -432,22 +432,23 @@ export const CodexConsultTool = Tool.define(
           const ins = yield* InstanceState.context
           const workingDirectory = resolveWorkingDirectory(params.working_directory, ins.directory)
 
+          const runtime = resolveExternalCli("codex", (yield* configs.get()).external_agents?.codex)
+          const bin = runtime.binary
+          const model = params.model?.trim() || runtime.model
+          log.info("runtime resolved advisor=codex binary=" + bin + " home=" + runtime.home)
+
           yield* ctx.ask({
             permission: "codex_consult",
             patterns: [workingDirectory],
             always: ["*"],
             metadata: {
               working_directory: workingDirectory,
-              model: params.model,
+              model,
               prompt_preview: params.prompt.slice(0, 200),
             },
           })
 
           yield* assertExternalDirectoryEffect(ctx, workingDirectory, { kind: "directory" })
-
-          const runtime = resolveExternalCli("codex", (yield* configs.get()).external_agents?.codex)
-          const bin = runtime.binary
-          log.info("runtime resolved advisor=codex binary=" + bin + " home=" + runtime.home)
 
           const prompt = params.prompt.trim()
           if (!prompt) {
@@ -458,7 +459,7 @@ export const CodexConsultTool = Tool.define(
           const args = buildCodexExecArgs({
             prompt,
             workingDirectory,
-            model: params.model,
+            model,
           })
 
           const live = createCodexLiveState()
@@ -477,7 +478,7 @@ export const CodexConsultTool = Tool.define(
                 metadata: {
                   bin,
                   working_directory: workingDirectory,
-                  model: params.model,
+                  model,
                   timeout_ms: timeoutMs,
                   sandbox: "read-only",
                   prompt,
@@ -504,7 +505,7 @@ export const CodexConsultTool = Tool.define(
           log.info("starting codex consult", {
             bin,
             cwd: workingDirectory,
-            model: params.model,
+            model,
             timeoutMs,
           })
 
@@ -665,7 +666,7 @@ export const CodexConsultTool = Tool.define(
                   threadId,
                   prompt: command.message,
                   workingDirectory,
-                  model: params.model,
+                  model,
                 }),
               )
             } finally {
@@ -736,7 +737,7 @@ export const CodexConsultTool = Tool.define(
             `sandbox: read-only`,
             `working_directory: ${workingDirectory}`,
             threadId ? `thread_id: ${threadId}` : undefined,
-            params.model ? `model: ${params.model}` : undefined,
+            model ? `model: ${model}` : undefined,
             usage
               ? `tokens: in=${usage.input_tokens} out=${usage.output_tokens} reasoning=${usage.reasoning_output_tokens}`
               : undefined,
@@ -753,7 +754,7 @@ export const CodexConsultTool = Tool.define(
               working_directory: workingDirectory,
               prompt,
               thread_id: threadId,
-              model: params.model,
+              model,
               usage,
               exit_code: exitCode,
               preview: body,

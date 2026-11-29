@@ -2442,6 +2442,8 @@ export const dict = {
   "config.claws.cliAgent.binary": "{{label}} 可执行文件",
   "config.claws.cliAgent.binaryDescription": "可选路径或命令名。留空则使用 PATH 上的 `{{command}}`。",
   "config.claws.cliAgent.configHomeDescription": "可选配置主目录覆盖。",
+  "config.claws.cliAgent.model": "默认模型",
+  "config.claws.cliAgent.modelDescription": "可选的 consult 与 ACP 会话默认模型。留空则使用该智能体自身的默认模型。",
   "config.claws.info.installStatus": "安装状态",
   "config.claws.info.installed": "已安装",
   "config.claws.info.notInstalled": "未安装",

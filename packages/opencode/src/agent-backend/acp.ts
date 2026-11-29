@@ -5,6 +5,7 @@ import { EffectBridge } from "@/effect/bridge"
 import { InstanceState } from "@/effect/instance-state"
 import { attachExternalTranscript } from "@/session/external"
 import { registerAdvisorIntervention } from "@/tool/advisor-intervention"
+import { resolveExternalAgentConfig } from "@/tool/external-cli"
 import { assertExternalDirectoryEffect } from "@/tool/external-directory"
 import type { Advisor } from "@/session/external-schema"
 import type { Config } from "@/config/config"
@@ -19,7 +20,7 @@ const log = Log.create({ service: "agent-backend" })
 export function acpBackend(
   advisor: Advisor,
   config: AcpConfig,
-  info?: Pick<Config.Info, "mcp" | "agent_channels">,
+  info?: Pick<Config.Info, "mcp" | "agent_channels" | "external_agents" | "pi">,
 ): AgentBackend {
   return {
     advisor,
@@ -57,11 +58,18 @@ export function acpBackend(
                 onChange: () => queuePublish(),
               })
             : undefined
+          const local =
+            advisor === "pi"
+              ? info?.pi
+              : resolveExternalAgentConfig(advisor, info?.external_agents?.[advisor])
+          const acpConfig: AcpConfig = config.model?.trim()
+            ? config
+            : { ...config, model: local?.model?.trim() || undefined }
           const metadata = () => ({
             backend: "acp",
             working_directory: cwd,
             session_id: client.sessionID,
-            model: client.model ?? input.model ?? config.model ?? "default",
+            model: client.model ?? input.model ?? acpConfig.model ?? "default",
             timeout_ms: timeout,
             permission: config.permission ?? "deny",
             capabilities: client.capabilities,
@@ -85,7 +93,7 @@ export function acpBackend(
           }
           let deniedPermissions = 0
           const client = new AcpAgentClient({
-            config,
+            config: acpConfig,
             cwd,
             model: input.model?.trim() || undefined,
             mcpServers: (capabilities) =>

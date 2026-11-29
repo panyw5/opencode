@@ -1323,6 +1323,7 @@ export type PermissionConfig =
       im_watch?: PermissionActionConfig
       webfetch?: PermissionActionConfig
       websearch?: PermissionActionConfig
+      generate_image?: PermissionActionConfig
       codex_consult?: PermissionActionConfig
       claude_consult?: PermissionActionConfig
       grok_consult?: PermissionActionConfig
@@ -1834,6 +1835,7 @@ export type Config = {
     enabled?: boolean
     binaryPath?: string
     configHome?: string
+    model?: string
     context?: "none" | "files" | "skills" | "task" | "recent"
   }
   external_agents?: {
@@ -1841,18 +1843,21 @@ export type Config = {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      model?: string
       context?: "none" | "files" | "skills" | "task" | "recent"
     }
     claude?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      model?: string
       context?: "none" | "files" | "skills" | "task" | "recent"
     }
     dsh?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      model?: string
       context?: "none" | "files" | "skills" | "task" | "recent"
       defaults?: {
         profile?: string
@@ -1868,36 +1873,42 @@ export type Config = {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      model?: string
       context?: "none" | "files" | "skills" | "task" | "recent"
     }
     cline?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      model?: string
       context?: "none" | "files" | "skills" | "task" | "recent"
     }
     droid?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      model?: string
       context?: "none" | "files" | "skills" | "task" | "recent"
     }
     qoder?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      model?: string
       context?: "none" | "files" | "skills" | "task" | "recent"
     }
     antigravity?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      model?: string
       context?: "none" | "files" | "skills" | "task" | "recent"
     }
     devin?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      model?: string
       context?: "none" | "files" | "skills" | "task" | "recent"
     }
   }
@@ -3302,6 +3313,7 @@ export type Config7 = {
     enabled?: boolean
     binaryPath?: string
     configHome?: string
+    model?: string
     context?: "none" | "files" | "skills" | "task" | "recent"
   }
   external_agents?: {
@@ -3309,18 +3321,21 @@ export type Config7 = {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      model?: string
       context?: "none" | "files" | "skills" | "task" | "recent"
     }
     claude?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      model?: string
       context?: "none" | "files" | "skills" | "task" | "recent"
     }
     dsh?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      model?: string
       context?: "none" | "files" | "skills" | "task" | "recent"
       defaults?: {
         profile?: string
@@ -3336,36 +3351,42 @@ export type Config7 = {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      model?: string
       context?: "none" | "files" | "skills" | "task" | "recent"
     }
     cline?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      model?: string
       context?: "none" | "files" | "skills" | "task" | "recent"
     }
     droid?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      model?: string
       context?: "none" | "files" | "skills" | "task" | "recent"
     }
     qoder?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      model?: string
       context?: "none" | "files" | "skills" | "task" | "recent"
     }
     antigravity?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      model?: string
       context?: "none" | "files" | "skills" | "task" | "recent"
     }
     devin?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
+      model?: string
       context?: "none" | "files" | "skills" | "task" | "recent"
     }
   }

@@ -168,23 +168,11 @@ export const DevinConsultTool = Tool.define(
           const ins = yield* InstanceState.context
           const workingDirectory = resolveWorkingDirectory(params.working_directory, ins.directory)
 
-          yield* ctx.ask({
-            permission: "devin_consult",
-            patterns: [workingDirectory],
-            always: ["*"],
-            metadata: {
-              working_directory: workingDirectory,
-              model: params.model,
-              prompt_preview: params.prompt.slice(0, 200),
-            },
-          })
-
-          yield* assertExternalDirectoryEffect(ctx, workingDirectory, { kind: "directory" })
-
           const agentConfig = (yield* configs.get()).external_agents?.devin
           const explicitHome = resolveExternalAgentConfig("devin", agentConfig).configHome
           const runtime = resolveExternalCli("devin", agentConfig)
           const bin = runtime.binary
+          const model = params.model?.trim() || runtime.model
           // Devin has no config-dir env var; map the configured home to --config.
           const configPath =
             explicitHome || existsSync(path.join(runtime.home, "config.json"))
@@ -192,13 +180,26 @@ export const DevinConsultTool = Tool.define(
               : undefined
           log.info("runtime resolved advisor=devin binary=" + bin + " home=" + runtime.home)
 
+          yield* ctx.ask({
+            permission: "devin_consult",
+            patterns: [workingDirectory],
+            always: ["*"],
+            metadata: {
+              working_directory: workingDirectory,
+              model,
+              prompt_preview: params.prompt.slice(0, 200),
+            },
+          })
+
+          yield* assertExternalDirectoryEffect(ctx, workingDirectory, { kind: "directory" })
+
           const prompt = params.prompt.trim()
           if (!prompt) {
             throw new Error("prompt must be a non-empty string")
           }
 
           const timeoutMs = resolveTimeoutMs(params.timeout_ms)
-          const args = buildDevinExecArgs({ prompt, model: params.model, configPath })
+          const args = buildDevinExecArgs({ prompt, model, configPath })
 
           const live = createDevinLiveState()
           attachExternalTranscript(ctx, live)
@@ -215,7 +216,7 @@ export const DevinConsultTool = Tool.define(
                   bin,
                   config_home: runtime.home,
                   working_directory: workingDirectory,
-                  model: params.model,
+                  model,
                   timeout_ms: timeoutMs,
                   tools: TOOL_ACCESS,
                   permission_mode: PERMISSION_MODE,
@@ -242,7 +243,7 @@ export const DevinConsultTool = Tool.define(
           log.info("starting devin consult", {
             bin,
             cwd: workingDirectory,
-            model: params.model,
+            model,
             timeoutMs,
             argCount: args.length,
             promptLength: prompt.length,
@@ -433,7 +434,7 @@ export const DevinConsultTool = Tool.define(
                 buildDevinResumeArgs({
                   sessionId,
                   prompt: command.message,
-                  model: params.model,
+                  model,
                   configPath,
                 }),
               )
@@ -474,7 +475,7 @@ export const DevinConsultTool = Tool.define(
             `permission_mode: ${PERMISSION_MODE}`,
             `working_directory: ${workingDirectory}`,
             sessionId ? `session_id: ${sessionId}` : undefined,
-            params.model ? `model: ${params.model}` : undefined,
+            model ? `model: ${model}` : undefined,
             "</devin_consult>",
           ]
             .filter(Boolean)
@@ -489,7 +490,7 @@ export const DevinConsultTool = Tool.define(
               prompt,
               session_id: sessionId,
               config_home: runtime.home,
-              model: params.model,
+              model,
               exit_code: result.exit.code,
               preview: answer,
               transcript,

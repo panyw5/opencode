@@ -321,22 +321,23 @@ export const QoderConsultTool = Tool.define(
           const ins = yield* InstanceState.context
           const workingDirectory = resolveWorkingDirectory(params.working_directory, ins.directory)
 
+          const runtime = resolveExternalCli("qoder", (yield* configs.get()).external_agents?.qoder)
+          const bin = runtime.binary
+          const model = params.model?.trim() || runtime.model
+          log.info("runtime resolved advisor=qoder binary=" + bin + " home=" + runtime.home)
+
           yield* ctx.ask({
             permission: "qoder_consult",
             patterns: [workingDirectory],
             always: ["*"],
             metadata: {
               working_directory: workingDirectory,
-              model: params.model,
+              model,
               prompt_preview: params.prompt.slice(0, 200),
             },
           })
 
           yield* assertExternalDirectoryEffect(ctx, workingDirectory, { kind: "directory" })
-
-          const runtime = resolveExternalCli("qoder", (yield* configs.get()).external_agents?.qoder)
-          const bin = runtime.binary
-          log.info("runtime resolved advisor=qoder binary=" + bin + " home=" + runtime.home)
 
           const prompt = params.prompt.trim()
           if (!prompt) {
@@ -348,7 +349,7 @@ export const QoderConsultTool = Tool.define(
             prompt,
             workingDirectory,
             configHome: runtime.home,
-            model: params.model,
+            model,
           })
 
           const live = createQoderLiveState()
@@ -366,7 +367,7 @@ export const QoderConsultTool = Tool.define(
                   bin,
                   config_home: runtime.home,
                   working_directory: workingDirectory,
-                  model: params.model,
+                  model,
                   timeout_ms: timeoutMs,
                   tools: TOOL_ACCESS,
                   permission_mode: PERMISSION_MODE,
@@ -395,7 +396,7 @@ export const QoderConsultTool = Tool.define(
           log.info("starting qoder consult", {
             bin,
             cwd: workingDirectory,
-            model: params.model,
+            model,
             timeoutMs,
             argCount: args.length,
             promptLength: prompt.length,
@@ -546,7 +547,7 @@ export const QoderConsultTool = Tool.define(
                   prompt: command.message,
                   workingDirectory,
                   configHome: runtime.home,
-                  model: params.model,
+                  model,
                 }),
               )
             } finally {
@@ -590,7 +591,7 @@ export const QoderConsultTool = Tool.define(
             `permission_mode: ${PERMISSION_MODE}`,
             `working_directory: ${workingDirectory}`,
             sessionId ? `session_id: ${sessionId}` : undefined,
-            params.model ? `model: ${params.model}` : undefined,
+            model ? `model: ${model}` : undefined,
             "</qoder_consult>",
           ]
             .filter(Boolean)
@@ -605,7 +606,7 @@ export const QoderConsultTool = Tool.define(
               prompt,
               session_id: sessionId,
               config_home: runtime.home,
-              model: params.model,
+              model,
               usage: live.usage ?? parsed.usage,
               duration_ms: live.durationMs ?? parsed.durationMs,
               exit_code: result.exit.code,

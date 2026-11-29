@@ -55,6 +55,22 @@ describe("external CLI runtime configuration", () => {
     })
   }
 
+  test("configured default model decodes, merges from desktop env, and live config wins", () => {
+    const env = {
+      OPENCODE_EXTERNAL_AGENTS: JSON.stringify({
+        codex: { enabled: true, binaryPath: "/configured/codex", model: "env-model" },
+      }),
+    }
+    expect(resolveExternalCli("codex", undefined, env).model).toBe("env-model")
+    expect(resolveExternalCli("codex", { model: "file-model" }, env).model).toBe("file-model")
+    expect(resolveExternalCli("codex", { model: "  " }, env).model).toBeUndefined()
+    const decoded = Schema.decodeUnknownSync(Config.Info)({ external_agents: { codex: { model: "file-model" } } })
+    expect(decoded.external_agents?.codex?.model).toBe("file-model")
+    expect(Schema.decodeUnknownSync(Config.Info)({ pi: { model: "provider/pi-model" } }).pi?.model).toBe(
+      "provider/pi-model",
+    )
+  })
+
   test("desktop startup defaults migrate, but live backend overrides win, including empty paths", () => {
     const env = {
       OPENCODE_EXTERNAL_AGENTS: JSON.stringify({

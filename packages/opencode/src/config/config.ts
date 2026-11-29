@@ -147,6 +147,10 @@ const ExternalAgentConfig = Schema.Struct({
   enabled: Schema.optional(Schema.Boolean),
   binaryPath: Schema.optional(Schema.String),
   configHome: Schema.optional(Schema.String),
+  model: Schema.optional(Schema.String).annotate({
+    description:
+      "Default model for this external agent's consult calls (passed to its CLI's model flag when the calling agent does not specify one).",
+  }),
   context: Schema.optional(ConsultContextLevel).annotate({
     description:
       "Session context forwarded to the external agent on @-mention consults: none (mention text only), files (+ referenced file contents and workspace facts), skills (+ discovered skill manifest), task (+ mounted project-task brief, the default), recent (+ recent conversation digest).",
@@ -190,6 +194,10 @@ export const Info = Schema.Struct({
       enabled: Schema.optional(Schema.Boolean),
       binaryPath: Schema.optional(Schema.String),
       configHome: Schema.optional(Schema.String),
+      model: Schema.optional(Schema.String).annotate({
+        description:
+          "Default model for Pi consult calls (passed to `pi --model` when the calling agent does not specify one).",
+      }),
       context: Schema.optional(ConsultContextLevel),
     }),
   ).annotate({ description: "Local Pi external advisor executable and configuration directory" }),

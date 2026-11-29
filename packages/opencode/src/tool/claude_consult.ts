@@ -329,22 +329,23 @@ export const ClaudeConsultTool = Tool.define(
           const ins = yield* InstanceState.context
           const workingDirectory = resolveWorkingDirectory(params.working_directory, ins.directory)
 
+          const runtime = resolveExternalCli("claude", (yield* configs.get()).external_agents?.claude)
+          const bin = runtime.binary
+          const model = params.model?.trim() || runtime.model
+          log.info("runtime resolved advisor=claude binary=" + bin + " home=" + runtime.home)
+
           yield* ctx.ask({
             permission: "claude_consult",
             patterns: [workingDirectory],
             always: ["*"],
             metadata: {
               working_directory: workingDirectory,
-              model: params.model,
+              model,
               prompt_preview: params.prompt.slice(0, 200),
             },
           })
 
           yield* assertExternalDirectoryEffect(ctx, workingDirectory, { kind: "directory" })
-
-          const runtime = resolveExternalCli("claude", (yield* configs.get()).external_agents?.claude)
-          const bin = runtime.binary
-          log.info("runtime resolved advisor=claude binary=" + bin + " home=" + runtime.home)
 
           const prompt = params.prompt.trim()
           if (!prompt) {
@@ -355,7 +356,7 @@ export const ClaudeConsultTool = Tool.define(
           const args = buildClaudeExecArgs({
             prompt,
             workingDirectory,
-            model: params.model,
+            model,
           })
 
           const live = createClaudeLiveState()
@@ -374,7 +375,7 @@ export const ClaudeConsultTool = Tool.define(
                 metadata: {
                   bin,
                   working_directory: workingDirectory,
-                  model: params.model,
+                  model,
                   timeout_ms: timeoutMs,
                   tools: READ_ONLY_TOOLS,
                   permission_mode: "dontAsk",
@@ -405,7 +406,7 @@ export const ClaudeConsultTool = Tool.define(
           log.info("starting claude consult", {
             bin,
             cwd: workingDirectory,
-            model: params.model,
+            model,
             timeoutMs,
             argCount: args.length,
             promptLength: prompt.length,
@@ -570,7 +571,7 @@ export const ClaudeConsultTool = Tool.define(
                   sessionId,
                   prompt: command.message,
                   workingDirectory,
-                  model: params.model,
+                  model,
                 }),
               )
             } finally {
@@ -645,7 +646,7 @@ export const ClaudeConsultTool = Tool.define(
             "safe_mode: true",
             `working_directory: ${workingDirectory}`,
             sessionId ? `session_id: ${sessionId}` : undefined,
-            params.model ? `model: ${params.model}` : undefined,
+            model ? `model: ${model}` : undefined,
             typeof costUsd === "number" ? `cost_usd: ${costUsd}` : undefined,
             typeof durationMs === "number" ? `duration_ms: ${durationMs}` : undefined,
             "</claude_consult>",
@@ -663,7 +664,7 @@ export const ClaudeConsultTool = Tool.define(
               working_directory: workingDirectory,
               prompt,
               session_id: sessionId,
-              model: params.model,
+              model,
               usage,
               cost_usd: costUsd,
               duration_ms: durationMs,

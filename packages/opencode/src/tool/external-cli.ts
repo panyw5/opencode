@@ -9,6 +9,8 @@ export type ExternalCliConfig = {
   enabled?: boolean
   binaryPath?: string
   configHome?: string
+  /** Default model used when the calling agent does not pass a model override. */
+  model?: string
   defaults?: DshConsultDefaults
 }
 
@@ -40,6 +42,7 @@ export function resolveExternalAgentConfig(
         enabled: typeof value.enabled === "boolean" ? value.enabled : undefined,
         binaryPath: typeof value.binaryPath === "string" ? value.binaryPath : undefined,
         configHome: typeof value.configHome === "string" ? value.configHome : undefined,
+        model: typeof value.model === "string" ? value.model : undefined,
         defaults: id === "dsh" && value.defaults !== undefined ? parseDshConsultDefaults(value.defaults) : undefined,
       }
     } catch {
@@ -80,7 +83,7 @@ export function resolveExternalCli(
     base,
     expand(effective.configHome?.trim() || env[variable]?.trim() || path.join(homedir(), folder)),
   )
-  return { binary, home, env: { [variable]: home }, defaults: effective.defaults }
+  return { binary, home, env: { [variable]: home }, model: effective.model?.trim() || undefined, defaults: effective.defaults }
 }
 
 export function externalTurnFailure(input: {

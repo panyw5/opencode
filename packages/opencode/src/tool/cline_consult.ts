@@ -394,22 +394,24 @@ export const ClineConsultTool = Tool.define(
         return Effect.gen(function* () {
           const ins = yield* InstanceState.context
           const workingDirectory = resolveWorkingDirectory(params.working_directory, ins.directory)
+
+          const runtime = resolveExternalCli("cline", (yield* configs.get()).external_agents?.cline)
+          const bin = runtime.binary
+          const model = params.model?.trim() || runtime.model
+          const env = { ...runtime.env }
+          log.info("runtime resolved advisor=cline binary=" + bin + " home=" + runtime.home)
+
           yield* ctx.ask({
             permission: "cline_consult",
             patterns: [workingDirectory],
             always: ["*"],
             metadata: {
               working_directory: workingDirectory,
-              model: params.model,
+              model,
               prompt_preview: params.prompt.slice(0, 200),
             },
           })
           yield* assertExternalDirectoryEffect(ctx, workingDirectory, { kind: "directory" })
-
-          const runtime = resolveExternalCli("cline", (yield* configs.get()).external_agents?.cline)
-          const bin = runtime.binary
-          const env = { ...runtime.env }
-          log.info("runtime resolved advisor=cline binary=" + bin + " home=" + runtime.home)
           const prompt = params.prompt.trim()
           if (!prompt) throw new Error("prompt must be a non-empty string")
 
@@ -438,7 +440,7 @@ export const ClineConsultTool = Tool.define(
                   bin,
                   config_home: runtime.home,
                   working_directory: workingDirectory,
-                  model: params.model,
+                  model,
                   timeout_ms: timeoutMs,
                   tools: TOOL_ACCESS,
                   permission_mode: PERMISSION_MODE,
@@ -527,11 +529,11 @@ export const ClineConsultTool = Tool.define(
           log.info("starting cline consult", {
             bin,
             cwd: workingDirectory,
-            model: params.model,
+            model,
             timeoutMs,
           })
           let result = yield* runProcess(
-            buildClineExecArgs({ prompt, workingDirectory, configHome: runtime.home, model: params.model }),
+            buildClineExecArgs({ prompt, workingDirectory, configHome: runtime.home, model }),
           )
           if (result.exit.kind === "abort") throw new Error("Cline consultation was aborted")
           if (result.exit.kind === "timeout") throw new Error(`Cline consultation timed out after ${timeoutMs}ms`)
@@ -578,7 +580,7 @@ export const ClineConsultTool = Tool.define(
                   prompt: command.message,
                   workingDirectory,
                   configHome: runtime.home,
-                  model: params.model,
+                  model,
                 }),
               )
             } finally {
@@ -621,7 +623,7 @@ export const ClineConsultTool = Tool.define(
             `permission_mode: ${PERMISSION_MODE}`,
             `working_directory: ${workingDirectory}`,
             sessionId ? `session_id: ${sessionId}` : undefined,
-            params.model ? `model: ${params.model}` : undefined,
+            model ? `model: ${model}` : undefined,
             "</cline_consult>",
           ]
             .filter(Boolean)
@@ -637,7 +639,7 @@ export const ClineConsultTool = Tool.define(
               session_id: sessionId,
               config_home: runtime.home,
               stop_reason: live.stopReason,
-              model: params.model,
+              model,
               exit_code: result.exit.code,
               preview: body,
               transcript: live.transcript.length ? live.transcript : parsed.transcript,

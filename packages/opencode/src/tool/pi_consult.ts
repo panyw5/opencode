@@ -61,6 +61,7 @@ export const PiConsultTool = Tool.define(
             const bridge = yield* EffectBridge.make()
             const config = (yield* configs.get()).pi
             if (config?.enabled === false) throw new Error("Pi integration is disabled")
+            const model = params.model?.trim() || config?.model?.trim() || undefined
             const prompt = params.prompt.trim()
             if (!prompt) throw new Error("prompt must be a non-empty string")
             const cwd = params.working_directory?.trim()
@@ -71,7 +72,7 @@ export const PiConsultTool = Tool.define(
               permission: "pi_consult",
               patterns: [cwd],
               always: ["*"],
-              metadata: { working_directory: cwd, model: params.model },
+              metadata: { working_directory: cwd, model },
             })
             yield* assertExternalDirectoryEffect(ctx, cwd, { kind: "directory" })
             const expand = (value: string) => (value.startsWith("~/") ? path.join(homedir(), value.slice(2)) : value)
@@ -88,14 +89,14 @@ export const PiConsultTool = Tool.define(
             const client = new PiRpcClient({
               binary,
               cwd,
-              args: buildPiArgs(params.model),
+              args: buildPiArgs(model),
               env: home ? { PI_CODING_AGENT_DIR: home } : undefined,
             })
             yield* Effect.addFinalizer(() => Effect.promise(() => client.stop()))
             const live = new PiTranscript()
             attachExternalTranscript(ctx, live)
             let sessionID: unknown
-            let model = params.model ?? "default"
+            let actualModel = model ?? "default"
             let lastPublish = 0
             let publishing = Promise.resolve()
             let publicationError: unknown
@@ -104,7 +105,7 @@ export const PiConsultTool = Tool.define(
             const metadata = () => ({
               bin: binary,
               working_directory: cwd,
-              model,
+              model: actualModel,
               session_id: sessionID,
               timeout_ms: timeout,
               tools: "read,grep,find,ls",
@@ -158,7 +159,7 @@ export const PiConsultTool = Tool.define(
             const data = object(state.data)
             sessionID = data?.sessionId
             const selected = object(data?.model)
-            if (selected?.id) model = `${selected.provider}/${selected.id}`
+            if (selected?.id) actualModel = `${selected.provider}/${selected.id}`
             yield* publish()
             const run = (message: string) =>
               Effect.gen(function* () {
@@ -192,7 +193,7 @@ export const PiConsultTool = Tool.define(
             log.info(`finished session=${ctx.sessionID} piSession=${sessionID}`)
             return {
               title: "Pi consultation",
-              output: `<pi_consult>\nmodel: ${model}\nsession_id: ${sessionID ?? "unknown"}\n</pi_consult>\n\n${live.text}`,
+              output: `<pi_consult>\nmodel: ${actualModel}\nsession_id: ${sessionID ?? "unknown"}\n</pi_consult>\n\n${live.text}`,
               metadata: metadata(),
             }
           }),

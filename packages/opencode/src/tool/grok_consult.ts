@@ -340,22 +340,24 @@ export const GrokConsultTool = Tool.define(
         return Effect.gen(function* () {
           const ins = yield* InstanceState.context
           const workingDirectory = resolveWorkingDirectory(params.working_directory, ins.directory)
+
+          const runtime = resolveExternalCli("grok", (yield* configs.get()).external_agents?.grok)
+          const bin = runtime.binary
+          const model = params.model?.trim() || runtime.model
+          const env = { ...runtime.env, GROK_DISABLE_AUTOUPDATER: "1" }
+          log.info("runtime resolved advisor=grok binary=" + bin + " home=" + runtime.home + " autoUpdate=false")
+
           yield* ctx.ask({
             permission: "grok_consult",
             patterns: [workingDirectory],
             always: ["*"],
             metadata: {
               working_directory: workingDirectory,
-              model: params.model,
+              model,
               prompt_preview: params.prompt.slice(0, 200),
             },
           })
           yield* assertExternalDirectoryEffect(ctx, workingDirectory, { kind: "directory" })
-
-          const runtime = resolveExternalCli("grok", (yield* configs.get()).external_agents?.grok)
-          const bin = runtime.binary
-          const env = { ...runtime.env, GROK_DISABLE_AUTOUPDATER: "1" }
-          log.info("runtime resolved advisor=grok binary=" + bin + " home=" + runtime.home + " autoUpdate=false")
           const prompt = params.prompt.trim()
           if (!prompt) throw new Error("prompt must be a non-empty string")
 
@@ -384,7 +386,7 @@ export const GrokConsultTool = Tool.define(
                   bin,
                   config_home: runtime.home,
                   working_directory: workingDirectory,
-                  model: params.model,
+                  model,
                   timeout_ms: timeoutMs,
                   tools: TOOL_ACCESS,
                   permission_mode: PERMISSION_MODE,
@@ -470,8 +472,8 @@ export const GrokConsultTool = Tool.define(
               }),
             ).pipe(Effect.orDie)
 
-          log.info("starting grok consult", { bin, cwd: workingDirectory, model: params.model, timeoutMs })
-          let result = yield* runProcess(buildGrokExecArgs({ prompt, workingDirectory, model: params.model }))
+          log.info("starting grok consult", { bin, cwd: workingDirectory, model, timeoutMs })
+          let result = yield* runProcess(buildGrokExecArgs({ prompt, workingDirectory, model }))
           if (result.exit.kind === "abort") throw new Error("Grok Build consultation was aborted")
           if (result.exit.kind === "timeout") throw new Error(`Grok Build consultation timed out after ${timeoutMs}ms`)
 
@@ -512,7 +514,7 @@ export const GrokConsultTool = Tool.define(
             activeIntervention.setBusy(true)
             try {
               result = yield* runProcess(
-                buildGrokResumeArgs({ sessionId, prompt: command.message, workingDirectory, model: params.model }),
+                buildGrokResumeArgs({ sessionId, prompt: command.message, workingDirectory, model }),
               )
             } finally {
               activeIntervention.setBusy(false)
@@ -555,7 +557,7 @@ export const GrokConsultTool = Tool.define(
             `permission_mode: ${PERMISSION_MODE}`,
             `working_directory: ${workingDirectory}`,
             sessionId ? `session_id: ${sessionId}` : undefined,
-            params.model ? `model: ${params.model}` : undefined,
+            model ? `model: ${model}` : undefined,
             "</grok_consult>",
           ]
             .filter(Boolean)
@@ -571,7 +573,7 @@ export const GrokConsultTool = Tool.define(
               session_id: sessionId,
               config_home: runtime.home,
               stop_reason: live.stopReason,
-              model: params.model,
+              model,
               exit_code: result.exit.code,
               preview: body,
               transcript: live.transcript.length ? live.transcript : parsed.transcript,

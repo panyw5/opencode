@@ -141,6 +141,8 @@ export type CliAgentConfig = {
   enabled: boolean
   binaryPath?: string
   configHome?: string
+  /** Optional default model for consult calls when the agent does not specify one. */
+  model?: string
   defaults?: import("@opencode-ai/util/dsh-config").DshConsultDefaults
 }
 

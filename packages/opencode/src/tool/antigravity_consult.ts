@@ -282,22 +282,23 @@ export const AntigravityConsultTool = Tool.define(
           const ins = yield* InstanceState.context
           const workingDirectory = resolveWorkingDirectory(params.working_directory, ins.directory)
 
+          const runtime = resolveExternalCli("antigravity", (yield* configs.get()).external_agents?.antigravity)
+          const bin = runtime.binary
+          const model = params.model?.trim() || runtime.model
+          log.info("runtime resolved advisor=antigravity binary=" + bin + " home=" + runtime.home)
+
           yield* ctx.ask({
             permission: "antigravity_consult",
             patterns: [workingDirectory],
             always: ["*"],
             metadata: {
               working_directory: workingDirectory,
-              model: params.model,
+              model,
               prompt_preview: params.prompt.slice(0, 200),
             },
           })
 
           yield* assertExternalDirectoryEffect(ctx, workingDirectory, { kind: "directory" })
-
-          const runtime = resolveExternalCli("antigravity", (yield* configs.get()).external_agents?.antigravity)
-          const bin = runtime.binary
-          log.info("runtime resolved advisor=antigravity binary=" + bin + " home=" + runtime.home)
 
           const prompt = params.prompt.trim()
           if (!prompt) {
@@ -308,7 +309,7 @@ export const AntigravityConsultTool = Tool.define(
           const args = buildAntigravityExecArgs({
             prompt,
             workingDirectory,
-            model: params.model,
+            model,
           })
 
           const live = createAntigravityLiveState()
@@ -328,7 +329,7 @@ export const AntigravityConsultTool = Tool.define(
                   bin,
                   config_home: runtime.home,
                   working_directory: workingDirectory,
-                  model: params.model,
+                  model,
                   timeout_ms: timeoutMs,
                   tools: TOOL_ACCESS,
                   permission_mode: PERMISSION_MODE,
@@ -357,7 +358,7 @@ export const AntigravityConsultTool = Tool.define(
           log.info("starting antigravity consult", {
             bin,
             cwd: workingDirectory,
-            model: params.model,
+            model,
             timeoutMs,
             argCount: args.length,
             promptLength: prompt.length,
@@ -506,7 +507,7 @@ export const AntigravityConsultTool = Tool.define(
                 buildAntigravityResumeArgs({
                   sessionId,
                   prompt: command.message,
-                  model: params.model,
+                  model,
                 }),
               )
             } finally {
@@ -551,7 +552,7 @@ export const AntigravityConsultTool = Tool.define(
             `permission_mode: ${PERMISSION_MODE}`,
             `working_directory: ${workingDirectory}`,
             sessionId ? `session_id: ${sessionId}` : undefined,
-            params.model ? `model: ${params.model}` : undefined,
+            model ? `model: ${model}` : undefined,
             "</antigravity_consult>",
           ]
             .filter(Boolean)
@@ -566,7 +567,7 @@ export const AntigravityConsultTool = Tool.define(
               prompt,
               session_id: sessionId,
               config_home: runtime.home,
-              model: params.model,
+              model,
               usage: live.usage ?? parsed.usage,
               duration_ms: live.durationMs ?? parsed.durationMs,
               exit_code: result.exit.code,

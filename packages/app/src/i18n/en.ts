@@ -2535,6 +2535,9 @@ export const dict = {
   "config.claws.cliAgent.binary": "{{label}} binary",
   "config.claws.cliAgent.binaryDescription": "Optional path or command name. Leave empty to use `{{command}}` on PATH.",
   "config.claws.cliAgent.configHomeDescription": "Optional config home override.",
+  "config.claws.cliAgent.model": "Default model",
+  "config.claws.cliAgent.modelDescription":
+    "Optional default model for consult calls and ACP sessions. Leave empty to use the agent's own default model.",
   "config.claws.info.installStatus": "Install status",
   "config.claws.info.installed": "Installed",
   "config.claws.info.notInstalled": "Not installed",
