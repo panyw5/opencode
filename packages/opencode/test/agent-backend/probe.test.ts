@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { probeAdapter } from "../../src/agent-backend/probe"
+import { probeAdapter, probeAgentSessionPreview } from "../../src/agent-backend/probe"
 
 const command = [process.execPath, `${import.meta.dir}/../fixture/acp-agent.mjs`] as [string, ...string[]]
 
@@ -46,4 +46,21 @@ test("ACP probe distinguishes authentication and only authenticates on an explic
   expect(await probeAdapter(environment)).toMatchObject({
     authMethods: [{ type: "env_var", environment: ["FIXTURE_SECRET"] }],
   })
+})
+
+test("ACP session preview reports busy sessions as unavailable instead of failing", async () => {
+  const result = await probeAgentSessionPreview({
+    advisor: "devin",
+    config: {
+      type: "acp",
+      command,
+      env: { ACP_FIXTURE_LOAD_SESSION: "1", ACP_FIXTURE_BUSY: "1" },
+    },
+    cwd: import.meta.dir,
+    sessionID: "fixture-session-1",
+    signal: AbortSignal.timeout(10000),
+  })
+  expect(result.supported).toBe(true)
+  expect(result.messages).toEqual([])
+  expect(result.unavailable).toContain("already open in another process")
 })

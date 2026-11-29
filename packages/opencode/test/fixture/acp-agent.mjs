@@ -67,6 +67,16 @@ for await (const line of createInterface({ input: process.stdin })) {
       ],
     })
   } else if (method === "session/load") {
+    if (process.env.ACP_FIXTURE_BUSY === "1") {
+      send({
+        id,
+        error: {
+          code: -32003,
+          message: `Session '${params.sessionId}' is already open in another process (PID 4242). Close the other instance before opening it here.`,
+        },
+      })
+      continue
+    }
     sessionId = params.sessionId
     mcpNames = (params.mcpServers ?? []).map((server) => server.name)
     if (process.env.ACP_FIXTURE_REPLAY === "1") {

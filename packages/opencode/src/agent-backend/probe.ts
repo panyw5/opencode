@@ -1,5 +1,5 @@
 import type { AcpConfig } from "./schema"
-import { AcpAgentClient, AcpAuthenticationRequired, AcpSessionNotFound } from "./acp-client"
+import { AcpAgentClient, AcpAuthenticationRequired, AcpSessionBusy, AcpSessionNotFound } from "./acp-client"
 import { AcpTranscript } from "./acp-transcript"
 import { applyAdapterLease, managedAgents, type AgentInstallManager } from "./install"
 import type { ProbeResult } from "./install-schema"
@@ -163,7 +163,7 @@ export async function probeAgentSessionPreview(
     )
     return { supported: true, messages }
   } catch (error) {
-    if (error instanceof AcpSessionNotFound) {
+    if (error instanceof AcpSessionNotFound || error instanceof AcpSessionBusy) {
       log.info(
         `preview unavailable advisor=${input.advisor} agentSession=${input.sessionID} reason=${error.message} ms=${Date.now() - started}`,
       )

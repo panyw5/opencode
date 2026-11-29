@@ -41,6 +41,17 @@ export class AcpSessionNotFound extends Error {
   }
 }
 
+/** session/load refused because another process already holds the session open (e.g. Devin's single-owner store). */
+export class AcpSessionBusy extends Error {
+  constructor(
+    readonly sessionID: string,
+    reason?: string,
+  ) {
+    super(reason ?? `Session already open in another process: ${sessionID}`)
+    this.name = "AcpSessionBusy"
+  }
+}
+
 export class AcpAgentClient {
   private child?: ChildProcessWithoutNullStreams
   private connection?: ClientSideConnection
@@ -237,6 +248,8 @@ export class AcpAgentClient {
               .catch((error) => {
                 if (error instanceof RequestError && error.code === -32002)
                   throw new AcpSessionNotFound(options.resumeSessionID!, error.message)
+                if (error instanceof RequestError && /already open in another process/i.test(error.message))
+                  throw new AcpSessionBusy(options.resumeSessionID!, error.message)
                 throw error
               })
           const session = resumable
@@ -280,7 +293,7 @@ export class AcpAgentClient {
       )
     } catch (error) {
       await this.stop()
-      if (error instanceof AcpSessionNotFound) throw error
+      if (error instanceof AcpSessionNotFound || error instanceof AcpSessionBusy) throw error
       if (error instanceof RequestError && error.code === -32000) throw new AcpAuthenticationRequired(this.authMethods)
       throw new Error(`ACP startup failed: ${String(error)}${this.stderr ? `; stderr: ${this.stderr}` : ""}`)
     }
