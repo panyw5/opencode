@@ -1,0 +1,13 @@
+# PURPOSE
+Generate an image from a text prompt and present it inline in the conversation.
+
+Calls the configured image generation gateway (OpenAI-compatible `POST /v1/images/generations`).
+The generated image is saved to `.opencode/tmp/attachments/` in the project, shown
+to the user as a visual artifact, and attached to this result so you can see it too.
+
+# GUIDELINES
+- Write a concrete, descriptive `prompt`: subject, style, composition, mood.
+- `model` selects a backend registered with the gateway (default "gpt-image-2").
+- `size` picks orientation: "1024x1024" square, "1536x1024" landscape, "1024x1536" portrait.
+- Generation can take a while; one call produces one image.
+- If the call fails because the gateway is unreachable or credentials are missing, tell the user how to configure `AXONHUB_BASE_URL` / `AXONHUB_API_KEY` instead of retrying blindly.

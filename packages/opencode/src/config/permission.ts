@@ -43,6 +43,7 @@ const InputObject = Schema.StructWithRest(
     im_watch: Schema.optional(Action),
     webfetch: Schema.optional(Action),
     websearch: Schema.optional(Action),
+    generate_image: Schema.optional(Action),
     codex_consult: Schema.optional(Action),
     claude_consult: Schema.optional(Action),
     grok_consult: Schema.optional(Action),

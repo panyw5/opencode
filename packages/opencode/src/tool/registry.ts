@@ -56,6 +56,7 @@ import { ApplyPatchTool } from "./apply_patch"
 import { PresentFileTool } from "./present_file"
 import { PresentDiagramTool } from "./present_diagram"
 import { PresentTaskTool } from "./present_task"
+import { GenerateImageTool } from "./generate_image"
 import { Glob } from "@opencode-ai/core/util/glob"
 import path from "path"
 import { pathToFileURL } from "url"
@@ -197,6 +198,7 @@ const BUILTINS = {
   present_file: PresentFileTool,
   present_diagram: PresentDiagramTool,
   present_task: PresentTaskTool,
+  generate_image: GenerateImageTool,
   browser_navigate: BrowserNavigateTool,
   browser_read: BrowserReadTool,
   browser_click: BrowserClickTool,
@@ -457,6 +459,8 @@ export const layer: Layer.Layer<
           ...(browserEnabled
             ? []
             : Object.values(defs).filter((item) => item.id.startsWith("browser_") || item.id === "gpt_pro_consult")),
+          // Unconfigured image gateway would only produce guaranteed-failing calls.
+          ...(process.env.AXONHUB_API_KEY ? [] : [defs.generate_image]),
         ]
         const builtin = Object.values(defs).filter((item) => !hidden.includes(item))
         log.info("builtin tools initialized", { ids: builtin.map((item) => item.id) })
