@@ -3,7 +3,7 @@ import * as Log from "@opencode-ai/core/util/log"
 import type { Config } from "@/config/config"
 import type { Advisor } from "@/session/external-schema"
 import * as Tool from "@/tool/tool"
-import { resolveExternalAgentConfig } from "@/tool/external-cli"
+import { resolveAdvisorConfig } from "@/tool/external-cli"
 import { acpBackend } from "./acp"
 import { legacyBackend, type AgentInput } from "./backend"
 import { applyAdapterLease, managedAgents } from "./install"
@@ -33,8 +33,7 @@ export function routeAgentBackend<P extends Schema.Decoder<AgentInput>>(
           Effect.orDie,
         )
         const config = yield* configs.get()
-        const local =
-          advisor === "pi" ? config.pi : resolveExternalAgentConfig(advisor, config.external_agents?.[advisor])
+        const local = resolveAdvisorConfig(advisor, config)
         if (local?.enabled === false) throw new Error(`${advisor} integration is disabled`)
         const selection = config.agent_backends?.[advisor]
         if (selection && selection.type !== "acp" && selection.type !== legacy.kind)

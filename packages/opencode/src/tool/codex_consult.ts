@@ -7,7 +7,7 @@ import DESCRIPTION from "./codex_consult.txt"
 import { InstanceState } from "@/effect/instance-state"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import { Config } from "@/config/config"
-import { externalTurnFailure, resolveExternalCli } from "./external-cli"
+import { externalTurnFailure, pickModel, resolveExternalCli } from "./external-cli"
 import { registerAdvisorIntervention } from "./advisor-intervention"
 import { attachExternalTranscript, type TranscriptItem } from "@/session/external"
 import * as Log from "@opencode-ai/core/util/log"
@@ -434,7 +434,7 @@ export const CodexConsultTool = Tool.define(
 
           const runtime = resolveExternalCli("codex", (yield* configs.get()).external_agents?.codex)
           const bin = runtime.binary
-          const model = params.model?.trim() || runtime.model
+          const model = pickModel(params.model, runtime.model)
           log.info("runtime resolved advisor=codex binary=" + bin + " home=" + runtime.home)
 
           yield* ctx.ask({

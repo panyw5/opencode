@@ -7,7 +7,7 @@ import DESCRIPTION from "./antigravity_consult.txt"
 import { InstanceState } from "@/effect/instance-state"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import { Config } from "@/config/config"
-import { externalTurnFailure, resolveExternalCli } from "./external-cli"
+import { externalTurnFailure, pickModel, resolveExternalCli } from "./external-cli"
 import { registerAdvisorIntervention } from "./advisor-intervention"
 import { attachExternalTranscript, type TranscriptItem } from "@/session/external"
 import * as Log from "@opencode-ai/core/util/log"
@@ -284,7 +284,7 @@ export const AntigravityConsultTool = Tool.define(
 
           const runtime = resolveExternalCli("antigravity", (yield* configs.get()).external_agents?.antigravity)
           const bin = runtime.binary
-          const model = params.model?.trim() || runtime.model
+          const model = pickModel(params.model, runtime.model)
           log.info("runtime resolved advisor=antigravity binary=" + bin + " home=" + runtime.home)
 
           yield* ctx.ask({

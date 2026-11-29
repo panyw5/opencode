@@ -5,7 +5,7 @@ import { EffectBridge } from "@/effect/bridge"
 import { InstanceState } from "@/effect/instance-state"
 import { attachExternalTranscript } from "@/session/external"
 import { registerAdvisorIntervention } from "@/tool/advisor-intervention"
-import { resolveExternalAgentConfig } from "@/tool/external-cli"
+import { pickModel, resolveAdvisorConfig } from "@/tool/external-cli"
 import { assertExternalDirectoryEffect } from "@/tool/external-directory"
 import type { Advisor } from "@/session/external-schema"
 import type { Config } from "@/config/config"
@@ -58,13 +58,8 @@ export function acpBackend(
                 onChange: () => queuePublish(),
               })
             : undefined
-          const local =
-            advisor === "pi"
-              ? info?.pi
-              : resolveExternalAgentConfig(advisor, info?.external_agents?.[advisor])
-          const acpConfig: AcpConfig = config.model?.trim()
-            ? config
-            : { ...config, model: local?.model?.trim() || undefined }
+          const model = pickModel(config.model, resolveAdvisorConfig(advisor, info)?.model)
+          const acpConfig: AcpConfig = model ? { ...config, model } : config
           const metadata = () => ({
             backend: "acp",
             working_directory: cwd,

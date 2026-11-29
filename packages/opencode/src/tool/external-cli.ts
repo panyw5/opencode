@@ -3,6 +3,8 @@ import { homedir } from "node:os"
 import { existsSync } from "node:fs"
 import { which } from "@/util/which"
 import { parseDshConsultDefaults, type DshConsultDefaults } from "@opencode-ai/util/dsh-config"
+import type { Advisor } from "@/session/external-schema"
+import type { Config } from "@/config/config"
 
 export type ExternalCliID = "codex" | "claude" | "dsh" | "grok" | "cline" | "droid" | "qoder" | "antigravity" | "devin"
 export type ExternalCliConfig = {
@@ -84,6 +86,25 @@ export function resolveExternalCli(
     expand(effective.configHome?.trim() || env[variable]?.trim() || path.join(homedir(), folder)),
   )
   return { binary, home, env: { [variable]: home }, model: effective.model?.trim() || undefined, defaults: effective.defaults }
+}
+
+/** Per-advisor runtime config: `pi` lives in the top-level `pi` block; other
+    advisors merge the desktop-store env overlay with file config. */
+export function resolveAdvisorConfig(
+  advisor: Advisor,
+  info?: Pick<Config.Info, "external_agents" | "pi">,
+) {
+  return advisor === "pi" ? info?.pi : resolveExternalAgentConfig(advisor, info?.external_agents?.[advisor])
+}
+
+/** First non-blank model in precedence order (call param → backend config →
+    agent default), or undefined when every candidate is empty. */
+export function pickModel(...candidates: Array<string | undefined>) {
+  for (const value of candidates) {
+    const trimmed = value?.trim()
+    if (trimmed) return trimmed
+  }
+  return undefined
 }
 
 export function externalTurnFailure(input: {

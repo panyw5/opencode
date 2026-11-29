@@ -10,6 +10,7 @@ import { PiTranscript } from "@/pi/transcript"
 import { attachExternalTranscript } from "@/session/external"
 import { which } from "@/util/which"
 import { registerAdvisorIntervention } from "./advisor-intervention"
+import { pickModel } from "./external-cli"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import * as Tool from "./tool"
 import DESCRIPTION from "./pi_consult.txt"
@@ -61,7 +62,7 @@ export const PiConsultTool = Tool.define(
             const bridge = yield* EffectBridge.make()
             const config = (yield* configs.get()).pi
             if (config?.enabled === false) throw new Error("Pi integration is disabled")
-            const model = params.model?.trim() || config?.model?.trim() || undefined
+            const model = pickModel(params.model, config?.model)
             const prompt = params.prompt.trim()
             if (!prompt) throw new Error("prompt must be a non-empty string")
             const cwd = params.working_directory?.trim()

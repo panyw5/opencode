@@ -7,7 +7,7 @@ import DESCRIPTION from "./cline_consult.txt"
 import { InstanceState } from "@/effect/instance-state"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import { Config } from "@/config/config"
-import { externalTurnFailure, resolveExternalCli } from "./external-cli"
+import { externalTurnFailure, pickModel, resolveExternalCli } from "./external-cli"
 import { registerAdvisorIntervention } from "./advisor-intervention"
 import { attachExternalTranscript, type TranscriptItem } from "@/session/external"
 import * as Log from "@opencode-ai/core/util/log"
@@ -397,7 +397,7 @@ export const ClineConsultTool = Tool.define(
 
           const runtime = resolveExternalCli("cline", (yield* configs.get()).external_agents?.cline)
           const bin = runtime.binary
-          const model = params.model?.trim() || runtime.model
+          const model = pickModel(params.model, runtime.model)
           const env = { ...runtime.env }
           log.info("runtime resolved advisor=cline binary=" + bin + " home=" + runtime.home)
 

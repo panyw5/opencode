@@ -7,7 +7,7 @@ import DESCRIPTION from "./claude_consult.txt"
 import { InstanceState } from "@/effect/instance-state"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import { Config } from "@/config/config"
-import { externalTurnFailure, resolveExternalCli } from "./external-cli"
+import { externalTurnFailure, pickModel, resolveExternalCli } from "./external-cli"
 import { registerAdvisorIntervention } from "./advisor-intervention"
 import { attachExternalTranscript, type TranscriptItem } from "@/session/external"
 import * as Log from "@opencode-ai/core/util/log"
@@ -331,7 +331,7 @@ export const ClaudeConsultTool = Tool.define(
 
           const runtime = resolveExternalCli("claude", (yield* configs.get()).external_agents?.claude)
           const bin = runtime.binary
-          const model = params.model?.trim() || runtime.model
+          const model = pickModel(params.model, runtime.model)
           log.info("runtime resolved advisor=claude binary=" + bin + " home=" + runtime.home)
 
           yield* ctx.ask({

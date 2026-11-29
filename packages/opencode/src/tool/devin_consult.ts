@@ -8,7 +8,7 @@ import DESCRIPTION from "./devin_consult.txt"
 import { InstanceState } from "@/effect/instance-state"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import { Config } from "@/config/config"
-import { externalTurnFailure, resolveExternalAgentConfig, resolveExternalCli } from "./external-cli"
+import { externalTurnFailure, pickModel, resolveExternalAgentConfig, resolveExternalCli } from "./external-cli"
 import { registerAdvisorIntervention } from "./advisor-intervention"
 import { attachExternalTranscript, type TranscriptItem } from "@/session/external"
 import * as Log from "@opencode-ai/core/util/log"
@@ -172,7 +172,7 @@ export const DevinConsultTool = Tool.define(
           const explicitHome = resolveExternalAgentConfig("devin", agentConfig).configHome
           const runtime = resolveExternalCli("devin", agentConfig)
           const bin = runtime.binary
-          const model = params.model?.trim() || runtime.model
+          const model = pickModel(params.model, runtime.model)
           // Devin has no config-dir env var; map the configured home to --config.
           const configPath =
             explicitHome || existsSync(path.join(runtime.home, "config.json"))
