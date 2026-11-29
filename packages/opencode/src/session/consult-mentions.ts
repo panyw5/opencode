@@ -11,6 +11,7 @@ import {
   consultMentionFor,
   isConsultMention,
 } from "@/tool/consult-mention"
+import * as ExternalAttachment from "@/tool/external-attachment"
 import type { ToolRegistry } from "@/tool/registry"
 import type { Tool } from "@/tool/tool"
 import { ConsultContext } from "./consult-context"
@@ -113,6 +114,31 @@ export function runConsultMentions(
       const promptText =
         buildConsultPromptFromParts(lastUserParts, name !== "gpt-pro").trim() ||
         "The user requested an external consultation. Review the project context and provide structured analysis."
+      // Image attachments without a resolvable source path (pasted data: URLs,
+      // bare file:// links) materialize to readable paths the external CLI can
+      // open itself; parts with source.path are already listed by
+      // buildConsultPromptFromParts. gpt-pro forwards raw parts through its own
+      // channel instead.
+      const imagePaths =
+        name === "gpt-pro"
+          ? []
+          : yield* Effect.forEach(
+              lastUserParts.filter(
+                (part): part is MessageV2.FilePart =>
+                  part.type === "file" &&
+                  !(part.source as { path?: string } | undefined)?.path &&
+                  ExternalAttachment.imageMime(part) !== undefined,
+              ),
+              (part) => ExternalAttachment.resolveImagePath(part).pipe(Effect.option),
+            ).pipe(
+              Effect.map((items) =>
+                items.filter(Option.isSome).flatMap((item) => (item.value ? [item.value] : [])),
+              ),
+            )
+      const imageBlock = imagePaths.length
+        ? ["Attached images:", ...imagePaths.map((file) => `- ${file}`)].join("\n")
+        : ""
+      const consultPrompt = [promptText, imageBlock].filter(Boolean).join("\n\n")
       const gptProAttachmentParts =
         name === "gpt-pro" ? lastUserParts.filter((part): part is MessageV2.FilePart => part.type === "file") : []
       const contextPackage = yield* ConsultContext.build({
@@ -125,7 +151,7 @@ export function runConsultMentions(
         directory: deps.directory,
       })
       const toolArgs = {
-        prompt: ConsultContext.serialize(contextPackage, promptText),
+        prompt: ConsultContext.serialize(contextPackage, consultPrompt),
         ...(name === "gpt-pro" && backgroundChoice?.type === "text"
           ? { background: backgroundChoice.metadata!.gptProBackground as boolean }
           : {}),

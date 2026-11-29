@@ -1,6 +1,5 @@
 import { readFile } from "node:fs/promises"
-import path from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Semaphore } from "effect"
 import type {
   AvailableCommand,
@@ -24,6 +23,7 @@ import { Session } from "@/session/session"
 import { SessionStatus } from "@/session/status"
 import { makeTranscriptProjector } from "@/session/transcript-projector"
 import { isConsultMention } from "@/tool/consult-mention"
+import * as ExternalAttachment from "@/tool/external-attachment"
 import { pickModel, resolveAdvisorConfig } from "@/tool/external-cli"
 import { ToolRegistry } from "@/tool/registry"
 import type { PromptInput } from "@/session/prompt"
@@ -638,28 +638,8 @@ function promptText(parts: PromptInput["parts"]) {
   return [text, references].filter(Boolean).join("\n\n")
 }
 
-const MAX_IMAGE_BYTES = 20 * 1024 * 1024
-
-const EXT_MIME: Record<string, string> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
-  ".bmp": "image/bmp",
-  ".avif": "image/avif",
-  ".svg": "image/svg+xml",
-  ".tif": "image/tiff",
-  ".tiff": "image/tiff",
-  ".heic": "image/heic",
-}
-
-/** Composer file mentions arrive as text/plain regardless of the real type, so
-    sniff the filename extension as a fallback for image detection. */
-function imageMime(part: { mime: string; filename?: string }) {
-  if (part.mime.startsWith("image/")) return part.mime
-  return EXT_MIME[path.extname(part.filename ?? "").toLowerCase()]
-}
+const MAX_IMAGE_BYTES = ExternalAttachment.MAX_IMAGE_BYTES
+const imageMime = ExternalAttachment.imageMime
 
 /** Convert an image file attachment into an ACP content block. data: URLs pass
     through directly, file:// URLs are read and re-encoded, remote URLs degrade
@@ -705,29 +685,32 @@ function promptBlocks(parts: PromptInput["parts"], text: string, supportsImage: 
   })
   if (!images.length) return Effect.succeed<ContentBlock[]>([{ type: "text", text }])
   // Agents that do not advertise promptCapabilities.image get a resource link
-  // they can read themselves instead of a raw image block.
+  // they can read themselves instead of a raw image block. data: URLs
+  // materialize to the tmp attachments dir first so they become linkable.
   if (!supportsImage)
-    return Effect.succeed<ContentBlock[]>(
-      [
-        { type: "text" as const, text },
-        ...images
-          .filter((item) => item.part.url.startsWith("file:"))
-          .map(
-            (item): ContentBlock => ({
-              type: "resource_link",
-              uri: item.part.url,
-              name: item.part.filename ?? item.part.url,
-              mimeType: item.mime,
-            }),
-          ),
-      ],
-      ).pipe(
-        Effect.tap((blocks) =>
-          Effect.sync(() =>
-            log.info(`attachments images=${images.length} sent=${blocks.length - 1} mode=resource_link`),
-          ),
+    return Effect.forEach(images, (item) =>
+      ExternalAttachment.resolveImagePath(item.part).pipe(
+        Effect.map(
+          (file): ContentBlock | undefined =>
+            file
+              ? {
+                  type: "resource_link",
+                  uri: file.includes("://") ? file : pathToFileURL(file).toString(),
+                  name: item.part.filename ?? file,
+                  mimeType: item.mime,
+                }
+              : undefined,
         ),
-      )
+        Effect.catch(() => Effect.succeed(undefined)),
+      ),
+    ).pipe(
+      Effect.map((items) => [{ type: "text" as const, text }, ...items.filter((item) => item !== undefined)]),
+      Effect.tap((blocks) =>
+        Effect.sync(() =>
+          log.info(`attachments images=${images.length} sent=${blocks.length - 1} mode=resource_link`),
+        ),
+      ),
+    )
   return Effect.forEach(images, (item) => imageBlock(item.part, item.mime)).pipe(
     Effect.map((items) => [{ type: "text" as const, text }, ...items.filter((item) => item !== undefined)]),
     Effect.tap((blocks) =>
