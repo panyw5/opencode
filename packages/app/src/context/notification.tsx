@@ -16,7 +16,9 @@ import { Persist, persisted } from "@/utils/persist"
 import { playSoundById } from "@/utils/sound"
 import { formatServerError } from "@/utils/server-errors"
 import {
+  collectIssueIDs,
   markCurrentNotifications,
+  planIssueRestore,
   shouldNotifySuccessfulTurn,
   shouldNotifyTurnComplete,
   type Notification,
@@ -443,6 +445,56 @@ export const { use: useNotification, provider: NotificationProvider } = createSi
       })
     }
 
+    const ackInFlight = new Set<string>()
+    const ackQueue: Array<{ issueID: string; reason: string }> = []
+    let ackRunning = false
+
+    const drainAcknowledgeQueue = async () => {
+      if (ackRunning) return
+      ackRunning = true
+      try {
+        while (ackQueue.length > 0 && !meta.disposed) {
+          const item = ackQueue.shift()!
+          const runtime = globalSDK.forDomain(mainDomain)
+          try {
+            const result = await runtime.client.issue.mark({
+              issueID: item.issueID,
+              action: "acknowledge",
+            })
+            if (result.error) {
+              console.debug(
+                `[notification] issue-ack rejected reason=${item.reason} id=${item.issueID} error=${String(result.error)}`,
+              )
+            } else {
+              console.debug(`[notification] issue-ack done reason=${item.reason} id=${item.issueID}`)
+            }
+          } catch (error) {
+            console.debug(`[notification] issue-ack failed reason=${item.reason} id=${item.issueID} error=${String(error)}`)
+          } finally {
+            ackInFlight.delete(item.issueID)
+          }
+        }
+      } finally {
+        ackRunning = false
+        if (ackQueue.length > 0 && !meta.disposed) void drainAcknowledgeQueue()
+      }
+    }
+
+    const acknowledgeIssues = (issueIDs: readonly string[], reason: string) => {
+      const queued: string[] = []
+      for (const issueID of issueIDs) {
+        if (!issueID || ackInFlight.has(issueID)) continue
+        ackInFlight.add(issueID)
+        ackQueue.push({ issueID, reason })
+        queued.push(issueID)
+      }
+      if (queued.length === 0) return
+      console.debug(
+        `[notification] issue-ack enqueue reason=${reason} count=${queued.length} ids=${queued.join(",")}`,
+      )
+      void drainAcknowledgeQueue()
+    }
+
     let restoredIssueServer = ""
     createEffect(() => {
       if (!ready()) return
@@ -453,25 +505,16 @@ export const { use: useNotification, provider: NotificationProvider } = createSi
         .list({ attention: "true", limit: "100" })
         .then((result) => {
           if (meta.disposed || restoredIssueServer !== runtime.url) return
-          for (const issue of result.data ?? []) {
-            if (issue.source === "permission" || issue.source === "question") continue
-            const domain = domainFromDirectory(issue.directory)
-            if ((store.byDomain[domain] ?? []).some((item) => item.type === "error" && item.issueID === issue.id))
-              continue
-            append(
-              {
-                type: "error",
-                issueID: issue.id,
-                session: issue.sessionID,
-                directory: issue.directory,
-                time: issue.updatedAt,
-                viewed: !!issue.readAt,
-                error: { name: "UnknownError", data: { message: issue.message } },
-              },
-              domain,
-            )
+          const plan = planIssueRestore(result.data ?? [], store.byDomain, domainFromDirectory)
+          for (const entry of plan.toAppend) {
+            append(entry.notification, entry.domain)
           }
-          console.debug(`[notification] restored unresolved issues count=${result.data?.length ?? 0} sound=false`)
+          if (plan.toAcknowledge.length > 0) {
+            acknowledgeIssues(plan.toAcknowledge, "restore-backfill")
+          }
+          console.debug(
+            `[notification] restored unresolved issues fetched=${result.data?.length ?? 0} appended=${plan.toAppend.length} backfillAck=${plan.toAcknowledge.length} sound=false`,
+          )
         })
         .catch((error) => console.debug(`[notification] issue restore unavailable error=${String(error)}`))
     })
@@ -684,11 +727,20 @@ export const { use: useNotification, provider: NotificationProvider } = createSi
         if (issue.state === "resolved" || issue.state === "cancelled" || issue.acknowledgedAt || issue.readAt) {
           const issueDomain = domainFromDirectory(issue.directory)
           const current = store.byDomain[issueDomain] ?? []
-          const next = current.map((item) =>
-            item.type === "error" && item.issueID === issue.id ? { ...item, viewed: true } : item,
-          )
-          setStore("byDomain", issueDomain, next)
-          setIndex(reconcile(buildNotificationIndex(store.byDomain), { merge: false }))
+          let changed = false
+          const next = current.map((item) => {
+            if (item.type === "error" && item.issueID === issue.id && !item.viewed) {
+              changed = true
+              return { ...item, viewed: true }
+            }
+            return item
+          })
+          if (changed) {
+            batch(() => {
+              setStore("byDomain", issueDomain, next)
+              setIndex(reconcile(buildNotificationIndex(store.byDomain), { merge: false }))
+            })
+          }
           dismissToast(bellToastID("error", issue.sessionID))
         }
         if (!notify) return
@@ -816,7 +868,9 @@ export const { use: useNotification, provider: NotificationProvider } = createSi
       markAllViewed() {
         const domain = currentDomain()
         const list = store.byDomain[domain] ?? empty
-        if (!list.some((notification) => !notification.viewed)) return
+        const unseen = list.filter((notification) => !notification.viewed)
+        if (unseen.length === 0) return
+        const issueIDs = collectIssueIDs(unseen)
         const domainIdx = index.byDomain[domain]
         batch(() => {
           setStore("byDomain", domain, (notification) => !notification.viewed, "viewed", true)
@@ -828,6 +882,7 @@ export const { use: useNotification, provider: NotificationProvider } = createSi
         bellTimers.forEach((timer) => clearTimeout(timer))
         bellTimers.clear()
         setBell("items", [])
+        acknowledgeIssues(issueIDs, "mark-all-viewed")
       },
       session: {
         all(session: string) {
@@ -853,6 +908,7 @@ export const { use: useNotification, provider: NotificationProvider } = createSi
             }`,
           )
           if (!unseen.length) return
+          const issueIDs = collectIssueIDs(unseen)
 
           const projects = [
             ...new Set(unseen.flatMap((notification) => (notification.directory ? [notification.directory] : []))),
@@ -867,6 +923,7 @@ export const { use: useNotification, provider: NotificationProvider } = createSi
               updateUnseen(domain, "project", directory, next)
             })
           })
+          acknowledgeIssues(issueIDs, `session:${session}`)
         },
       },
       project: {
@@ -901,6 +958,7 @@ export const { use: useNotification, provider: NotificationProvider } = createSi
             }`,
           )
           if (!unseen.length) return
+          const issueIDs = collectIssueIDs(unseen)
 
           const sessions = [
             ...new Set(unseen.flatMap((notification) => (notification.session ? [notification.session] : []))),
@@ -915,6 +973,7 @@ export const { use: useNotification, provider: NotificationProvider } = createSi
               updateUnseen(domain, "session", session, next)
             })
           })
+          acknowledgeIssues(issueIDs, `project:${directory}`)
         },
       },
     }

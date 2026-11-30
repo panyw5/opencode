@@ -38,6 +38,68 @@ export function shouldNotifyTurnComplete(
   return true
 }
 
+export type RestorableIssue = {
+  id: string
+  source: string
+  directory: string
+  sessionID?: string
+  updatedAt: number
+  message: string
+  readAt?: number
+  acknowledgedAt?: number
+}
+
+export function collectIssueIDs(list: readonly Notification[]) {
+  const ids: string[] = []
+  const seen = new Set<string>()
+  for (const item of list) {
+    if (item.type !== "error" || !item.issueID || seen.has(item.issueID)) continue
+    seen.add(item.issueID)
+    ids.push(item.issueID)
+  }
+  return ids
+}
+
+export function planIssueRestore<Domain extends string>(
+  issues: readonly RestorableIssue[],
+  listByDomain: Partial<Record<Domain, readonly Notification[]>>,
+  domainOf: (directory: string) => Domain,
+) {
+  const toAppend: Array<{ domain: Domain; notification: ErrorNotification }> = []
+  const toAcknowledge: string[] = []
+  const ackSeen = new Set<string>()
+  const appendSeen = new Set<string>()
+
+  for (const issue of issues) {
+    if (issue.source === "permission" || issue.source === "question") continue
+    const domain = domainOf(issue.directory)
+    const existing = (listByDomain[domain] ?? []).find((item) => item.type === "error" && item.issueID === issue.id)
+    if (existing) {
+      if (existing.viewed && !issue.acknowledgedAt && !ackSeen.has(issue.id)) {
+        ackSeen.add(issue.id)
+        toAcknowledge.push(issue.id)
+      }
+      continue
+    }
+    if (issue.acknowledgedAt || issue.readAt || appendSeen.has(issue.id)) continue
+    appendSeen.add(issue.id)
+    toAppend.push({
+      domain,
+      notification: {
+        type: "error",
+        issueID: issue.id,
+        session: issue.sessionID,
+        directory: issue.directory,
+        time: issue.updatedAt,
+        viewed: false,
+        error: { name: "UnknownError", data: { message: issue.message } },
+      },
+    })
+  }
+
+  return { toAppend, toAcknowledge }
+}
+
 export function markCurrentNotifications(list: Notification[], session: string, directory: string) {
   let changed = false
   const next = list.map((item) => {
