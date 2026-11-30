@@ -2,7 +2,7 @@ import type { Effect } from "effect"
 import type * as Tool from "@/tool/tool"
 import type { Advisor } from "@/session/external-schema"
 
-export type AgentEvent = { id: string; kind: string; title?: string; text?: string; status?: string }
+export type AgentEvent = { id: string; kind: string; toolKind?: string; title?: string; text?: string; status?: string }
 export type BackendKind = "acp" | "native-rpc" | "cli-json"
 export type AgentInput = {
   prompt: string

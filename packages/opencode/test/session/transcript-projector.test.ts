@@ -38,6 +38,9 @@ const statuses = { set: () => Effect.void } as SessionStatus.Interface
 const reasoningParts = (messages: MessageV2.WithParts[]) =>
   messages.flatMap((msg) => msg.parts.filter((part): part is MessageV2.ReasoningPart => part.type === "reasoning"))
 
+const toolParts = (messages: MessageV2.WithParts[]) =>
+  messages.flatMap((msg) => msg.parts.filter((part): part is MessageV2.ToolPart => part.type === "tool"))
+
 describe("transcript projector chunk closure", () => {
   it.instance("stamps time.end on a reasoning chunk once a newer transcript item arrives", () =>
     Effect.gen(function* () {
@@ -160,6 +163,80 @@ describe("transcript projector chunk closure", () => {
       expect(parts).toHaveLength(1)
       expect(parts[0]!.time.end).toBeNumber()
       expect(parts[0]!.time.end!).toBeGreaterThanOrEqual(started)
+
+      yield* session.remove(info.id)
+    }),
+  )
+
+  it.instance("preserves toolKind metadata and original tool completion timestamp across final flush", () =>
+    Effect.gen(function* () {
+      const session = yield* SessionNs.Service
+      const info = yield* session.create({})
+      const projector = makeTranscriptProjector({
+        sessions: session,
+        statuses,
+        session: info,
+        agent: "antigravity",
+        model: ref,
+        initialText: "compute",
+        userItems: "ignore",
+        finalIdle: false,
+      })
+
+      yield* projector.apply([
+        {
+          id: "1:tool:t1",
+          kind: "tool",
+          toolKind: "execute",
+          title: "wolframscript -file step4.wls",
+          text: "running...",
+          status: "running",
+        },
+      ])
+      let parts = toolParts(yield* session.messages({ sessionID: info.id }))
+      expect(parts).toHaveLength(1)
+      expect(parts[0]!.tool).toBe("external_tool")
+      expect(parts[0]!.state.status).toBe("running")
+      if (parts[0]!.state.status === "running") {
+        expect(parts[0]!.state.metadata?.toolKind).toBe("execute")
+        expect(parts[0]!.state.metadata?.output).toBe("running...")
+      }
+
+      yield* projector.apply([
+        {
+          id: "1:tool:t1",
+          kind: "tool",
+          toolKind: "execute",
+          title: "wolframscript -file step4.wls",
+          text: "done!",
+          status: "completed",
+        },
+      ])
+      parts = toolParts(yield* session.messages({ sessionID: info.id }))
+      expect(parts[0]!.state.status).toBe("completed")
+      const completedEnd = parts[0]!.state.status === "completed" ? parts[0]!.state.time.end : undefined
+      expect(completedEnd).toBeNumber()
+
+      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 15)))
+      yield* projector.apply(
+        [
+          {
+            id: "1:tool:t1",
+            kind: "tool",
+            toolKind: "execute",
+            title: "wolframscript -file step4.wls",
+            text: "done!",
+            status: "completed",
+          },
+        ],
+        true,
+      )
+      parts = toolParts(yield* session.messages({ sessionID: info.id }))
+      expect(parts[0]!.state.status).toBe("completed")
+      if (parts[0]!.state.status === "completed") {
+        expect(parts[0]!.state.time.end).toBe(completedEnd!)
+        expect(parts[0]!.state.metadata?.toolKind).toBe("execute")
+      }
 
       yield* session.remove(info.id)
     }),

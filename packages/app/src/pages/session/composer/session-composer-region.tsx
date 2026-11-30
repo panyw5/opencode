@@ -7,7 +7,9 @@ import { DropdownMenu } from "@opencode-ai/ui/dropdown-menu"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Markdown } from "@opencode-ai/ui/markdown"
+import { externalToolIcon } from "@opencode-ai/ui/message-part"
 import { useSpring } from "@opencode-ai/ui/motion-spring"
+import { TextShimmer } from "@opencode-ai/ui/text-shimmer"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { PromptInput } from "@/components/prompt-input"
 import { permissionPerf } from "@/utils/permission-perf"
@@ -18,6 +20,7 @@ import { usePlatform } from "@/context/platform"
 import { usePrompt } from "@/context/prompt"
 import { useSDK } from "@/context/sdk"
 import { useServer } from "@/context/server"
+import { useSync } from "@/context/sync"
 import { domainFromDirectory } from "@/pages/layout/extra-agents"
 import { getSessionHandoff, setSessionHandoff, takeSessionContextHandoff } from "@/pages/session/handoff"
 import { useSessionKey } from "@/pages/session/session-layout"
@@ -26,6 +29,13 @@ import {
   stopBackgroundShell,
   type BackgroundShellInfo,
 } from "@/pages/session/background-shell-api"
+import {
+  collectRunningExternalTools,
+  findExternalToolSnapshot,
+  formatExternalToolElapsed,
+  type ExternalToolSnapshot,
+  type RunningExternalTool,
+} from "@/pages/session/composer/session-external-tool-activity"
 import { SessionPermissionDock } from "@/pages/session/composer/session-permission-dock"
 import { SessionQuestionDock } from "@/pages/session/composer/session-question-dock"
 import { SessionSkippedQuestionsDialog } from "@/pages/session/composer/session-skipped-questions-dialog"
@@ -416,6 +426,176 @@ function SessionBackgroundShellDialog(props: {
   )
 }
 
+function SessionExternalActivityMenu(props: {
+  entries: RunningExternalTool[]
+  onOpen: (entry: RunningExternalTool) => void
+}) {
+  const [open, setOpen] = createSignal(false)
+  const [now, setNow] = createSignal(Date.now())
+
+  createEffect(() => {
+    if (props.entries.length === 0) return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 500)
+    onCleanup(() => window.clearInterval(timer))
+  })
+
+  const first = createMemo(() => props.entries[0])
+  const icon = createMemo(() => {
+    const entry = first()
+    if (!entry) return "brain" as const
+    return externalToolIcon(entry.tool, { toolKind: entry.toolKind, title: entry.title })
+  })
+  const elapsed = createMemo(() => formatExternalToolElapsed(first()?.startedAt, now()))
+
+  return (
+    <Show
+      when={props.entries.length > 1}
+      fallback={
+        <Show when={first()}>
+          {(entry) => (
+            <Button
+              variant="ghost"
+              size="small"
+              icon={icon()}
+              class="h-auto! max-w-[360px] rounded-full! border border-border-weak-base bg-surface-base/90 px-3.5! py-1.5! text-text-strong shadow-xs hover:bg-surface-base-hover"
+              title={entry().title}
+              aria-label={`外部工具运行中: ${entry().title}`}
+              data-testid="session-external-tool-activity-trigger"
+              onClick={() => props.onOpen(entry())}
+            >
+              <span class="min-w-0 truncate">
+                <TextShimmer text={entry().title} active />
+              </span>
+              <Show when={elapsed()}>
+                {(time) => <span class="shrink-0 font-mono text-11-medium tabular-nums text-text-weak">{time()}</span>}
+              </Show>
+            </Button>
+          )}
+        </Show>
+      }
+    >
+      <DropdownMenu open={open()} onOpenChange={setOpen} gutter={6} placement="top-start">
+        <DropdownMenu.Trigger
+          as={Button}
+          variant="ghost"
+          size="small"
+          icon={icon()}
+          class="h-auto! max-w-[360px] rounded-full! border border-border-weak-base bg-surface-base/90 px-3.5! py-1.5! text-text-strong shadow-xs hover:bg-surface-base-hover data-[expanded]:bg-surface-base-active"
+          aria-label={`外部工具运行中 (${props.entries.length})`}
+          data-testid="session-external-tool-activity-trigger"
+        >
+          <span class="min-w-0 truncate">
+            <TextShimmer text={first()?.title ?? "外部工具运行中"} active />
+          </span>
+          <span class="shrink-0 text-11-medium text-text-weak">({props.entries.length})</span>
+          <Icon name="chevron-down" size="small" class="shrink-0 text-icon-weak" />
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Portal>
+          <DropdownMenu.Content
+            class="session-child-agent-scrollbar w-[420px] max-w-[calc(100vw-32px)]"
+            style={{
+              "max-height": "min(520px, calc(100dvh - 160px), var(--kb-popper-content-available-height, 520px))",
+              "overflow-y": "auto",
+              "overscroll-behavior": "contain",
+              "touch-action": "pan-y",
+              "scrollbar-gutter": "stable",
+            }}
+          >
+            <DropdownMenu.Group>
+              <DropdownMenu.GroupLabel class="text-11-medium uppercase tracking-[0.08em] text-text-weak">
+                运行中的外部工具
+              </DropdownMenu.GroupLabel>
+              <For each={props.entries}>
+                {(entry) => {
+                  const time = () => formatExternalToolElapsed(entry.startedAt, now())
+                  return (
+                    <DropdownMenu.Item
+                      class="min-w-0"
+                      onSelect={() => props.onOpen(entry)}
+                      data-testid="session-external-tool-activity-item"
+                    >
+                      <div class="min-w-0 flex flex-col gap-1">
+                        <DropdownMenu.ItemLabel class="truncate text-13-medium text-text-strong">
+                          {entry.title}
+                        </DropdownMenu.ItemLabel>
+                        <DropdownMenu.ItemDescription class="truncate text-11-regular text-text-weak">
+                          <span class={`font-medium ${backgroundShellStatusClass(entry.status)}`}>{entry.status}</span>
+                          <Show when={time()}>
+                            {(value) => (
+                              <>
+                                <span> - </span>
+                                <span class="font-mono tabular-nums">{value()}</span>
+                              </>
+                            )}
+                          </Show>
+                        </DropdownMenu.ItemDescription>
+                      </div>
+                    </DropdownMenu.Item>
+                  )
+                }}
+              </For>
+            </DropdownMenu.Group>
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+      </DropdownMenu>
+    </Show>
+  )
+}
+
+function SessionExternalToolDialog(props: {
+  initial: ExternalToolSnapshot
+  resolve: (messageID: string, partID: string) => ExternalToolSnapshot | undefined
+}) {
+  const dialog = useDialog()
+  const current = createMemo(() => props.resolve(props.initial.messageID, props.initial.id) ?? props.initial)
+  const [now, setNow] = createSignal(Date.now())
+
+  createEffect(() => {
+    const status = current().status
+    if (status !== "running" && status !== "pending") return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 500)
+    onCleanup(() => window.clearInterval(timer))
+  })
+
+  const elapsed = createMemo(() => {
+    const entry = current()
+    const end = entry.status === "running" || entry.status === "pending" ? now() : (entry.endedAt ?? now())
+    return formatExternalToolElapsed(entry.startedAt, end)
+  })
+  const output = createMemo(() => current().output || "(等待输出中…)")
+
+  return (
+    <Dialog
+      title="外部工具输出"
+      size="large"
+      class="max-h-[min(720px,calc(100dvh-64px))]"
+      action={<IconButton icon="close" size="large" variant="ghost" aria-label="关闭" onClick={() => dialog.close()} />}
+    >
+      <div class="flex min-h-0 flex-col gap-3 px-4 pb-4">
+        <div class="rounded-lg border border-border-weak-base bg-surface-raised-base px-3 py-2">
+          <div class="truncate text-13-medium text-text-strong">{current().title}</div>
+          <div class="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-11-regular text-text-weak">
+            <span class={`font-medium ${backgroundShellStatusClass(current().status)}`}>{current().status}</span>
+            <Show when={elapsed()}>
+              {(value) => <span class="font-mono tabular-nums">{value()}</span>}
+            </Show>
+            <span class="truncate font-mono">{current().callID}</span>
+          </div>
+        </div>
+
+        <Markdown
+          text={shellOutputMarkdown(output())}
+          highlight="full"
+          class="max-h-[52dvh] min-h-48 overflow-auto rounded-lg bg-background-base font-mono text-11-regular leading-5 [&_.shiki]:m-0 [&_.shiki]:max-w-none [&_.shiki]:overflow-x-auto [&_.shiki]:rounded-lg [&_.shiki]:border-border-weak-base [&_.shiki]:bg-background-base [&_.shiki]:p-3 [&_.shiki]:font-mono [&_.shiki]:!text-[calc(var(--font-size-base)*0.8)] [&_.shiki]:!leading-5"
+          data-testid="session-external-tool-output"
+        />
+      </div>
+    </Dialog>
+  )
+}
+
 function SessionChildAgentMenu(props: {
   entries: SessionChildAgentEntry[]
   onOpen: (entry: SessionChildAgentEntry) => void
@@ -706,6 +886,7 @@ export function SessionComposerRegion(props: {
   const sdk = useSDK()
   const platform = usePlatform()
   const server = useServer()
+  const sync = useSync()
   const route = useSessionKey()
 
   const handoffPrompt = createMemo(() => getSessionHandoff(route.sessionKey())?.prompt)
@@ -829,11 +1010,37 @@ export function SessionComposerRegion(props: {
   const showTodoHover = createMemo(
     () => platform.platform === "desktop" && !props.externalSession && props.state.todos().length > 0,
   )
+  const runningExternalTools = createMemo(() => {
+    const sessionID = route.params.id
+    if (!sessionID) return []
+    const messages = sync.data.message[sessionID]
+    if (!messages?.length) return []
+    return collectRunningExternalTools(messages, sync.data.part)
+  })
+  createEffect(() => {
+    const active = runningExternalTools()
+    if (active.length === 0) return
+    console.debug(
+      `[external-tool-activity] session=${route.params.id ?? "none"} running=${active.length} titles=${active.map((item) => item.title).join(" | ")}`,
+    )
+  })
+  const openExternalTool = (entry: RunningExternalTool) => {
+    console.debug(
+      `[external-tool-activity] open dialog session=${route.params.id ?? "none"} part=${entry.id} tool=${entry.tool}`,
+    )
+    dialog.showForOwner(() => (
+      <SessionExternalToolDialog
+        initial={entry}
+        resolve={(messageID, partID) => findExternalToolSnapshot(sync.data.part, messageID, partID)}
+      />
+    ))
+  }
   const showPromptToolbar = createMemo(
     () =>
       !!props.subagentTitle ||
       (childAgentMenu()?.entries.length ?? 0) > 0 ||
       (platform.platform === "desktop" && backgroundShells().length > 0) ||
+      runningExternalTools().length > 0 ||
       !!visibleSubagentNavigation() ||
       skippedQuestionCount() > 0 ||
       showTodoHover(),
@@ -1132,6 +1339,9 @@ export function SessionComposerRegion(props: {
                       onRefresh={refreshBackgroundShells}
                       onOpen={openBackgroundShell}
                     />
+                  </Show>
+                  <Show when={runningExternalTools().length > 0}>
+                    <SessionExternalActivityMenu entries={runningExternalTools()} onOpen={openExternalTool} />
                   </Show>
                 </div>
                 <Show when={visibleSubagentNavigation()} keyed>

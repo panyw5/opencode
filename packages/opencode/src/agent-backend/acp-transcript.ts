@@ -97,6 +97,7 @@ export class AcpTranscript {
       this.put({
         id: `${this.turn}:tool:${update.toolCallId}`,
         kind: "tool",
+        ...(update.kind ? { toolKind: update.kind } : {}),
         ...(update.title != null ? { title: update.title } : {}),
         ...(content != null ? { text: content } : {}),
         ...(status ? { status: status === "in_progress" ? "running" : status === "failed" ? "error" : status } : {}),

@@ -147,7 +147,12 @@ export function makeTranscriptProjector(input: {
             // command body in the tool title) — keep the display line short.
             const title = (item.title ?? item.kind).split("\n", 1)[0].slice(0, 160)
             const running = !final && (item.status === "running" || item.status === "pending")
-            const metadata = { external: true, title, status: item.status }
+            const metadata = {
+              external: true,
+              title,
+              status: item.status,
+              ...(item.toolKind ? { toolKind: item.toolKind } : {}),
+            }
             yield* sessions.updatePart({
               ...base,
               type: "tool",
@@ -167,7 +172,7 @@ export function makeTranscriptProjector(input: {
                     title,
                     output: item.text ?? "",
                     metadata,
-                    time: { start: ref.start, end: Date.now() },
+                    time: { start: ref.start, end: ref.end ?? Date.now() },
                   },
             })
           }
