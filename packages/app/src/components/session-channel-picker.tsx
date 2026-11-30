@@ -638,7 +638,7 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
             }}
           >
             <List
-              class="flex-1 min-h-0 [&_[data-slot=list-viewport]]:flex-1 [&_[data-slot=list-viewport]]:min-h-0"
+              class="flex-1 min-h-0 px-4 pb-4 [&_[data-slot=list-viewport]]:flex-1 [&_[data-slot=list-viewport]]:min-h-0"
               virtual={false}
               search={{ placeholder: language.t("prompt.channel.sessions.search"), autofocus: true }}
               emptyMessage={emptyMessage()}
@@ -723,7 +723,7 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
                     </Show>
                   </Show>
                 </div>
-                <div class="flex items-center justify-end gap-2 px-4 py-3">
+                <div class="flex items-center justify-end gap-2 px-4 pt-3 pb-4">
                   <Button
                     type="button"
                     variant="primary"
