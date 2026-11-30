@@ -177,10 +177,15 @@ export function SessionStatusFloat(props: {
               results.filter((result) => result.sessionID !== currentSessionID).flatMap((result) => result.diffs),
             )
             setReportedFileChanges(results.flatMap((result) => result.reported))
+            const resolved = fileChanges()
             console.info("[session-status] merged file change history", {
               sessionIDs,
+              isGit: isGit(),
               diffs: results.reduce((count, result) => count + result.diffs.length, 0),
               reported: results.reduce((count, result) => count + result.reported.length, 0),
+              added: resolved.added.length,
+              modified: resolved.modified.length,
+              deleted: resolved.deleted.length,
             })
           })
           .catch((error) => {

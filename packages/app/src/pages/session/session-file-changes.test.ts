@@ -73,7 +73,7 @@ describe("collectSessionFileChanges", () => {
     })
   })
 
-  test("the latest reported action wins for the same file", () => {
+  test("keeps newly created files as added across later edits while respecting deletes", () => {
     expect(
       collectSessionFileChanges(
         [],
@@ -82,11 +82,19 @@ describe("collectSessionFileChanges", () => {
           { file: "created-then-removed.ts", status: "deleted" },
           { file: "edited-later.ts", status: "added" },
           { file: "edited-later.ts", status: "modified" },
+          { file: "recreated-new.ts", status: "added" },
+          { file: "recreated-new.ts", status: "deleted" },
+          { file: "recreated-new.ts", status: "added" },
+          { file: "recreated-existing.ts", status: "modified" },
+          { file: "recreated-existing.ts", status: "deleted" },
+          { file: "recreated-existing.ts", status: "added" },
+          { file: "deleted-then-recreated.ts", status: "deleted" },
+          { file: "deleted-then-recreated.ts", status: "added" },
         ],
       ),
     ).toEqual({
-      added: [],
-      modified: ["edited-later.ts"],
+      added: ["edited-later.ts", "recreated-new.ts"],
+      modified: ["deleted-then-recreated.ts", "recreated-existing.ts"],
       deleted: ["created-then-removed.ts"],
     })
   })
@@ -236,6 +244,37 @@ describe("collectSessionReportedFileChanges", () => {
         }),
       ]),
     ).toEqual([])
+  })
+
+  test("reads recorded part.metadata.fileChanges and skips formatter entries", () => {
+    expect(
+      collectSessionReportedFileChanges([
+        {
+          ...(completedTool("edit", {
+            input: { filePath: "/work/project/new-via-edit.ts" },
+            metadata: { filediff: { file: "/work/project/new-via-edit.ts", additions: 5, deletions: 0 } },
+          }) as object),
+          metadata: {
+            fileChanges: [
+              { file: "/work/project/new-via-edit.ts", status: "added" },
+              { file: "/work/project/new-via-edit.ts", status: "modified", source: "formatter" },
+            ],
+          },
+        } as never as Part,
+        {
+          ...(completedTool("execute", {
+            input: { code: "write file" },
+            metadata: {},
+          }) as object),
+          metadata: {
+            fileChanges: [{ file: "/work/project/from-codemode.py", status: "added" }],
+          },
+        } as never as Part,
+      ]),
+    ).toEqual([
+      { file: "/work/project/new-via-edit.ts", status: "added" },
+      { file: "/work/project/from-codemode.py", status: "added" },
+    ])
   })
 
   test("ignores tools that did not complete", () => {

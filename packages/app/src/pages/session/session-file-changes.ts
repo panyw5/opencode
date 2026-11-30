@@ -38,13 +38,25 @@ export function collectSessionFileChanges(
   directory?: string,
 ): SessionFileChanges {
   const changes = new Map<string, keyof SessionFileChanges>()
+  const created = new Set<string>()
 
-  // Tool reports arrive in chronological order, so the latest action for a
-  // file wins (e.g. an apply_patch delete after a write marks it deleted).
+  // Tool reports arrive in chronological order. A file created during the
+  // session remains "added" across subsequent edits, while deleting it marks
+  // it "deleted" (e.g. an apply_patch delete after a write).
   for (const change of reported) {
     const file = normalizeSessionFilePath(change.file, directory)
     if (!file) continue
-    changes.set(file, change.status)
+    const previous = changes.get(file)
+    if (previous === undefined) {
+      if (change.status === "added") created.add(file)
+      changes.set(file, change.status)
+      continue
+    }
+    if (change.status === "deleted") {
+      changes.set(file, "deleted")
+      continue
+    }
+    changes.set(file, created.has(file) ? "added" : "modified")
   }
   // Snapshot diffs reflect the authoritative current state and override reports.
   for (const diff of diffs) {
@@ -138,6 +150,24 @@ const inputWriteFile = (input: Record<string, unknown>): SessionFileChange | und
   return { file, status: "modified" }
 }
 
+/** Structured file mutations recorded by backend tools (`part.metadata.fileChanges`). */
+const recordedMetadataFiles = (metadata: Record<string, unknown> | undefined): SessionFileChange[] => {
+  const files = Array.isArray(metadata?.fileChanges) ? metadata.fileChanges : []
+  const result: SessionFileChange[] = []
+
+  for (const item of files) {
+    const entry = record(item)
+    if (!entry || entry.source === "formatter") continue
+    const file = text(entry.file)
+    const status = text(entry.status)
+    if (!file) continue
+    if (status === "added" || status === "modified" || status === "deleted") {
+      result.push({ file, status })
+    }
+  }
+  return result
+}
+
 /**
  * Recovers file changes from completed file-modifying tools. Only structured
  * tool metadata is trusted: assistant text is never scanned, so mentions,
@@ -148,6 +178,11 @@ export function collectSessionReportedFileChanges(parts: readonly Part[]): Sessi
 
   for (const part of parts) {
     if (!successfulTool(part)) continue
+    const recorded = recordedMetadataFiles(part.metadata)
+    if (recorded.length) {
+      result.push(...recorded)
+      continue
+    }
     const tool = part.tool.trim().toLowerCase()
 
     if (tool === "apply_patch") {
