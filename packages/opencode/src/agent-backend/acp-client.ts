@@ -87,7 +87,7 @@ export class AcpAgentClient {
     },
   ) {}
 
-  private async bounded<T>(work: () => Promise<T>, signal: AbortSignal, timeout: number): Promise<T> {
+  private async bounded<T>(work: () => Promise<T>, signal: AbortSignal, timeout?: number): Promise<T> {
     if (signal.aborted) throw new Error("ACP operation aborted")
     if (this.failure) throw this.failure
     const operation = new AbortController()
@@ -106,17 +106,19 @@ export class AcpAgentClient {
           }
           signal.addEventListener("abort", abort, { once: true })
           if (signal.aborted) abort()
-          timer = setTimeout(() => {
-            operation.abort()
-            log.warn(`timeout session=${this.sessionID ?? "initializing"} ms=${timeout}`)
-            void this.cancel().finally(() => this.stop())
-            reject(new Error(`ACP operation timed out after ${timeout}ms`))
-          }, timeout)
+          if (timeout !== undefined && timeout > 0) {
+            timer = setTimeout(() => {
+              operation.abort()
+              log.warn(`timeout session=${this.sessionID ?? "initializing"} ms=${timeout}`)
+              void this.cancel().finally(() => this.stop())
+              reject(new Error(`ACP operation timed out after ${timeout}ms`))
+            }, timeout)
+          }
         }),
       ])
     } finally {
       operation.abort()
-      clearTimeout(timer)
+      if (timer) clearTimeout(timer)
       signal.removeEventListener("abort", abort)
     }
   }
@@ -348,7 +350,7 @@ export class AcpAgentClient {
     this.mode = mode
   }
 
-  async prompt(content: string | ContentBlock[], signal: AbortSignal, timeout: number) {
+  async prompt(content: string | ContentBlock[], signal: AbortSignal, timeout?: number) {
     const connection = this.connection
     const sessionId = this.sessionID
     if (!connection || !sessionId) throw new Error("ACP client is not ready")

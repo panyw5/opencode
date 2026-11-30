@@ -155,4 +155,23 @@ describe("ACP subprocess backend", () => {
       await client.stop()
     }
   })
+
+  test("runs prompt without a wall-clock timeout when timeout is omitted", async () => {
+    const { client, live } = make()
+    try {
+      await client.start(signal())
+      live.beginTurn("hello")
+      const response = await client.prompt("hello", signal())
+      expect(response.stopReason).toBe("end_turn")
+      expect(live.text).toBe("ACP_REPLY_1: complete")
+
+      const abort = new AbortController()
+      const pending = client.prompt("hang", abort.signal)
+      await Bun.sleep(50)
+      abort.abort()
+      await expect(pending).rejects.toThrow("aborted")
+    } finally {
+      await client.stop()
+    }
+  })
 })

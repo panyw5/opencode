@@ -13,6 +13,7 @@ import { EffectBridge } from "@/effect/bridge"
 import { InstanceState } from "@/effect/instance-state"
 import { Permission } from "@/permission"
 import { Plugin } from "@/plugin"
+import { LocationLifecycle } from "@/project/location-lifecycle"
 import { ModelID, ProviderID } from "@/provider/schema"
 import type { ChannelOptions, SessionChannel as SessionChannelInfo } from "@/session/channel-schema"
 import { ConsultMentions } from "@/session/consult-mentions"
@@ -37,7 +38,6 @@ import type { AcpConfig } from "./schema"
 const log = Log.create({ service: "agent-backend.channel" })
 
 const DEFAULT_IDLE_MS = 10 * 60 * 1000
-const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000
 const DEFAULT_MAX_PROCESSES = 4
 const PROJECTION_THROTTLE_MS = 120
 
@@ -100,6 +100,7 @@ export const layer = Layer.effect(
         const current: State = { entries: new Map(), pending: new Map() }
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* () {
+            log.info(`state finalizer entries=${current.entries.size} pending=${current.pending.size}`)
             for (const pending of current.pending.values()) pending.abort.abort()
             for (const pending of current.pending.values()) yield* Effect.exit(Deferred.await(pending.settled))
             current.pending.clear()
@@ -480,9 +481,9 @@ export const layer = Layer.effect(
       const prompt = [text || "Continue.", context].filter(Boolean).join("\n\n")
       const supportsImage = Boolean(entry.client.capabilities?.promptCapabilities?.image)
       const blocks = yield* promptBlocks(input.parts, prompt, supportsImage)
-      const timeout = info.agent_channels?.timeout_ms ?? DEFAULT_TIMEOUT_MS
+      const timeout = info.agent_channels?.timeout_ms
       log.info(
-        `prompt session=${session.id} advisor=${channel.advisor} chars=${prompt.length} blocks=${blocks.length} consults=${others.length} model=${modelID}`,
+        `prompt session=${session.id} advisor=${channel.advisor} chars=${prompt.length} blocks=${blocks.length} consults=${others.length} model=${modelID} timeoutMs=${timeout ?? "none"}`,
       )
       const outcome = yield* Effect.exit(Effect.promise(() => entry.client.prompt(blocks, abort.signal, timeout)))
 
@@ -516,31 +517,49 @@ export const layer = Layer.effect(
       return Option.getOrElse(found, () => ({ info: user, parts: [] }))
     })
 
+    // Hold a location lease for the complete external channel prompt (spawn,
+    // semaphore wait, turn execution, and permission prompts): prompt_async
+    // forks this work and returns immediately, releasing its http-request
+    // lease. Without a session-run lease, LocationLifecycle idle disposal
+    // tears down the instance and SIGKILLs the ACP subprocess mid-turn.
     const prompt = Effect.fn("SessionChannel.prompt")(function* (input: PromptInput) {
-      const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
-      const channel = session.channel
-      if (!channel) throw new Error("Session is not bound to an external channel")
-      if (session.external) throw new Error("External CLI sessions cannot use a channel")
-      if (session.time.archived) throw new Error("Session is archived")
-      const info = yield* config.get()
-      const current = yield* InstanceState.get(state)
-      yield* reap(current, info)
-      const entry = yield* ensure(current, session, channel, info)
-      return yield* entry.semaphore.withPermit(
-        runTurn(entry, session, info, input).pipe(
+      const ctx = yield* InstanceState.context
+      return yield* LocationLifecycle.lease(
+        { directory: ctx.directory, purpose: "session-run" },
+        Effect.gen(function* () {
+          log.info(`lease acquired session=${input.sessionID} directory=${ctx.directory}`)
+          const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
+          const channel = session.channel
+          if (!channel) throw new Error("Session is not bound to an external channel")
+          if (session.external) throw new Error("External CLI sessions cannot use a channel")
+          if (session.time.archived) throw new Error("Session is archived")
+          const info = yield* config.get()
+          const current = yield* InstanceState.get(state)
+          yield* reap(current, info)
+          const entry = yield* ensure(current, session, channel, info)
+          return yield* entry.semaphore.withPermit(
+            runTurn(entry, session, info, input).pipe(
+              Effect.ensuring(
+                Effect.gen(function* () {
+                  entry.busy = false
+                  entry.abort = undefined
+                  entry.bridge = undefined
+                  entry.live = undefined
+                  entry.projector = undefined
+                  entry.lastUsed = Date.now()
+                  if (entry.timer) {
+                    clearTimeout(entry.timer)
+                    entry.timer = undefined
+                  }
+                  yield* status.set(session.id, { type: "idle" })
+                }),
+              ),
+            ),
+          )
+        }).pipe(
           Effect.ensuring(
-            Effect.gen(function* () {
-              entry.busy = false
-              entry.abort = undefined
-              entry.bridge = undefined
-              entry.live = undefined
-              entry.projector = undefined
-              entry.lastUsed = Date.now()
-              if (entry.timer) {
-                clearTimeout(entry.timer)
-                entry.timer = undefined
-              }
-              yield* status.set(session.id, { type: "idle" })
+            Effect.sync(() => {
+              log.info(`lease releasing session=${input.sessionID} directory=${ctx.directory}`)
             }),
           ),
         ),
