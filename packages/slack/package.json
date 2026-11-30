@@ -1,6 +1,6 @@
 {
   "name": "@opencode-ai/slack",
-  "version": "1.18.71",
+  "version": "1.18.72",
   "type": "module",
   "license": "MIT",
   "scripts": {
