@@ -11,6 +11,11 @@ describe("GPT-Pro user guidance", () => {
     for (const code of GPT_PRO_ISSUE_CODES) {
       for (const field of ["title", "hint"]) {
         const key = `ui.tool.gptPro.error.${code}.${field}`
+        if (code === "verification" && field === "hint") {
+          expect(en[key]).toBe("")
+          expect((zh as Record<string, string>)[key]).toBe("")
+          continue
+        }
         expect(en[key]?.length).toBeGreaterThan(5)
         expect((zh as Record<string, string>)[key]?.length).toBeGreaterThan(3)
       }
@@ -18,7 +23,7 @@ describe("GPT-Pro user guidance", () => {
     expect(en["ui.tool.gptPro.resultUnavailable"]).toBeDefined()
     expect(zh["ui.tool.gptPro.resultUnavailable"]).toBeDefined()
   })
-  test("renders guidance, collapsed safe details, queue status, and no unsafe resume button", async () => {
+  test("renders guidance, inline redacted error details, queue status, and no unsafe resume button", async () => {
     const server = await createServer({
       configFile: false,
       plugins: [solid({ solid: { generate: "ssr" } })],
@@ -38,10 +43,16 @@ describe("GPT-Pro user guidance", () => {
       )
       expect(html).toContain("ChatGPT login is required")
       expect(html).toContain("External agents")
-      expect(html).toContain("<details>")
-      expect(html).not.toContain("<details open")
+      expect(html).not.toContain("Error details")
+      expect(html).toContain('<pre class="gpt-pro-diagnostic">HTTP 401\nCookie=[redacted]</pre>')
+      expect(html).not.toContain("<details")
       expect(html).not.toContain("private-secret")
       expect(html).not.toContain("Error invoking remote method")
+      const verification = renderToString(() =>
+        notice.GptProErrorNotice({ humanAction: "verification", onOpenPage: () => {} }),
+      )
+      expect(verification).toMatch(/<button\b[^>]*data-icon="square-arrow-top-right"[^>]*>.*Open GPT-Pro conversation page<\/button>/s)
+      expect(verification).not.toContain("gpt-pro-error-notice__hint")
       const unknown = renderToString(() => notice.GptProErrorNotice({ error: "<img src=x onerror=alert(1)>" }))
       expect(unknown).toContain("The consultation needs attention")
       expect(unknown).not.toContain("<img")
@@ -80,6 +91,8 @@ describe("GPT-Pro user guidance", () => {
       )
       expect(uncertain).toContain("Submission is uncertain. Do not resend.")
       expect(uncertain).toContain('data-testid="gpt-pro-historical-record"')
+      expect(uncertain).toContain('data-testid="gpt-pro-historical-error"')
+      expect(uncertain).not.toContain("<details")
       expect(uncertain).not.toContain('role="alert"')
       expect(uncertain).not.toContain("Continue consultation</span>")
       expect(uncertain).not.toContain("Continue the same consultation. Sent questions")

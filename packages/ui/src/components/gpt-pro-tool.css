@@ -117,40 +117,65 @@
 [data-component="gpt-pro-error-notice"] {
   margin: 8px 0;
   padding: 10px 12px;
-  border: 1px solid var(--border-weak-base);
-  border-left: 3px solid var(--icon-warning-base);
-  border-radius: 8px;
-  background: var(--surface-raised-base);
+  border-radius: var(--radius-md);
+  background-color: var(--surface-raised-base);
   color: var(--text-base);
-  font-size: 12px;
+  font-size: var(--font-size-small);
   line-height: 1.5;
 
-  &[data-tone="info"] {
-    border-left-color: var(--icon-base);
+  &[data-tone="warning"] .gpt-pro-error-notice__title {
+    color: var(--text-warning-base);
   }
-  &[data-tone="error"] {
-    border-left-color: var(--icon-critical-base);
+  &[data-tone="error"] .gpt-pro-error-notice__title {
+    color: var(--text-critical-base);
   }
   .gpt-pro-error-notice__title {
     font-weight: 600;
   }
   .gpt-pro-error-notice__hint {
-    margin: 3px 0 8px;
+    margin-top: 4px;
     color: var(--text-weak);
   }
-  summary {
+
+  .gpt-pro-error-notice__body {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 8px;
     margin-top: 8px;
-    color: var(--text-weak);
-    cursor: pointer;
+
+    > .gpt-pro-diagnostic {
+      flex: 1 1 160px;
+      margin-top: 0;
+    }
   }
-  pre {
-    max-height: 140px;
-    overflow: auto;
-    margin-top: 6px;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    font-size: 11px;
+
+  .gpt-pro-error-notice__open[data-variant="ghost"] {
+    flex: none;
+    margin-inline-start: auto;
+    background-color: color-mix(in srgb, currentColor 7%, transparent);
+
+    &:hover:not(:disabled),
+    &:focus-visible:not(:disabled) {
+      background-color: color-mix(in srgb, currentColor 12%, transparent);
+    }
+
+    &:active:not(:disabled) {
+      background-color: color-mix(in srgb, currentColor 16%, transparent);
+    }
   }
+}
+
+.gpt-pro-diagnostic {
+  min-width: 0;
+  margin-top: 8px;
+  max-height: 140px;
+  overflow: auto;
+  padding: 4px 0;
+  color: var(--text-weak);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 11px;
 }
 
 .gpt-pro-attachment-preview {

@@ -81,20 +81,20 @@ try {
     if (!opened) await new Promise((resolve) => setTimeout(resolve, 300))
   }
   if (!opened) throw new Error("Actual test session link did not appear; no synthetic tool card was injected")
-  let evidence: { found: boolean; hinted: boolean; collapsed: boolean; alert: boolean; rawPrimary: boolean } | undefined
+  let evidence: { found: boolean; hinted: boolean; inline: boolean; alert: boolean; rawPrimary: boolean } | undefined
   for (let attempt = 0; attempt < 50; attempt++) {
     evidence = await client.evaluate(`(()=>{
       const wrapper=document.querySelector('[data-tool="gpt_pro_consult"][data-session-id="${id}"]')
       const notice=wrapper?.querySelector('[data-error-code="history_missing"]')
-      const details=notice?.querySelector('details')
+      const details=notice?.querySelector('pre.gpt-pro-diagnostic')
       const copy=[...notice?.querySelectorAll('p')||[]].map(e=>e.textContent).join(' ')
-      return {found:!!notice,hinted:/不要|do not/i.test(copy)&&/原|original/i.test(copy),collapsed:!!details&&!details.open,
+      return {found:!!notice,hinted:/不要|do not/i.test(copy)&&/原|original/i.test(copy),inline:!!details?.textContent&&details.getClientRects().length>0&&!details.closest('details'),
         alert:notice?.getAttribute('role')==='alert',rawPrimary:copy.includes('Error invoking remote method')}
     })()`)
     if (evidence.found) break
     await new Promise((resolve) => setTimeout(resolve, 300))
   }
-  if (!evidence?.found || !evidence.hinted || !evidence.collapsed || !evidence.alert || evidence.rawPrimary)
+  if (!evidence?.found || !evidence.hinted || !evidence.inline || !evidence.alert || evidence.rawPrimary)
     throw new Error(`Actual error card did not show safe localized instructions: ${JSON.stringify(evidence)}`)
   const screenshot = async (name: string) => {
     const shot = await client.call<{ data: string }>("Page.captureScreenshot", { format: "png" })
@@ -110,19 +110,11 @@ try {
   await new Promise((resolve) => setTimeout(resolve, 300))
   await screenshot("narrow.png")
   await client.call("Emulation.clearDeviceMetricsOverride")
-  await client.evaluate(`(()=>{
-    const details=document.querySelector('[data-tool="gpt_pro_consult"][data-session-id="${id}"] details')
-    details.querySelector('summary').click()
-  })()`)
-  const expanded = await client.evaluate<boolean>(
-    `document.querySelector('[data-tool="gpt_pro_consult"][data-session-id="${id}"] details')?.open===true`,
-  )
-  if (!expanded) throw new Error("Diagnostic details did not expand")
-  await writeFile(join(output, "result.json"), JSON.stringify({ passed: true, id, evidence, expanded }, null, 2), {
+  await writeFile(join(output, "result.json"), JSON.stringify({ passed: true, id, evidence }, null, 2), {
     mode: 0o600,
   })
   log(
-    `PASS actual startup/tool error card, localized guidance and collapsed/expandable diagnostics artifacts=${output}`,
+    `PASS actual startup/tool error card, localized guidance and inline error details artifacts=${output}`,
   )
   if (originalSession) await clickSession(originalSession)
 } finally {

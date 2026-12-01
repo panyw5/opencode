@@ -5,7 +5,6 @@ type Keys = keyof typeof en
 
 export const dict = {
   ...gptProErrorChinese,
-  "ui.tool.gptPro.error.details": "诊断详情",
   "ui.tool.gptPro.stopPending": "正在停止网页回复…",
   "ui.message.injection.gptProProgress": "GPT-Pro 后台进展（未完成）",
   "ui.message.injection.gptProCompleted": "GPT-Pro 后台结果",
@@ -55,7 +54,7 @@ export const dict = {
   "ui.tool.gptPro.resultLoading": "正在加载已保存的结果…",
   "ui.tool.gptPro.resultNoText": "此结果没有可用的已保存回答文本。",
   "ui.tool.gptPro.resultOpening": "正在打开原网页…",
-  "ui.tool.gptPro.openOriginal": "打开原网页",
+  "ui.tool.gptPro.openOriginal": "打开 GPT-Pro 会话网页",
   "ui.tool.gptPro.resultMaximize": "最大化预览",
   "ui.tool.gptPro.resultRestore": "还原预览",
   "ui.tool.gptPro.stop": "停止",
@@ -326,6 +325,7 @@ export const dict = {
   "ui.tool.qoder": "Qoder 参谋",
   "ui.tool.antigravity": "Antigravity 参谋",
   "ui.tool.devin": "Devin 参谋",
+  "ui.tool.kiro": "Kiro 参谋",
   "ui.tool.qoder.running": "会诊中…",
   "ui.tool.qoder.streaming": "输出中",
   "ui.tool.qoder.view": "查看会话",

@@ -2,7 +2,6 @@ import { gptProErrorEnglish } from "./gpt-pro-errors"
 
 export const dict: Record<string, string> = {
   ...gptProErrorEnglish,
-  "ui.tool.gptPro.error.details": "Diagnostic details",
   "ui.tool.gptPro.stopPending": "Stopping the webpage reply…",
   "ui.message.injection.gptProProgress": "GPT-Pro background progress (partial)",
   "ui.message.injection.gptProCompleted": "GPT-Pro background result",
@@ -54,7 +53,7 @@ export const dict: Record<string, string> = {
   "ui.tool.gptPro.resultLoading": "Loading the saved result…",
   "ui.tool.gptPro.resultNoText": "No saved answer text is available for this result.",
   "ui.tool.gptPro.resultOpening": "Opening original page…",
-  "ui.tool.gptPro.openOriginal": "Open original webpage",
+  "ui.tool.gptPro.openOriginal": "Open GPT-Pro conversation page",
   "ui.tool.gptPro.resultMaximize": "Maximize preview",
   "ui.tool.gptPro.resultRestore": "Restore preview",
   "ui.tool.gptPro.stop": "Stop",
@@ -340,6 +339,7 @@ export const dict: Record<string, string> = {
   "ui.tool.qoder": "Qoder consult",
   "ui.tool.antigravity": "Antigravity consult",
   "ui.tool.devin": "Devin consult",
+  "ui.tool.kiro": "Kiro consult",
   "ui.tool.qoder.running": "Consulting…",
   "ui.tool.qoder.streaming": "streaming",
   "ui.tool.qoder.view": "View session",

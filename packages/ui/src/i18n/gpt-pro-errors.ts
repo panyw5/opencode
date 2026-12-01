@@ -85,11 +85,8 @@ const messages = {
     zh: ["未能打开默认浏览器", "检查系统默认浏览器是否能正常启动，再点击打开连接页面。这不是 ChatGPT 账号登录失败。"],
   },
   verification: {
-    en: [
-      "ChatGPT needs browser verification",
-      "Open the original webpage and complete the verification yourself. Then continue this consultation; do not submit it again.",
-    ],
-    zh: ["ChatGPT 需要浏览器验证", "打开原网页，手动完成验证，再继续这条咨询。不要重新提交问题。"],
+    en: ["ChatGPT needs browser verification", ""],
+    zh: ["ChatGPT 需要浏览器验证", ""],
   },
   login: {
     en: [
@@ -262,9 +259,9 @@ const messages = {
   unknown: {
     en: [
       "The consultation needs attention",
-      "Check the original webpage before continuing. If the problem persists, expand the diagnostic details. Do not resubmit while the send status is unclear.",
+      "Check the original webpage before continuing. Do not resubmit while the send status is unclear.",
     ],
-    zh: ["咨询需要处理", "先检查原网页，再决定是否继续。问题持续时可展开诊断详情；发送状态不明确时不要重新提交。"],
+    zh: ["咨询需要处理", "先检查原网页，再决定是否继续。发送状态不明确时不要重新提交。"],
   },
 } satisfies Record<GptProIssueCode, { en: [string, string]; zh: [string, string] }>
 

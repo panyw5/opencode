@@ -11,7 +11,7 @@ import { parseGptProOutputRecord, resolveGptProView, type GptProCachedResult } f
 import { gptProMarkdown } from "./gpt-pro-markdown"
 import { Markdown } from "./markdown"
 import { useI18n } from "../context/i18n"
-import { GptProErrorNotice } from "./gpt-pro-error-notice"
+import { GptProErrorDetails, GptProErrorNotice } from "./gpt-pro-error-notice"
 import { gptProDiagnostic } from "@opencode-ai/util/gpt-pro-error"
 import { gptProCapabilities, type GptProHistoricalSnapshot } from "@opencode-ai/util/gpt-pro-state"
 import { gptProStateStore, useGptProConsultation } from "./gpt-pro-state"
@@ -672,10 +672,7 @@ export function GptProTool(props: Props) {
             <GptProErrorNotice error={state.history.error} />
           </Show>
           <Show when={historicalDiagnostic()}>
-            <details data-testid="gpt-pro-historical-error">
-              <summary class="cursor-pointer">{t("ui.tool.gptPro.error.details")}</summary>
-              <pre class="whitespace-pre-wrap break-words">{historicalDiagnostic()}</pre>
-            </details>
+            {(text) => <GptProErrorDetails text={text()} testId="gpt-pro-historical-error" />}
           </Show>
         </section>
       </Show>

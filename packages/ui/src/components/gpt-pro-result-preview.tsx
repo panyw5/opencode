@@ -133,6 +133,7 @@ export function GptProResultPreviewDialog(props: {
             <Button
               size="small"
               variant="secondary"
+              icon="square-arrow-top-right"
               disabled={local.opening || (!props.state.result?.url && !props.state.originalURL) || !props.jobID}
               onClick={() => void openOriginal()}
             >

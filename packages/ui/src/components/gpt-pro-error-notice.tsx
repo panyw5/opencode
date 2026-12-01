@@ -3,6 +3,14 @@ import { gptProDiagnostic, gptProIssue, type GptProIssueContext } from "@opencod
 import { Button } from "./button"
 import { useI18n } from "../context/i18n"
 
+export function GptProErrorDetails(props: { text: string; testId?: string }) {
+  return (
+    <pre class="gpt-pro-diagnostic" data-testid={props.testId}>
+      {props.text}
+    </pre>
+  )
+}
+
 export function GptProErrorNotice(props: GptProIssueContext & { busy?: boolean; onOpenPage?: () => void }) {
   const t = useI18n().t
   const issue = () => gptProIssue(props)
@@ -20,17 +28,25 @@ export function GptProErrorNotice(props: GptProIssueContext & { busy?: boolean; 
           role={current().tone === "info" ? "status" : "alert"}
         >
           <p class="gpt-pro-error-notice__title">{t(`ui.tool.gptPro.error.${current().code}.title`)}</p>
-          <p class="gpt-pro-error-notice__hint">{t(`ui.tool.gptPro.error.${current().code}.hint`)}</p>
-          <Show when={canOpen()}>
-            <Button size="small" variant="secondary" disabled={props.busy} onClick={() => props.onOpenPage?.()}>
-              {t("ui.tool.gptPro.openOriginal")}
-            </Button>
+          <Show when={t(`ui.tool.gptPro.error.${current().code}.hint`)}>
+            {(hint) => <p class="gpt-pro-error-notice__hint">{hint()}</p>}
           </Show>
-          <Show when={details()}>
-            <details>
-              <summary>{t("ui.tool.gptPro.error.details")}</summary>
-              <pre>{details()}</pre>
-            </details>
+          <Show when={details() || canOpen()}>
+            <div class="gpt-pro-error-notice__body">
+              <Show when={details()}>{(text) => <GptProErrorDetails text={text()} />}</Show>
+              <Show when={canOpen()}>
+                <Button
+                  class="gpt-pro-error-notice__open"
+                  size="small"
+                  variant="ghost"
+                  icon="square-arrow-top-right"
+                  disabled={props.busy}
+                  onClick={() => props.onOpenPage?.()}
+                >
+                  {t("ui.tool.gptPro.openOriginal")}
+                </Button>
+              </Show>
+            </div>
           </Show>
         </section>
       )}
