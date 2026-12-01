@@ -474,24 +474,11 @@ function agentTitle(i18n: UiI18n, type?: string) {
   return i18n.t("ui.tool.agent", { type })
 }
 
-export function externalToolIcon(tool: string, metadata: Record<string, unknown> = {}): IconProps["name"] {
-  const kind = text(metadata.toolKind)
-  if (tool === "external_command" || kind === "execute") return "console"
+function externalKindIcon(tool: string): IconProps["name"] {
+  if (tool === "external_command") return "console"
   if (tool === "external_plan" || tool === "external_todo") return "checklist"
-  if (tool === "external_file_change" || kind === "edit" || kind === "delete" || kind === "move") return "code-lines"
-  if (kind === "read") return "glasses"
-  if (kind === "search") return "magnifying-glass-menu"
-  if (tool === "external_web_search" || kind === "fetch") return "window-cursor"
-  const title = text(metadata.title)
-  if (title?.startsWith("File ")) return "code-lines"
-  if (
-    title &&
-    /^(wolframscript|python\d*|node|bun|npm|pnpm|yarn|cargo|go|git|ls|cd|cat|head|tail|sed|awk|rg|grep|find|bash|sh|zsh|make|cmake|curl|pytest|uv|docker|kubectl)\b/.test(
-      title,
-    )
-  ) {
-    return "console"
-  }
+  if (tool === "external_file_change") return "code-lines"
+  if (tool === "external_web_search") return "window-cursor"
   return "brain"
 }
 
@@ -501,7 +488,7 @@ export function getToolInfo(tool: string, input: any = {}, metadata: any = {}): 
     return { icon: "console", title: metadata.codemodeScope === "query" ? "Code Mode" : "MCP Code Mode" }
   }
   if (tool.startsWith("external_") && metadata.external === true) {
-    return { icon: externalToolIcon(tool, metadata), title: text(metadata.title) ?? tool.slice(9) }
+    return { icon: externalKindIcon(tool), title: text(metadata.title) ?? tool.slice(9) }
   }
   switch (tool) {
     case "read":
@@ -3910,15 +3897,15 @@ for (const kind of [
     name: `external_${kind}`,
     render(props) {
       const i18n = useI18n()
-      const icon = createMemo(() => externalToolIcon(`external_${kind}`, props.metadata))
+      const icon = externalKindIcon(`external_${kind}`)
       const title = createMemo(() => text(props.metadata.title) ?? kind)
       const output = () => props.output || (typeof props.metadata.output === "string" ? props.metadata.output : "")
       return (
         <Show
-          when={icon() === "console" && !!text(props.metadata.title)}
+          when={kind === "command" && !!text(props.metadata.title)}
           fallback={
             <BasicTool
-              icon={icon()}
+              icon={icon}
               status={props.status}
               defaultOpen={props.defaultOpen}
               showPendingMeta

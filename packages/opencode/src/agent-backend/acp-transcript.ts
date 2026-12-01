@@ -9,6 +9,14 @@ const metadataUpdate = new Set([
   "usage_update",
 ])
 
+/** Maps ACP ToolKind into OpenCode's normalized external transcript event kinds. */
+function acpToolKind(kind: string | null | undefined): string | undefined {
+  if (kind === "execute") return "command"
+  if (kind === "edit" || kind === "delete" || kind === "move") return "file_change"
+  if (kind === "fetch") return "web_search"
+  return undefined
+}
+
 /** Adapts ACP updates to the same append/patch stream consumed by external child sessions. */
 export class AcpTranscript {
   readonly transcript: AgentEvent[] = []
@@ -94,10 +102,11 @@ export class AcpTranscript {
           return JSON.stringify(item)
         })
         .join("\n")
+      const id = `${this.turn}:tool:${update.toolCallId}`
+      const kind = acpToolKind(update.kind) ?? this.items.get(id)?.kind ?? "tool"
       this.put({
-        id: `${this.turn}:tool:${update.toolCallId}`,
-        kind: "tool",
-        ...(update.kind ? { toolKind: update.kind } : {}),
+        id,
+        kind,
         ...(update.title != null ? { title: update.title } : {}),
         ...(content != null ? { text: content } : {}),
         ...(status ? { status: status === "in_progress" ? "running" : status === "failed" ? "error" : status } : {}),

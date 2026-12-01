@@ -2829,7 +2829,7 @@ export const layer = Layer.effect(
     const injectBackgroundShellExit = Effect.fn("SessionPrompt.injectBackgroundShellExit")(function* (
       info: BackgroundShell.Info,
     ) {
-      if (!info.background) return
+      if (!info.background || info.observed) return
       if (info.status === "stopped") return
       const parent = yield* sessions.get(info.sessionID).pipe(Effect.option)
       if (Option.isNone(parent)) return

@@ -8,6 +8,7 @@ import type {
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk"
 import * as Log from "@opencode-ai/core/util/log"
+import { BackgroundShell } from "@/background/shell"
 import { Config } from "@/config/config"
 import { EffectBridge } from "@/effect/bridge"
 import { InstanceState } from "@/effect/instance-state"
@@ -90,6 +91,7 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const sessions = yield* Session.Service
     const status = yield* SessionStatus.Service
+    const backgroundShells = yield* BackgroundShell.Service
     const permission = yield* Permission.Service
     const plugin = yield* Plugin.Service
     const registry = yield* ToolRegistry.Service
@@ -467,6 +469,7 @@ export const layer = Layer.effect(
       const projector = makeTranscriptProjector({
         sessions,
         statuses: status,
+        backgroundShells,
         session,
         agent: channel.advisor,
         model,
@@ -639,6 +642,7 @@ export const layer = Layer.effect(
 export const defaultLayer = layer.pipe(
   Layer.provide(Session.defaultLayer),
   Layer.provide(SessionStatus.defaultLayer),
+  Layer.provide(BackgroundShell.defaultLayer),
   Layer.provide(Permission.defaultLayer),
   Layer.provide(Plugin.defaultLayer),
   Layer.provide(ToolRegistry.defaultLayer),

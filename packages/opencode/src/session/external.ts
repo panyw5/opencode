@@ -21,6 +21,7 @@ import type { Advisor, ExternalSessionState } from "./external-schema"
 import { ModelID, ProviderID } from "@/provider/schema"
 import { externalConversationOutput } from "./external-handoff"
 import { makeTranscriptProjector, type TranscriptItem } from "./transcript-projector"
+import type { BackgroundShell } from "@/background/shell"
 
 export { externalConversationOutput } from "./external-handoff"
 export type { TranscriptItem } from "./transcript-projector"
@@ -60,6 +61,7 @@ export function makeExternalSessions(
   statuses: SessionStatus.Interface,
   normalizeOutput?: (output: string, ctx: Tool.Context) => Effect.Effect<Truncate.Result>,
   canReadTranscript?: (ctx: Tool.Context, parent: Session.Info) => Effect.Effect<boolean>,
+  backgroundShells?: BackgroundShell.Interface,
 ) {
   const ensure = (parent: Session.Info, source: MessageV2.WithParts, part: MessageV2.ToolPart, historical: boolean) =>
     creationLock.withPermit(
@@ -107,6 +109,7 @@ export function makeExternalSessions(
     const projector = makeTranscriptProjector({
       sessions,
       statuses,
+      backgroundShells,
       session: child,
       agent: child.agent!,
       model,

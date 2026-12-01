@@ -307,6 +307,7 @@ export const layer: Layer.Layer<
             Permission.merge(agent?.permission ?? [], parent.permission ?? []),
           ).has("task_transcript")
         }),
+      yield* BackgroundShell.Service,
     )
 
     const infos = yield* Effect.all(BUILTINS)

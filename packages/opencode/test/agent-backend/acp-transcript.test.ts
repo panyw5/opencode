@@ -55,4 +55,54 @@ describe("ACP normalized transcript", () => {
     expect(live.transcript).toHaveLength(1)
     expect(live.transcript[0]).toMatchObject({ kind: "message", text: "hello" })
   })
+
+  test("normalizes ACP ToolKind into standard external kinds and preserves kind across status-only updates", () => {
+    const live = new AcpTranscript()
+    live.beginTurn("compute")
+    live.apply({
+      sessionId: "fixture",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "cmd1",
+        kind: "execute",
+        title: "wolframscript -file step4.wls",
+        status: "in_progress",
+      },
+    })
+    live.apply({
+      sessionId: "fixture",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "cmd1",
+        status: "completed",
+        content: [{ type: "content", content: { type: "text", text: "done" } }],
+      },
+    })
+    live.apply({
+      sessionId: "fixture",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "edit1",
+        kind: "edit",
+        title: "step4.wls",
+        status: "completed",
+      },
+    })
+    live.apply({
+      sessionId: "fixture",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "fetch1",
+        kind: "fetch",
+        title: "https://example.com",
+        status: "completed",
+      },
+    })
+
+    expect(live.transcript).toMatchObject([
+      { id: "1:tool:cmd1", kind: "command", title: "wolframscript -file step4.wls", status: "completed", text: "done" },
+      { id: "1:tool:edit1", kind: "file_change", title: "step4.wls", status: "completed" },
+      { id: "1:tool:fetch1", kind: "web_search", title: "https://example.com", status: "completed" },
+    ])
+  })
 })

@@ -13,6 +13,7 @@ import { Storage } from "@/storage/storage"
 import { SyncEvent } from "@/sync"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { BackgroundJob } from "@/background/job"
+import { BackgroundShell } from "@/background/shell"
 
 const it = testEffect(
   Layer.mergeAll(
@@ -23,6 +24,7 @@ const it = testEffect(
       Layer.provide(RuntimeFlags.layer({ experimentalWorkspaces: false })),
       Layer.provide(BackgroundJob.defaultLayer),
     ),
+    BackgroundShell.defaultLayer,
     CrossSpawnSpawner.defaultLayer,
   ),
 )
@@ -168,13 +170,15 @@ describe("transcript projector chunk closure", () => {
     }),
   )
 
-  it.instance("preserves toolKind metadata and original tool completion timestamp across final flush", () =>
+  it.instance("preserves original tool completion timestamp and registers backgrounded external commands in BackgroundShell", () =>
     Effect.gen(function* () {
       const session = yield* SessionNs.Service
+      const backgroundShells = yield* BackgroundShell.Service
       const info = yield* session.create({})
       const projector = makeTranscriptProjector({
         sessions: session,
         statuses,
+        backgroundShells,
         session: info,
         agent: "antigravity",
         model: ref,
@@ -183,59 +187,117 @@ describe("transcript projector chunk closure", () => {
         finalIdle: false,
       })
 
+      // Step 1: Foreground command starts (latest item) -> not registered as background shell yet.
       yield* projector.apply([
         {
           id: "1:tool:t1",
-          kind: "tool",
-          toolKind: "execute",
+          kind: "command",
           title: "wolframscript -file step4.wls",
-          text: "running...",
+          text: "starting...",
           status: "running",
         },
       ])
-      let parts = toolParts(yield* session.messages({ sessionID: info.id }))
-      expect(parts).toHaveLength(1)
-      expect(parts[0]!.tool).toBe("external_tool")
-      expect(parts[0]!.state.status).toBe("running")
-      if (parts[0]!.state.status === "running") {
-        expect(parts[0]!.state.metadata?.toolKind).toBe("execute")
-        expect(parts[0]!.state.metadata?.output).toBe("running...")
-      }
+      expect(yield* backgroundShells.list({ sessionID: info.id })).toHaveLength(0)
 
+      // Step 2: Model emits text + non-command tool while command is still running -> command promoted to BackgroundShell.
       yield* projector.apply([
         {
           id: "1:tool:t1",
-          kind: "tool",
-          toolKind: "execute",
+          kind: "command",
           title: "wolframscript -file step4.wls",
-          text: "done!",
-          status: "completed",
+          text: "starting...",
+          status: "running",
+        },
+        {
+          id: "1:tool:t2",
+          kind: "tool",
+          title: "Run update_steps",
+          status: "running",
+        },
+        {
+          id: "1:chunk:1",
+          kind: "message",
+          text: "Waiting for background calculation...",
         },
       ])
-      parts = toolParts(yield* session.messages({ sessionID: info.id }))
-      expect(parts[0]!.state.status).toBe("completed")
-      const completedEnd = parts[0]!.state.status === "completed" ? parts[0]!.state.time.end : undefined
+      let shells = yield* backgroundShells.list({ sessionID: info.id })
+      expect(shells).toHaveLength(1)
+      expect(shells[0]).toMatchObject({
+        sessionID: info.id,
+        command: "wolframscript -file step4.wls",
+        background: true,
+        observed: true,
+        status: "running",
+        outputTail: "starting...",
+      })
+
+      // Step 3: Command completes -> timestamp stamped and BackgroundShell entry retains final output.
+      yield* projector.apply([
+        {
+          id: "1:tool:t1",
+          kind: "command",
+          title: "wolframscript -file step4.wls",
+          text: "Saved K_results.m!",
+          status: "completed",
+        },
+        {
+          id: "1:tool:t2",
+          kind: "tool",
+          title: "Run update_steps",
+          status: "completed",
+        },
+        {
+          id: "1:chunk:1",
+          kind: "message",
+          text: "Waiting for background calculation...",
+        },
+      ])
+      let parts = toolParts(yield* session.messages({ sessionID: info.id }))
+      const cmdPart = parts.find((part) => part.tool === "external_command")!
+      expect(cmdPart.state.status).toBe("completed")
+      const completedEnd = cmdPart.state.status === "completed" ? cmdPart.state.time.end : undefined
       expect(completedEnd).toBeNumber()
 
+      shells = yield* backgroundShells.list({ sessionID: info.id })
+      expect(shells).toHaveLength(1)
+      expect(shells[0]).toMatchObject({
+        status: "completed",
+        outputTail: "Saved K_results.m!",
+        endedAt: completedEnd,
+      })
+      // Observed shells are read-only and cannot be stopped via local PTY.
+      expect(yield* backgroundShells.stop(shells[0]!.id)).toBeUndefined()
+
+      // Step 4: Final flush must not overwrite original completion timestamp.
       yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 15)))
       yield* projector.apply(
         [
           {
             id: "1:tool:t1",
-            kind: "tool",
-            toolKind: "execute",
+            kind: "command",
             title: "wolframscript -file step4.wls",
-            text: "done!",
+            text: "Saved K_results.m!",
             status: "completed",
+          },
+          {
+            id: "1:tool:t2",
+            kind: "tool",
+            title: "Run update_steps",
+            status: "completed",
+          },
+          {
+            id: "1:chunk:1",
+            kind: "message",
+            text: "Waiting for background calculation...",
           },
         ],
         true,
       )
       parts = toolParts(yield* session.messages({ sessionID: info.id }))
-      expect(parts[0]!.state.status).toBe("completed")
-      if (parts[0]!.state.status === "completed") {
-        expect(parts[0]!.state.time.end).toBe(completedEnd!)
-        expect(parts[0]!.state.metadata?.toolKind).toBe("execute")
+      const finalCmd = parts.find((part) => part.tool === "external_command")!
+      expect(finalCmd.state.status).toBe("completed")
+      if (finalCmd.state.status === "completed") {
+        expect(finalCmd.state.time.end).toBe(completedEnd!)
       }
 
       yield* session.remove(info.id)

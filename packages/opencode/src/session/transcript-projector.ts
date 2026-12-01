@@ -1,5 +1,6 @@
 import { Effect, Semaphore } from "effect"
 import type { AgentEvent } from "@/agent-backend/backend"
+import type { BackgroundShell } from "@/background/shell"
 import type { ModelID, ProviderID } from "@/provider/schema"
 import { MessageV2 } from "./message-v2"
 import { MessageID, PartID } from "./schema"
@@ -16,6 +17,7 @@ export type TranscriptItem = AgentEvent
 export function makeTranscriptProjector(input: {
   sessions: Session.Interface
   statuses: SessionStatus.Interface
+  backgroundShells?: BackgroundShell.Interface
   session: Session.Info
   agent: string
   model: { providerID: ProviderID; modelID: ModelID }
@@ -27,13 +29,14 @@ export function makeTranscriptProjector(input: {
   userItems?: "turns" | "ignore"
   finalIdle?: boolean
 }) {
-  const { sessions, statuses, session, agent, model } = input
+  const { sessions, statuses, backgroundShells, session, agent, model } = input
   const userItems = input.userItems ?? "turns"
   const finalIdle = input.finalIdle ?? true
   const lock = Semaphore.makeUnsafe(1)
   const pending = new Map<string, TranscriptItem>()
   const written = new Map<string, string>()
   const parts = new Map<string, { id: PartID; messageID: MessageID; start: number; end?: number }>()
+  const observedShells = new Set<string>()
   const assistants: MessageV2.Assistant[] = []
   let userID: MessageID
   let assistant: MessageV2.Assistant
@@ -98,7 +101,12 @@ export function makeTranscriptProjector(input: {
           const streamingChunk = item.kind === "message" || item.kind === "reasoning" || item.kind === "thinking"
           const closed =
             final || item.status === "completed" || item.status === "error" || (streamingChunk && key !== lastKey)
-          const signature = JSON.stringify([item, final, closed])
+          const backgrounded =
+            item.kind === "command" &&
+            !final &&
+            (item.status === "running" || item.status === "pending") &&
+            key !== lastKey
+          const signature = JSON.stringify([item, final, closed, backgrounded])
           if (written.get(key) === signature) continue
           if (item.kind === "user") {
             if (userItems === "ignore" || written.has(key) || key === "user:initial") {
@@ -147,12 +155,8 @@ export function makeTranscriptProjector(input: {
             // command body in the tool title) — keep the display line short.
             const title = (item.title ?? item.kind).split("\n", 1)[0].slice(0, 160)
             const running = !final && (item.status === "running" || item.status === "pending")
-            const metadata = {
-              external: true,
-              title,
-              status: item.status,
-              ...(item.toolKind ? { toolKind: item.toolKind } : {}),
-            }
+            const metadata = { external: true, title, status: item.status }
+            const end = ref.end ?? Date.now()
             yield* sessions.updatePart({
               ...base,
               type: "tool",
@@ -172,9 +176,27 @@ export function makeTranscriptProjector(input: {
                     title,
                     output: item.text ?? "",
                     metadata,
-                    time: { start: ref.start, end: ref.end ?? Date.now() },
+                    time: { start: ref.start, end },
                   },
             })
+            if (backgroundShells && item.kind === "command") {
+              if (backgrounded) observedShells.add(key)
+              if (observedShells.has(key)) {
+                yield* backgroundShells.upsertObserved({
+                  id: `ext:${ref.id}`,
+                  sessionID: session.id,
+                  messageID: ref.messageID,
+                  callID: `external:${key}`,
+                  command: title,
+                  cwd: session.directory,
+                  description: title,
+                  status: running ? "running" : item.status === "error" ? "error" : "completed",
+                  startedAt: ref.start,
+                  ...(running ? {} : { endedAt: end }),
+                  outputTail: item.text ?? "",
+                })
+              }
+            }
           }
           written.set(key, signature)
         }

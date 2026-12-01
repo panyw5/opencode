@@ -24,11 +24,12 @@ export const Info = Schema.Struct({
   sessionID: SessionID,
   messageID: Schema.optional(MessageID),
   callID: Schema.optional(Schema.String),
-  ptyID: PtyID,
+  ptyID: Schema.optional(PtyID),
   command: Schema.String,
   cwd: Schema.String,
   description: Schema.optional(Schema.String),
   background: Schema.Boolean,
+  observed: Schema.optional(Schema.Boolean),
   status: Status,
   exitCode: Schema.optional(NonNegativeInt),
   startedAt: Schema.Number,
@@ -37,6 +38,20 @@ export const Info = Schema.Struct({
 }).annotate({ identifier: "BackgroundShell" })
 
 export type Info = Types.DeepMutable<Schema.Schema.Type<typeof Info>>
+
+export type ObservedInput = {
+  id: string
+  sessionID: SessionID
+  messageID?: MessageID
+  callID?: string
+  command: string
+  cwd: string
+  description?: string
+  status: Status
+  startedAt: number
+  endedAt?: number
+  outputTail?: string
+}
 
 export const CreateInput = Schema.Struct({
   sessionID: SessionID,
@@ -86,6 +101,7 @@ export interface Interface {
   readonly list: (input?: { sessionID?: SessionID }) => Effect.Effect<Info[]>
   readonly get: (id: string) => Effect.Effect<Info | undefined>
   readonly create: (input: CreateInput, options?: { shellEnvResolved?: true }) => Effect.Effect<Info>
+  readonly upsertObserved: (input: ObservedInput) => Effect.Effect<Info>
   readonly setBackground: (id: string) => Effect.Effect<Info | undefined>
   readonly wait: (id: string) => Effect.Effect<WaitResult>
   readonly stop: (id: string) => Effect.Effect<Info | undefined>
@@ -124,7 +140,7 @@ export const layer = Layer.effect(
 
     const refresh = Effect.fn("BackgroundShell.refresh")(function* (active: Active) {
       const info = active.info
-      if (info.status !== "running") return info
+      if (info.status !== "running" || !info.ptyID) return info
       const snap = yield* pty.snapshot(info.ptyID).pipe(Effect.option)
       if (snap._tag === "None") return info
       const next = {
@@ -256,11 +272,70 @@ export const layer = Layer.effect(
       return copy(shell)
     })
 
+    const upsertObserved: Interface["upsertObserved"] = Effect.fn("BackgroundShell.upsertObserved")(function* (input) {
+      const s = yield* InstanceState.get(state)
+      const existing = s.shells.get(input.id)
+      const next: Info = {
+        id: input.id,
+        sessionID: input.sessionID,
+        ...(input.messageID ? { messageID: input.messageID } : {}),
+        ...(input.callID ? { callID: input.callID } : {}),
+        command: input.command,
+        cwd: input.cwd,
+        ...(input.description ? { description: input.description } : {}),
+        background: true,
+        observed: true,
+        status: input.status,
+        startedAt: existing?.info.startedAt ?? input.startedAt,
+        ...(input.endedAt !== undefined ? { endedAt: input.endedAt } : {}),
+        ...(input.outputTail !== undefined ? { outputTail: tail(input.outputTail) ?? "" } : {}),
+      }
+      if (!existing) {
+        log.info("observed background shell registered", {
+          id: next.id,
+          sessionID: next.sessionID,
+          messageID: next.messageID,
+          callID: next.callID,
+          status: next.status,
+        })
+        const active: Active = {
+          info: next,
+          done: yield* Deferred.make<{ info: Info; output?: string }>(),
+          backgrounded: yield* Deferred.make<Info>(),
+        }
+        s.shells.set(next.id, active)
+        yield* bus.publish(Event.Created, { info: copy(next) })
+        if (next.status !== "running") yield* bus.publish(Event.Exited, { info: copy(next) })
+        return copy(next)
+      }
+      const prev = existing.info
+      const changed =
+        prev.status !== next.status ||
+        prev.endedAt !== next.endedAt ||
+        prev.outputTail !== next.outputTail ||
+        prev.command !== next.command ||
+        prev.description !== next.description
+      if (!changed) return copy(prev)
+      const wasRunning = prev.status === "running"
+      existing.info = next
+      yield* bus.publish(Event.Updated, { info: copy(next) })
+      if (wasRunning && next.status !== "running") {
+        log.info("observed background shell finished", {
+          id: next.id,
+          sessionID: next.sessionID,
+          status: next.status,
+        })
+        yield* Deferred.succeed(existing.done, { info: copy(next), output: next.outputTail }).pipe(Effect.ignore)
+        yield* bus.publish(Event.Exited, { info: copy(next) })
+      }
+      return copy(next)
+    })
+
     const setBackground: Interface["setBackground"] = Effect.fn("BackgroundShell.setBackground")(function* (id) {
       yield* ensureSubscribed()
       const active = (yield* InstanceState.get(state)).shells.get(id)
       if (!active) return
-      if (active.info.background || active.info.status !== "running") return copy(active.info)
+      if (active.info.background || active.info.status !== "running" || !active.info.ptyID) return copy(active.info)
       const snap = yield* pty.snapshot(active.info.ptyID).pipe(Effect.option)
       const output = snap._tag === "Some" ? snap.value.output : active.info.outputTail
       active.info = {
@@ -292,8 +367,10 @@ export const layer = Layer.effect(
       yield* ensureSubscribed()
       const active = (yield* InstanceState.get(state)).shells.get(id)
       if (!active) return
-      const snap = yield* pty.snapshot(active.info.ptyID).pipe(Effect.option)
-      if (snap._tag === "Some") return snap.value.output
+      if (active.info.ptyID) {
+        const snap = yield* pty.snapshot(active.info.ptyID).pipe(Effect.option)
+        if (snap._tag === "Some") return snap.value.output
+      }
       return active.info.outputTail
     })
 
@@ -301,7 +378,7 @@ export const layer = Layer.effect(
       yield* ensureSubscribed()
       const s = yield* InstanceState.get(state)
       const active = s.shells.get(id)
-      if (!active) return
+      if (!active || !active.info.ptyID) return
       if (active.info.status === "running") {
         const snap = yield* pty.snapshot(active.info.ptyID).pipe(Effect.option)
         const full = snap._tag === "Some" ? snap.value.output : undefined
@@ -320,7 +397,7 @@ export const layer = Layer.effect(
       return copy(active.info)
     })
 
-    return Service.of({ list, get, create, setBackground, wait, stop, output })
+    return Service.of({ list, get, create, upsertObserved, setBackground, wait, stop, output })
   }),
 )
 

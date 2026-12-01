@@ -9,11 +9,12 @@ export type BackgroundShellInfo = {
   sessionID: string
   messageID?: string
   callID?: string
-  ptyID: string
+  ptyID?: string
   command: string
   cwd: string
   description?: string
   background: boolean
+  observed?: boolean
   status: BackgroundShellStatus
   exitCode?: number
   startedAt: number

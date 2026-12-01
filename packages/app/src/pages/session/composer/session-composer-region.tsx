@@ -19,7 +19,6 @@ import { usePlatform } from "@/context/platform"
 import { usePrompt } from "@/context/prompt"
 import { useSDK } from "@/context/sdk"
 import { useServer } from "@/context/server"
-import { useSync } from "@/context/sync"
 import { domainFromDirectory } from "@/pages/layout/extra-agents"
 import { getSessionHandoff, setSessionHandoff, takeSessionContextHandoff } from "@/pages/session/handoff"
 import { useSessionKey } from "@/pages/session/session-layout"
@@ -28,11 +27,6 @@ import {
   stopBackgroundShell,
   type BackgroundShellInfo,
 } from "@/pages/session/background-shell-api"
-import {
-  collectRunningExternalBackgroundShells,
-  findExternalBackgroundShellEntry,
-  type BackgroundShellMenuEntry,
-} from "@/pages/session/composer/session-external-tool-activity"
 import { SessionPermissionDock } from "@/pages/session/composer/session-permission-dock"
 import { SessionQuestionDock } from "@/pages/session/composer/session-question-dock"
 import { SessionSkippedQuestionsDialog } from "@/pages/session/composer/session-skipped-questions-dialog"
@@ -186,10 +180,10 @@ function backgroundShellStatusClass(value: string): string {
 }
 
 function SessionBackgroundShellMenu(props: {
-  entries: BackgroundShellMenuEntry[]
+  entries: BackgroundShellInfo[]
   loading: boolean
   onRefresh: () => void
-  onOpen: (entry: BackgroundShellMenuEntry) => void
+  onOpen: (entry: BackgroundShellInfo) => void
 }) {
   const language = useLanguage()
   const [open, setOpen] = createSignal(false)
@@ -264,7 +258,7 @@ function SessionBackgroundShellMenu(props: {
                           <span> - </span>
                           <span>{time()}</span>
                           <span> - </span>
-                          <span>{entry.source === "external" ? "外部智能体" : entry.id}</span>
+                          <span>{entry.id}</span>
                         </DropdownMenu.ItemDescription>
                         <div class="truncate font-mono text-11-regular text-text-weak">{entry.command}</div>
                       </div>
@@ -292,20 +286,12 @@ function shellOutputMarkdown(output: string) {
 }
 
 function SessionBackgroundShellDialog(props: {
-  entry: BackgroundShellMenuEntry
+  entry: BackgroundShellInfo
   load: (id: string) => Promise<BackgroundShellInfo>
   stop: (id: string) => Promise<boolean>
-  resolveExternal?: (messageID: string, partID: string) => BackgroundShellMenuEntry | undefined
 }) {
   const dialog = useDialog()
-  const isExternal = createMemo(() => props.entry.source === "external")
-  const [localCurrent, setLocalCurrent] = createSignal<BackgroundShellMenuEntry>(props.entry)
-  const current = createMemo(() => {
-    if (isExternal() && props.entry.messageID && props.entry.partID && props.resolveExternal) {
-      return props.resolveExternal(props.entry.messageID, props.entry.partID) ?? props.entry
-    }
-    return localCurrent()
-  })
+  const [current, setCurrent] = createSignal(props.entry)
   const [state, setState] = createStore({
     loading: false,
     stopping: false,
@@ -324,13 +310,12 @@ function SessionBackgroundShellDialog(props: {
   })
 
   const refresh = async (quiet = false, id = currentID()) => {
-    if (isExternal()) return
     const active = ++request
     if (!quiet) setState("loading", true)
     setState("error", undefined)
     try {
       const next = await props.load(id)
-      if (active === request) setLocalCurrent(next)
+      if (active === request) setCurrent(next)
     } catch (e) {
       if (active !== request) return
       setState("error", e instanceof Error ? e.message : String(e))
@@ -341,7 +326,7 @@ function SessionBackgroundShellDialog(props: {
 
   const stop = async () => {
     const id = currentID()
-    if (isExternal() || currentStatus() !== "running" || state.stopping) return
+    if (current().observed || currentStatus() !== "running" || state.stopping) return
     setState({ stopping: true, error: undefined })
     try {
       const stopped = await props.stop(id)
@@ -355,12 +340,12 @@ function SessionBackgroundShellDialog(props: {
   }
 
   onMount(() => {
-    if (!isExternal()) void refresh()
+    void refresh()
   })
 
   createEffect(() => {
     const id = currentID()
-    if (isExternal() || currentStatus() !== "running") return
+    if (currentStatus() !== "running") return
     const timer = window.setInterval(() => {
       void refresh(true, id)
     }, 2_000)
@@ -381,12 +366,12 @@ function SessionBackgroundShellDialog(props: {
               <div class="truncate text-13-medium text-text-strong">{title()}</div>
               <div class="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-11-regular text-text-weak">
                 <span class={`font-medium ${backgroundShellStatusClass(currentStatus())}`}>{status()}</span>
-                <span>{isExternal() ? "外部智能体" : current().id}</span>
+                <span>{current().id}</span>
                 <Show when={current().cwd}>{(cwd) => <span class="truncate">{cwd()}</span>}</Show>
               </div>
             </div>
-            <Show when={!isExternal()}>
-              <div class="flex shrink-0 items-center gap-1">
+            <div class="flex shrink-0 items-center gap-1">
+              <Show when={!current().observed}>
                 <Button
                   variant="ghost"
                   size="large"
@@ -398,18 +383,18 @@ function SessionBackgroundShellDialog(props: {
                 >
                   {state.stopping ? "停止中" : "停止"}
                 </Button>
-                <Button
-                  variant="ghost"
-                  size="large"
-                  icon="refresh"
-                  class="rounded-md"
-                  disabled={state.loading || state.stopping}
-                  onClick={() => void refresh()}
-                >
-                  {state.loading ? "刷新中" : "刷新"}
-                </Button>
-              </div>
-            </Show>
+              </Show>
+              <Button
+                variant="ghost"
+                size="large"
+                icon="refresh"
+                class="rounded-md"
+                disabled={state.loading || state.stopping}
+                onClick={() => void refresh()}
+              >
+                {state.loading ? "刷新中" : "刷新"}
+              </Button>
+            </div>
           </div>
           <div class="mt-2 overflow-hidden text-ellipsis whitespace-nowrap font-mono text-11-regular text-text-weak">
             {current().command}
@@ -725,7 +710,6 @@ export function SessionComposerRegion(props: {
   const sdk = useSDK()
   const platform = usePlatform()
   const server = useServer()
-  const sync = useSync()
   const route = useSessionKey()
 
   const handoffPrompt = createMemo(() => getSessionHandoff(route.sessionKey())?.prompt)
@@ -849,29 +833,11 @@ export function SessionComposerRegion(props: {
   const showTodoHover = createMemo(
     () => platform.platform === "desktop" && !props.externalSession && props.state.todos().length > 0,
   )
-  const externalBackgroundShells = createMemo(() => {
-    const sessionID = route.params.id
-    if (!sessionID) return []
-    const messages = sync.data.message[sessionID]
-    if (!messages?.length) return []
-    return collectRunningExternalBackgroundShells(messages, sync.data.part, { cwd: sdk.directory })
-  })
-  const backgroundShellEntries = createMemo<BackgroundShellMenuEntry[]>(() => {
-    const local = platform.platform === "desktop" ? backgroundShells() : []
-    return [...local, ...externalBackgroundShells()]
-  })
-  createEffect(() => {
-    const external = externalBackgroundShells()
-    if (external.length === 0) return
-    console.debug(
-      `[background-shell] external-running session=${route.params.id ?? "none"} count=${external.length} commands=${external.map((item) => item.command).join(" | ")}`,
-    )
-  })
   const showPromptToolbar = createMemo(
     () =>
       !!props.subagentTitle ||
       (childAgentMenu()?.entries.length ?? 0) > 0 ||
-      backgroundShellEntries().length > 0 ||
+      (platform.platform === "desktop" && backgroundShells().length > 0) ||
       !!visibleSubagentNavigation() ||
       skippedQuestionCount() > 0 ||
       showTodoHover(),
@@ -943,19 +909,9 @@ export function SessionComposerRegion(props: {
     })
   }
 
-  const openBackgroundShell = (entry: BackgroundShellMenuEntry) => {
-    console.debug(
-      `[background-shell] open dialog session=${route.params.id ?? "none"} id=${entry.id} source=${entry.source ?? "local"}`,
-    )
+  const openBackgroundShell = (entry: BackgroundShellInfo) => {
     dialog.showForOwner(() => (
-      <SessionBackgroundShellDialog
-        entry={entry}
-        load={loadBackgroundShell}
-        stop={stopSessionBackgroundShell}
-        resolveExternal={(messageID, partID) =>
-          findExternalBackgroundShellEntry(sync.data.part, messageID, partID, { cwd: entry.cwd || sdk.directory })
-        }
-      />
+      <SessionBackgroundShellDialog entry={entry} load={loadBackgroundShell} stop={stopSessionBackgroundShell} />
     ))
   }
 
@@ -1173,9 +1129,9 @@ export function SessionComposerRegion(props: {
                   <Show when={childAgentMenu()}>
                     {(menu) => <SessionChildAgentMenu entries={menu().entries} onOpen={menu().onOpen} />}
                   </Show>
-                  <Show when={backgroundShellEntries().length > 0}>
+                  <Show when={platform.platform === "desktop" && backgroundShells().length > 0}>
                     <SessionBackgroundShellMenu
-                      entries={backgroundShellEntries()}
+                      entries={backgroundShells()}
                       loading={backgroundShellsLoading()}
                       onRefresh={refreshBackgroundShells}
                       onOpen={openBackgroundShell}
