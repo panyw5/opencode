@@ -3,8 +3,7 @@ import { createBrowserDisplay, type BrowserDisplaySnapshot } from "./display"
 import type { BrowserDisplayFrame, WindowBrowserApi } from "./types"
 
 const flush = async () => {
-  await Promise.resolve()
-  await Promise.resolve()
+  for (let i = 0; i < 6; i++) await Promise.resolve()
 }
 describe("native browser display", () => {
   test("overlays replace the native surface only after the preview has painted", async () => {
@@ -195,8 +194,10 @@ describe("native browser display", () => {
     await flush()
     snapshot = { ...snapshot, pageID: "second", partition: "second" }
     display.sync()
+    await flush()
     snapshot = { pageID: null, partition: null, bounds: null }
     display.sync()
+    await flush()
     expect(frames.map((frame) => frame.partition)).toEqual(["first", "second", null])
     expect(frames.map((frame) => frame.revision)).toEqual([1, 2, 3])
     display.dispose()
@@ -204,6 +205,46 @@ describe("native browser display", () => {
     display.sync()
     expect(frames).toHaveLength(3)
     expect(released).toEqual([7])
+  })
+  test("a drag keeps one display request in flight and sends only the newest rect behind it", async () => {
+    const frames: BrowserDisplayFrame[] = []
+    const settle: Array<() => void> = []
+    let snapshot: BrowserDisplaySnapshot = {
+      pageID: "first",
+      partition: "first",
+      bounds: { x: 0, y: 0, width: 400, height: 600 },
+    }
+    const display = createBrowserDisplay({
+      api: {
+        acquireDisplay: async () => 3,
+        updateDisplay: (frame) =>
+          new Promise<boolean>((resolve) => {
+            frames.push(frame)
+            settle.push(() => resolve(true))
+          }),
+        releaseDisplay: async () => {},
+      },
+      read: () => snapshot,
+    })
+    display.start()
+    await flush()
+    expect(frames.map((frame) => frame.bounds?.width)).toEqual([400])
+    // Ten drag frames arrive while the first request is still being applied.
+    for (let width = 410; width <= 500; width += 10) {
+      snapshot = { ...snapshot, bounds: { x: 0, y: 0, width, height: 600 } }
+      display.sync()
+    }
+    await flush()
+    expect(frames).toHaveLength(1)
+    settle[0]()
+    await flush()
+    // Only the newest rect goes out; the nine superseded ones are dropped.
+    expect(frames.map((frame) => frame.bounds?.width)).toEqual([400, 500])
+    expect(frames[1].revision).toBe(11)
+    settle[1]()
+    await flush()
+    expect(frames).toHaveLength(2)
+    display.dispose()
   })
   test("targets native display by pageID when pages share a profile", async () => {
     const frames: BrowserDisplayFrame[] = []
@@ -227,6 +268,7 @@ describe("native browser display", () => {
     await flush()
     snapshot = { ...snapshot, pageID: "consult:two", partition: "consult:two" }
     display.sync()
+    await flush()
     expect(frames.map((frame) => frame.pageID)).toEqual(["consult:one", "consult:two"])
     expect(frames.map((frame) => frame.partition)).toEqual(["consult:one", "consult:two"])
     display.dispose()

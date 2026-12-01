@@ -21,6 +21,12 @@ export function createBrowserDisplay(input: {
   let revision = 0
   let signature: string | undefined
   let confirmed: string | undefined
+  // The main process needs longer to apply one rect than a drag takes to
+  // produce the next, so unthrottled frames queue up and the native view
+  // trails the DOM by a growing margin. Keep one request in flight and let
+  // only the newest rect wait behind it; superseded rects are never sent.
+  let inflight = false
+  let queued: (() => void) | undefined
   const release = (value: number) => {
     void input.api
       ?.releaseDisplay(value)
@@ -39,10 +45,11 @@ export function createBrowserDisplay(input: {
     }
     signature = next
     const version = ++revision
-    const submit = () => {
-      if (disposed || version !== revision) return
+    const send = () => {
+      if (disposed) return
       const frame = snapshot.overlay ? { pageID: null, bounds: null } : { pageID, bounds: snapshot.bounds }
       console.debug(`[browser-display] submit lease=${lease} revision=${version} pageID=${frame.pageID ?? "none"}`)
+      inflight = true
       void input
         .api!.updateDisplay({
           lease: lease!,
@@ -61,6 +68,21 @@ export function createBrowserDisplay(input: {
           if (version === revision) signature = undefined
           console.warn(`[browser-display] failed lease=${lease} revision=${version} error=${String(error)}`)
         })
+        .finally(() => {
+          inflight = false
+          const pending = queued
+          queued = undefined
+          pending?.()
+        })
+    }
+    const submit = () => {
+      if (disposed || version !== revision) return
+      if (inflight) {
+        if (queued) console.debug(`[browser-display] coalesced superseded revision before=${version}`)
+        queued = send
+        return
+      }
+      send()
     }
     if (snapshot.overlay && pageID && input.api.capturePreview) {
       console.debug(`[browser-display] overlay=${snapshot.overlay} capture pageID=${pageID} revision=${version}`)

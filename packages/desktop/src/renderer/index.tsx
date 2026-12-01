@@ -165,17 +165,94 @@ const createPlatform = (refreshExtraAgents?: () => Promise<unknown> | unknown): 
     return desktopApi.runDesktopMenuAction(action)
   }
 
+  // electron-store rewrites the whole file synchronously on the main thread for
+  // every set (~6ms for the layout store). A panel drag changes the layout on
+  // every frame, so uncoalesced writes kept the main process busy and delayed
+  // every other IPC message (including the native browser view's bounds) by
+  // ~100ms. Writes to the same name+key are merged: the newest value is sent
+  // after a short quiet period, never later than STORE_MAX_WAIT_MS.
+  const STORE_QUIET_MS = 300
+  const STORE_MAX_WAIT_MS = 1000
+  const pendingWrites = new Map<
+    string,
+    {
+      name: string
+      key: string
+      value: string
+      first: number
+      timer: ReturnType<typeof setTimeout>
+      waiters: Array<{ resolve: () => void; reject: (error: unknown) => void }>
+    }
+  >()
+  const flushWrite = (id: string) => {
+    const entry = pendingWrites.get(id)
+    if (!entry) return
+    pendingWrites.delete(id)
+    clearTimeout(entry.timer)
+    void desktopApi.storeSet(entry.name, entry.key, entry.value).then(
+      () => entry.waiters.forEach((waiter) => waiter.resolve()),
+      (error) => entry.waiters.forEach((waiter) => waiter.reject(error)),
+    )
+  }
+  const flushAllWrites = () => {
+    for (const id of [...pendingWrites.keys()]) flushWrite(id)
+  }
+  const dropWrites = (match: (entry: { name: string; key: string }) => boolean) => {
+    for (const [id, entry] of [...pendingWrites]) {
+      if (!match(entry)) continue
+      clearTimeout(entry.timer)
+      pendingWrites.delete(id)
+      entry.waiters.forEach((waiter) => waiter.resolve())
+    }
+  }
+  const writeItem = (name: string, key: string, value: string) =>
+    new Promise<void>((resolve, reject) => {
+      const id = `${name}\u0000${key}`
+      const previous = pendingWrites.get(id)
+      if (previous) clearTimeout(previous.timer)
+      const first = previous?.first ?? Date.now()
+      const wait = Math.max(0, Math.min(STORE_QUIET_MS, first + STORE_MAX_WAIT_MS - Date.now()))
+      pendingWrites.set(id, {
+        name,
+        key,
+        value,
+        first,
+        timer: setTimeout(() => flushWrite(id), wait),
+        waiters: [...(previous?.waiters ?? []), { resolve, reject }],
+      })
+    })
+  window.addEventListener("pagehide", flushAllWrites)
+  window.addEventListener("beforeunload", flushAllWrites)
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushAllWrites()
+  })
+
   const storage = (() => {
     const cache = new Map<string, AsyncStorage>()
 
     const createStorage = (name: string) => {
       const api: AsyncStorage = {
-        getItem: (key: string) => desktopApi.storeGet(name, key),
-        setItem: (key: string, value: string) => desktopApi.storeSet(name, key, value),
-        removeItem: (key: string) => desktopApi.storeDelete(name, key),
-        clear: () => desktopApi.storeClear(name),
-        key: async (index: number) => (await desktopApi.storeKeys(name))[index],
-        getLength: () => desktopApi.storeLength(name),
+        getItem: (key: string) => {
+          const pending = pendingWrites.get(`${name}\u0000${key}`)
+          return pending ? Promise.resolve(pending.value) : desktopApi.storeGet(name, key)
+        },
+        setItem: (key: string, value: string) => writeItem(name, key, value),
+        removeItem: async (key: string) => {
+          dropWrites((entry) => entry.name === name && entry.key === key)
+          await desktopApi.storeDelete(name, key)
+        },
+        clear: async () => {
+          dropWrites((entry) => entry.name === name)
+          await desktopApi.storeClear(name)
+        },
+        key: async (index: number) => {
+          flushAllWrites()
+          return (await desktopApi.storeKeys(name))[index]
+        },
+        getLength: () => {
+          flushAllWrites()
+          return desktopApi.storeLength(name)
+        },
         get length() {
           return api.getLength()
         },
