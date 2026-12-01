@@ -519,13 +519,10 @@ export class BrowserController {
       entry.appliedBounds.height === actual.height
     )
       return
-    const toggled = entry.appliedVisible !== shouldShow
     entry.appliedVisible = shouldShow
     entry.appliedBounds = actual
     entry.view.setBounds(actual)
-    // Drag frames only move the rect; re-asserting visibility each frame
-    // forces an extra native layer update per step.
-    if (toggled) entry.view.setVisible(shouldShow)
+    entry.view.setVisible(shouldShow)
     log(
       "hit-region",
       `partition=${partition} visible=${shouldShow} x=${actual.x} y=${actual.y} width=${actual.width} height=${actual.height}`,

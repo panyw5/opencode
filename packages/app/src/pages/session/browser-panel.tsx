@@ -126,16 +126,6 @@ export function BrowserPanel(props: { class?: string }) {
     service.presentation()
     display.sync()
   })
-  // ResizeObserver callbacks run after layout and before paint, so syncing
-  // there sends the new rect in the same frame the DOM moves. Deferring to the
-  // next animation frame made the native view trail the panel by a frame.
-  const resized = () => {
-    if (frame !== undefined) {
-      cancelAnimationFrame(frame)
-      frame = undefined
-    }
-    display.sync()
-  }
   createEffect(() => {
     if (!maximized()) return
     // A presentation for another tab returns to the dock rather than replacing
@@ -145,7 +135,7 @@ export function BrowserPanel(props: { class?: string }) {
       return
     }
     schedule()
-    const observer = new ResizeObserver(resized)
+    const observer = new ResizeObserver(() => display.sync())
     if (floatingPlaceholder) observer.observe(floatingPlaceholder)
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || dialog.active || event.defaultPrevented) return
@@ -161,7 +151,10 @@ export function BrowserPanel(props: { class?: string }) {
   onMount(() => {
     display.start()
     if (!placeholder) return
-    const observer = new ResizeObserver(resized)
+    // ResizeObserver callbacks run after layout and before paint, so syncing
+    // there sends the new rect in the same frame the DOM moves. Deferring to
+    // the next animation frame made the native view trail the panel by a frame.
+    const observer = new ResizeObserver(() => display.sync())
     observer.observe(placeholder)
     const overlays = new MutationObserver(schedule)
     overlays.observe(document.body, {
