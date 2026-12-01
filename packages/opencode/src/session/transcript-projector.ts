@@ -22,6 +22,7 @@ export function makeTranscriptProjector(input: {
   agent: string
   model: { providerID: ProviderID; modelID: ModelID }
   initialText: string
+  initialTimestamp?: number
   initialMessageID?: MessageID
   /** Set false when the caller already wrote the user message for this turn. */
   writeInitialUser?: boolean
@@ -43,10 +44,10 @@ export function makeTranscriptProjector(input: {
   let initialized = false
   let finalized = false
 
-  const turn = (text: string, messageID?: MessageID, writeUser = true) =>
+  const turn = (text: string, messageID?: MessageID, writeUser = true, timestamp = Date.now()) =>
     Effect.gen(function* () {
       if (assistant) {
-        assistant.time.completed = Date.now()
+        assistant.time.completed = Math.max(assistant.time.created, timestamp)
         yield* sessions.updateMessage(assistant)
       }
       userID = messageID ?? MessageID.ascending()
@@ -57,7 +58,7 @@ export function makeTranscriptProjector(input: {
           role: "user",
           agent,
           model,
-          time: { created: Date.now() },
+          time: { created: timestamp },
         })
         yield* sessions.updatePart({
           id: PartID.ascending(),
@@ -78,7 +79,7 @@ export function makeTranscriptProjector(input: {
         path: { cwd: session.directory, root: session.directory },
         cost: 0,
         tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-        time: { created: Date.now() },
+        time: { created: timestamp },
       }
       assistants.push(assistant)
       yield* sessions.updateMessage(assistant)
@@ -89,7 +90,12 @@ export function makeTranscriptProjector(input: {
       Effect.gen(function* () {
         if (finalized && !final) return
         if (!initialized) {
-          yield* turn(input.initialText, input.initialMessageID, input.writeInitialUser !== false)
+          yield* turn(
+            input.initialText,
+            input.initialMessageID,
+            input.writeInitialUser !== false,
+            input.initialTimestamp,
+          )
           initialized = true
         }
         for (const item of items) pending.set(item.id, { ...pending.get(item.id), ...item })
@@ -113,14 +119,18 @@ export function makeTranscriptProjector(input: {
               written.set(key, signature)
               continue
             }
-            yield* turn(item.text ?? "")
+            yield* turn(item.text ?? "", undefined, true, item.timestamp)
             written.set(key, signature)
             continue
           }
-          const ref = parts.get(key) ?? { id: PartID.ascending(), messageID: assistant.id, start: Date.now() }
+          const ref = parts.get(key) ?? {
+            id: PartID.ascending(),
+            messageID: assistant.id,
+            start: item.timestamp ?? Date.now(),
+          }
           // The first close timestamp wins — later flushes (incl. final) must not
           // push the end past when the chunk was actually superseded.
-          if (closed && ref.end === undefined) ref.end = Date.now()
+          if (closed && ref.end === undefined) ref.end = item.timestamp ?? Date.now()
           parts.set(key, ref)
           const base = { id: ref.id, sessionID: session.id, messageID: ref.messageID }
           const time = {

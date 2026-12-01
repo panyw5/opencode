@@ -504,7 +504,28 @@ export const layer = Layer.effect(
 
       if (ag.model) add(yield* optionalModel(ag.model.providerID, ag.model.modelID))
       add(yield* provider.getSmallModel(input.providerID))
-      add(yield* optionalModel(input.providerID, input.modelID))
+      const sessionModel = yield* optionalModel(input.providerID, input.modelID)
+      add(sessionModel)
+      if (!sessionModel) {
+        const fallback = yield* provider.defaultModel().pipe(Effect.option)
+        if (Option.isSome(fallback)) {
+          yield* elog.info("ensureTitle using default model fallback for unresolved session provider", {
+            sessionID: input.session.id,
+            sessionProviderID: input.providerID,
+            sessionModelID: input.modelID,
+            fallbackProviderID: fallback.value.providerID,
+            fallbackModelID: fallback.value.modelID,
+          })
+          add(yield* provider.getSmallModel(fallback.value.providerID))
+          add(yield* optionalModel(fallback.value.providerID, fallback.value.modelID))
+        } else {
+          yield* elog.warn("ensureTitle default model fallback unavailable", {
+            sessionID: input.session.id,
+            sessionProviderID: input.providerID,
+            sessionModelID: input.modelID,
+          })
+        }
+      }
 
       if (candidates.length === 0) {
         yield* elog.warn("ensureTitle no model candidates", {
@@ -514,6 +535,12 @@ export const layer = Layer.effect(
         })
         return undefined as string | undefined
       }
+
+      yield* elog.info("ensureTitle candidates resolved", {
+        sessionID: input.session.id,
+        force: input.force ?? false,
+        candidates: candidates.map((m) => `${m.providerID}/${m.id}`),
+      })
 
       for (const mdl of candidates) {
         const attempt = yield* Effect.gen(function* () {
@@ -595,7 +622,25 @@ export const layer = Layer.effect(
           ),
         )
         if (attempt) {
+          if (!input.force) {
+            const latest = yield* sessions.get(input.session.id).pipe(Effect.option)
+            if (Option.isSome(latest) && !Session.isDefaultTitle(latest.value.title)) {
+              yield* elog.info("ensureTitle skipped write because session title already changed", {
+                sessionID: input.session.id,
+                currentTitle: latest.value.title,
+                generatedTitle: attempt,
+              })
+              return latest.value.title
+            }
+          }
           const next = isScheduledSessionTitle(input.session.title) ? markScheduledSessionTitle(attempt) : attempt
+          yield* elog.info("ensureTitle applying generated title", {
+            sessionID: input.session.id,
+            providerID: mdl.providerID,
+            modelID: mdl.id,
+            force: input.force ?? false,
+            title: next,
+          })
           yield* sessions.setTitle({ sessionID: input.session.id, title: next })
           return next
         }
@@ -622,12 +667,16 @@ export const layer = Layer.effect(
       force?: boolean
     }) {
       const session = yield* sessions.get(input.sessionID)
-      // External channel agents own their titles and use a synthetic provider.
-      if (session.channel) return session
       const history = yield* sessions.messages({ sessionID: input.sessionID }).pipe(Effect.orDie)
       const real = (m: MessageV2.WithParts) =>
         m.info.role === "user" && !m.parts.every((p) => "synthetic" in p && p.synthetic)
       const users = history.filter(real)
+      yield* elog.info("generateTitle start", {
+        sessionID: input.sessionID,
+        channelAdvisor: session.channel?.advisor,
+        force: input.force ?? true,
+        userPromptCount: users.length,
+      })
       if (users.length === 0) {
         return yield* Effect.fail(new NamedError.Unknown({ message: "No user prompts found to generate a title" }))
       }
@@ -2100,7 +2149,34 @@ export const layer = Layer.effect(
           sessionID: input.sessionID,
           advisor: existing.channel.advisor,
         })
-        return yield* channel.prompt(input)
+        return yield* channel.prompt(input, {
+          onTurnStart: ({ providerID, modelID }) =>
+            Effect.gen(function* () {
+              const current = yield* sessions.get(input.sessionID).pipe(Effect.option)
+              if (Option.isNone(current)) return
+              if (!Session.isDefaultTitle(current.value.title)) {
+                yield* elog.debug("channel title generation skipped (non-default title)", {
+                  sessionID: input.sessionID,
+                  title: current.value.title,
+                })
+                return
+              }
+              const msgs = yield* sessions.messages({ sessionID: input.sessionID }).pipe(Effect.orDie)
+              yield* elog.info("channel title generation scheduled", {
+                sessionID: input.sessionID,
+                advisor: existing.channel!.advisor,
+                providerID,
+                modelID,
+                messageCount: msgs.length,
+              })
+              yield* title({
+                session: current.value,
+                history: msgs,
+                providerID,
+                modelID,
+              }).pipe(Effect.ignore, Effect.forkIn(scope))
+            }),
+        })
       }
       let revision = yield* state.revision(input.sessionID, lastAssistant(input.sessionID))
       yield* elog.info("prompt preparation registered", { sessionID: input.sessionID, revision })

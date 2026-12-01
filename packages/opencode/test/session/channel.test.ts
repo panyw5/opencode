@@ -1,12 +1,16 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
+import path from "node:path"
+import { writeFile } from "node:fs/promises"
 import type { Config } from "@/config/config"
 import { Server } from "@/server/server"
 import { MessageID, PartID } from "../../src/session/schema"
 import { TestInstance } from "../fixture/fixture"
 import { pollWithTimeout, testEffect } from "../lib/effect"
+import { TestLLMServer } from "../lib/llm-server"
 
 const it = testEffect(Layer.empty)
+const llmIt = testEffect(TestLLMServer.layer)
 const fixture = `${import.meta.dir}/../fixture/acp-agent.mjs`
 
 const config = {
@@ -270,5 +274,138 @@ describe("session-level external channel", () => {
         )
       }),
     { config: listConfig },
+  )
+
+  llmIt.instance("auto-generates and manually regenerates titles for ACP channel sessions via fallback provider", () =>
+    Effect.gen(function* () {
+      const instance = yield* TestInstance
+      const llm = yield* TestLLMServer
+      const channelWithProvider = {
+        ...config,
+        model: "test/test-model",
+        provider: {
+          test: {
+            name: "Test",
+            id: "test",
+            env: [],
+            npm: "@ai-sdk/openai-compatible",
+            models: {
+              "test-model": {
+                id: "test-model",
+                name: "Test Model",
+                attachment: false,
+                reasoning: false,
+                temperature: false,
+                tool_call: true,
+                release_date: "2025-01-01",
+                limit: { context: 100000, output: 10000 },
+                cost: { input: 0, output: 0 },
+                options: {},
+              },
+            },
+            options: {
+              apiKey: "test-key",
+              baseURL: llm.url,
+            },
+          },
+        },
+      }
+      yield* Effect.promise(() =>
+        writeFile(path.join(instance.directory, "opencode.json"), JSON.stringify(channelWithProvider, null, 2)),
+      )
+
+      const created = yield* create(instance)
+      expect(created.status).toBe(200)
+      const sessionID = created.body.id as string
+      expect(created.body.title).toMatch(/^New session - /)
+
+      // First turn auto-generates title in the background using the fallback provider.
+      // TestLLMServer automatically replies "E2E Title" to title-generation requests.
+      const first = yield* prompt(instance, sessionID, [textPart("investigate ACP channel title generation")])
+      expect(first.status).toBe(200)
+
+      const autoTitled = yield* pollWithTimeout(
+        Effect.gen(function* () {
+          const info = yield* call(instance, `/session/${sessionID}`)
+          return info.body?.title === "E2E Title" ? info.body : undefined
+        }),
+        "ACP channel session did not auto-generate title",
+        10000,
+      )
+      expect(autoTitled.title).toBe("E2E Title")
+
+      // Rename the session, send a second turn, then trigger manual title regeneration.
+      const renamed = yield* call(instance, `/session/${sessionID}`, {
+        method: "PATCH",
+        body: { title: "Manual Placeholder Title" },
+      })
+      expect(renamed.status).toBe(200)
+      expect(renamed.body.title).toBe("Manual Placeholder Title")
+
+      const second = yield* prompt(instance, sessionID, [textPart("add fallback model coverage")])
+      expect(second.status).toBe(200)
+
+      const regenerated = yield* call(instance, `/session/${sessionID}/generate_title`, { method: "POST" })
+      expect(regenerated.status).toBe(200)
+      expect(regenerated.body.title).toBe("E2E Title")
+
+      const inputs = yield* llm.inputs
+      expect(inputs.length).toBeGreaterThanOrEqual(2)
+      const manualBody = JSON.stringify(inputs[inputs.length - 1])
+      expect(manualBody).toContain("investigate ACP channel title generation")
+      expect(manualBody).toContain("add fallback model coverage")
+    }),
+  )
+
+  it.instance(
+    "applies ACP session_info_update titles for default-titled sessions without overwriting custom titles",
+    () =>
+      Effect.gen(function* () {
+        const instance = yield* TestInstance
+        const created = yield* create(instance)
+        expect(created.status).toBe(200)
+        const sessionID = created.body.id as string
+
+        const first = yield* prompt(instance, sessionID, [textPart("hello from acp")])
+        expect(first.status).toBe(200)
+
+        const synced = yield* pollWithTimeout(
+          Effect.gen(function* () {
+            const info = yield* call(instance, `/session/${sessionID}`)
+            return info.body?.title === "ACP Reported Title" ? info.body : undefined
+          }),
+          "ACP session_info_update title was not synced",
+          10000,
+        )
+        expect(synced.title).toBe("ACP Reported Title")
+
+        // Custom title must not be overwritten by subsequent session_info_update events.
+        const custom = yield* call(instance, "/session", {
+          method: "POST",
+          body: {
+            title: "User Pinned Title",
+            channel: { kind: "acp", advisor: "codex" },
+            permission: allowAll,
+          },
+        })
+        expect(custom.status).toBe(200)
+        const customID = custom.body.id as string
+        const reply = yield* prompt(instance, customID, [textPart("hello again")])
+        expect(reply.status).toBe(200)
+        const after = yield* call(instance, `/session/${customID}`)
+        expect(after.body.title).toBe("User Pinned Title")
+      }),
+    {
+      config: {
+        agent_backends: {
+          codex: {
+            type: "acp",
+            command: [process.execPath, fixture],
+            env: { ACP_FIXTURE_SESSION_TITLE: "ACP Reported Title" },
+          },
+        },
+        agent_channels: { idle_timeout_ms: 60_000 },
+      },
+    },
   )
 })
