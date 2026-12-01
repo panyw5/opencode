@@ -226,8 +226,8 @@ export function createPathHelpers(scope: () => string, context?: () => PathConte
     if (!root) return path
 
     const windowsRoot = /^[A-Za-z]:/.test(root) || root.startsWith("\\\\")
-    const canonRoot = windowsRoot ? root.replace(/\\/g, "/").toLowerCase() : root.replace(/\\/g, "/")
-    const canonPath = windowsRoot ? path.replace(/\\/g, "/").toLowerCase() : path.replace(/\\/g, "/")
+    const canonRoot = windowsRoot ? logical(root).toLowerCase() : logical(root)
+    const canonPath = windowsRoot ? logical(path).toLowerCase() : logical(path)
     if (
       canonPath.startsWith(canonRoot) &&
       (canonRoot.endsWith("/") || canonPath === canonRoot || canonPath[canonRoot.length] === "/")
@@ -264,7 +264,7 @@ export function createPathHelpers(scope: () => string, context?: () => PathConte
 
   const normalize = (input: string) => {
     let path = input
-    if (input.startsWith("file:")) {
+    if (input.startsWith("file://")) {
       path = parseStandardFileUrl(input) ?? parseTabPath(input) ?? input
     }
     return resolvePath(path)
@@ -290,7 +290,12 @@ export function createPathHelpers(scope: () => string, context?: () => PathConte
     return resolvePath(decoded)
   }
 
-  const tab = (input: string) => `file://${encodeFilePath(normalize(input), { foldBackslash: foldSeparators() })}`
+  const encodeTab = (path: string) => `file://${encodeFilePath(path, { foldBackslash: foldSeparators() })}`
+  const tab = (input: string) => encodeTab(normalize(input))
+  const normalizeTab = (input: string) => {
+    const path = fromTab(input)
+    return path === undefined ? input : encodeTab(path)
+  }
 
   const pathFromTab = (tabValue: string) => fromTab(tabValue)
 
@@ -303,6 +308,7 @@ export function createPathHelpers(scope: () => string, context?: () => PathConte
     fromTab,
     fromFileUrl,
     tab,
+    normalizeTab,
     pathFromTab,
     normalizeDir,
   }

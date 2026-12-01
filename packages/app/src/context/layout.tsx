@@ -21,6 +21,7 @@ import { sameWorkspacePath, workspaceKey, workspacePathContext } from "@/pages/l
 import { createScrollPersistence, type SessionScroll } from "./layout-scroll"
 import { useLanguage } from "@/context/language"
 import { createPathHelpers } from "./file/path"
+import type { PathContext } from "@opencode-ai/core/util/path"
 import { removeSessionTabSubtree } from "@/components/session/session-bar-parent"
 import { restoreRightPanel, toggleRightPanel, rightPanelGeometry, type RightPanel } from "./right-panel"
 import { browserApi } from "@/browser/types"
@@ -260,18 +261,18 @@ export function fileViewerTabCloseGuard(tab: string, session: string): "block" |
 /** Collapse file preview after close when no file tabs remain. */
 export const shouldAutoCollapseFilePreview = (remainingTabs: readonly string[]) => !remainingTabs.some(isSessionFileTab)
 
-const sessionPath = (key: string) => {
+const sessionPath = (key: string, context: (directory: string) => PathContext) => {
   const dir = key.split("/")[0]
   if (!dir) return
   const root = decode64(dir)
   if (!root) return
-  return createPathHelpers(() => root)
+  return createPathHelpers(() => root, () => context(root))
 }
 
 const normalizeSessionTab = (path: ReturnType<typeof createPathHelpers> | undefined, tab: string) => {
   if (!tab.startsWith("file://")) return tab
   if (!path) return tab
-  return path.tab(tab)
+  return path.normalizeTab(tab)
 }
 
 const normalizeSessionTabList = (path: ReturnType<typeof createPathHelpers> | undefined, all: string[]) => {
@@ -284,8 +285,7 @@ const normalizeSessionTabList = (path: ReturnType<typeof createPathHelpers> | un
   })
 }
 
-const normalizeStoredSessionTabs = (key: string, tabs: SessionTabs) => {
-  const path = sessionPath(key)
+const normalizeStoredSessionTabs = (path: ReturnType<typeof sessionPath>, tabs: SessionTabs) => {
   return {
     all: normalizeSessionTabList(path, tabs.all),
     active: tabs.active ? normalizeSessionTab(path, tabs.active) : tabs.active,
@@ -299,6 +299,8 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
     const globalSync = useGlobalSync()
     const server = useServer()
     const platform = usePlatform()
+    const pathContext = (directory: string) =>
+      workspacePathContext({ os: platform.os, isLocal: !!server.isLocal(), directory })
     const language = useLanguage()
     const isRecord = (value: unknown): value is Record<string, unknown> =>
       typeof value === "object" && value !== null && !Array.isArray(value)
@@ -357,7 +359,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
               all: tabs.all.filter((tab): tab is string => typeof tab === "string"),
               active: typeof tabs.active === "string" ? tabs.active : undefined,
             }
-            const normalized = normalizeStoredSessionTabs(key, current)
+            const normalized = normalizeStoredSessionTabs(sessionPath(key, pathContext), current)
             if (current.all.length !== tabs.all.length) changed = true
             if (!same(current.all, normalized.all) || current.active !== normalized.active) changed = true
             if (tabs.active !== undefined && typeof tabs.active !== "string") changed = true
@@ -1416,7 +1418,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       },
       tabs(sessionKey: string | Accessor<string>) {
         const key = createSessionKeyReader(sessionKey, ensureKey)
-        const path = createMemo(() => sessionPath(key()))
+        const path = createMemo(() => sessionPath(key(), pathContext))
         const tabs = createMemo(() => store.sessionTabs[key()] ?? { all: [] })
         const normalize = (tab: string) => normalizeSessionTab(path(), tab)
         const normalizeAll = (all: string[]) => normalizeSessionTabList(path(), all)

@@ -93,6 +93,7 @@ import {
 } from "@/pages/session/helpers"
 import { MessageTimeline, type MessageTimelineViewport } from "@/pages/session/timeline/message-timeline"
 import { PRESENTATION_SOURCE_EVENT, type PresentationSourceRequest } from "@/pages/session/presentation-source"
+import { markdownHeadingLine } from "@/pages/session/markdown-heading-line"
 import { type DiffStyle, SessionReviewTab, type SessionReviewTabProps } from "@/pages/session/review-tab"
 import { useSessionLayout } from "@/pages/session/session-layout"
 import { isExtraAgentDirectory } from "@/pages/layout/extra-agents"
@@ -186,18 +187,14 @@ function list(value: unknown): FileDiff[] {
   return Array.isArray(value) ? value : []
 }
 
-function joinWorkspacePath(root: string, child: string) {
-  const slash = /^[A-Za-z]:\\|\\\\/.test(root) || root.includes("\\") ? "\\" : "/"
-  return root.replace(/[\\/]+$/, "") + slash + child.replace(/^[\\/]+/, "")
+function absoluteFileLinkPath(root: string, path: string, windows: boolean) {
+  if (path.startsWith("/") || (windows && /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path))) return path
+  return `${root.replace(windows ? /[\\/]+$/ : /\/+$/, "")}/${path}`
 }
 
-function absoluteFileLinkPath(root: string, raw: string, normalized: string) {
-  if (/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(raw)) return raw
-  return joinWorkspacePath(root, normalized)
-}
-
-function parentDirectory(input: string) {
-  const index = Math.max(input.lastIndexOf("/"), input.lastIndexOf("\\"))
+function parentDirectory(input: string, windows: boolean) {
+  const index = windows ? Math.max(input.lastIndexOf("/"), input.lastIndexOf("\\")) : input.lastIndexOf("/")
+  if (index === 0 || (windows && /^[A-Za-z]:[\\/]$/.test(input.slice(0, index + 1)))) return input.slice(0, index + 1)
   return index > 0 ? input.slice(0, index) : input
 }
 
@@ -1038,6 +1035,7 @@ export default function Page() {
       path: "",
       line: undefined as number | undefined,
       endLine: undefined as number | undefined,
+      heading: undefined as string | undefined,
       x: 0,
       y: 0,
     },
@@ -2010,10 +2008,15 @@ export default function Page() {
     loadFile: file.preparePreview,
   })
 
-  const openFileLinkPreview = (raw: string, path: string, line?: number, endLine?: number) => {
+  let fileLinkRequest = 0
+  onCleanup(() => fileLinkRequest++)
+  const openFileLinkPreview = (raw: string, path: string, line?: number, endLine?: number, heading?: string) => {
+    const request = ++fileLinkRequest
+    const session = params.id
+    const directory = sdk.directory
     const tab = file.tab(path)
     console.debug(
-      `[file-link] preview start session=${params.id ?? "none"} root=${sdk.directory} raw=${raw} path=${path} line=${line ?? "none"} endLine=${endLine ?? "none"} tab=${tab}`,
+      `[file-link] preview start session=${session ?? "none"} root=${directory} raw=${raw} path=${path} line=${line ?? "none"} endLine=${endLine ?? "none"} heading=${heading ?? "none"} tab=${tab}`,
     )
     tabs().open(tab)
     void file.preparePreview(path).then(() => {
@@ -2021,6 +2024,11 @@ export default function Page() {
       console.debug(
         `[file-link] load session=${params.id ?? "none"} root=${sdk.directory} path=${path} loaded=${String(!!state?.loaded)} error=${state?.error ?? "none"}`,
       )
+      if (!heading || line || request !== fileLinkRequest || session !== params.id || directory !== sdk.directory) return
+      if (tabs().active() !== tab || state?.content?.type !== "text") return
+      const target = markdownHeadingLine(state.content.content, heading)
+      console.debug(`[file-link] heading resolved session=${session ?? "none"} path=${path} heading=${heading} line=${target ?? "none"}`)
+      if (target !== undefined) file.requestSelection(path, { start: target, end: target })
     })
     if (line && line > 0) {
       // requestSelection bumps the file's selectionSeq even when the range is
@@ -2067,13 +2075,13 @@ export default function Page() {
     const parsedEndLine = Number.parseInt(link.dataset.endLine ?? "", 10)
     const endLine = Number.isFinite(parsedEndLine) && parsedEndLine > 0 ? parsedEndLine : undefined
     if (!path) return
-    return { link, raw, path, line, endLine }
+    return { link, raw, path, line, endLine, heading: link.dataset.heading }
   }
 
   const handleFileLinkHover = (event: MouseEvent) => {
     const entry = fileLinkFromTarget(event.target)
     if (!entry) return
-    const absolute = absoluteFileLinkPath(sdk.directory, entry.raw, entry.path)
+    const absolute = absoluteFileLinkPath(sdk.directory, entry.path, sdk.pathContext.platform === "win32")
     if (entry.link.title === absolute) return
     entry.link.title = absolute
     console.debug(
@@ -2089,7 +2097,7 @@ export default function Page() {
     }
     event.preventDefault()
     event.stopPropagation()
-    const absolute = absoluteFileLinkPath(sdk.directory, entry.raw, entry.path)
+    const absolute = absoluteFileLinkPath(sdk.directory, entry.path, sdk.pathContext.platform === "win32")
     entry.link.title = absolute
     setStore("fileLinkMenu", {
       open: true,
@@ -2097,6 +2105,7 @@ export default function Page() {
       path: entry.path,
       line: entry.line,
       endLine: entry.endLine,
+      heading: entry.heading,
       x: event.clientX,
       y: event.clientY,
     })
@@ -2106,22 +2115,7 @@ export default function Page() {
   }
 
   const fileLinkMenuAbsolutePath = () =>
-    absoluteFileLinkPath(sdk.directory, store.fileLinkMenu.raw, store.fileLinkMenu.path)
-
-  const revealFileLink = () => {
-    const target = fileLinkMenuAbsolutePath()
-    if (!target || platform.platform !== "desktop" || !server.isLocal()) return
-    const open = platform.openInFinder ? platform.openInFinder(target) : platform.openPath?.(parentDirectory(target))
-    if (!open) return
-    console.debug(`[file-link] context reveal start session=${params.id ?? "none"} target=${target}`)
-    void Promise.resolve(open)
-      .then(() => console.debug(`[file-link] context reveal done session=${params.id ?? "none"} target=${target}`))
-      .catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : String(err)
-        console.warn(`[file-link] context reveal failed session=${params.id ?? "none"} target=${target} err=${message}`)
-        showToast({ variant: "error", title: language.t("common.requestFailed"), description: message })
-      })
-  }
+    absoluteFileLinkPath(sdk.directory, store.fileLinkMenu.path, sdk.pathContext.platform === "win32")
 
   const copyFileLinkPath = () => {
     const target = fileLinkMenuAbsolutePath()
@@ -2138,17 +2132,18 @@ export default function Page() {
     )
   }
 
-  const revealFileLocation = (raw: string, path: string) => {
+  const revealFileLocation = (path: string) => {
     if (platform.platform !== "desktop" || !server.isLocal() || (!platform.openInFinder && !platform.openPath)) {
       console.warn(
         `[file-link] reveal unavailable session=${params.id ?? "none"} platform=${platform.platform} local=${String(server.isLocal())}`,
       )
       return
     }
-    const target = absoluteFileLinkPath(sdk.directory, raw, path)
+    const windows = sdk.pathContext.platform === "win32"
+    const target = absoluteFileLinkPath(sdk.directory, path, windows)
     console.debug(`[file-link] reveal session=${params.id ?? "none"} target=${target}`)
     void Promise.resolve()
-      .then(() => (platform.openInFinder ? platform.openInFinder(target) : platform.openPath!(parentDirectory(target))))
+      .then(() => (platform.openInFinder ? platform.openInFinder(target) : platform.openPath?.(parentDirectory(target, windows))))
       .then(() => console.debug(`[file-link] revealed session=${params.id ?? "none"} target=${target}`))
       .catch((err: unknown) => {
         const message = err instanceof Error ? err.message : String(err)
@@ -2173,10 +2168,10 @@ export default function Page() {
 
     if (event.metaKey || event.ctrlKey) {
       // Cmd+click / Ctrl+click: open the file's folder in the OS file manager.
-      revealFileLocation(entry.raw, entry.path)
+      revealFileLocation(entry.path)
       return
     }
-    openFileLinkPreview(entry.raw, entry.path, entry.line, entry.endLine)
+    openFileLinkPreview(entry.raw, entry.path, entry.line, entry.endLine, entry.heading)
   }
 
   const changesTitle = () => {
@@ -2382,7 +2377,7 @@ export default function Page() {
     if (input.event.metaKey || input.event.ctrlKey) {
       input.event.preventDefault()
       input.event.stopPropagation()
-      revealFileLocation(input.file, file.normalize(input.file))
+      revealFileLocation(file.normalize(input.file))
       return
     }
     openTurnReview(input)
@@ -2398,7 +2393,7 @@ export default function Page() {
 
   const revealTurnDiffFile = (path: string) => {
     console.debug(`[turn-review] card reveal file session=${params.id ?? "none"} file=${path}`)
-    revealFileLocation(path, file.normalize(path))
+    revealFileLocation(file.normalize(path))
   }
 
   const copyTurnDiffFilePath = (path: string) => {
@@ -4050,6 +4045,7 @@ export default function Page() {
                   store.fileLinkMenu.path,
                   store.fileLinkMenu.line,
                   store.fileLinkMenu.endLine,
+                  store.fileLinkMenu.heading,
                 )
               }
             >
@@ -4062,7 +4058,7 @@ export default function Page() {
               disabled={
                 platform.platform !== "desktop" || !server.isLocal() || (!platform.openInFinder && !platform.openPath)
               }
-              onSelect={revealFileLink}
+              onSelect={() => revealFileLocation(store.fileLinkMenu.path)}
             >
               <DropdownMenu.Icon>
                 <Icon name="folder" size="small" />

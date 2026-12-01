@@ -200,6 +200,18 @@ describe("markdown fileLink", () => {
     })
   })
 
+  test("separates a Markdown heading from the path and preserves encoded filename hashes", () => {
+    expect(markdownFileLink("Notes/T3%20proof.md#3-从-panpeelaers-的反演闭式出发")).toMatchObject({
+      path: "Notes/T3 proof.md",
+      heading: "3-从-panpeelaers-的反演闭式出发",
+    })
+    expect(markdownFileLink("Notes/C%23.md#%E5%8F%82%E8%80%83")).toMatchObject({
+      path: "Notes/C#.md",
+      heading: "参考",
+    })
+    expect(markdownFileLink("Notes/C%23L12.md")?.path).toBe("Notes/C#L12.md")
+  })
+
   test("decodes spaces in explicit markdown file links", () => {
     expect(markdownFileLink("Notes/representation%20theory.md#L12C4")).toEqual({
       path: "Notes/representation theory.md",
@@ -212,6 +224,17 @@ describe("markdown fileLink", () => {
     expect(markdownFileLink("https://opencode.ai/docs/file-links")).toBeUndefined()
     expect(markdownFileLink("mailto:test@example.com")).toBeUndefined()
     expect(markdownFileLink("#local-heading")).toBeUndefined()
+  })
+
+  test("interprets only literal delimiters as line syntax and leaves separators to the workspace", () => {
+    expect(markdownFileLink("Notes/report%3A12")?.path).toBe("Notes/report:12")
+    expect(markdownFileLink("Notes/report.md%3A12:4-6")).toMatchObject({
+      path: "Notes/report.md:12",
+      line: 4,
+      endLine: 6,
+    })
+    expect(markdownFileLink("Notes/a%5Cb.md")?.path).toBe("Notes/a\\b.md")
+    expect(markdownFileLink("C:\\repo\\report.md:12")).toMatchObject({ path: "C:\\repo\\report.md", line: 12 })
   })
 })
 

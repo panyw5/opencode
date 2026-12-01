@@ -76,7 +76,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
     const extensionHost = useExtensionHost()
 
     const scope = createMemo(() => sdk.directory)
-    const path = createPathHelpers(scope)
+    const path = createPathHelpers(scope, () => sdk.pathContext)
     const tabs = layout.tabs(() => `${params.dir}${params.id ? "/" + params.id : ""}`)
 
     const [store, setStore] = createStore<{

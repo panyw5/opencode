@@ -69,9 +69,17 @@ describe("explicit source parsers (path contract)", () => {
     const encoded = path.tab("src/a\\b.ts")
     expect(encoded).toBe(`file://src/${encodeURIComponent("a\\b.ts")}`)
     expect(path.pathFromTab(encoded)).toBe("src/a\\b.ts")
+    expect(path.normalizeTab(encoded)).toBe(encoded)
     // legacy default (no context) folds backslashes like the old encoder
     const legacy = createPathHelpers(() => "/repo")
     expect(legacy.tab("src/a\\b.ts")).toBe("file://src/a/b.ts")
+  })
+
+  test("preserves a POSIX filename that starts with file:", () => {
+    const path = createPathHelpers(() => "/repo", () => ({ platform: "darwin", kind: "local-filesystem" }))
+    const tab = path.tab("file:notes.md")
+    expect(path.pathFromTab(tab)).toBe("file:notes.md")
+    expect(path.normalizeTab(tab)).toBe(tab)
   })
 
   test("tab decode happens once per segment and never re-decodes", () => {

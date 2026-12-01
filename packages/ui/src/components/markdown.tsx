@@ -306,6 +306,7 @@ export type FileLink = {
   line?: number
   col?: number
   endLine?: number
+  heading?: string
 }
 
 const urlPattern = /^https?:\/\/[^\s<>()`"']+$/
@@ -321,36 +322,48 @@ function codeUrl(text: string) {
   }
 }
 
-export function markdownFileLink(href: string) {
-  if (!href || href.startsWith("#")) return
-  let value = href.trim()
+function decodeFileLinkPart(value: string) {
   try {
-    value = decodeURIComponent(value)
+    return decodeURIComponent(value)
   } catch {
-    // Keep malformed percent escapes literal; the file loader will report a useful error if needed.
+    return value
   }
+}
+
+export function markdownFileLink(href: string) {
+  const target = href.trim()
+  const hashIndex = target.indexOf("#")
+  if (hashIndex === 0) return
+  const value = hashIndex < 0 ? target : target.slice(0, hashIndex)
+  const fragment = hashIndex < 0 ? undefined : decodeFileLinkPart(target.slice(hashIndex + 1))
   if (!value) return
   const win = /^[A-Za-z]:[\\/]/.test(value)
-  if (!win && /^[A-Za-z][A-Za-z\d+.-]*:/.test(value)) return
+  const suffix = value.match(/:(\d+)(?:-(\d+))?(?::(\d+))?$/)
+  const encodedPath = suffix ? value.slice(0, -suffix[0].length) : value
+  if (!win && /^[A-Za-z][A-Za-z\d+.-]*:/.test(encodedPath)) return
 
   // GitHub-style hash anchors: "#L20", "#L20C3", "#L20-L30", "#L20C3-L30C7".
-  const hash = value.match(/#L(\d+)(?:C(\d+))?(?:-L(\d+)(?:C(\d+))?)?$/i)
+  const hash = fragment?.match(/^L(\d+)(?:C(\d+))?(?:-L(\d+)(?:C(\d+))?)?$/i)
   const hashLine = hash?.[1] ? Number(hash[1]) : undefined
   const hashCol = hash?.[2] ? Number(hash[2]) : undefined
   const hashEndLine = hash?.[3] ? Number(hash[3]) : undefined
-  const base = hash ? value.slice(0, -hash[0].length) : value
-  const line = base.match(/:(\d+)(?:-(\d+))?(?::(\d+))?$/)
-  const path = line && (!win || base.indexOf(":") !== 1) ? base.slice(0, -line[0].length) : base
+  const decodedPath = decodeFileLinkPart(encodedPath)
+  const markdown = /\.(md|markdown|mdx)$/i.test(decodedPath)
+  const heading = markdown && !hash ? fragment : undefined
+  const literalHash = !hash && !markdown && fragment !== undefined
+  const path = literalHash ? `${decodeFileLinkPart(value)}#${fragment}` : decodedPath
+  const location = literalHash ? undefined : suffix
   const next = path.replace(/[\\/]+$/, "")
   if (!next || next !== path) return
   const leaf = next.split(/[\\/]/).at(-1) ?? ""
   if (!/[\\/]/.test(next) && !leaf.includes(".")) return
 
   const link: FileLink = {
-    path: path.replace(/\\/g, "/"),
-    line: hashLine ?? (line?.[1] ? Number(line[1]) : undefined),
-    col: hashCol ?? (line?.[3] ? Number(line[3]) : undefined),
-    endLine: hashEndLine ?? (line?.[2] ? Number(line[2]) : undefined),
+    path,
+    line: hashLine ?? (location?.[1] ? Number(location[1]) : undefined),
+    col: hashCol ?? (location?.[3] ? Number(location[3]) : undefined),
+    endLine: hashEndLine ?? (location?.[2] ? Number(location[2]) : undefined),
+    ...(heading ? { heading } : {}),
   }
 
   if (link.line !== undefined && (!Number.isInteger(link.line) || link.line <= 0)) return
@@ -360,6 +373,7 @@ export function markdownFileLink(href: string) {
 }
 
 function fileHref(link: FileLink) {
+  if (link.heading) return `opencode-file:${encodeURIComponent(`${link.path}#${link.heading}`)}`
   if (!link.line) return `opencode-file:${encodeURIComponent(`${link.path}`)}`
   const range = link.endLine ? `-${link.endLine}` : ""
   const col = link.col ? `:${link.col}` : ""
@@ -391,6 +405,8 @@ function applyFileLink(node: HTMLAnchorElement, link: FileLink) {
   else delete node.dataset.endLine
   if (link.col) node.dataset.col = String(link.col)
   else delete node.dataset.col
+  if (link.heading) node.dataset.heading = link.heading
+  else delete node.dataset.heading
   ensureFileLinkIcon(node, link.path)
 }
 

@@ -88,15 +88,14 @@ describe("file/index Filesystem patterns", () => {
       }),
     )
 
-    it.instance("trims whitespace from text content", () =>
+    it.instance("preserves source whitespace and line numbers", () =>
       Effect.gen(function* () {
         const test = yield* TestInstance
-        yield* Effect.promise(() =>
-          fs.writeFile(path.join(test.directory, "test.txt"), "  content with spaces  \n\n", "utf-8"),
-        )
+        const source = "\n\n  content with spaces  \n\n"
+        yield* Effect.promise(() => fs.writeFile(path.join(test.directory, "test.txt"), source, "utf-8"))
 
         const result = yield* read("test.txt")
-        expect(result.content).toBe("content with spaces")
+        expect(result.content).toBe(source)
       }),
     )
 
@@ -785,7 +784,7 @@ describe("file/index Filesystem patterns", () => {
 
           const result = yield* read("file.txt")
           expect(result.type).toBe("text")
-          expect(result.content).toBe("modified content")
+          expect(result.content).toBe("modified content\n")
           expect(result.diff).toBeDefined()
           expect(result.diff).toContain("original content")
           expect(result.diff).toContain("modified content")
@@ -826,7 +825,7 @@ describe("file/index Filesystem patterns", () => {
 
           const result = yield* read("clean.txt")
           expect(result.type).toBe("text")
-          expect(result.content).toBe("unchanged")
+          expect(result.content).toBe("unchanged\n")
           expect(result.diff).toBeUndefined()
           expect(result.patch).toBeUndefined()
         }),

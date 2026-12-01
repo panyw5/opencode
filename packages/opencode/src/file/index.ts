@@ -618,10 +618,8 @@ export const layer = Layer.effect(
         }
       }
 
-      const content = yield* appFs.readFileString(full).pipe(
-        Effect.map((s) => s.trim()),
-        Effect.catch(() => Effect.succeed("")),
-      )
+      // Preview selections use source line numbers, including leading blank lines.
+      const content = yield* appFs.readFileString(full).pipe(Effect.catch(() => Effect.succeed("")))
 
       if (ctx.project.vcs === "git") {
         // One `git diff HEAD` covers both unstaged (worktree vs index) and
