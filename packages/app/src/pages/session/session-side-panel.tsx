@@ -329,7 +329,7 @@ export function SessionSidePanel(props: {
             }}
           >
             <Show when={gitOpen() && sdk.directory} keyed>
-              {(directory) => <SessionGitPanel directory={directory} close={() => layout.rightPanel.select("none")} />}
+              {(directory) => <SessionGitPanel directory={directory} />}
             </Show>
             <div class="size-full min-w-0 h-full bg-background-base" classList={{ hidden: browserOpen() || gitOpen() }}>
               <DragDropProvider

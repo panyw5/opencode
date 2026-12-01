@@ -3,7 +3,7 @@ import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 
-export function PanelCollapseButton(props: { panel: "browser" | "review" | "filePreview" }) {
+export function PanelCollapseButton(props: { panel: "browser" | "review" | "filePreview" | "git" }) {
   const layout = useLayout()
   const language = useLanguage()
 

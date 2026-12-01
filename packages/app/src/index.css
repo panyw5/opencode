@@ -988,6 +988,19 @@
     border-color: light-dark(rgba(142, 120, 98, 0.34), rgba(166, 141, 111, 0.34));
   }
 
+  /* The Git commit box follows the prompt composer silhouette of each theme:
+     28px top corners like the prompt shell, bottom corners like the dock tray
+     (12px default, 24px Claude, 28px Arc / Aether / ChatGPT). */
+  [data-component="session-git-panel"] [data-slot="git-commit-box"] {
+    border-radius: 28px 28px var(--git-commit-bottom-radius, 12px) var(--git-commit-bottom-radius, 12px);
+  }
+  html[data-theme="claude"] [data-component="session-git-panel"] {
+    --git-commit-bottom-radius: 24px;
+  }
+  html:is([data-theme="arc"], [data-theme="aether"], [data-theme="chatgpt"]) [data-component="session-git-panel"] {
+    --git-commit-bottom-radius: var(--radius-4xl);
+  }
+
   html:is(
       [data-theme="aether"],
       [data-theme="chatgpt"],
