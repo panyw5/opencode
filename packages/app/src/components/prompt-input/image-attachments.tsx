@@ -25,7 +25,7 @@ export const PromptImageAttachments: Component<PromptImageAttachmentsProps> = (p
       <div class={`flex flex-wrap gap-2 px-3 pt-3 ${props.class ?? ""}`.trim()}>
         <For each={props.attachments}>
           {(attachment) => (
-            <div class="relative group">
+            <div class="relative group" data-attachment-kind="image" data-attachment-key={`image:${attachment.id}`}>
               <Show
                 when={attachment.mime.startsWith("image/")}
                 fallback={

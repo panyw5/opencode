@@ -67,6 +67,7 @@ import { workspaceKey as directoryKey } from "@/pages/layout/helpers"
 import { useLayout } from "@/context/layout"
 import { usePlatform } from "@/context/platform"
 import { usePrompt } from "@/context/prompt"
+import { useComposerAttachments } from "@/components/prompt-input/use-composer-attachments"
 import { useSDK } from "@/context/sdk"
 import { useSessionHistory } from "@/context/session-history"
 import { useSettings } from "@/context/settings"
@@ -213,6 +214,7 @@ export default function Page() {
   const settings = useSettings()
   const sessionHistory = useSessionHistory()
   const prompt = usePrompt()
+  const attachments = useComposerAttachments()
   const platform = usePlatform()
   const comments = useComments()
   const terminal = useTerminal()
@@ -1606,15 +1608,18 @@ export default function Page() {
       selection: input.selection,
       comment: input.comment,
     })
-    prompt.context.add({
-      type: "file",
-      path: input.file,
-      selection,
-      comment: input.comment,
-      commentID: saved.id,
-      commentOrigin: input.origin,
-      preview,
-    })
+    attachments.add(
+      {
+        kind: "comment",
+        path: input.file,
+        selection,
+        comment: input.comment,
+        commentID: saved.id,
+        commentOrigin: input.origin,
+        preview,
+      },
+      { source: "review-comment" },
+    )
   }
 
   const updateCommentInContext = (input: {
@@ -1625,7 +1630,7 @@ export default function Page() {
     preview?: string
   }) => {
     comments.update(input.file, input.id, input.comment)
-    prompt.context.updateComment(input.file, input.id, {
+    attachments.updateComment(input.file, input.id, {
       comment: input.comment,
       ...(input.preview ? { preview: input.preview } : {}),
     })
@@ -1633,7 +1638,7 @@ export default function Page() {
 
   const removeCommentFromContext = (input: { id: string; file: string }) => {
     comments.remove(input.file, input.id)
-    prompt.context.removeComment(input.file, input.id)
+    attachments.removeComment(input.file, input.id)
   }
 
   const reviewCommentActions = createMemo(() => ({

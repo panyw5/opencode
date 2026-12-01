@@ -7,6 +7,7 @@ import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { getDirectory, getFilename, getFilenameTruncated } from "@opencode-ai/core/util/path"
 import type { ContextItem, FileContextItem } from "@/context/prompt"
+import { attachmentKind } from "./composer-attachments"
 
 type PromptContextItem = ContextItem & { key: string }
 
@@ -28,6 +29,8 @@ export const PromptContextItems: Component<ContextItemsProps> = (props) => {
               return (
                 <div
                   data-component="session-reference"
+                  data-attachment-kind={attachmentKind(item)}
+                  data-attachment-key={item.key}
                   data-session-id={item.sessionID}
                   data-directory={item.directory}
                   class="shrink-0 flex flex-col gap-1.5 rounded-xl border border-border-weak-base/70 p-3 w-72 max-w-[calc(100vw-64px)] bg-background-stronger transition-colors duration-150 hover:border-border-base"
@@ -80,6 +83,8 @@ export const PromptContextItems: Component<ContextItemsProps> = (props) => {
                 openDelay={2000}
               >
                 <div
+                  data-attachment-kind={attachmentKind(item)}
+                  data-attachment-key={item.key}
                   classList={{
                     "group shrink-0 flex flex-col rounded-[6px] pl-4 pr-1 py-1 max-w-[200px] h-12 cursor-default transition-all transition-transform shadow-xs-border hover:shadow-xs-border-hover": true,
                     "hover:bg-surface-interactive-weak": !!item.commentID && !selected,

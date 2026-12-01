@@ -15,7 +15,7 @@ import { useCommand } from "@/context/command"
 import { usePlatform } from "@/context/platform"
 import { useSDK } from "@/context/sdk"
 import { useServer } from "@/context/server"
-import { usePrompt } from "@/context/prompt"
+import { useComposerAttachments } from "@/components/prompt-input/use-composer-attachments"
 import { ExtensionPanelVisual } from "@/extensions/panel-content"
 import { isExtensionPanelTab } from "@/extensions/panel-tab"
 
@@ -43,7 +43,7 @@ export function SortableTab(props: { tab: string; onTabClose: (tab: string) => v
   const platform = usePlatform()
   const sdk = useSDK()
   const server = useServer()
-  const prompt = usePrompt()
+  const attachments = useComposerAttachments()
   const sortable = createSortable(props.tab)
   const path = createMemo(() => file.pathFromTab(props.tab))
   const extension = createMemo(() => isExtensionPanelTab(props.tab))
@@ -101,7 +101,7 @@ export function SortableTab(props: { tab: string; onTabClose: (tab: string) => v
     const value = path()
     if (!value) return
     console.debug(`[file-preview] tab mention-file path=${value}`)
-    prompt.context.add({ type: "file", path: value })
+    attachments.add({ kind: "file", path: value }, { source: "file-tab-menu" })
   }
   // Register with the surrounding tabs collection, not the context menu's collection.
   const trigger = (

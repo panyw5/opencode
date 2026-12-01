@@ -35,7 +35,7 @@ import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { selectionFromLines, useFile, type FileSelection, type SelectedLineRange } from "@/context/file"
 import { useComments } from "@/context/comments"
 import { useLanguage } from "@/context/language"
-import { usePrompt } from "@/context/prompt"
+import { useComposerAttachments } from "@/components/prompt-input/use-composer-attachments"
 import { usePlatform } from "@/context/platform"
 import { useSDK } from "@/context/sdk"
 import { useServer } from "@/context/server"
@@ -96,7 +96,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
   const extensionHost = useExtensionHost()
   const comments = useComments()
   const language = useLanguage()
-  const prompt = usePrompt()
+  const attachments = useComposerAttachments()
   const platform = usePlatform()
   const server = useServer()
   const sdk = useSDK()
@@ -482,15 +482,18 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
       selection: input.selection,
       comment: input.comment,
     })
-    prompt.context.add({
-      type: "file",
-      path: input.file,
-      selection,
-      comment: input.comment,
-      commentID: saved.id,
-      commentOrigin: input.origin,
-      preview,
-    })
+    attachments.add(
+      {
+        kind: "comment",
+        path: input.file,
+        selection,
+        comment: input.comment,
+        commentID: saved.id,
+        commentOrigin: input.origin,
+        preview,
+      },
+      { source: "file-comment" },
+    )
   }
 
   const updateCommentInContext = (input: {
@@ -502,7 +505,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
     comments.update(input.file, input.id, input.comment)
     const preview =
       input.file === path() ? selectionPreview(contents(), selectionFromLines(input.selection)) : undefined
-    prompt.context.updateComment(input.file, input.id, {
+    attachments.updateComment(input.file, input.id, {
       comment: input.comment,
       ...(preview ? { preview } : {}),
     })
@@ -510,7 +513,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
 
   const removeCommentFromContext = (input: { id: string; file: string }) => {
     comments.remove(input.file, input.id)
-    prompt.context.removeComment(input.file, input.id)
+    attachments.removeComment(input.file, input.id)
   }
 
   const fileComments = createMemo(() => {

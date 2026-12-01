@@ -44,6 +44,7 @@ const sessionTabEvents: string[] = []
 const promptResetScopes: Array<{ dir: string; id?: string } | undefined> = []
 const contextItems: (ContextItem & { key: string })[] = []
 const restoredContextScopes: Array<{ dir: string; id?: string } | undefined> = []
+const promptSets: Array<{ prompt: Prompt; cursor?: number; scope?: { dir: string; id?: string } }> = []
 
 let params: { dir?: string; id?: string; draftID?: string } = {}
 let current = "/repo/worktree-a"
@@ -195,9 +196,12 @@ beforeAll(async () => {
     usePrompt: () => ({
       current: () => promptValue,
       reset: (scope?: { dir: string; id?: string }) => promptResetScopes.push(scope),
-      set: () => undefined,
+      set: (prompt: Prompt, cursor?: number, scope?: { dir: string; id?: string }) =>
+        promptSets.push({ prompt, cursor, scope }),
       context: {
         add: (item: ContextItem & { key: string }, scope?: { dir: string; id?: string }) => {
+          // Mirrors the real store: one chip per key.
+          if (contextItems.some((entry) => entry.key === item.key)) return
           contextItems.push(item)
           restoredContextScopes.push(scope)
         },
@@ -230,6 +234,10 @@ beforeAll(async () => {
       },
       promoteDraft: (tab: { directory: string; id: string }, draft: { id: string; directory: string }) => {
         sessionTabEvents.push(`promote:${tab.directory}:${tab.id}:${draft.id}:${draft.directory}`)
+      },
+      createDraft: (directory: string) => {
+        sessionTabEvents.push(`draft:${directory}`)
+        return { id: "draft-restored", directory }
       },
     }),
   }))
@@ -291,6 +299,7 @@ beforeAll(async () => {
           complete: () => undefined,
           remove: () => undefined,
         },
+        evict: () => undefined,
       },
       set: () => undefined,
     }),
@@ -383,6 +392,7 @@ beforeEach(() => {
   promptResetScopes.length = 0
   contextItems.length = 0
   restoredContextScopes.length = 0
+  promptSets.length = 0
   toasts.length = 0
   current = "/repo/worktree-a"
   root = "/repo/main"
@@ -544,6 +554,22 @@ describe("prompt submit worktree selection", () => {
     expect(createdSessions).toHaveLength(1)
     expect(sentMessageIDs).toEqual([messageID])
     expect(optimistic).toHaveLength(1)
+  })
+
+  test("early new-session submit consumes chips before creation and the pending edit restores them", async () => {
+    const file = { key: "file:/repo/a.md:undefined:undefined", type: "file" as const, path: "/repo/a.md" }
+    contextItems.push(file)
+    sessionCreateError = new Error("create unavailable")
+    await newPromptSubmit().handleSubmit({ preventDefault() {} } as Event)
+    const key = pendingSessionKey("http://localhost:4096", current, "draft-1")
+    const entry = pendingSessionSubmissions.entries[key]!
+    expect(entry.phase).toBe("failed")
+    expect(contextItems).toEqual([])
+    expect(promptResetScopes).toEqual([{ dir: current, id: "draft-1" }])
+    entry.edit()
+    expect(contextItems).toEqual([file])
+    expect(restoredContextScopes).toEqual([{ dir: current, id: "draft-restored" }])
+    expect(promptSets.at(-1)).toMatchObject({ prompt: promptValue, scope: { dir: current, id: "draft-restored" } })
   })
 
   test("background first-message creation does not navigate away from a different draft", async () => {
@@ -1055,6 +1081,141 @@ describe("prompt submit intervene", () => {
       gate.resolve()
       promptGate = undefined
     }
+  })
+
+  test("consumes plain file chips on send and restores them on failure", async () => {
+    params = { dir: "/repo/worktree-a", id: "session-9" }
+    const file = { key: "file:/repo/a.md:undefined:undefined", type: "file" as const, path: "/repo/a.md" }
+    contextItems.push(file)
+    const gate = Promise.withResolvers<void>()
+    promptGate = gate.promise
+    const submit = createPromptSubmit(baseInput({ working: () => false, shouldQueue: () => false }))
+    try {
+      await submit.handleSubmit({ preventDefault() {} } as Event)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(contextItems).toEqual([])
+      gate.reject(new Error("test send failure"))
+      await new Promise((resolve) => setTimeout(resolve, 650))
+      expect(contextItems).toEqual([file])
+    } finally {
+      gate.resolve()
+      promptGate = undefined
+    }
+  })
+  describe("attachments per route", () => {
+    const scope = { dir: "/repo/worktree-a", id: "session-9" }
+    const file = { key: "file:/repo/a.md:undefined:undefined", type: "file" as const, path: "/repo/a.md" }
+    const selection = {
+      key: "file:/repo/b.md:1:3",
+      type: "file" as const,
+      path: "/repo/b.md",
+      selection: { startLine: 1, startChar: 0, endLine: 3, endChar: 0 },
+    }
+    const comment = {
+      key: "file:/repo/c.md:2:2:c=cm-1",
+      type: "file" as const,
+      path: "/repo/c.md",
+      selection: { startLine: 2, startChar: 0, endLine: 2, endChar: 0 },
+      comment: "check this",
+      commentID: "cm-1",
+    }
+    const image = { type: "image" as const, id: "img-1", filename: "a.png", mime: "image/png", dataUrl: "data:x" }
+    const withPrompt = async (text: string, run: () => Promise<void>) => {
+      const original = promptValue.slice()
+      promptValue.splice(0, promptValue.length, { type: "text", content: text, start: 0, end: text.length })
+      try {
+        await run()
+      } finally {
+        promptValue.splice(0, promptValue.length, ...original)
+      }
+    }
+
+    test("prompt route consumes every chip kind and restores them all on failure", async () => {
+      params = { ...scope }
+      contextItems.push(file, selection, comment, reference)
+      const gate = Promise.withResolvers<void>()
+      promptGate = gate.promise
+      const submit = createPromptSubmit(
+        baseInput({ working: () => false, shouldQueue: () => false, imageAttachments: () => [image] }),
+      )
+      try {
+        await submit.handleSubmit({ preventDefault() {} } as Event)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(contextItems).toEqual([])
+        expect(promptResetScopes).toEqual([scope])
+        gate.reject(new Error("test send failure"))
+        await new Promise((resolve) => setTimeout(resolve, 650))
+        expect(contextItems).toEqual([file, selection, comment, reference])
+        expect(restoredContextScopes).toEqual([scope, scope, scope, scope])
+        expect(promptSets.at(-1)).toMatchObject({ prompt: promptValue, scope })
+      } finally {
+        gate.resolve()
+        promptGate = undefined
+      }
+    })
+
+    test("queued prompt draft carries the file chip and clears it from the composer", async () => {
+      params = { ...scope }
+      contextItems.push(file)
+      const queued: { context: ContextItem[] }[] = []
+      const submit = createPromptSubmit(baseInput({ onQueue: (draft) => queued.push(draft) }))
+      await submit.handleSubmit({ preventDefault() {} } as Event)
+      expect(queued[0]?.context).toEqual([file])
+      expect(contextItems).toEqual([])
+      expect(promptResetScopes).toEqual([scope])
+    })
+
+    test("slash command keeps file chips, resets the prompt and sends through session.command", async () => {
+      params = { ...scope }
+      availableCommands.push({ name: "foo" })
+      contextItems.push(file)
+      await withPrompt("/foo x", async () => {
+        const submit = createPromptSubmit(baseInput({ working: () => false, shouldQueue: () => false }))
+        await submit.handleSubmit({ preventDefault() {} } as Event)
+        await Bun.sleep(0)
+      })
+      expect(sentCommands).toHaveLength(1)
+      expect(sentPrompts).toEqual([])
+      expect(contextItems).toEqual([file])
+      expect(promptResetScopes).toEqual([scope])
+    })
+
+    test("queued slash command draft carries no chips and leaves them in the composer", async () => {
+      params = { ...scope }
+      availableCommands.push({ name: "foo" })
+      contextItems.push(file)
+      const queued: { context: ContextItem[] }[] = []
+      await withPrompt("/foo x", async () => {
+        const submit = createPromptSubmit(baseInput({ onQueue: (draft) => queued.push(draft) }))
+        await submit.handleSubmit({ preventDefault() {} } as Event)
+      })
+      expect(queued).toHaveLength(1)
+      expect(queued[0]?.context).toEqual([])
+      expect(contextItems).toEqual([file])
+    })
+
+    test("shell submit keeps chips and images and clears only the text", async () => {
+      params = { ...scope }
+      contextItems.push(file)
+      const submit = createPromptSubmit(
+        baseInput({
+          mode: () => "shell" as const,
+          working: () => false,
+          shouldQueue: () => false,
+          imageAttachments: () => [image],
+        }),
+      )
+      await submit.handleSubmit({ preventDefault() {} } as Event)
+      await Bun.sleep(0)
+      expect(sentShell).toHaveLength(1)
+      expect(contextItems).toEqual([file])
+      expect(promptResetScopes).toEqual([])
+      expect(promptSets.at(-1)).toEqual({
+        prompt: [{ type: "text", content: "", start: 0, end: 0 }, image],
+        cursor: 0,
+        scope,
+      })
+    })
   })
 
   test("preserves references in queued drafts", async () => {

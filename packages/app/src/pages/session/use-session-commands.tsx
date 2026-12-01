@@ -10,6 +10,7 @@ import { useLayout } from "@/context/layout"
 import { useLocal } from "@/context/local"
 import { usePermission } from "@/context/permission"
 import { usePrompt } from "@/context/prompt"
+import { useComposerAttachments } from "@/components/prompt-input/use-composer-attachments"
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { usePlatform } from "@/context/platform"
@@ -59,6 +60,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const local = useLocal()
   const permission = usePermission()
   const prompt = usePrompt()
+  const attachments = useComposerAttachments()
   const sdk = useSDK()
   const sync = useSync()
   const platform = usePlatform()
@@ -118,7 +120,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
 
   const addSelectionToContext = (path: string, selection: FileSelection) => {
     const preview = selectionPreview(path, selection)
-    prompt.context.add({ type: "file", path, selection, preview })
+    attachments.add({ kind: "selection", path, selection, preview }, { source: "selection-command" })
   }
 
   // File viewers (including extension viewers like WLS) request prompt
@@ -136,18 +138,21 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       const range = detail.selection
       if (range && range.startLine > 0 && range.endLine >= range.startLine) {
         const selection = selectionFromLines({ start: range.startLine, end: range.endLine })
-        prompt.context.add({
-          type: "file",
-          path: normalized,
-          selection,
-          preview: typeof detail.preview === "string" ? detail.preview : selectionPreview(normalized, selection),
-        })
+        attachments.add(
+          {
+            kind: "selection",
+            path: normalized,
+            selection,
+            preview: typeof detail.preview === "string" ? detail.preview : selectionPreview(normalized, selection),
+          },
+          { source: "context-event" },
+        )
         console.debug(
           `[prompt-context] added selection session=${params.id ?? "none"} path=${normalized} lines=${selection.startLine}-${selection.endLine}`,
         )
         return
       }
-      prompt.context.add({ type: "file", path: normalized })
+      attachments.add({ kind: "file", path: normalized }, { source: "context-event" })
       console.debug(`[prompt-context] added file session=${params.id ?? "none"} path=${normalized}`)
     }
     window.addEventListener(PROMPT_CONTEXT_REQUEST_EVENT, onRequest)

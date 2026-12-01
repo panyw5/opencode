@@ -17,6 +17,7 @@ import { ExternalSessionComposer } from "./external-session-composer"
 import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
 import { usePrompt } from "@/context/prompt"
+import { useComposerAttachments } from "@/components/prompt-input/use-composer-attachments"
 import { useSDK } from "@/context/sdk"
 import { useServer } from "@/context/server"
 import { domainFromDirectory } from "@/pages/layout/extra-agents"
@@ -707,6 +708,7 @@ export function SessionComposerRegion(props: {
   setPromptDockRef: (el: HTMLDivElement) => void
 }) {
   const prompt = usePrompt()
+  const attachments = useComposerAttachments()
   const language = useLanguage()
   const dialog = useDialog()
   const sdk = useSDK()
@@ -731,7 +733,7 @@ export function SessionComposerRegion(props: {
   createEffect(() => {
     if (!prompt.ready()) return
     for (const item of takeSessionContextHandoff(route.sessionKey())) {
-      prompt.context.add(item)
+      attachments.add({ kind: "session", reference: item }, { source: "session-handoff" })
       console.debug(`[session-reference-new] attached id=${item.sessionID} target=${route.sessionKey()}`)
     }
     setSessionHandoff(route.sessionKey(), { prompt: previewPrompt() })

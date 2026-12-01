@@ -24,7 +24,6 @@ import {
   isPromptEqual,
   Prompt,
   usePrompt,
-  ImageAttachmentPart,
   AgentPart,
   FileAttachmentPart,
   ImPart,
@@ -120,11 +119,7 @@ import { showToast } from "@opencode-ai/ui/toast"
 import { getFilename } from "@opencode-ai/core/util/path"
 import { merge, value } from "./prompt-input/expand"
 import { SessionPickerPopover } from "./prompt-input/session-picker"
-import {
-  loadSessionReference,
-  removeInlineSessionReference,
-  sessionReferenceContext,
-} from "./prompt-input/session-reference"
+import { loadSessionReference, removeInlineSessionReference } from "./prompt-input/session-reference"
 import { createSessionPill, readSessionPill } from "./prompt-input/session-pill"
 import { sessionReferencePart } from "./prompt-input/session-reference-clipboard"
 import { type SessionHistoryEntry } from "@/context/session-history"
@@ -136,6 +131,8 @@ import { uiPerfTriggerDown, uiPerfOpen } from "@/utils/ui-perf"
 import { mayFocusComposer } from "./prompt-input/composer-boundary"
 import { filterAtFileSources } from "./prompt-input/gpt-pro-private-files"
 import { pendingSessionSubmissions } from "./prompt-input/pending-session"
+import { commentCount as countComments, imagesOf, visibleContextEntries } from "./prompt-input/composer-attachments"
+import { useComposerAttachments } from "./prompt-input/use-composer-attachments"
 
 interface PromptInputProps {
   class?: string
@@ -441,6 +438,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const local = useLocal()
   const files = useFile()
   const prompt = usePrompt()
+  const attachments = useComposerAttachments()
   const layout = useLayout()
   const comments = useComments()
   const dialog = useDialog()
@@ -667,9 +665,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       </div>
     )
   }
-  const imageAttachments = createMemo(() =>
-    prompt.current().filter((part): part is ImageAttachmentPart => part.type === "image"),
-  )
+  const imageAttachments = createMemo(() => imagesOf(prompt.current()))
 
   const [store, setStore] = createStore<{
     editor: HTMLDivElement | undefined
@@ -708,15 +704,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     "backdrop-filter": "none",
     "-webkit-backdrop-filter": "none",
   }))
-  const commentCount = createMemo(() => {
-    if (store.mode === "shell") return 0
-    return prompt.context.items().filter((item) => item.type === "file" && !!item.comment?.trim()).length
-  })
-  const contextItems = createMemo(() => {
-    const items = prompt.context.items()
-    if (store.mode !== "shell") return sessionReferenceContext(prompt.current(), items)
-    return items.filter((item) => item.type === "file" && !item.comment?.trim())
-  })
+  const commentCount = createMemo(() => countComments(attachments.context(), store.mode))
+  const contextItems = createMemo(() => visibleContextEntries(prompt.current(), attachments.context(), store.mode))
   const sessionReferenceCount = createMemo(() => contextItems().filter((item) => item.type === "session").length)
   createEffect(
     on(
@@ -840,7 +829,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const historyComments = () => {
     const byID = new Map(comments.all().map((item) => [`${item.file}\n${item.id}`, item] as const))
-    return prompt.context.items().flatMap((item) => {
+    return attachments.context().flatMap((item) => {
       if (item.type !== "file") return []
       const comment = item.comment?.trim()
       if (!comment) return []
@@ -880,7 +869,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         time: item.time,
       })),
     )
-    prompt.context.replaceComments(
+    attachments.replaceComments(
       items.map((item) => ({
         type: "file" as const,
         path: item.path,
@@ -2081,19 +2070,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         const edit = props.edit
         if (!id || !edit) return
 
-        for (const item of prompt.context.items()) {
-          prompt.context.remove(item.key)
-        }
-
-        for (const item of edit.context) {
-          prompt.context.add(item)
-        }
-
         setStore("mode", "normal")
         setStore("popover", null)
         setStore("historyIndex", -1)
         setStore("savedPrompt", null)
-        prompt.set(edit.prompt, promptLength(edit.prompt))
+        attachments.replace({ prompt: edit.prompt, context: edit.context }, { cursor: promptLength(edit.prompt) })
         resetInputUndo(edit.prompt, promptLength(edit.prompt))
         requestAnimationFrame(() => {
           if (!mayFocusComposer(editorRef)) return
@@ -2251,7 +2232,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     const scope = { dir: params.dir!, id: params.id ?? params.draftID }
     const client = globalSDK.forDomain(mainDomain).createClient({ directory: entry.directory, throwOnError: true })
     const reference = await loadSessionReference(client, entry)
-    prompt.context.add(reference, scope)
+    attachments.add({ kind: "session", reference }, { scope, source: "session-picker" })
     console.debug(`[session-reference] attached session=${entry.id} mode=context`)
   }
 
@@ -2814,22 +2795,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     syncInputUndo(next.prompt, next.cursor, prev)
                     prompt.set(next.prompt, next.cursor)
                   }
-                  for (const context of prompt.context.items()) {
-                    if (
-                      context.type !== "session" ||
-                      context.sessionID !== item.sessionID ||
-                      context.directory !== item.directory
-                    )
-                      continue
-                    prompt.context.remove(context.key)
-                  }
+                  attachments.remove(item, { source: "chip-close" })
                   console.debug(
                     `[session-reference] card removed session=${item.sessionID} directory=${item.directory}`,
                   )
                   return
                 }
                 if (item.type === "file" && item.commentID) comments.remove(item.path, item.commentID)
-                prompt.context.remove(item.key)
+                attachments.remove(item, { source: "chip-close" })
               }}
               t={(key) => language.t(key as Parameters<typeof language.t>[0])}
             />

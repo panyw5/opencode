@@ -9,6 +9,7 @@ import { attachmentMime } from "./files"
 import { normalizePaste, pasteMode } from "./paste"
 import { composerBoundary, composerOwnsTarget } from "./composer-boundary"
 import { readSessionReferenceClipboard, sessionReferencePart } from "./session-reference-clipboard"
+import { appendImage, removeImage } from "./composer-attachments"
 
 function dataUrl(file: File, mime: string) {
   return new Promise<string>((resolve) => {
@@ -85,7 +86,7 @@ export function createPromptAttachments(input: PromptAttachmentsInput) {
       dataUrl: url,
     }
     const cursor = prompt.cursor() ?? getCursorPosition(editor)
-    prompt.set([...prompt.current(), attachment], cursor)
+    prompt.set(appendImage(prompt.current(), attachment), cursor)
     console.debug(
       `[prompt-isolation] attachment added composer=${composerBoundary(editor)?.dataset.promptComposer} scope=${scope}`,
     )
@@ -113,9 +114,7 @@ export function createPromptAttachments(input: PromptAttachmentsInput) {
   }
 
   const removeAttachment = (id: string) => {
-    const current = prompt.current()
-    const next = current.filter((part) => part.type !== "image" || part.id !== id)
-    prompt.set(next, prompt.cursor())
+    prompt.set(removeImage(prompt.current(), id), prompt.cursor())
   }
 
   const handlePaste = async (event: ClipboardEvent) => {

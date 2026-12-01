@@ -19,6 +19,15 @@ import { useSync } from "@/context/sync"
 import { Identifier } from "@/utils/id"
 import { Worktree as WorktreeState } from "@/utils/worktree"
 import { buildRequestParts } from "./build-request-parts"
+import {
+  captureAttachments,
+  carriedAttachments,
+  imageRequestParts,
+  imagesOf,
+  type ConsumePhase,
+  type SendRoute,
+} from "./composer-attachments"
+import { useComposerAttachments } from "./use-composer-attachments"
 import { promptText } from "./prompt-text"
 import { setCursorPosition } from "./editor-dom"
 import { mayFocusComposer } from "./composer-boundary"
@@ -116,8 +125,6 @@ async function delivered(
 
 const draftText = (prompt: Prompt) => promptText(prompt)
 
-const draftImages = (prompt: Prompt) => prompt.filter((part): part is ImageAttachmentPart => part.type === "image")
-
 function addOptimisticCommandMessage(input: {
   sync: ReturnType<typeof useSync>
   directory: string
@@ -196,7 +203,7 @@ const submitMeasureSummary = () =>
 export async function sendFollowupDraft(input: FollowupSendInput) {
   const pendingToken = input.messageID ?? Identifier.ascending("message")
   const text = draftText(input.draft.prompt)
-  const images = draftImages(input.draft.prompt)
+  const images = imagesOf(input.draft.prompt)
   const setBusy = () => {
     if (!input.optimisticBusy) return
     setSessionStatusPending(input.draft.sessionDirectory, input.draft.sessionID, true, pendingToken)
@@ -267,13 +274,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
           agent: input.draft.agent,
           model: `${input.draft.model.providerID}/${input.draft.model.modelID}`,
           variant: input.draft.variant,
-          parts: images.map((attachment) => ({
-            id: Identifier.ascending("part"),
-            type: "file" as const,
-            mime: attachment.mime,
-            url: attachment.dataUrl,
-            filename: attachment.filename,
-          })),
+          parts: imageRequestParts(images),
         }),
       )
       completeOptimisticCommandMessage({
@@ -453,6 +454,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
   const server = useServer()
   const permission = usePermission()
   const prompt = usePrompt()
+  const attachments = useComposerAttachments()
   const layout = useLayout()
   const sessionTabs = useSessionTabs()
   const language = useLanguage()
@@ -527,18 +529,6 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     return operation
   }
 
-  const removeContextItems = (items: { key: string }[], scope?: { dir: string; id?: string }) => {
-    for (const item of items) {
-      prompt.context.remove(item.key, scope)
-    }
-  }
-
-  const clearContext = (scope?: { dir: string; id?: string }) => {
-    for (const item of prompt.context.items(scope)) {
-      prompt.context.remove(item.key, scope)
-    }
-  }
-
   const handleSubmit = async (event: Event, options?: SubmitOptions) => {
     event.preventDefault()
     if (params.id && globalSync.session.history.pending(sdk.directory, params.id)) {
@@ -574,7 +564,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     performance.mark("submit:start")
 
     const currentPrompt = prompt.current()
-    const currentContext = prompt.context.items().slice()
+    const currentContext = attachments.context().slice()
     const submittedDraft = params.id
       ? undefined
       : layout.sessionBar.drafts().find((draft) => draft.id === params.draftID)
@@ -600,6 +590,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       }
     }
     const images = input.imageAttachments().slice()
+    const captured = captureAttachments({ prompt: currentPrompt, context: currentContext, images })
 
     diagnose("start", {
       sessionID: params.id,
@@ -630,15 +621,19 @@ export function createPromptSubmit(input: PromptSubmitInput) {
         source: input.info()?.channel ? "session" : "draft",
       })
     }
+    const commandName = text.split(" ")[0].slice(1)
+    const customCommand =
+      mode === "normal" && !activeChannel && text.startsWith("/")
+        ? sync.data.command.find((item) => item.name === commandName)
+        : undefined
+    // Computed once: the consume rule and the send branch below always agree.
+    const route: SendRoute = mode === "shell" ? "shell" : customCommand ? "command" : "prompt"
     const hookControlCommand = mode === "normal" ? sessionHookControlCommand(text) : undefined
     if (
       mode === "normal" &&
       (currentContext.some((item) => item.type === "session") ||
         currentPrompt.some((part) => part.type === "session")) &&
-      (hookControlCommand ||
-        (!activeChannel &&
-          text.startsWith("/") &&
-          sync.data.command.some((item) => item.name === text.split(" ")[0].slice(1))))
+      (hookControlCommand || route === "command")
     ) {
       showToast({ title: language.t("prompt.session.commandUnsupported") })
       return
@@ -782,11 +777,8 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       : undefined
     const early = !!preview && !!firstMessageID && !!firstSessionID
     const resetEarly = () => {
-      prompt.reset(submittedScope)
-      removeContextItems(
-        currentContext.filter((item) => item.type === "session" || !!item.comment?.trim()),
-        submittedScope,
-      )
+      diagnose("attachments-consumed", { phase: "early", route })
+      attachments.consume(captured, route, submittedScope, "early")
       input.resetInputUndo()
       input.setMode("normal")
       input.setPopover(null)
@@ -823,8 +815,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             sync.session.evict(entry.sessionID, dir)
             const draft = sessionTabs.createDraft(dir, "menu")
             const scope = { dir: base64Encode(dir), id: draft.id }
-            for (const item of currentContext) prompt.context.add(item, scope)
-            prompt.set(currentPrompt, input.promptLength(currentPrompt), scope)
+            attachments.restore(captured, { scope, cursor: input.promptLength(currentPrompt), reason: "pending-edit" })
             input.resetInputUndo(currentPrompt, input.promptLength(currentPrompt))
             input.setMode(mode)
             navigate(`/${base64Encode(dir)}/session/new/${draft.id}`)
@@ -834,8 +825,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             ? { dir: base64Encode(entry.sessionDirectory!), id: entry.sessionID }
             : submittedScope
           pendingSessionSubmissions.finish(submissionKey)
-          for (const item of currentContext) prompt.context.add(item, scope)
-          prompt.set(currentPrompt, input.promptLength(currentPrompt), scope)
+          attachments.restore(captured, { scope, cursor: input.promptLength(currentPrompt), reason: "pending-edit" })
           input.resetInputUndo(currentPrompt, input.promptLength(currentPrompt))
           input.setMode(mode)
         },
@@ -1054,12 +1044,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             if (shouldAutoAccept) permission.enableAutoAccept(session.id, sessionDirectory)
             local.session.promote(sessionDirectory, session.id)
             const sessionID = session.id
-            if (
-              early &&
-              mode === "normal" &&
-              !prepared &&
-              (activeChannel || !sync.data.command.some((cmd) => text.split(" ")[0] === `/${cmd.name}`))
-            ) {
+            if (early && !prepared && route === "prompt") {
               const entry = pendingSessionSubmissions.entries[submissionKey]!
               prepared = {
                 ...buildRequestParts({
@@ -1193,13 +1178,13 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             providerID: currentModel.provider.id,
           }
           const agent = currentAgent.name
-          const context = currentContext
-          const consumedContext = context.filter((item) => item.type === "session" || !!item.comment?.trim())
+          // The draft carries exactly the chips this route sends (see carriedAttachments).
+          const carried = carriedAttachments(captured, route)
           const draft: FollowupDraft = {
             sessionID: session.id,
             sessionDirectory,
             prompt: submittedPrompt,
-            context,
+            context: carried.context,
             agent,
             model,
             variant,
@@ -1208,14 +1193,17 @@ export function createPromptSubmit(input: PromptSubmitInput) {
           }
 
           const scopeResetAction = () => {
-            prompt.reset(submittedScope)
-            removeContextItems(consumedContext, submittedScope)
+            diagnose("attachments-consumed", { phase: "deferred", route })
+            attachments.consume(captured, route, submittedScope, "deferred")
           }
 
-          const clearInput = () => {
+          const clearInput = (phase: ConsumePhase = "sync") => {
             if (early) return
             if (deferScopeReset) pendingScopeReset = scopeResetAction
-            else prompt.reset(submittedScope)
+            else {
+              diagnose("attachments-consumed", { phase, route })
+              attachments.consume(captured, route, submittedScope, phase)
+            }
             input.resetInputUndo()
             input.setMode("normal")
             input.setPopover(null)
@@ -1227,8 +1215,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
               return
             }
             const scope = early ? { dir: base64Encode(sessionDirectory), id: session.id } : submittedScope
-            for (const item of consumedContext) prompt.context.add(item, scope)
-            prompt.set(currentPrompt, input.promptLength(currentPrompt), scope)
+            attachments.restore(captured, { scope, cursor: input.promptLength(currentPrompt), reason: "send-failed" })
             input.resetInputUndo(currentPrompt, input.promptLength(currentPrompt))
             input.setMode(mode)
             input.setPopover(null)
@@ -1248,14 +1235,13 @@ export function createPromptSubmit(input: PromptSubmitInput) {
           if (!isNewSession && mode === "normal" && !intervene && input.shouldQueue?.()) {
             diagnose("queued", { sessionID: session.id, directory: sessionDirectory })
             input.onQueue?.(draft)
-            clearContext(submittedScope)
-            clearInput()
+            clearInput("queue")
             return
           }
 
           if (!early || isCurrentSubmission()) input.onSubmit?.(session.id, options)
 
-          if (mode === "shell") {
+          if (route === "shell") {
             clearInput()
             client.session
               .shell({
@@ -1279,82 +1265,72 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             return
           }
 
-          if (text.startsWith("/") && !activeChannel) {
-            const [cmdName, ...args] = text.split(" ")
-            const commandName = cmdName.slice(1)
-            const customCommand = sync.data.command.find((c) => c.name === commandName)
-            if (customCommand) {
-              const messageID = firstMessageID ?? Identifier.ascending("message")
-              if (!early) input.onUserMessageCreated?.(messageID)
-              addOptimisticCommandMessage({
-                sync,
-                directory: sessionDirectory,
-                sessionID: session.id,
-                messageID,
-                command: commandName,
-                arguments: args.join(" "),
-                source: customCommand.source,
-                agent,
-                model,
-                variant,
+          if (route === "command" && customCommand) {
+            const [, ...args] = text.split(" ")
+            const messageID = firstMessageID ?? Identifier.ascending("message")
+            if (!early) input.onUserMessageCreated?.(messageID)
+            addOptimisticCommandMessage({
+              sync,
+              directory: sessionDirectory,
+              sessionID: session.id,
+              messageID,
+              command: commandName,
+              arguments: args.join(" "),
+              source: customCommand.source,
+              agent,
+              model,
+              variant,
+            })
+            clearInput()
+            globalSync.session.history
+              .send(sessionDirectory, session.id, () =>
+                client.session.command({
+                  sessionID: session.id,
+                  messageID,
+                  command: commandName,
+                  arguments: args.join(" "),
+                  agent,
+                  model: `${model.providerID}/${model.modelID}`,
+                  variant,
+                  parts: imageRequestParts(images),
+                }),
+              )
+              .then(() => {
+                completeOptimisticCommandMessage({
+                  sync,
+                  directory: sessionDirectory,
+                  sessionID: session.id,
+                  messageID,
+                })
               })
-              clearInput()
-              globalSync.session.history
-                .send(sessionDirectory, session.id, () =>
-                  client.session.command({
-                    sessionID: session.id,
-                    messageID,
-                    command: commandName,
-                    arguments: args.join(" "),
-                    agent,
-                    model: `${model.providerID}/${model.modelID}`,
-                    variant,
-                    parts: images.map((attachment) => ({
-                      id: Identifier.ascending("part"),
-                      type: "file" as const,
-                      mime: attachment.mime,
-                      url: attachment.dataUrl,
-                      filename: attachment.filename,
-                    })),
-                  }),
-                )
-                .then(() => {
+              .catch(async (err) => {
+                if (await delivered(globalSync, sessionDirectory, session.id, messageID)) {
                   completeOptimisticCommandMessage({
                     sync,
                     directory: sessionDirectory,
                     sessionID: session.id,
                     messageID,
                   })
+                  return
+                }
+                input.onSubmitFailed?.(session.id)
+                removeOptimisticCommandMessage({
+                  sync,
+                  directory: sessionDirectory,
+                  sessionID: session.id,
+                  messageID,
                 })
-                .catch(async (err) => {
-                  if (await delivered(globalSync, sessionDirectory, session.id, messageID)) {
-                    completeOptimisticCommandMessage({
-                      sync,
-                      directory: sessionDirectory,
-                      sessionID: session.id,
-                      messageID,
-                    })
-                    return
-                  }
-                  input.onSubmitFailed?.(session.id)
-                  removeOptimisticCommandMessage({
-                    sync,
-                    directory: sessionDirectory,
-                    sessionID: session.id,
-                    messageID,
-                  })
-                  showToast({
-                    title: language.t("prompt.toast.commandSendFailed.title"),
-                    description: formatServerError(err, language.t, language.t("common.requestFailed")),
-                  })
-                  restoreInput()
+                showToast({
+                  title: language.t("prompt.toast.commandSendFailed.title"),
+                  description: formatServerError(err, language.t, language.t("common.requestFailed")),
                 })
-              // session.command resolves only when the turn ends; release the
-              // pending entry once the request is dispatched so the composer
-              // stays usable for the whole run.
-              if (early) pendingSessionSubmissions.finish(submissionKey)
-              return
-            }
+                restoreInput()
+              })
+            // session.command resolves only when the turn ends; release the
+            // pending entry once the request is dispatched so the composer
+            // stays usable for the whole run.
+            if (early) pendingSessionSubmissions.finish(submissionKey)
+            return
           }
 
           const messageID = firstMessageID ?? Identifier.ascending("message")
@@ -1368,9 +1344,8 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             })
           }
 
-          // For a deferred draft-promotion reset, comment chips stay visible on the
-          // draft composer until the route commits (scopeResetAction clears them).
-          if (!deferScopeReset && !early) removeContextItems(consumedContext, submittedScope)
+          // For a deferred draft-promotion reset, chips stay visible on the draft
+          // composer until the route commits (scopeResetAction consumes them).
           performance.mark("submit:clear-input:start")
           clearInput()
           performance.mark("submit:clear-input:end")
