@@ -31,6 +31,7 @@ import {
   GENERICAGENT_CONFIG_KEY,
   HERMES_CONFIG_KEY,
   GROK_CONFIG_KEY,
+  KIRO_CONFIG_KEY,
   OPENCLAW_CONFIG_KEY,
   PI_CONFIG_KEY,
   QODER_CONFIG_KEY,
@@ -109,13 +110,11 @@ export async function installCli() {
 
 export async function openInFinder(path: string) {
   const target = resolveDesktopPath(path)
-  const info = await stat(target).catch(() => undefined)
-  if (process.platform === "darwin") {
-    if (info?.isDirectory()) {
-      const result = await shell.openPath(target)
-      if (result) throw new Error(result)
-      return
-    }
+  const info = await stat(target).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined
+    throw error
+  })
+  if (process.platform === "darwin" && info && !info.isDirectory()) {
     shell.showItemInFolder(target)
     return
   }
@@ -425,6 +424,7 @@ const cliAgentConfigKeys: Record<CliAgentID, string> = {
   qoder: QODER_CONFIG_KEY,
   antigravity: ANTIGRAVITY_CONFIG_KEY,
   devin: DEVIN_CONFIG_KEY,
+  kiro: KIRO_CONFIG_KEY,
 }
 
 export function getCliAgentConfig(id: CliAgentID): CliAgentConfig {
