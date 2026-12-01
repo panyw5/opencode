@@ -16,7 +16,6 @@ import { createBrowserDisplay } from "@/browser/display"
 import { browserOverlay } from "@/browser/overlays"
 import { CLOSE_BROWSER_TAB_COMMAND } from "@/browser/close-tab"
 import { PanelCollapseButton } from "@/pages/session/panel-collapse-button"
-import type { Sizing } from "@/pages/session/helpers"
 import "./browser-panel.css"
 
 export { browserApi } from "@/browser/types"
@@ -27,7 +26,7 @@ export function openInBrowserTab(url: string) {
   window.dispatchEvent(new CustomEvent(OPEN_TAB_EVENT, { detail: url }))
 }
 
-export function BrowserPanel(props: { class?: string; size?: Sizing }) {
+export function BrowserPanel(props: { class?: string }) {
   const language = useLanguage()
   const platform = usePlatform()
   const layout = useLayout()
@@ -74,11 +73,10 @@ export function BrowserPanel(props: { class?: string; size?: Sizing }) {
     setConfirmClose(undefined)
   }
   const [preview, setPreview] = createStore({ partition: "", image: "" })
-  // While a resize handle is dragged, the live native view trails the DOM
-  // handle by a compositor frame per pixel-step. Freeze it into a preview
-  // bitmap (the DOM scales instantly) and restore once the drag settles.
-  const [resize, setResize] = createStore({ frozen: false, width: undefined as number | undefined })
 
+  // The native view is fitted to the placeholder on every layout change,
+  // including each frame of a panel drag. Freezing it into a screenshot during
+  // drags left the live view at stale bounds while the capture was in flight.
   const display = createBrowserDisplay({
     api,
     read: () => {
@@ -94,16 +92,6 @@ export function BrowserPanel(props: { class?: string; size?: Sizing }) {
       if (width < 2 || height < 2) return { pageID: null, partition: null, bounds: null }
       const bounds = { x, y, width, height }
       const overlay = dialog.active ? "dialog" : browserOverlay(bounds)
-      // Enter freeze only when the placeholder width actually moves during a
-      // drag so unrelated handles (e.g. file tree) never hide the live page.
-      if (!props.size?.active()) {
-        if (resize.frozen) setResize("frozen", false)
-        setResize("width", bounds.width)
-      } else if (resize.width !== undefined && resize.width !== bounds.width) {
-        setResize("frozen", true)
-      }
-      if (resize.frozen)
-        return { pageID: tab.pageID, partition: tab.pageID, bounds: null, overlay: overlay ?? "resize" }
       return {
         pageID: tab.pageID,
         partition: tab.pageID,
@@ -138,12 +126,16 @@ export function BrowserPanel(props: { class?: string; size?: Sizing }) {
     service.presentation()
     display.sync()
   })
-  // sizing.active() falls ~120ms after the last pointer event; nothing else
-  // guarantees a read() at that moment, so unfreeze needs an explicit sync.
-  createEffect(() => {
-    if (props.size?.active() || !resize.frozen) return
-    schedule()
-  })
+  // ResizeObserver callbacks run after layout and before paint, so syncing
+  // there sends the new rect in the same frame the DOM moves. Deferring to the
+  // next animation frame made the native view trail the panel by a frame.
+  const resized = () => {
+    if (frame !== undefined) {
+      cancelAnimationFrame(frame)
+      frame = undefined
+    }
+    display.sync()
+  }
   createEffect(() => {
     if (!maximized()) return
     // A presentation for another tab returns to the dock rather than replacing
@@ -153,7 +145,7 @@ export function BrowserPanel(props: { class?: string; size?: Sizing }) {
       return
     }
     schedule()
-    const observer = new ResizeObserver(schedule)
+    const observer = new ResizeObserver(resized)
     if (floatingPlaceholder) observer.observe(floatingPlaceholder)
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || dialog.active || event.defaultPrevented) return
@@ -169,7 +161,7 @@ export function BrowserPanel(props: { class?: string; size?: Sizing }) {
   onMount(() => {
     display.start()
     if (!placeholder) return
-    const observer = new ResizeObserver(schedule)
+    const observer = new ResizeObserver(resized)
     observer.observe(placeholder)
     const overlays = new MutationObserver(schedule)
     overlays.observe(document.body, {
