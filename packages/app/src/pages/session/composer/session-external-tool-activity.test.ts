@@ -1,9 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import type { AssistantMessage, Part, ToolPart } from "@opencode-ai/sdk/v2"
 import {
-  collectRunningExternalTools,
-  findExternalToolSnapshot,
-  formatExternalToolElapsed,
+  collectRunningExternalBackgroundShells,
+  findExternalBackgroundShellEntry,
 } from "./session-external-tool-activity"
 
 function assistant(id: string, completed?: number): AssistantMessage {
@@ -48,8 +47,8 @@ function externalTool(overrides: Partial<ToolPart> = {}): ToolPart {
   }
 }
 
-describe("session external tool activity", () => {
-  test("collects running external tools from active assistant messages", () => {
+describe("session external background shell adapter", () => {
+  test("adapts running external tools into BackgroundShellMenuEntry items", () => {
     const running = externalTool()
     const completed = externalTool({
       id: "prt_2",
@@ -67,34 +66,39 @@ describe("session external tool activity", () => {
       tool: "bash",
     })
 
-    const result = collectRunningExternalTools([assistant("msg_a1")], {
+    const result = collectRunningExternalBackgroundShells([assistant("msg_a1")], {
       msg_a1: [completed, running, nativeTool] as Part[],
     })
 
     expect(result).toEqual([
       {
         id: "prt_1",
+        sessionID: "ses_1",
         messageID: "msg_a1",
         callID: "external:1:tool:call_1",
-        tool: "external_tool",
-        title: 'wolframscript -file "step4.wls"',
-        output: "Test 5: OK\nRunning Calculation 2...",
-        toolKind: "execute",
+        ptyID: "",
+        command: 'wolframscript -file "step4.wls"',
+        cwd: "/repo",
+        description: 'wolframscript -file "step4.wls"',
+        background: true,
+        status: "running",
         startedAt: 10_000,
         endedAt: undefined,
-        status: "running",
+        outputTail: "Test 5: OK\nRunning Calculation 2...",
+        source: "external",
+        partID: "prt_1",
       },
     ])
   })
 
   test("ignores stale running parts on completed assistant messages", () => {
-    const result = collectRunningExternalTools([assistant("msg_a1", 20_000)], {
+    const result = collectRunningExternalBackgroundShells([assistant("msg_a1", 20_000)], {
       msg_a1: [externalTool()] as Part[],
     })
     expect(result).toEqual([])
   })
 
-  test("tracks live snapshot transitions from running to completed", () => {
+  test("tracks live snapshot transitions from running to completed for the shared dialog", () => {
     const finished = externalTool({
       state: {
         status: "completed",
@@ -106,24 +110,25 @@ describe("session external tool activity", () => {
       },
     })
 
-    const snapshot = findExternalToolSnapshot({ msg_a1: [finished] as Part[] }, "msg_a1", "prt_1")
+    const snapshot = findExternalBackgroundShellEntry({ msg_a1: [finished] as Part[] }, "msg_a1", "prt_1", {
+      cwd: "/repo",
+    })
     expect(snapshot).toEqual({
       id: "prt_1",
+      sessionID: "ses_1",
       messageID: "msg_a1",
       callID: "external:1:tool:call_1",
-      tool: "external_tool",
-      title: 'wolframscript -file "step4.wls"',
-      output: "Saved K20, K11, K02 to K_results.m!",
-      toolKind: "execute",
+      ptyID: "",
+      command: 'wolframscript -file "step4.wls"',
+      cwd: "/repo",
+      description: 'wolframscript -file "step4.wls"',
+      background: true,
+      status: "completed",
       startedAt: 10_000,
       endedAt: 90_000,
-      status: "completed",
+      outputTail: "Saved K20, K11, K02 to K_results.m!",
+      source: "external",
+      partID: "prt_1",
     })
-  })
-
-  test("formats elapsed seconds and minutes", () => {
-    expect(formatExternalToolElapsed(10_000, 14_350)).toBe("4.3s")
-    expect(formatExternalToolElapsed(10_000, 91_000)).toBe("1m 21s")
-    expect(formatExternalToolElapsed(undefined, 91_000)).toBe("")
   })
 })

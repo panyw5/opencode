@@ -3909,24 +3909,34 @@ for (const kind of [
   registerBuiltinTool({
     name: `external_${kind}`,
     render(props) {
+      const i18n = useI18n()
+      const icon = createMemo(() => externalToolIcon(`external_${kind}`, props.metadata))
+      const title = createMemo(() => text(props.metadata.title) ?? kind)
       const output = () => props.output || (typeof props.metadata.output === "string" ? props.metadata.output : "")
       return (
-        <BasicTool
-          icon={externalToolIcon(`external_${kind}`, props.metadata)}
-          status={props.status}
-          defaultOpen={props.defaultOpen}
-          showPendingMeta
-          showPendingDetails
-          part={props.part}
-          trigger={{ title: text(props.metadata.title) ?? kind }}
-          hasDetails={!!output()}
+        <Show
+          when={icon() === "console" && !!text(props.metadata.title)}
+          fallback={
+            <BasicTool
+              icon={icon()}
+              status={props.status}
+              defaultOpen={props.defaultOpen}
+              showPendingMeta
+              showPendingDetails
+              part={props.part}
+              trigger={{ title: title() }}
+              hasDetails={!!output()}
+            >
+              <Show when={output()}>
+                <div data-component="tool-output" data-scrollable>
+                  <pre>{output()}</pre>
+                </div>
+              </Show>
+            </BasicTool>
+          }
         >
-          <Show when={output()}>
-            <div data-component="tool-output" data-scrollable>
-              <pre>{output()}</pre>
-            </div>
-          </Show>
-        </BasicTool>
+          <ShellTool {...props} title={i18n.t("ui.tool.shell")} input={{ ...props.input, command: title() }} />
+        </Show>
       )
     },
   })

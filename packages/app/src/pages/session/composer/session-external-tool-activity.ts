@@ -1,20 +1,9 @@
 import type { Message, Part, ToolPart } from "@opencode-ai/sdk/v2"
+import type { BackgroundShellInfo } from "@/pages/session/background-shell-api"
 
-export type ExternalToolSnapshot = {
-  id: string
-  messageID: string
-  callID: string
-  tool: string
-  title: string
-  output: string
-  toolKind?: string
-  startedAt?: number
-  endedAt?: number
-  status: "pending" | "running" | "completed" | "error"
-}
-
-export type RunningExternalTool = ExternalToolSnapshot & {
-  status: "pending" | "running"
+export type BackgroundShellMenuEntry = BackgroundShellInfo & {
+  source?: "local" | "external"
+  partID?: string
 }
 
 function readString(value: unknown): string | undefined {
@@ -27,12 +16,15 @@ function metadataOf(part: ToolPart): Record<string, unknown> {
   return metadata && typeof metadata === "object" ? (metadata as Record<string, unknown>) : {}
 }
 
-export function snapshotExternalTool(part: ToolPart): ExternalToolSnapshot {
+export function externalToolToBackgroundShellEntry(
+  part: ToolPart,
+  options: { cwd?: string } = {},
+): BackgroundShellMenuEntry {
   const metadata = metadataOf(part)
   const stateTitle =
     part.state.status === "running" || part.state.status === "completed" ? readString(part.state.title) : undefined
   const title = stateTitle ?? readString(metadata.title) ?? part.tool.slice(9)
-  const output =
+  const outputTail =
     part.state.status === "completed"
       ? part.state.output || (typeof metadata.output === "string" ? metadata.output : "")
       : part.state.status === "running"
@@ -42,29 +34,36 @@ export function snapshotExternalTool(part: ToolPart): ExternalToolSnapshot {
         : part.state.status === "error"
           ? part.state.error
           : ""
-  const startedAt = part.state.status === "pending" ? undefined : part.state.time.start
+  const startedAt = part.state.status === "pending" ? Date.now() : part.state.time.start
   const endedAt =
     part.state.status === "completed" || part.state.status === "error" ? part.state.time.end : undefined
+  const status = part.state.status === "pending" ? "running" : part.state.status
 
   return {
     id: part.id,
+    sessionID: part.sessionID,
     messageID: part.messageID,
     callID: part.callID,
-    tool: part.tool,
-    title,
-    output,
-    toolKind: readString(metadata.toolKind),
+    ptyID: "",
+    command: title,
+    cwd: options.cwd ?? "",
+    description: title,
+    background: true,
+    status,
     startedAt,
     endedAt,
-    status: part.state.status,
+    outputTail,
+    source: "external",
+    partID: part.id,
   }
 }
 
-export function collectRunningExternalTools(
+export function collectRunningExternalBackgroundShells(
   messages: readonly Message[],
   partsByMessage: Record<string, readonly Part[] | undefined>,
-): RunningExternalTool[] {
-  const active: RunningExternalTool[] = []
+  options: { cwd?: string } = {},
+): BackgroundShellMenuEntry[] {
+  const active: BackgroundShellMenuEntry[] = []
   for (const message of messages) {
     if (message.role !== "assistant" || message.time.completed !== undefined) continue
     const parts = partsByMessage[message.id]
@@ -72,32 +71,21 @@ export function collectRunningExternalTools(
     for (const part of parts) {
       if (part.type !== "tool" || !part.tool.startsWith("external_")) continue
       if (part.state.status !== "pending" && part.state.status !== "running") continue
-      const snapshot = snapshotExternalTool(part)
-      if (snapshot.status === "pending" || snapshot.status === "running") {
-        active.push({ ...snapshot, status: snapshot.status })
-      }
+      active.push(externalToolToBackgroundShellEntry(part, { cwd: message.path.cwd || options.cwd }))
     }
   }
   return active
 }
 
-export function findExternalToolSnapshot(
+export function findExternalBackgroundShellEntry(
   partsByMessage: Record<string, readonly Part[] | undefined>,
   messageID: string,
   partID: string,
-): ExternalToolSnapshot | undefined {
+  options: { cwd?: string } = {},
+): BackgroundShellMenuEntry | undefined {
   const parts = partsByMessage[messageID]
   if (!parts?.length) return undefined
   const part = parts.find((item) => item.id === partID)
   if (!part || part.type !== "tool") return undefined
-  return snapshotExternalTool(part)
-}
-
-export function formatExternalToolElapsed(startedAt: number | undefined, now: number): string {
-  if (typeof startedAt !== "number" || startedAt <= 0) return ""
-  const seconds = Math.max(0, (now - startedAt) / 1000)
-  if (seconds < 60) return `${seconds.toFixed(1)}s`
-  const minutes = Math.floor(seconds / 60)
-  const rem = Math.floor(seconds % 60)
-  return `${minutes}m ${String(rem).padStart(2, "0")}s`
+  return externalToolToBackgroundShellEntry(part, options)
 }
