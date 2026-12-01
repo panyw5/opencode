@@ -147,6 +147,7 @@ export type CliAgentID =
   | "qoder"
   | "antigravity"
   | "devin"
+  | "kiro"
 
 export type CliAgentConfig = {
   enabled: boolean
@@ -242,7 +243,7 @@ export type CliAgentDescriptor = {
   label: string
   command: string
   sourceUrl: string
-  configHomeLabel: string
+  configHomeLabel?: string
   configHomePlaceholder: string
 }
 

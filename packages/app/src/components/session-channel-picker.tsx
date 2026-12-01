@@ -33,6 +33,7 @@ export const CHANNEL_IDS = [
   "qoder",
   "antigravity",
   "devin",
+  "kiro",
 ] as const
 export type ChannelID = (typeof CHANNEL_IDS)[number]
 export const CHANNEL_LABELS: Record<string, string> = {
@@ -46,6 +47,7 @@ export const CHANNEL_LABELS: Record<string, string> = {
   qoder: "Qoder",
   antigravity: "Antigravity",
   devin: "Devin",
+  kiro: "Kiro",
 }
 
 const CHANNEL_ICONS: Record<string, string> = {
@@ -328,96 +330,96 @@ export function ChannelModelSelect(props: {
       </Show>
       <Show
         when={props.advisor}
-      fallback={
-        <Button
-          type="button"
-          variant="ghost"
-          size={props.compact ? "small" : "normal"}
-          class={props.class ?? "prompt-pick"}
-          style={props.triggerStyle}
-          disabled
-        >
-          <span class="truncate">{language.t("prompt.channel.model")}</span>
-        </Button>
-      }
-    >
-      <Kobalte
-        open={open()}
-        onOpenChange={(next) => {
-          setOpen(next)
-          if (next) retry()
-        }}
-        modal={false}
-        placement="top-start"
-        flip
-        gutter={4}
-      >
-        <Kobalte.Trigger
-          as={Button}
-          type="button"
-          variant="ghost"
-          size={props.compact ? "small" : "normal"}
-          class={props.class ?? "prompt-pick"}
-          style={props.triggerStyle}
-          aria-label={language.t("prompt.channel.model")}
-        >
-          <span class="truncate">{current()?.name ?? language.t("prompt.channel.model")}</span>
-          <Icon name="chevron-down" size="small" class="shrink-0" />
-        </Kobalte.Trigger>
-        <Kobalte.Portal>
-          <Kobalte.Content
-            data-component="popover-content"
-            data-kb-top-layer=""
-            class="w-[390px] max-w-[calc(100vw-24px)] h-[39rem] max-h-[calc(100vh-96px)] flex flex-col p-2 overflow-hidden"
-            style={{ "z-index": 100 }}
+        fallback={
+          <Button
+            type="button"
+            variant="ghost"
+            size={props.compact ? "small" : "normal"}
+            class={props.class ?? "prompt-pick"}
+            style={props.triggerStyle}
+            disabled
           >
-            <Kobalte.Title class="sr-only">{language.t("prompt.channel.model")}</Kobalte.Title>
-            <div
-              class="mb-2 rounded-lg border px-3 py-2.5"
-              style={{ "background-color": "var(--apple-light-alpha-5)", "border-color": "var(--border-weak-base)" }}
+            <span class="truncate">{language.t("prompt.channel.model")}</span>
+          </Button>
+        }
+      >
+        <Kobalte
+          open={open()}
+          onOpenChange={(next) => {
+            setOpen(next)
+            if (next) retry()
+          }}
+          modal={false}
+          placement="top-start"
+          flip
+          gutter={4}
+        >
+          <Kobalte.Trigger
+            as={Button}
+            type="button"
+            variant="ghost"
+            size={props.compact ? "small" : "normal"}
+            class={props.class ?? "prompt-pick"}
+            style={props.triggerStyle}
+            aria-label={language.t("prompt.channel.model")}
+          >
+            <span class="truncate">{current()?.name ?? language.t("prompt.channel.model")}</span>
+            <Icon name="chevron-down" size="small" class="shrink-0" />
+          </Kobalte.Trigger>
+          <Kobalte.Portal>
+            <Kobalte.Content
+              data-component="popover-content"
+              data-kb-top-layer=""
+              class="w-[390px] max-w-[calc(100vw-24px)] h-[39rem] max-h-[calc(100vh-96px)] flex flex-col p-2 overflow-hidden"
+              style={{ "z-index": 100 }}
             >
-              <div class="flex min-w-0 items-start gap-2.5">
-                <ChannelIcon id={props.advisor!} class="mt-0.5 size-6 shrink-0" />
-                <div class="min-w-0 flex-1">
-                  <div class="truncate text-16-medium font-semibold text-text-strong">
-                    {current()?.name ?? language.t("prompt.channel.model")}
+              <Kobalte.Title class="sr-only">{language.t("prompt.channel.model")}</Kobalte.Title>
+              <div
+                class="mb-2 rounded-lg border px-3 py-2.5"
+                style={{ "background-color": "var(--apple-light-alpha-5)", "border-color": "var(--border-weak-base)" }}
+              >
+                <div class="flex min-w-0 items-start gap-2.5">
+                  <ChannelIcon id={props.advisor!} class="mt-0.5 size-6 shrink-0" />
+                  <div class="min-w-0 flex-1">
+                    <div class="truncate text-16-medium font-semibold text-text-strong">
+                      {current()?.name ?? language.t("prompt.channel.model")}
+                    </div>
+                    <div class="mt-0.5 truncate text-12-regular text-text-weak">{label()}</div>
                   </div>
-                  <div class="mt-0.5 truncate text-12-regular text-text-weak">{label()}</div>
                 </div>
               </div>
-            </div>
-            <List
-              class="model-selector-list flex-1 min-h-0 [&_[data-slot=list-viewport]]:flex-1 [&_[data-slot=list-viewport]]:min-h-0 p-1"
-              virtual={false}
-              search={{ placeholder: language.t("dialog.model.search.placeholder"), autofocus: true }}
-              emptyMessage={state.loading ? language.t("prompt.channel.loading") : language.t("prompt.channel.empty")}
-              key={(item) => item.id}
-              items={models()}
-              current={current()}
-              filterKeys={["name", "id"]}
-              sortBy={(a, b) => a.name.localeCompare(b.name)}
-              groupBy={label}
-              groupHeader={() => (
-                <span data-slot="model-provider-heading">
-                  <ChannelIcon id={props.advisor!} class="size-4 shrink-0" />
-                  <span class="truncate">{label()}</span>
-                </span>
-              )}
-              onSelect={(item) => {
-                setOpen(false)
-                void select(item?.id)
-              }}
-            >
-              {(item) => (
-                <div class="w-full flex items-center gap-x-2 text-13-regular">
-                  <span class="truncate">{item.name}</span>
-                </div>
-              )}
-            </List>
-          </Kobalte.Content>
-        </Kobalte.Portal>
-      </Kobalte>
-    </Show>
+              <List
+                class="model-selector-list flex-1 min-h-0 [&_[data-slot=list-viewport]]:flex-1 [&_[data-slot=list-viewport]]:min-h-0 p-1"
+                virtual={false}
+                search={{ placeholder: language.t("dialog.model.search.placeholder"), autofocus: true }}
+                emptyMessage={state.loading ? language.t("prompt.channel.loading") : language.t("prompt.channel.empty")}
+                key={(item) => item.id}
+                items={models()}
+                current={current()}
+                filterKeys={["name", "id"]}
+                sortBy={(a, b) => a.name.localeCompare(b.name)}
+                groupBy={label}
+                groupHeader={() => (
+                  <span data-slot="model-provider-heading">
+                    <ChannelIcon id={props.advisor!} class="size-4 shrink-0" />
+                    <span class="truncate">{label()}</span>
+                  </span>
+                )}
+                onSelect={(item) => {
+                  setOpen(false)
+                  void select(item?.id)
+                }}
+              >
+                {(item) => (
+                  <div class="w-full flex items-center gap-x-2 text-13-regular">
+                    <span class="truncate">{item.name}</span>
+                  </div>
+                )}
+              </List>
+            </Kobalte.Content>
+          </Kobalte.Portal>
+        </Kobalte>
+      </Show>
     </>
   )
 }
@@ -427,6 +429,7 @@ type AgentSessionItem = { id: string; name: string; updated?: string }
 /** Button that opens a floating dialog listing the agent's existing sessions. */
 export function ChannelSessionPicker(props: {
   advisor: string
+  local?: "kiro"
   model?: string
   mode?: string
   class?: string
@@ -435,6 +438,7 @@ export function ChannelSessionPicker(props: {
 }) {
   const dialog = useDialog()
   const language = useLanguage()
+  const label = () => language.t(props.local ? "prompt.channel.sessions.kiroImport" : "prompt.channel.sessions")
   return (
     <Button
       type="button"
@@ -442,20 +446,22 @@ export function ChannelSessionPicker(props: {
       size={props.compact ? "small" : "normal"}
       class={props.class ?? "prompt-pick"}
       style={props.triggerStyle}
-      aria-label={language.t("prompt.channel.sessions")}
+      aria-label={label()}
       onClick={() =>
-        dialog.show(() => <AgentSessionDialog advisor={props.advisor} model={props.model} mode={props.mode} />)
+        dialog.show(() => (
+          <AgentSessionDialog advisor={props.advisor} local={props.local} model={props.model} mode={props.mode} />
+        ))
       }
     >
       <Icon name="clock" size="small" class="shrink-0" />
-      <span class="truncate">{language.t("prompt.channel.sessions")}</span>
+      <span class="truncate">{label()}</span>
     </Button>
   )
 }
 
 type PreviewMessage = { kind: string; text: string }
 
-function AgentSessionDialog(props: { advisor: string; model?: string; mode?: string }) {
+function AgentSessionDialog(props: { advisor: string; model?: string; mode?: string; local?: "kiro" }) {
   const dialog = useDialog()
   const sdk = useSDK()
   const language = useLanguage()
@@ -468,6 +474,7 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
     loading: boolean
     supported: boolean
     busy?: string
+    failed?: boolean
     sessions: AgentSession[]
   }>({ loading: true, supported: true, sessions: [] })
   const [selected, setSelected] = createSignal<AgentSessionItem>()
@@ -485,10 +492,13 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
 
   onMount(async () => {
     try {
-      const result = await sdk.client.agentBackend.agentSessions({ advisor: props.advisor as ChannelID })
+      const result = await sdk.client.agentBackend.agentSessions(
+        { advisor: props.advisor as ChannelID, local: props.local },
+        { throwOnError: true },
+      )
       const data = result.data
       setState({
-        supported: !!data?.supported && !!data?.loadable,
+        supported: !!data?.supported && (!!props.local || !!data?.loadable),
         sessions: data?.sessions ?? [],
       })
       console.debug(`[channel] loaded agent sessions advisor=${props.advisor} count=${data?.sessions?.length ?? 0}`)
@@ -510,10 +520,14 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
     }
     setPreview({ loading: true, failed: false, unavailable: undefined, messages: [] })
     try {
-      const result = await sdk.client.agentBackend.agentSessionPreview({
-        advisor: props.advisor as ChannelID,
-        sessionID: item.id,
-      })
+      const result = await sdk.client.agentBackend.agentSessionPreview(
+        {
+          advisor: props.advisor as ChannelID,
+          sessionID: item.id,
+          local: props.local,
+        },
+        { throwOnError: true },
+      )
       const messages = result.data?.messages ?? []
       const unavailable = result.data?.unavailable
       previewCache.set(item.id, { messages, unavailable })
@@ -528,7 +542,7 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
 
   const pick = async (item: AgentSessionItem) => {
     if (state.busy) return
-    setState("busy", item.id)
+    setState({ busy: item.id, failed: false })
     try {
       const directory = sdk.directory
       const createSession = sdk.client.session.create.bind(sdk.client.session) as (
@@ -540,27 +554,32 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
           }
         },
       ) => Promise<{ data?: Session }>
-      const session = await createSession(undefined, {
-        body: {
-          title: item.name,
-          channel: {
-            kind: "acp",
-            advisor: props.advisor,
-            acpSessionID: item.id,
-            ...(props.model ? { model: props.model } : {}),
-            ...(props.mode ? { mode: props.mode } : {}),
-          },
-        },
-      }).then((x) => x.data)
-      if (!session) return
+      const session = props.local
+        ? await sdk.client.agentBackend
+            .importKiroSession({ sessionID: item.id }, { throwOnError: true })
+            .then((x) => x.data)
+        : await createSession(undefined, {
+            body: {
+              title: item.name,
+              channel: {
+                kind: "acp",
+                advisor: props.advisor,
+                acpSessionID: item.id,
+                ...(props.model ? { model: props.model } : {}),
+                ...(props.mode ? { mode: props.mode } : {}),
+              },
+            },
+          }).then((x) => x.data)
+      if (!session) throw new Error("No session returned")
       console.debug(
         `[channel] bound agent session advisor=${props.advisor} agentSession=${item.id} session=${session.id}`,
       )
       sync.session.created({ directory, info: session })
       // Warm the channel process so `session/load` replays the agent history into messages.
-      void sdk.client.session
-        .channel({ sessionID: session.id })
-        .catch((error) => console.warn(`[channel] warm failed session=${session.id} error=${String(error)}`))
+      if (!props.local)
+        void sdk.client.session
+          .channel({ sessionID: session.id })
+          .catch((error) => console.warn(`[channel] warm failed session=${session.id} error=${String(error)}`))
       const draft = layout.sessionBar.drafts().find((item) => item.id === params.draftID)
       if (draft) {
         const active = !params.id && params.draftID === draft.id
@@ -573,7 +592,7 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
       navigate(`/${base64Encode(directory)}/session/${session.id}`)
     } catch (error) {
       console.warn(`[channel] load agent session failed advisor=${props.advisor} error=${String(error)}`)
-      setState("busy", undefined)
+      setState({ busy: undefined, failed: true })
     }
   }
 
@@ -598,7 +617,7 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
     <Dialog
       title={
         <span class="flex items-center gap-2.5">
-          <span>{language.t("prompt.channel.sessions")}</span>
+          <span>{language.t(props.local ? "prompt.channel.sessions.kiroImport" : "prompt.channel.sessions")}</span>
           <Tag
             size="large"
             class="inline-flex items-center gap-1.5 rounded-full"
@@ -724,16 +743,23 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
                   </Show>
                 </div>
                 <div class="flex items-center justify-end gap-2 px-4 pt-3 pb-4">
+                  <Show when={state.failed}>
+                    <span role="alert" class="text-12-regular text-text-weak">
+                      {language.t("prompt.channel.sessions.openFailed")}
+                    </span>
+                  </Show>
                   <Button
                     type="button"
                     variant="primary"
-                    disabled={!!state.busy || !!preview.unavailable}
+                    disabled={!!state.busy || !!preview.unavailable || (!!props.local && preview.loading)}
                     onClick={() => void pick(item())}
                   >
                     <Show when={state.busy === item().id}>
                       <Icon name="refresh" size="small" class="shrink-0 animate-spin" />
                     </Show>
-                    <span>{language.t("prompt.channel.sessions.open")}</span>
+                    <span>
+                      {language.t(props.local ? "prompt.channel.sessions.import" : "prompt.channel.sessions.open")}
+                    </span>
                   </Button>
                 </div>
               </div>

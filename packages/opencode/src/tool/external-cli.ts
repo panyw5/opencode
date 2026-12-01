@@ -6,7 +6,17 @@ import { parseDshConsultDefaults, type DshConsultDefaults } from "@opencode-ai/u
 import type { Advisor } from "@/session/external-schema"
 import type { Config } from "@/config/config"
 
-export type ExternalCliID = "codex" | "claude" | "dsh" | "grok" | "cline" | "droid" | "qoder" | "antigravity" | "devin"
+export type ExternalCliID =
+  | "codex"
+  | "claude"
+  | "dsh"
+  | "grok"
+  | "cline"
+  | "droid"
+  | "qoder"
+  | "antigravity"
+  | "devin"
+  | "kiro"
 export type ExternalCliConfig = {
   enabled?: boolean
   binaryPath?: string
@@ -28,6 +38,7 @@ const homes = {
   // Devin reads ~/.config/devin/config.json; DEVIN_CONFIG_DIR is our resolver
   // convention only — the consult tool maps the home to `--config <home>/config.json`.
   devin: ["DEVIN_CONFIG_DIR", ".config/devin"],
+  kiro: ["KIRO_HOME", ".kiro"],
 } as const
 
 export function resolveExternalAgentConfig(
@@ -64,7 +75,7 @@ export function resolveExternalCli(
   const base = env.OPENCODE_CLIENT === "desktop" ? homedir() : process.cwd()
   const expand = (value: string) =>
     value === "~" ? homedir() : /^~[/\\]/.test(value) ? path.join(homedir(), value.slice(2)) : value
-  const executable = expand(effective.binaryPath?.trim() || id)
+  const executable = expand(effective.binaryPath?.trim() || (id === "kiro" ? "kiro-cli" : id))
   // The Antigravity IDE ships an `antigravity` app opener; the agent CLI is `agy`.
   const preferred = id === "antigravity" && executable === "antigravity" ? "agy" : executable
   const managed = path.join(

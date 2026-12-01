@@ -5,7 +5,11 @@ import { InstanceState } from "@/effect/instance-state"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { AgentInstallError, managedAgents } from "@/agent-backend/install"
 import { probeAdapter, probeAgentSessionPreview, probeAgentSessions, probeChannelOptions } from "@/agent-backend/probe"
+import { listKiroSessions, readKiroSession } from "@/agent-backend/kiro-sessions"
 import type { AgentSessionList, AgentSessionPreview, ChannelOptions } from "@/session/channel-schema"
+import { importKiroSession } from "@/session/kiro-import"
+import { Session } from "@/session/session"
+import { SessionStatus } from "@/session/status"
 import { InstanceHttpApi } from "../api"
 import { InvalidRequestError, ConflictError, UpstreamError, ForbiddenError } from "../errors"
 
@@ -27,6 +31,8 @@ export const agentBackendHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent
   Effect.gen(function* () {
     const flags = yield* RuntimeFlags.Service
     const config = yield* Config.Service
+    const sessions = yield* Session.Service
+    const statuses = yield* SessionStatus.Service
     const allowed = () =>
       flags.pure
         ? Effect.fail(new ForbiddenError({ message: "Adapter management is disabled in pure mode" }))
@@ -78,13 +84,19 @@ export const agentBackendHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent
       )
       .handle("agentSessions", (ctx) =>
         Effect.gen(function* () {
+          const cwd = yield* InstanceState.directory
+          if (ctx.payload.local === "kiro") {
+            if (ctx.payload.advisor !== "kiro")
+              return yield* new InvalidRequestError({ message: "Invalid local agent source" })
+            const sessions = yield* run((signal) => listKiroSessions({ cwd, signal }))
+            return { supported: true, loadable: false, sessions }
+          }
           const info = yield* config.get()
           const selection = info.agent_backends?.[ctx.payload.advisor]
           if (!selection || selection.type !== "acp")
             return yield* new InvalidRequestError({
               message: `${ctx.payload.advisor} is not configured for ACP`,
             })
-          const cwd = yield* InstanceState.directory
           const key = `${cwd}\n${ctx.payload.advisor}`
           const cached = agentSessionsCache.get(key)
           if (cached && Date.now() - cached.at < AGENT_SESSIONS_TTL_MS) return cached.value
@@ -105,13 +117,27 @@ export const agentBackendHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent
       )
       .handle("agentSessionPreview", (ctx) =>
         Effect.gen(function* () {
+          const cwd = yield* InstanceState.directory
+          if (ctx.payload.local === "kiro") {
+            if (ctx.payload.advisor !== "kiro")
+              return yield* new InvalidRequestError({ message: "Invalid local agent source" })
+            const source = yield* run((signal) => readKiroSession({ cwd, sessionID: ctx.payload.sessionID, signal }))
+            if (!source?.items.length)
+              return { supported: true, messages: [], unavailable: "No importable Kiro history for this workspace" }
+            return {
+              supported: true,
+              messages: source.items
+                .filter((item) => item.kind === "user" || item.kind === "message")
+                .slice(0, 6)
+                .map((item) => ({ kind: item.kind, text: (item.text ?? "").slice(0, 600) })),
+            }
+          }
           const info = yield* config.get()
           const selection = info.agent_backends?.[ctx.payload.advisor]
           if (!selection || selection.type !== "acp")
             return yield* new InvalidRequestError({
               message: `${ctx.payload.advisor} is not configured for ACP`,
             })
-          const cwd = yield* InstanceState.directory
           const key = `${cwd}\n${ctx.payload.advisor}\n${ctx.payload.sessionID}`
           const cached = agentPreviewCache.get(key)
           if (cached && Date.now() - cached.at < AGENT_PREVIEW_TTL_MS) return cached.value
@@ -129,6 +155,17 @@ export const agentBackendHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent
           )
           agentPreviewCache.set(key, { at: Date.now(), value })
           return value
+        }),
+      )
+      .handle("importKiroSession", (ctx) =>
+        Effect.gen(function* () {
+          yield* allowed()
+          const result = yield* importKiroSession({ sessionID: ctx.payload.sessionID, sessions, statuses }).pipe(
+            Effect.mapError(mapped),
+          )
+          if (!result)
+            return yield* new InvalidRequestError({ message: "No importable Kiro history for this workspace" })
+          return result
         }),
       )
   }),

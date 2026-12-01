@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Server } from "@/server/server"
+import { adapterCatalog } from "@/agent-backend/catalog"
 import { TestInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 
@@ -21,7 +22,9 @@ describe("ACP management API", () => {
       const status = yield* request("/agent-backend")
       expect(status.status).toBe(200)
       expect(status.body.target).toBeTruthy()
-      expect(status.body.adapters.map((item: { advisor: string }) => item.advisor)).toEqual(["claude", "codex", "pi"])
+      expect(status.body.adapters.map((item: { advisor: string }) => item.advisor)).toEqual(
+        adapterCatalog.map((item) => item.advisor),
+      )
       const prepared = yield* request("/agent-backend/prepare", {
         advisor: "codex",
         version: "2.5.0",
@@ -48,6 +51,11 @@ describe("ACP management API", () => {
       expect((yield* request("/agent-backend/probe", { advisor: "claude", config: { type: "cli-json" } })).status).toBe(
         400,
       )
+      const kiro = yield* request("/agent-backend/agent-sessions", { advisor: "kiro", local: "kiro" })
+      expect(kiro.status).toBe(200)
+      expect(kiro.body).toEqual({ supported: true, loadable: false, sessions: [] })
+      expect((yield* request("/agent-backend/agent-sessions", { advisor: "claude", local: "kiro" })).status).toBe(400)
+      expect((yield* request("/agent-backend/kiro/import", { sessionID: "../outside" })).status).toBe(400)
     }),
   )
 })

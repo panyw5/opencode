@@ -20,6 +20,7 @@ const consultChips: Record<string, Pick<ProviderChipProps, "icon" | "tone">> = {
   qoder: { icon: "qoder", tone: "neutral" },
   antigravity: { icon: "antigravity", tone: "neutral" },
   devin: { icon: "devin", tone: "neutral" },
+  kiro: { icon: "synthetic", tone: "neutral" },
 }
 
 export type AtOption =

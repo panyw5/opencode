@@ -602,6 +602,12 @@ export function getToolInfo(tool: string, input: any = {}, metadata: any = {}): 
         title: i18n.t("ui.tool.devin"),
         subtitle: text(metadata.preview) ?? text(input.prompt) ?? text(metadata.session_id),
       }
+    case "kiro_consult":
+      return {
+        icon: "brain",
+        title: i18n.t("ui.tool.kiro"),
+        subtitle: text(metadata.preview) ?? text(input.prompt) ?? text(metadata.session_id),
+      }
     case "bash":
     case "hook":
     case "exec":
@@ -3940,6 +3946,7 @@ for (const advisor of [
   "qoder",
   "antigravity",
   "devin",
+  "kiro",
 ] as const) {
   registerBuiltinTool({
     name: `${advisor}_consult`,

@@ -2989,6 +2989,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     </>
                   )}
                 </Show>
+                <Show when={!params.id && !currentChannel()}>
+                  <ChannelSessionPicker advisor="kiro" local="kiro" compact />
+                </Show>
                 <IconButton
                   data-action="prompt-mobile-options"
                   type="button"
@@ -3380,6 +3383,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                               }
                             />
                           </TooltipKeybind>
+                        </Show>
+                        <Show when={!params.id && !currentChannel()}>
+                          <ChannelSessionPicker advisor="kiro" local="kiro" triggerStyle={control()} />
                         </Show>
                         <Show when={currentChannel()} keyed>
                           {(advisor) => (

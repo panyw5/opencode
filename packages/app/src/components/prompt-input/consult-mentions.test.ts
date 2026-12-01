@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import type { CliAgentConfig, CliAgentDescriptor, CliAgentInfo, CliAgents } from "@/context/platform"
+import type { CliAgentConfig, CliAgentDescriptor, CliAgentID, CliAgentInfo, CliAgents } from "@/context/platform"
 import { filterAgentsForConsultMentions, isConsultMentionID, loadReadyConsultMentions } from "./consult-mentions"
 
-function descriptor(id: "codex" | "claude" | "grok" | "dsh" | "pi", label?: string): CliAgentDescriptor {
+function descriptor(id: CliAgentID, label?: string): CliAgentDescriptor {
   return {
     id,
     label: label ?? id,
-    command: id,
+    command: id === "kiro" ? "kiro-cli" : id,
     sourceUrl: "https://example.com",
     configHomeLabel: "HOME",
     configHomePlaceholder: "~",
@@ -60,6 +60,21 @@ describe("consult-mentions", () => {
     ).toEqual([{ id: "gpt-pro", name: "gpt-pro", display: "GPT-6 Pro (Chat)" }])
     expect(
       await loadReadyConsultMentions(undefined, { getConfig: async () => ({ enabled: false, timeoutMinutes: 30 }) }),
+    ).toEqual([])
+  })
+  test("Kiro uses the configured ACP backend or a ready desktop CLI", async () => {
+    expect(isConsultMentionID("kiro")).toBe(true)
+    const api = mockCliAgents({
+      list: [descriptor("kiro", "Kiro")],
+      info: { kiro: { sourceUrl: "https://kiro.dev/docs/cli/", installed: true } },
+    })
+    expect(await loadReadyConsultMentions(api)).toEqual([{ id: "kiro", name: "kiro", display: "Kiro" }])
+    const config = { agent_backends: { kiro: { type: "acp" as const, command: ["kiro-cli", "acp"] } } }
+    expect(await loadReadyConsultMentions(api, undefined, config)).toEqual([
+      { id: "kiro", name: "kiro", display: "Kiro (ACP)" },
+    ])
+    expect(
+      await loadReadyConsultMentions(api, undefined, { ...config, external_agents: { kiro: { enabled: false } } }),
     ).toEqual([])
   })
   test("isConsultMentionID matches reserved ids", () => {

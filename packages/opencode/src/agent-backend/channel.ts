@@ -76,8 +76,16 @@ type State = {
   pending: Map<string, Pending>
 }
 
+export interface PromptOptions {
+  readonly onTurnStart?: (input: {
+    session: Session.Info
+    providerID: ProviderID
+    modelID: ModelID
+  }) => Effect.Effect<void>
+}
+
 export interface Interface {
-  readonly prompt: (input: PromptInput) => Effect.Effect<MessageV2.WithParts>
+  readonly prompt: (input: PromptInput, options?: PromptOptions) => Effect.Effect<MessageV2.WithParts>
   readonly cancel: (sessionID: SessionID) => Effect.Effect<void>
   readonly options: (sessionID: SessionID) => Effect.Effect<ChannelOptions>
   readonly update: (input: { sessionID: SessionID; model?: string; mode?: string }) => Effect.Effect<void>
@@ -281,6 +289,38 @@ export const layer = Layer.effect(
           const target = holder.entry
           if (target && event.update.sessionUpdate === "available_commands_update")
             target.commands = event.update.availableCommands
+          if (event.update.sessionUpdate === "session_info_update") {
+            const next = event.update.title?.trim()
+            if (next && target?.bridge) {
+              target.bridge.fork(
+                Effect.gen(function* () {
+                  const latest = yield* sessions.get(session.id).pipe(Effect.option)
+                  if (Option.isNone(latest)) {
+                    log.debug(`session_info_update skipped missing session=${session.id}`)
+                    return
+                  }
+                  if (!Session.isDefaultTitle(latest.value.title)) {
+                    log.debug(
+                      `session_info_update skipped non-default title session=${session.id} current=${latest.value.title}`,
+                    )
+                    return
+                  }
+                  const clipped = next.length > 100 ? next.substring(0, 97) + "..." : next
+                  log.info(
+                    `session_info_update title applied session=${session.id} advisor=${channel.advisor} title=${clipped}`,
+                  )
+                  yield* sessions.setTitle({ sessionID: session.id, title: clipped })
+                }).pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.sync(() =>
+                      log.warn(`session_info_update failed session=${session.id} cause=${Cause.pretty(cause)}`),
+                    ),
+                  ),
+                ),
+              )
+            }
+            return
+          }
           if (!target?.live) {
             replay.apply(event)
             return
@@ -392,6 +432,7 @@ export const layer = Layer.effect(
       session: Session.Info,
       info: Config.Info,
       input: PromptInput,
+      options?: PromptOptions,
     ) {
       const channel = session.channel!
       entry.busy = true
@@ -429,6 +470,21 @@ export const layer = Layer.effect(
       if (input.noReply) {
         const found = yield* sessions.findMessage(session.id, (msg) => msg.info.id === userID).pipe(Effect.orDie)
         return Option.getOrElse(found, () => ({ info: user, parts: [] }))
+      }
+
+      if (options?.onTurnStart) {
+        log.info(
+          `turn start hook session=${session.id} advisor=${channel.advisor} provider=${providerID} model=${modelID}`,
+        )
+        yield* options.onTurnStart({ session, providerID, modelID }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.sync(() =>
+              log.warn(
+                `turn start hook failed session=${session.id} advisor=${channel.advisor} cause=${Cause.pretty(cause)}`,
+              ),
+            ),
+          ),
+        )
       }
 
       const names = [
@@ -525,7 +581,7 @@ export const layer = Layer.effect(
     // forks this work and returns immediately, releasing its http-request
     // lease. Without a session-run lease, LocationLifecycle idle disposal
     // tears down the instance and SIGKILLs the ACP subprocess mid-turn.
-    const prompt = Effect.fn("SessionChannel.prompt")(function* (input: PromptInput) {
+    const prompt = Effect.fn("SessionChannel.prompt")(function* (input: PromptInput, options?: PromptOptions) {
       const ctx = yield* InstanceState.context
       return yield* LocationLifecycle.lease(
         { directory: ctx.directory, purpose: "session-run" },
@@ -541,7 +597,7 @@ export const layer = Layer.effect(
           yield* reap(current, info)
           const entry = yield* ensure(current, session, channel, info)
           return yield* entry.semaphore.withPermit(
-            runTurn(entry, session, info, input).pipe(
+            runTurn(entry, session, info, input, options).pipe(
               Effect.ensuring(
                 Effect.gen(function* () {
                   entry.busy = false

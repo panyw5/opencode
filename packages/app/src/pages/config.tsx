@@ -2635,19 +2635,21 @@ function CliAgentInfoCard(props: { descriptor: CliAgentDescriptor; info?: CliAge
           <InfoCell
             kind="config-home"
             icon="folder"
-            label={props.descriptor.configHomeLabel}
+            label={props.descriptor.configHomeLabel ?? language.t("config.claws.info.configHome")}
             value={value(props.info?.configHome)}
             onCopy={props.info?.configHome ? () => copy(props.info?.configHome) : undefined}
             copied={copied() === props.info?.configHome}
           />
-          <InfoCell
-            kind="config-path"
-            icon="file"
-            label={language.t("config.claws.info.configPath")}
-            value={value(props.info?.configPath)}
-            onCopy={props.info?.configPath ? () => copy(props.info?.configPath) : undefined}
-            copied={copied() === props.info?.configPath}
-          />
+          <Show when={props.descriptor.configHomeLabel || props.info?.configPath}>
+            <InfoCell
+              kind="config-path"
+              icon="file"
+              label={language.t("config.claws.info.configPath")}
+              value={value(props.info?.configPath)}
+              onCopy={props.info?.configPath ? () => copy(props.info?.configPath) : undefined}
+              copied={copied() === props.info?.configPath}
+            />
+          </Show>
           <For each={props.info?.details ?? []}>
             {(detail) => (
               <InfoCell
@@ -2969,15 +2971,19 @@ function CliAgentEditor(props: {
                 onChange={(value) => props.onChange("binaryPath", value)}
               />
             </AgentSettingsField>
-            <AgentSettingsField>
-              <DirectoryInput
-                label={props.descriptor.configHomeLabel}
-                placeholder={props.descriptor.configHomePlaceholder}
-                value={props.form.configHome}
-                disabled={props.busy || props.form.saving || props.form.testing}
-                onChange={(value) => props.onChange("configHome", value)}
-              />
-            </AgentSettingsField>
+            <Show when={props.descriptor.configHomeLabel}>
+              {(label) => (
+                <AgentSettingsField>
+                  <DirectoryInput
+                    label={label()}
+                    placeholder={props.descriptor.configHomePlaceholder}
+                    value={props.form.configHome}
+                    disabled={props.busy || props.form.saving || props.form.testing}
+                    onChange={(value) => props.onChange("configHome", value)}
+                  />
+                </AgentSettingsField>
+              )}
+            </Show>
             <Show when={!isDsh()}>
               <AgentSettingsField>
                 <TextField
@@ -2996,7 +3002,12 @@ function CliAgentEditor(props: {
                 command: props.descriptor.command,
               })}
             </p>
-            <p>{language.t("config.claws.cliAgent.configHomeDescription")}</p>
+            <Show when={props.descriptor.configHomeLabel}>
+              <p>{language.t("config.claws.cliAgent.configHomeDescription")}</p>
+            </Show>
+            <Show when={props.descriptor.id === "kiro"}>
+              <p>{language.t("agentBackend.loginHelp.kiro")}</p>
+            </Show>
             <Show when={!isDsh()}>
               <p>{language.t("config.claws.cliAgent.modelDescription")}</p>
             </Show>

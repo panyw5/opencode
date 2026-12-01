@@ -215,6 +215,7 @@ export const Info = Schema.Struct({
       qoder: Schema.optional(ExternalAgentConfig),
       antigravity: Schema.optional(ExternalAgentConfig),
       devin: Schema.optional(ExternalAgentConfig),
+      kiro: Schema.optional(ExternalAgentConfig),
       pi: Schema.optional(ExternalAgentConfig),
     }),
   ).annotate({ description: "Local external advisor executables and configuration directories" }),

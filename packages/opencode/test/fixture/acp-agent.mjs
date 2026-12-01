@@ -196,6 +196,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       continue
     }
     update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Thinking" } })
+    if (process.env.ACP_FIXTURE_SESSION_TITLE) {
+      update({ sessionUpdate: "session_info_update", title: process.env.ACP_FIXTURE_SESSION_TITLE })
+    }
     if (prompt === "hang") continue
     update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "FOREIGN" } }, "foreign")
     text(`ACP_REPLY_${turn}: `)

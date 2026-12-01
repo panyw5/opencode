@@ -54,6 +54,7 @@ const InputObject = Schema.StructWithRest(
     qoder_consult: Schema.optional(Action),
     antigravity_consult: Schema.optional(Action),
     devin_consult: Schema.optional(Action),
+    kiro_consult: Schema.optional(Action),
     gpt_pro_consult: Schema.optional(Action),
     repo_clone: Schema.optional(Rule),
     repo_overview: Schema.optional(Rule),

@@ -75,6 +75,7 @@ describe("unified AgentBackend routing", () => {
       agent_backends: {
         claude: { type: "acp", command: ["adapter", "--acp"], permission: "ask" },
         pi: { type: "native-rpc" },
+        kiro: { type: "acp", command: ["kiro-cli", "acp"] },
       },
     }
     expect(decode(value)).toMatchObject(value)
@@ -93,6 +94,7 @@ describe("unified AgentBackend routing", () => {
     "qoder",
     "antigravity",
     "devin",
+    "kiro",
   ] as const) {
     it.live(`keeps ${advisor}'s default backend and propagates normalized metadata`, () =>
       Effect.gen(function* () {
@@ -107,7 +109,7 @@ describe("unified AgentBackend routing", () => {
               return { title: "answer", output: "reply", metadata: { session_id: "legacy" } }
             }),
           ),
-          config(advisor === "pi" ? { pi: { enabled: true } } : { external_agents: { [advisor]: { enabled: true } } }),
+          config({ external_agents: { [advisor]: { enabled: true } } }),
         )
         let metadata: unknown
         const result = yield* tool.execute(

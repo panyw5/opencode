@@ -54,6 +54,7 @@ const externalAdvisorIcons = {
   qoder: "qoder",
   antigravity: "antigravity",
   devin: "devin",
+  kiro: "synthetic",
 } satisfies Record<NonNullable<Session["external"]>["advisor"], string>
 
 const externalAdvisorNames = {
@@ -67,6 +68,7 @@ const externalAdvisorNames = {
   qoder: "Qoder",
   antigravity: "Antigravity",
   devin: "Devin",
+  kiro: "Kiro",
 } satisfies Record<NonNullable<Session["external"]>["advisor"], string>
 
 function ComposerDockExit(props: {

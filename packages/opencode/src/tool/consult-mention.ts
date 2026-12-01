@@ -10,6 +10,7 @@ export type ConsultMentionID =
   | "qoder"
   | "antigravity"
   | "devin"
+  | "kiro"
   | "gpt-pro"
 
 export type ConsultMentionTool =
@@ -23,6 +24,7 @@ export type ConsultMentionTool =
   | "qoder_consult"
   | "antigravity_consult"
   | "devin_consult"
+  | "kiro_consult"
   | "gpt_pro_consult"
 
 export const CONSULT_MENTION_IDS = [
@@ -36,6 +38,7 @@ export const CONSULT_MENTION_IDS = [
   "qoder",
   "antigravity",
   "devin",
+  "kiro",
   "gpt-pro",
 ] as const satisfies readonly ConsultMentionID[]
 
@@ -50,6 +53,7 @@ export const CONSULT_MENTIONS: Record<ConsultMentionID, { tool: ConsultMentionTo
   qoder: { tool: "qoder_consult", label: "Qoder" },
   antigravity: { tool: "antigravity_consult", label: "Antigravity" },
   devin: { tool: "devin_consult", label: "Devin" },
+  kiro: { tool: "kiro_consult", label: "Kiro" },
   "gpt-pro": { tool: "gpt_pro_consult", label: "GPT-6 Pro (Chat)" },
 }
 
@@ -69,6 +73,7 @@ export function isConsultTool(tool: string): tool is ConsultMentionTool {
     tool === "qoder_consult" ||
     tool === "antigravity_consult" ||
     tool === "devin_consult" ||
+    tool === "kiro_consult" ||
     tool === "gpt_pro_consult"
   )
 }

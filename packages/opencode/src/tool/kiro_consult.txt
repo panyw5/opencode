@@ -1,0 +1,3 @@
+Consult the locally authenticated Kiro CLI as an external advisor. Send a self-contained prompt with the goal, relevant paths, constraints, and expected answer; Kiro cannot see this conversation.
+
+Requires a Kiro CLI with V3 JSON streaming and a stored login or KIRO_API_KEY. OpenCode does not bypass Kiro's workspace or tool approvals. Headless Kiro cannot prompt for approval, so its existing permission policy controls tool access. Desktop intervention can send follow-ups after a turn finishes, using the exact Kiro session ID reported by that run.

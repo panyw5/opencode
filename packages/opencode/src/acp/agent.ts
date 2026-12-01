@@ -1572,6 +1572,7 @@ function toToolKind(toolName: string): ToolKind {
     case "qoder_consult":
     case "antigravity_consult":
     case "devin_consult":
+    case "kiro_consult":
       return "search"
 
     case "read":

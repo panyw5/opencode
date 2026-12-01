@@ -26,6 +26,7 @@ import { getDroidInfo, testDroidConfig } from "./droid-status"
 import { getQoderInfo, testQoderConfig } from "./qoder-status"
 import { getAntigravityInfo, testAntigravityConfig } from "./antigravity-status"
 import { getDevinInfo, testDevinConfig } from "./devin-status"
+import { getKiroInfo, KIRO_SOURCE_URL, testKiroConfig } from "./kiro-status"
 import { parseDshConsultDefaults } from "@opencode-ai/util/dsh-config"
 
 type CliAgentDefinition = {
@@ -154,6 +155,17 @@ const cliAgents: Record<CliAgentID, CliAgentDefinition> = {
     },
     getInfo: getDevinInfo,
     test: testDevinConfig,
+  },
+  kiro: {
+    descriptor: {
+      id: "kiro",
+      label: "Kiro",
+      command: "kiro-cli",
+      sourceUrl: KIRO_SOURCE_URL,
+      configHomePlaceholder: "~/.kiro",
+    },
+    getInfo: getKiroInfo,
+    test: testKiroConfig,
   },
 }
 

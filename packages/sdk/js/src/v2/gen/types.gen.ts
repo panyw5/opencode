@@ -934,7 +934,7 @@ export type Part =
   | CompactionPart
 
 export type ExternalSession = {
-  advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin"
+  advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
   sourceMessageID: string
   sourcePartID: string
   callID: string
@@ -944,7 +944,7 @@ export type ExternalSession = {
 
 export type SessionChannel = {
   kind: "acp"
-  advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin"
+  advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
   model?: string
   mode?: string
   acpSessionID?: string
@@ -1051,11 +1051,12 @@ export type BackgroundShell = {
   sessionID: string
   messageID?: string
   callID?: string
-  ptyID: string
+  ptyID?: string
   command: string
   cwd: string
   description?: string
   background: boolean
+  observed?: boolean
   status: "running" | "completed" | "error" | "stopped"
   exitCode?: number
   startedAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -1334,6 +1335,7 @@ export type PermissionConfig =
       qoder_consult?: PermissionActionConfig
       antigravity_consult?: PermissionActionConfig
       devin_consult?: PermissionActionConfig
+      kiro_consult?: PermissionActionConfig
       gpt_pro_consult?: PermissionActionConfig
       repo_clone?: PermissionRuleConfig
       repo_overview?: PermissionRuleConfig
@@ -1826,6 +1828,27 @@ export type Config = {
           mode?: string
           permission?: "deny" | "ask"
         }
+    kiro?:
+      | {
+          type: "cli-json"
+        }
+      | {
+          type: "native-rpc"
+        }
+      | {
+          type: "acp"
+          command: Array<string>
+          managed?: {
+            advisor: "claude" | "codex" | "pi" | "cline" | "droid" | "qoder" | "devin"
+            version: string
+          }
+          env?: {
+            [key: string]: string
+          }
+          model?: string
+          mode?: string
+          permission?: "deny" | "ask"
+        }
   }
   agent_channels?: AgentChannels
   $schema?: string
@@ -1905,6 +1928,13 @@ export type Config = {
       context?: "none" | "files" | "skills" | "task" | "recent"
     }
     devin?: {
+      enabled?: boolean
+      binaryPath?: string
+      configHome?: string
+      model?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
+    }
+    kiro?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
@@ -2208,7 +2238,7 @@ export type ChannelCommand = {
 }
 
 export type ChannelOptions = {
-  advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin"
+  advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
   model?: string
   mode?: string
   models: Array<{
@@ -3087,11 +3117,12 @@ export type BackgroundShell3 = {
   sessionID: string
   messageID?: string
   callID?: string
-  ptyID: string
+  ptyID?: string
   command: string
   cwd: string
   description?: string
   background: boolean
+  observed?: boolean
   status: "running" | "completed" | "error" | "stopped"
   exitCode?: number
   startedAt: number | "NaN" | "Infinity" | "-Infinity"
@@ -3311,6 +3342,27 @@ export type Config7 = {
           mode?: string
           permission?: "deny" | "ask"
         }
+    kiro?:
+      | {
+          type: "cli-json"
+        }
+      | {
+          type: "native-rpc"
+        }
+      | {
+          type: "acp"
+          command: Array<string>
+          managed?: {
+            advisor: "claude" | "codex" | "pi" | "cline" | "droid" | "qoder" | "devin"
+            version: string
+          }
+          env?: {
+            [key: string]: string
+          }
+          model?: string
+          mode?: string
+          permission?: "deny" | "ask"
+        }
   }
   agent_channels?: AgentChannels
   $schema?: string
@@ -3390,6 +3442,13 @@ export type Config7 = {
       context?: "none" | "files" | "skills" | "task" | "recent"
     }
     devin?: {
+      enabled?: boolean
+      binaryPath?: string
+      configHome?: string
+      model?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
+    }
+    kiro?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
@@ -6954,7 +7013,7 @@ export type AgentBackendCommitResponse = AgentBackendCommitResponses[keyof Agent
 
 export type AgentBackendProbeData = {
   body?: {
-    advisor: "claude" | "codex" | "pi" | "grok" | "dsh" | "cline" | "droid" | "qoder" | "antigravity" | "devin"
+    advisor: "claude" | "codex" | "pi" | "grok" | "dsh" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
     config:
       | {
           type: "cli-json"
@@ -7030,7 +7089,7 @@ export type AgentBackendProbeResponse = AgentBackendProbeResponses[keyof AgentBa
 
 export type AgentBackendChannelOptionsData = {
   body?: {
-    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin"
+    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
   }
   path?: never
   query?: {
@@ -7073,7 +7132,8 @@ export type AgentBackendChannelOptionsResponse =
 
 export type AgentBackendAgentSessionsData = {
   body?: {
-    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin"
+    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
+    local?: "kiro"
   }
   path?: never
   query?: {
@@ -7116,8 +7176,9 @@ export type AgentBackendAgentSessionsResponse =
 
 export type AgentBackendAgentSessionPreviewData = {
   body?: {
-    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin"
+    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
     sessionID: string
+    local?: "kiro"
   }
   path?: never
   query?: {
@@ -7158,6 +7219,50 @@ export type AgentBackendAgentSessionPreviewResponses = {
 
 export type AgentBackendAgentSessionPreviewResponse =
   AgentBackendAgentSessionPreviewResponses[keyof AgentBackendAgentSessionPreviewResponses]
+
+export type AgentBackendImportKiroSessionData = {
+  body?: {
+    sessionID: string
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/agent-backend/kiro/import"
+}
+
+export type AgentBackendImportKiroSessionErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * ForbiddenError
+   */
+  403: ForbiddenError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+  /**
+   * UpstreamError
+   */
+  502: UpstreamError
+}
+
+export type AgentBackendImportKiroSessionError =
+  AgentBackendImportKiroSessionErrors[keyof AgentBackendImportKiroSessionErrors]
+
+export type AgentBackendImportKiroSessionResponses = {
+  /**
+   * Session
+   */
+  200: Session
+}
+
+export type AgentBackendImportKiroSessionResponse =
+  AgentBackendImportKiroSessionResponses[keyof AgentBackendImportKiroSessionResponses]
 
 export type BackgroundShellListData = {
   body?: never

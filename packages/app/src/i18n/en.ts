@@ -72,6 +72,7 @@ export const dict = {
     "Sign in to Antigravity on the backend machine (`agy` shares the ~/.gemini/antigravity-cli configuration), then test again.",
   "agentBackend.loginHelp.devin":
     "Run `devin auth login` on the backend machine or set WINDSURF_API_KEY in the backend process environment, then test again.",
+  "agentBackend.loginHelp.kiro": "Run `kiro-cli login` on the backend machine, then test again.",
   "agentBackend.confirmation": "Confirm adapter operation",
   "agentBackend.installNotice":
     "Only this reviewed release will be changed. Existing global CLIs and account credentials are not removed. Installing does not enable the adapter.",
@@ -300,6 +301,9 @@ export const dict = {
   "prompt.channel.sessions.preview.unavailable": "The agent can't load this session",
   "prompt.channel.sessions.preview.you": "You",
   "prompt.channel.sessions.open": "Load session",
+  "prompt.channel.sessions.kiroImport": "Import Kiro session",
+  "prompt.channel.sessions.import": "Import copy",
+  "prompt.channel.sessions.openFailed": "Could not open the session. Try again.",
   "gptPro.card.login": "ChatGPT identity",
   "gptPro.card.model": "Current model",
   "gptPro.card.userSelected": "Uses your selection in ChatGPT",
@@ -2543,6 +2547,7 @@ export const dict = {
   "config.claws.info.notInstalled": "Not installed",
   "config.claws.info.version": "Version",
   "config.claws.info.binaryPath": "Binary path",
+  "config.claws.info.configHome": "Config home",
   "config.claws.info.configPath": "Config path",
   "config.claws.dsh.title": "DeepSeek Harness (~/.dsh)",
   "config.claws.dsh.defaults.title": "Default DSH invocation",

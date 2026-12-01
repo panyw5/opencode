@@ -31,6 +31,7 @@ export type AdvisorID =
   | "qoder"
   | "antigravity"
   | "devin"
+  | "kiro"
 type AcpConfig = Extract<NonNullable<NonNullable<Config["agent_backends"]>["claude"]>, { type: "acp" }>
 
 // CLIs with a built-in ACP entry point (no managed npm adapter needed).
@@ -40,6 +41,7 @@ const ACP_COMMAND_PRESETS: Partial<Record<AdvisorID, string[]>> = {
   qoder: ["qodercli", "--acp"],
   antigravity: ["agy", "acp"],
   devin: ["devin", "acp"],
+  kiro: ["kiro-cli", "acp"],
 }
 
 const defaultAcpCommand = (advisor: AdvisorID) => JSON.stringify(ACP_COMMAND_PRESETS[advisor] ?? [])
@@ -102,6 +104,7 @@ export function AgentBackendSettings(props: {
     if (props.advisor === "qoder") return t("agentBackend.loginHelp.qoder")
     if (props.advisor === "antigravity") return t("agentBackend.loginHelp.antigravity")
     if (props.advisor === "devin") return t("agentBackend.loginHelp.devin")
+    if (props.advisor === "kiro") return t("agentBackend.loginHelp.kiro")
     return recipe()?.loginHelp ?? t("agentBackend.loginHelp")
   }
   const installed = createMemo(() => recipe()?.installed.find((item) => item.version === state.version))
@@ -769,11 +772,21 @@ export function RemoteAgentBackendSettings() {
   const { t } = useLanguage()
   const sdk = useGlobalSDK()
   const server = useServer()
-  const advisorOptions = (
-    ["claude", "codex", "pi", "grok", "dsh", "cline", "droid", "qoder", "antigravity", "devin"] as AdvisorID[]
-  ).map((id) => ({
+  const advisorOptions = ([
+    "claude",
+    "codex",
+    "pi",
+    "grok",
+    "dsh",
+    "cline",
+    "droid",
+    "qoder",
+    "antigravity",
+    "devin",
+    "kiro",
+  ] satisfies AdvisorID[]).map((id) => ({
     value: id,
-    label: id,
+    label: id === "kiro" ? "Kiro" : id,
   }))
   const [state, setState] = createStore({
     advisor: "claude" as AdvisorID,
