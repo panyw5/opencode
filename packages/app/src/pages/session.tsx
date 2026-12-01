@@ -2397,7 +2397,7 @@ export default function Page() {
   }
 
   const copyTurnDiffFilePath = (path: string) => {
-    const target = absoluteFileLinkPath(sdk.directory, path, file.normalize(path))
+    const target = absoluteFileLinkPath(sdk.directory, file.normalize(path), sdk.pathContext.platform === "win32")
     const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard
     console.debug(`[turn-review] card copy path session=${params.id ?? "none"} file=${path} target=${target}`)
     if (!clipboard?.writeText) {
