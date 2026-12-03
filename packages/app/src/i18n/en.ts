@@ -1417,6 +1417,8 @@ export const dict = {
   "session.git.message": "Commit message",
   "session.git.commit": "Commit {{count}} selected",
   "session.git.commitPush": "Commit and push",
+  "session.tab.info.children": "Open subagent sessions",
+  "session.tab.info.files": "{{count}} files changed",
   "session.git.push": "Push",
   "session.git.committed": "Changes committed locally.",
   "session.git.pushed": "Pushed to {{upstream}}.",

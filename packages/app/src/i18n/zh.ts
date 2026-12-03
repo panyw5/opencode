@@ -1343,6 +1343,8 @@ export const dict = {
   "session.git.message": "提交信息",
   "session.git.commit": "提交选中的 {{count}} 项",
   "session.git.commitPush": "提交并推送",
+  "session.tab.info.children": "已打开的子会话",
+  "session.tab.info.files": "{{count}} 个文件有改动",
   "session.git.push": "推送",
   "session.git.committed": "更改已提交到本地。",
   "session.git.pushed": "已推送到 {{upstream}}。",

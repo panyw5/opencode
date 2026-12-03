@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, on, onCleanup } from "solid-js"
+import { For, Show, createEffect, createMemo, on, onCleanup, onMount } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import { Portal } from "solid-js/web"
 import type { PermissionRequest, Session } from "@opencode-ai/sdk/v2/client"
@@ -18,6 +18,7 @@ import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
+import { DiffChanges } from "@opencode-ai/ui/diff-changes"
 import { Popover } from "@opencode-ai/ui/popover"
 import { TextField } from "@opencode-ai/ui/text-field"
 import { showToast } from "@opencode-ai/ui/toast"
@@ -742,6 +743,7 @@ export function SessionTabsBar() {
                         group={() => groupsByKey().get(key)}
                         active={(tab) => isActive(tab)}
                         hasOpenDescendants={hasOpenDescendants}
+                        projectName={projectName}
                         onOpen={(tab) => void open(tab)}
                         onClose={close}
                         onCloseDescendants={closeDescendants}
@@ -808,15 +810,19 @@ function SessionTabGroup(props: {
   group: () => SessionTabGroup<SessionBarTab> | undefined
   active: (tab: SessionBarTab) => boolean
   hasOpenDescendants: (tab: SessionBarTab) => boolean
+  projectName: (directory: string) => string
   onOpen: (tab: SessionBarTab) => void
   onClose: (tab: SessionBarTab) => void
   onCloseDescendants: (tab: SessionBarTab) => void
 }) {
   const autoRevealDuration = 500
+  const hoverOpenDelay = 200
   const sortable = createSortable(props.tabKey)
+  const language = useLanguage()
   const [state, setState] = createStore({ open: false, keepOpen: false })
   let closeTimer: number | undefined
   let autoCloseTimer: number | undefined
+  let hoverTimer: number | undefined
   let revealFrame: number | undefined
   let childrenViewport: HTMLDivElement | undefined
   let skipAutoRevealID: string | undefined
@@ -832,14 +838,23 @@ function SessionTabGroup(props: {
   const childKeys = createMemo(() => [...childrenByKey().keys()])
 
   createEffect(() => {
-    const value = group()
-    if (!value) {
-      console.debug(`[session-bar] tab group missing during update tabKey=${props.tabKey}`)
-      return
-    }
-    if (value.children.length > 0) return
-    setState({ open: false, keepOpen: false })
+    if (group()) return
+    console.debug(`[session-bar] tab group missing during update tabKey=${props.tabKey}`)
   })
+  // The info card stays available without children. Only a list that just became
+  // empty (last child closed) dismisses it, so a plain hover on a childless tab
+  // is not closed by unrelated group updates.
+  createEffect(
+    on(
+      () => group()?.children.length ?? 0,
+      (count, previous) => {
+        if (count > 0 || !previous) return
+        setState({ open: false, keepOpen: false })
+        console.debug(`[session-bar] info card closed after last child parent=${group()?.tab.id ?? "none"}`)
+      },
+      { defer: true },
+    ),
+  )
 
   const cancelClose = () => {
     if (closeTimer === undefined) return
@@ -851,15 +866,32 @@ function SessionTabGroup(props: {
     window.clearTimeout(autoCloseTimer)
     autoCloseTimer = undefined
   }
+  const cancelHover = () => {
+    if (hoverTimer === undefined) return
+    window.clearTimeout(hoverTimer)
+    hoverTimer = undefined
+  }
   const open = () => {
-    if (parentContextMenuOpen) return
-    const value = group()
-    if (!value || !value.children.length) return
+    if (parentContextMenuOpen || sortable.isActiveDraggable) return
+    if (!group()) return
+    cancelHover()
     cancelClose()
     cancelAutoClose()
     setState("open", true)
   }
+  // Pointer hover on the tab itself opens the card after a short delay so
+  // sweeping across the tab bar does not flash a card on every tab.
+  const hoverOpen = () => {
+    if (state.open) return open()
+    cancelHover()
+    hoverTimer = window.setTimeout(() => {
+      hoverTimer = undefined
+      console.debug(`[session-bar] info card hover open parent=${group()?.tab.id ?? "none"}`)
+      open()
+    }, hoverOpenDelay)
+  }
   const close = () => {
+    cancelHover()
     cancelClose()
     cancelAutoClose()
     if (state.keepOpen) {
@@ -930,7 +962,7 @@ function SessionTabGroup(props: {
   const trigger = () => (
     <div
       class="flex h-full min-w-28 items-center"
-      onMouseEnter={open}
+      onMouseEnter={hoverOpen}
       onMouseLeave={close}
       onFocusIn={open}
       onFocusOut={close}
@@ -945,6 +977,7 @@ function SessionTabGroup(props: {
         onMenuOpenChange={(open) => {
           parentContextMenuOpen = open
           if (open) {
+            cancelHover()
             cancelClose()
             cancelAutoClose()
             setState({ open: false, keepOpen: false })
@@ -967,6 +1000,7 @@ function SessionTabGroup(props: {
   )
 
   onCleanup(() => {
+    cancelHover()
     cancelClose()
     cancelAutoClose()
     if (revealFrame !== undefined) cancelAnimationFrame(revealFrame)
@@ -974,65 +1008,164 @@ function SessionTabGroup(props: {
 
   return (
     <div use:sortable class="h-full flex min-w-28 items-center" classList={{ "opacity-0": sortable.isActiveDraggable }}>
-      <Show when={group()?.children.length} fallback={trigger()}>
-        <Popover
-          open={state.open}
-          onOpenChange={(open) => {
-            console.debug(`[session-bar] child list toggle parent=${group()?.tab.id ?? "none"} open=${open}`)
-            setState({ open, keepOpen: open && state.keepOpen })
-          }}
-          placement="bottom-start"
-          class="session-tab-children-popover"
-          trigger={trigger()}
-          triggerProps={{ role: "presentation", tabIndex: -1, class: "min-w-28" }}
+      <Popover
+        open={state.open}
+        onOpenChange={(open) => {
+          console.debug(`[session-bar] info card toggle parent=${group()?.tab.id ?? "none"} open=${open}`)
+          setState({ open, keepOpen: open && state.keepOpen })
+        }}
+        placement="bottom-start"
+        class="session-tab-children-popover"
+        trigger={trigger()}
+        triggerProps={{ role: "presentation", tabIndex: -1, class: "min-w-28" }}
+      >
+        <div
+          ref={childrenViewport}
+          data-component="session-tab-children"
+          tabIndex={-1}
+          class="flex w-full flex-col gap-2 outline-none"
+          onMouseEnter={open}
+          onMouseLeave={close}
+          onFocusIn={open}
+          onFocusOut={close}
         >
-          <div
-            ref={childrenViewport}
-            data-component="session-tab-children"
-            tabIndex={-1}
-            class="session-child-agent-scrollbar flex max-h-80 min-w-56 flex-col gap-1.5 overflow-y-auto"
-            onMouseEnter={open}
-            onMouseLeave={close}
-            onFocusIn={open}
-            onFocusOut={close}
-          >
-            <For each={childKeys()}>
-              {(key) => {
-                // Grouping creates new descriptors on every tab update. Key by session
-                // identity so closing one row does not remount all its siblings.
-                const item = () => childrenByKey().get(key)
-                const tab = () => item()?.tab ?? MISSING_SESSION_TAB
-                return (
-                  <div class="flex min-w-0" style={{ "padding-left": `${((item()?.depth ?? 1) - 1) * 12}px` }}>
-                    <SessionTab
-                      tab={tab()}
-                      active={props.active(tab())}
-                      nested
-                      hasOpenDescendants={props.hasOpenDescendants(tab())}
-                      onMenuOpenChange={(menuOpen) => {
-                        if (menuOpen) {
-                          cancelClose()
-                          cancelAutoClose()
-                          setState("open", true)
-                          return
-                        }
-                        close()
-                      }}
-                      onOpen={() => {
-                        if (!props.active(tab())) skipAutoRevealID = tab().id
-                        setState({ open: false, keepOpen: false })
-                        props.onOpen(tab())
-                      }}
-                      onClose={() => closeChild(tab())}
-                      onCloseDescendants={() => closeChild(tab(), true)}
-                    />
-                  </div>
-                )
-              }}
-            </For>
-          </div>
-        </Popover>
-      </Show>
+          <SessionTabInfo
+            tab={group()?.tab ?? MISSING_SESSION_TAB}
+            projectName={props.projectName(group()?.tab.directory ?? "")}
+          />
+          <Show when={childKeys().length}>
+            <div class="flex flex-col gap-1.5">
+              <div
+                data-slot="session-tab-children-heading"
+                class="flex items-center gap-1.5 px-1 text-11-medium text-text-weaker"
+              >
+                <Icon name="branch" size="small" class="[transform:scaleY(-1)]" />
+                <span class="flex-1">{language.t("session.tab.info.children")}</span>
+                <span class="rounded-full bg-surface-base-active px-1.5 text-10-medium text-text-weak">
+                  {childKeys().length}
+                </span>
+              </div>
+              <div class="session-child-agent-scrollbar flex max-h-64 flex-col gap-1.5 overflow-y-auto">
+                <For each={childKeys()}>
+                  {(key) => {
+                    // Grouping creates new descriptors on every tab update. Key by session
+                    // identity so closing one row does not remount all its siblings.
+                    const item = () => childrenByKey().get(key)
+                    const tab = () => item()?.tab ?? MISSING_SESSION_TAB
+                    return (
+                      <div class="flex min-w-0" style={{ "padding-left": `${((item()?.depth ?? 1) - 1) * 12}px` }}>
+                        <SessionTab
+                          tab={tab()}
+                          active={props.active(tab())}
+                          nested
+                          hasOpenDescendants={props.hasOpenDescendants(tab())}
+                          onMenuOpenChange={(menuOpen) => {
+                            if (menuOpen) {
+                              cancelClose()
+                              cancelAutoClose()
+                              setState("open", true)
+                              return
+                            }
+                            close()
+                          }}
+                          onOpen={() => {
+                            if (!props.active(tab())) skipAutoRevealID = tab().id
+                            setState({ open: false, keepOpen: false })
+                            props.onOpen(tab())
+                          }}
+                          onClose={() => closeChild(tab())}
+                          onCloseDescendants={() => closeChild(tab(), true)}
+                        />
+                      </div>
+                    )
+                  }}
+                </For>
+              </div>
+            </div>
+          </Show>
+        </div>
+      </Popover>
+    </div>
+  )
+}
+
+// Overview card shown at the top of the hover popover: full (wrapped) title and
+// owning project of the hovered session tab.
+function SessionTabInfo(props: { tab: SessionBarTab; projectName: string }) {
+  const globalSync = useGlobalSync()
+  const language = useLanguage()
+  const [child] = globalSync.child(props.tab.directory, { bootstrap: false })
+  const session = createMemo(() => (child.session ?? []).find((item) => item.id === props.tab.id))
+  const title = createMemo(() => {
+    const raw = session()?.title || props.tab.title
+    return raw ? cleanTitle(raw) : language.t("session.tab.session")
+  })
+  // Cold background tabs are not in the directory's session list, so the summary
+  // (line changes) is fetched on demand when the card opens.
+  onMount(() => {
+    if (session()) return
+    console.debug(`[session-tab-info] ensure session id=${props.tab.id} dir=${props.tab.directory}`)
+    void globalSync.session.info
+      .ensure(props.tab.directory, props.tab.id)
+      .then((value) =>
+        console.debug(
+          `[session-tab-info] ensure done id=${props.tab.id} found=${!!value} summary=${value?.summary ? `${value.summary.additions}/${value.summary.deletions}` : "none"}`,
+        ),
+      )
+      .catch((err: unknown) =>
+        console.debug(`[session-tab-info] ensure failed id=${props.tab.id} err=${err instanceof Error ? err.message : String(err)}`),
+      )
+  })
+  // `vcs` is only populated for git repositories, so a branch implies git.
+  const branch = createMemo(() => child.vcs?.branch)
+  const changes = createMemo(() => {
+    const summary = session()?.summary
+    if (!summary || summary.additions + summary.deletions <= 0) return undefined
+    return { additions: summary.additions, deletions: summary.deletions, files: summary.files }
+  })
+  return (
+    <div
+      data-component="session-tab-info"
+      data-session-id={props.tab.id}
+      class="flex flex-col gap-2 px-1.5 pb-0.5 pt-1"
+    >
+      <div class="line-clamp-3 break-words text-13-medium text-text-strong" title={title()}>
+        {title()}
+      </div>
+      <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+        <span
+          data-slot="session-tab-info-project"
+          class="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full py-0.5 pl-1.5 pr-2.5 text-11-medium text-text-base"
+          title={props.tab.directory}
+        >
+          <Icon name="folder" size="small" class="shrink-0" />
+          <span class="min-w-0 truncate">{props.projectName}</span>
+        </span>
+        <Show when={branch()}>
+          {(name) => (
+            <span
+              data-slot="session-tab-info-branch"
+              class="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full py-0.5 pl-1.5 pr-2.5 text-11-medium text-text-base"
+              title={name()}
+            >
+              <Icon name="branch" size="small" class="shrink-0" />
+              <span class="min-w-0 truncate">{name()}</span>
+            </span>
+          )}
+        </Show>
+        <Show when={changes()}>
+          {(value) => (
+            <span
+              data-slot="session-tab-info-changes"
+              class="inline-flex items-center gap-1 rounded-full py-0.5 pl-1.5 pr-2.5 text-11-medium text-text-base"
+              title={language.t("session.tab.info.files", { count: String(value().files) })}
+            >
+              <Icon name="review" size="small" class="shrink-0" />
+              <DiffChanges changes={value()} />
+            </span>
+          )}
+        </Show>
+      </div>
     </div>
   )
 }
@@ -1264,7 +1397,7 @@ function SessionTab(props: {
         class="group relative flex cursor-pointer select-none items-center gap-1.5 rounded-[10px] pl-2 pr-1 text-13-medium"
         classList={{
           "h-7 min-w-28 max-w-80": !props.nested,
-          "w-full min-w-0 max-w-72 py-1.5": !!props.nested,
+          "w-full min-w-0 py-1.5": !!props.nested,
           "bg-surface-interactive-weak-hover text-text-strong": props.active,
           "session-tab-inactive text-text-weak hover:bg-surface-base-hover hover:text-text-base": !props.active,
         }}
@@ -1287,17 +1420,19 @@ function SessionTab(props: {
           props.onClose()
         }}
       >
-        <Show
-          when={subagent()}
-          fallback={
-            <span class="session-tab-main-icon flex shrink-0" aria-hidden="true">
-              <Icon name="bubble-5" size="small" />
+        <Show when={!props.nested}>
+          <Show
+            when={subagent()}
+            fallback={
+              <span class="session-tab-main-icon flex shrink-0" aria-hidden="true">
+                <Icon name="bubble-5" size="small" />
+              </span>
+            }
+          >
+            <span class="flex shrink-0 text-icon-weak [transform:scaleY(-1)]" aria-hidden="true">
+              <Icon name="branch" size="small" />
             </span>
-          }
-        >
-          <span class="flex shrink-0 text-icon-weak [transform:scaleY(-1)]" aria-hidden="true">
-            <Icon name="branch" size="small" />
-          </span>
+          </Show>
         </Show>
         <span class="min-w-0 flex-1 truncate">{title()}</span>
         <Show when={busy()}>

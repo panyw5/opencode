@@ -534,14 +534,22 @@
   }
 
   [data-component="popover-content"].session-tab-children-popover {
-    min-width: 224px;
-    max-width: 320px;
+    width: max-content;
+    min-width: 288px;
+    /* Grow with the content, capped relative to the app width (40vw, 360-640px). */
+    max-width: min(640px, max(360px, 40vw), calc(100vw - 32px));
   }
 
   [data-component="popover-content"].session-tab-children-popover > [data-slot="popover-body"] {
     padding: 8px;
   }
 
+  /* Capsules in the session tab info card: tint from the text color so they stay
+     distinguishable on the frosted popover in both light and dark themes. */
+  [data-component="session-tab-info"] [data-slot^="session-tab-info-"] {
+    background-color: color-mix(in srgb, var(--text-base) 14%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-base) 22%, transparent);
+  }
   .session-child-agent-scrollbar {
     scrollbar-color: transparent transparent;
     scrollbar-width: thin;
