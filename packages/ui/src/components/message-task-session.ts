@@ -73,8 +73,8 @@ export function taskElapsedBounds(input: {
   childCompleted?: number
   /** Session.time.updated for the child (fallback end when messages are missing). */
   childUpdated?: number
-  /** True when the child session is still busy/retrying. */
-  childBusy?: boolean
+  /** True when the child session is running (see session-activity). */
+  childLive?: boolean
 }): { start?: number; end?: number } {
   const toolLive = input.toolStatus === "pending" || input.toolStatus === "running"
   const toolStart = typeof input.toolStart === "number" ? input.toolStart : undefined
@@ -82,7 +82,7 @@ export function taskElapsedBounds(input: {
   const start = toolStart ?? (typeof input.childCreated === "number" ? input.childCreated : undefined)
   if (typeof start !== "number") return {}
 
-  if (toolLive || input.childBusy) {
+  if (toolLive || input.childLive) {
     return { start, end: undefined }
   }
 

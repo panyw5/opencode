@@ -39,7 +39,7 @@ import { messageAgentColor } from "@/utils/agent"
 import { decode64 } from "@/utils/base64"
 import { ensureSessionProfile, startSessionProfile } from "@/utils/session-profile"
 import { sessionPermissionRequest } from "../session/composer/session-request-tree"
-import { working } from "../session/session-working"
+import { working } from "@opencode-ai/ui/session-activity"
 import {
   hasProjectPermissions,
   isScheduledSessionTitle,

@@ -123,7 +123,7 @@ import { loadSessionReference, removeInlineSessionReference } from "./prompt-inp
 import { createSessionPill, readSessionPill } from "./prompt-input/session-pill"
 import { sessionReferencePart } from "./prompt-input/session-reference-clipboard"
 import { type SessionHistoryEntry } from "@/context/session-history"
-import { active as sessionActiveMessage, working as sessionWorking } from "@/pages/session/session-working"
+import { active as sessionActiveMessage, working as sessionWorking } from "@opencode-ai/ui/session-activity"
 import type { AssistantMessage, ChannelOptions, Part } from "@opencode-ai/sdk/v2/client"
 import { createInputUndoEntry, createInputUndoState, recordInputUndo, stepInputUndo } from "./prompt-input/input-undo"
 import { workspaceKey } from "@/pages/layout/helpers"

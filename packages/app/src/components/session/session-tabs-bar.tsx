@@ -54,7 +54,7 @@ import { decode64 } from "@/utils/base64"
 import { ConstrainDragYAxis, getDraggableId } from "@/utils/solid-dnd"
 import { domainFromDirectory } from "@/pages/layout/extra-agents"
 import { projectOwner, sameWorkspacePath, workspaceKey } from "@/pages/layout/helpers"
-import { visiblyWorking } from "@/pages/session/session-working"
+import { working } from "@opencode-ai/ui/session-activity"
 import { sessionPermissionRequest } from "@/pages/session/composer/session-request-tree"
 import { permissionRequestNotFound } from "@/pages/session/composer/session-question-dock-helpers"
 import {
@@ -1086,7 +1086,7 @@ function SessionTab(props: {
   const groupTabs = () => [props.tab, ...(props.relatedTabs ?? [])]
   const busy = createMemo(() =>
     groupTabs().some((tab) =>
-      visiblyWorking(globalSync.session.status.get(props.tab.directory, tab.id), child.message[tab.id]),
+      working(globalSync.session.status.get(props.tab.directory, tab.id), child.message[tab.id]),
     ),
   )
   const unseen = createMemo(() =>

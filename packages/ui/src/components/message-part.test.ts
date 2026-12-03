@@ -285,7 +285,7 @@ describe("message-part taskElapsedBounds", () => {
         toolEnd: 1_083,
         background: true,
         childCreated: 1_000,
-        childBusy: true,
+        childLive: true,
       }),
     ).toEqual({ start: 1_000, end: undefined })
   })
@@ -299,7 +299,7 @@ describe("message-part taskElapsedBounds", () => {
         background: true,
         childCreated: 1_000,
         childCompleted: 301_000,
-        childBusy: false,
+        childLive: false,
       }),
     ).toEqual({ start: 1_000, end: 301_000 })
   })
@@ -313,7 +313,7 @@ describe("message-part taskElapsedBounds", () => {
         background: true,
         childCreated: 1_000,
         childUpdated: 420_000,
-        childBusy: false,
+        childLive: false,
       }),
     ).toEqual({ start: 1_000, end: 420_000 })
   })

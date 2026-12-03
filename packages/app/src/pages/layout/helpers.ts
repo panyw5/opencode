@@ -1,7 +1,7 @@
 import { getFilename, Path, pathIdentityKey, type PathContext } from "@opencode-ai/core/util/path"
 import { type Message, type PermissionRequest, type Session, type SessionStatus } from "@opencode-ai/sdk/v2/client"
 import type { CommandSource } from "@/context/command"
-import { working } from "../session/session-working"
+import { working } from "@opencode-ai/ui/session-activity"
 
 /**
  * Resolve the persistence namespace at the workspace boundary. `isLocal` is

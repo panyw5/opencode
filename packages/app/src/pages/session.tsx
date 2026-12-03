@@ -105,7 +105,7 @@ import { SessionSidePanel } from "@/pages/session/session-side-panel"
 import { SessionUserMessageRail, type SessionUserMessageEntry } from "@/pages/session/session-user-message-rail"
 import { userMessageRailPad, userMessageRailPreview } from "@/pages/session/session-user-message-rail-model"
 import { createSessionContentGap } from "@/pages/session/session-content-gap"
-import { working } from "@/pages/session/session-working"
+import { working } from "@opencode-ai/ui/session-activity"
 import { TerminalPanel } from "@/pages/session/terminal-panel"
 import { useSessionCommands } from "@/pages/session/use-session-commands"
 import { useSessionHashScroll } from "@/pages/session/use-session-hash-scroll"
@@ -625,7 +625,13 @@ export default function Page() {
       (states) => {
         if (!states || !params.id) return
         console.debug(
-          `[child-agent-status] session=${params.id} loadedParentMessages=${sync.data.message[params.id]?.length ?? 0} visibleParentMessages=${messages().length} states=${states}`,
+          `[child-agent-status] session=${params.id} loadedParentMessages=${sync.data.message[params.id]?.length ?? 0} visibleParentMessages=${messages().length} states=${states} live=${childAgentEntries()
+            .map((entry) => {
+              const last = sync.data.message[entry.sessionID]?.at(-1)
+              const finish = last?.role === "assistant" ? (last.finish ?? "-") : (last?.role ?? "none")
+              return `${entry.sessionID}:${sync.session.status.all()[entry.sessionID]?.type ?? "none"}/${finish}`
+            })
+            .join(",")}`,
         )
       },
     ),

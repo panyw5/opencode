@@ -94,6 +94,7 @@ import {
   taskSessionBadge,
   taskSessionIndex,
 } from "./message-task-session"
+import { working as sessionWorking } from "./session-activity"
 import { createAutoScroll } from "../hooks"
 export type { PartGroup } from "./message-part-order"
 
@@ -2811,6 +2812,7 @@ registerBuiltinTool({
       if (!sessionId) return undefined
       return data.store.session_status?.[sessionId]
     })
+    const childLive = createMemo(() => sessionWorking(childStatus(), childMessages()))
     const childSession = createMemo(() => {
       const sessionId = childSessionId()
       if (!sessionId) return undefined
@@ -2841,8 +2843,6 @@ registerBuiltinTool({
         typeof state.time.end === "number"
           ? state.time.end
           : undefined
-      const status = childStatus()
-      const childBusy = status?.type === "busy" || status?.type === "retry"
       return taskElapsedBounds({
         toolStatus,
         toolStart,
@@ -2851,7 +2851,7 @@ registerBuiltinTool({
         childCreated: childSession()?.time.created,
         childCompleted: childLastCompleted(),
         childUpdated: childSession()?.time.updated,
-        childBusy,
+        childLive: childLive(),
       })
     })
     const [taskNow, setTaskNow] = createSignal(Date.now())
@@ -2938,7 +2938,7 @@ registerBuiltinTool({
       }
       const stats = childStats()
       if (childStatus()?.type === "retry") return "retrying"
-      if (childStatus()?.type === "busy") {
+      if (childLive()) {
         if (stats.outputs > 0) return "streaming"
         if (stats.tools > 0) return "using tools"
         return "running"

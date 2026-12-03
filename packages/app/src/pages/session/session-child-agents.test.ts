@@ -20,6 +20,7 @@ const assistant = (input: {
   sessionID: string
   created: number
   completed?: number | false
+  finish?: string
   error?: { name: string; data?: { message?: string } }
 }) => {
   const time =
@@ -35,6 +36,7 @@ const assistant = (input: {
     time,
     agent: "build",
     model: { providerID: "test", modelID: "model" },
+    finish: input.finish,
     error: input.error,
   } as unknown as Message
 }
@@ -711,5 +713,37 @@ describe("collectSessionChildAgentEntries", () => {
     })
 
     expect(entries[0]?.status).toBe("completed")
+  })
+
+  test("keeps a busy child running between tool-call steps and completes once it stops", () => {
+    const message = assistant({ id: "msg_1", sessionID: "ses_parent", created: 10 })
+    const collect = (finish: string, status: SessionStatus) =>
+      collectSessionChildAgentEntries({
+        sessionID: "ses_parent",
+        messages: [message],
+        parts: {
+          msg_1: [
+            task({
+              id: "prt_1",
+              sessionID: "ses_parent",
+              messageID: "msg_1",
+              childID: "ses_child",
+              description: "step work",
+              agent: "explore",
+              started: 25,
+              background: true,
+            }),
+          ],
+        },
+        sessions: [session({ id: "ses_child", parentID: "ses_parent", title: "Step work", created: 25 })],
+        messagesBySession: {
+          ses_child: [assistant({ id: "msg_child", sessionID: "ses_child", created: 30, completed: 40, finish })],
+        },
+        statuses: { ses_child: status },
+      })[0]?.status
+
+    expect(collect("tool-calls", { type: "busy" })).toBe("running")
+    expect(collect("tool-calls", { type: "idle" })).toBe("completed")
+    expect(collect("stop", { type: "busy" })).toBe("completed")
   })
 })

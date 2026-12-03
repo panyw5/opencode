@@ -26,7 +26,7 @@ import { decode64 } from "@/utils/base64"
 import { Identifier } from "@/utils/id"
 import { Persist, persisted } from "@/utils/persist"
 import { focusCommandScope } from "@/context/command-focus"
-import { working } from "@/pages/session/session-working"
+import { working } from "@opencode-ai/ui/session-activity"
 import {
   sessionPermissionRequests,
   sessionQuestionRequests,

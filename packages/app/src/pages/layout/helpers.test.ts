@@ -176,7 +176,7 @@ test("permission alerts do not toast for the current session tree", () => {
   ).toBe(false)
 })
 
-const assistant = (input: { id: string; sessionID: string; completed?: number }) =>
+const assistant = (input: { id: string; sessionID: string; completed?: number; finish?: string }) =>
   ({
     id: input.id,
     sessionID: input.sessionID,
@@ -190,6 +190,7 @@ const assistant = (input: { id: string; sessionID: string; completed?: number })
     cost: 0,
     tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
     time: { created: 1, completed: input.completed },
+    finish: input.finish,
   }) as AssistantMessage
 
 describe("layout deep links", () => {

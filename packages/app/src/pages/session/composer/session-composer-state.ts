@@ -10,7 +10,7 @@ import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { composerDriver, composerEnabled, composerEvent } from "@/testing/session-composer"
 import { sessionPermissionRequest, sessionQuestionRequest, sessionQuestionRequests } from "./session-request-tree"
-import { working as sessionWorking } from "../session-working"
+import { working as sessionWorking } from "@opencode-ai/ui/session-activity"
 import {
   permissionRequestNotFound,
   questionInvalidation,

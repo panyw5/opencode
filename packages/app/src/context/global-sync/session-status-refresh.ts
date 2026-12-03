@@ -1,5 +1,5 @@
 import type { Message, SessionStatus } from "@opencode-ai/sdk/v2/client"
-import { active } from "@/pages/session/session-working"
+import { active } from "@opencode-ai/ui/session-activity"
 
 /**
  * Session-status full-table refresh is a **reconciliation** tool, not a heartbeat.

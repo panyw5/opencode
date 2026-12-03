@@ -1,5 +1,5 @@
 import type { Message, Part, Session, SessionStatus, ToolPart } from "@opencode-ai/sdk/v2/client"
-import { working } from "./session-working"
+import { working } from "@opencode-ai/ui/session-activity"
 
 type SessionChildAgentStatus = Exclude<ToolPart["state"]["status"], "pending"> | "interrupted" | "unknown"
 
@@ -63,9 +63,17 @@ const sessionTitle = (
 }
 
 /**
- * Resolve entry status. Shared for foreground and background tasks.
- * Child session activity wins over parent tool status (background/promote
- * completes the parent tool immediately while the child may still run).
+ * Resolve the status of one task invocation, in this order:
+ *
+ * 1. How the child's last run ended (abort, error). Aborted wins over a busy
+ *    status that has not been cleared yet.
+ * 2. Whether the child is running, via the shared `working()` rule. Child
+ *    session activity wins over the parent tool status: background/promote
+ *    completes the parent tool immediately while the child keeps running.
+ * 3. A completed last assistant message.
+ * 4. The parent tool status, for children whose messages are not loaded.
+ *    Completion of a background dispatch does not prove the child finished.
+ *
  * When `before` is set the entry describes a superseded invocation of a
  * resumed session: only messages created before the next invocation belong
  * to it, and live session state no longer applies.
@@ -87,7 +95,6 @@ function statusFor(
   if (before !== undefined && last?.role === "assistant") return "interrupted"
   if (toolStatus === "error") return "error"
   if (before === undefined && toolStatus === "running") return "running"
-  // Background dispatch completing does not prove that the child finished.
   if (toolStatus === "completed" && !background) return "completed"
   return "unknown"
 }

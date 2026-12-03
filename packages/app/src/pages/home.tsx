@@ -616,7 +616,7 @@ export default function Home() {
         textTone: "text-icon-warning-base",
         label: language.t("home.recentSessions.status.question"),
       }
-    if (sessionState.status[session.id]?.type === "busy") return undefined
+    if ((sessionState.status[session.id]?.type ?? "idle") !== "idle") return undefined
     if (notification.session.unseenCount(session.id) > 0 && !notification.session.unseenHasError(session.id))
       return {
         tone: "bg-icon-info-base",
