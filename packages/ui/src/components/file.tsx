@@ -1242,9 +1242,17 @@ function TextViewer<T>(props: TextFileProps<T>) {
     return dataUrlFromMediaValue(props.media?.current ?? props.file.contents, "svg")
   })
   const openMaximized = () => {
+    console.debug(`[file-maximize] open path=${props.file.name}`)
+    // Same layering as the PRD preview dialog (334a3b7dfa): the promoted dialog
+    // surface does not scroll itself, and the scroller gets its own compositor
+    // layer. Without it the body was seen dropping out for one frame.
     dialog.show(() => (
-      <Dialog title={props.file.name} class="h-full" containerStyle={{ width: "95vw", height: "95vh" }}>
-        <div class="h-full overflow-auto">
+      <Dialog
+        title={props.file.name}
+        class="h-full !overflow-hidden"
+        containerStyle={{ width: "95vw", height: "95vh" }}
+      >
+        <div class="h-full overflow-auto" style={{ transform: "translateZ(0)" }}>
           <File {...props} toolbar={false} class="min-h-full" />
         </div>
       </Dialog>
