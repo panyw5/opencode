@@ -3056,7 +3056,19 @@
                 "properties": {
                   "advisor": {
                     "type": "string",
-                    "enum": ["claude", "codex", "pi", "grok", "dsh", "cline", "droid", "qoder", "antigravity", "devin"]
+                    "enum": [
+                      "claude",
+                      "codex",
+                      "pi",
+                      "grok",
+                      "dsh",
+                      "cline",
+                      "droid",
+                      "qoder",
+                      "antigravity",
+                      "devin",
+                      "kiro"
+                    ]
                   },
                   "config": {
                     "anyOf": [
@@ -3129,6 +3141,13 @@
                           "permission": {
                             "type": "string",
                             "enum": ["deny", "ask"]
+                          },
+                          "tools": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1
+                            }
                           }
                         },
                         "required": ["type", "command"],
@@ -3247,7 +3266,19 @@
                 "properties": {
                   "advisor": {
                     "type": "string",
-                    "enum": ["codex", "claude", "grok", "dsh", "pi", "cline", "droid", "qoder", "antigravity", "devin"]
+                    "enum": [
+                      "codex",
+                      "claude",
+                      "grok",
+                      "dsh",
+                      "pi",
+                      "cline",
+                      "droid",
+                      "qoder",
+                      "antigravity",
+                      "devin",
+                      "kiro"
+                    ]
                   }
                 },
                 "required": ["advisor"],
@@ -3345,7 +3376,7 @@
             }
           }
         },
-        "summary": "List the ACP agent's existing sessions for this workspace",
+        "summary": "List existing agent sessions for this workspace",
         "requestBody": {
           "content": {
             "application/json": {
@@ -3354,7 +3385,23 @@
                 "properties": {
                   "advisor": {
                     "type": "string",
-                    "enum": ["codex", "claude", "grok", "dsh", "pi", "cline", "droid", "qoder", "antigravity", "devin"]
+                    "enum": [
+                      "codex",
+                      "claude",
+                      "grok",
+                      "dsh",
+                      "pi",
+                      "cline",
+                      "droid",
+                      "qoder",
+                      "antigravity",
+                      "devin",
+                      "kiro"
+                    ]
+                  },
+                  "local": {
+                    "type": "string",
+                    "enum": ["kiro"]
                   }
                 },
                 "required": ["advisor"],
@@ -3461,10 +3508,26 @@
                 "properties": {
                   "advisor": {
                     "type": "string",
-                    "enum": ["codex", "claude", "grok", "dsh", "pi", "cline", "droid", "qoder", "antigravity", "devin"]
+                    "enum": [
+                      "codex",
+                      "claude",
+                      "grok",
+                      "dsh",
+                      "pi",
+                      "cline",
+                      "droid",
+                      "qoder",
+                      "antigravity",
+                      "devin",
+                      "kiro"
+                    ]
                   },
                   "sessionID": {
                     "type": "string"
+                  },
+                  "local": {
+                    "type": "string",
+                    "enum": ["kiro"]
                   }
                 },
                 "required": ["advisor", "sessionID"],
@@ -3477,6 +3540,553 @@
           {
             "lang": "js",
             "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.agentBackend.agentSessionPreview({\n  ...\n})"
+          }
+        ]
+      }
+    },
+    "/agent-backend/kiro/import": {
+      "post": {
+        "tags": ["agentBackend"],
+        "operationId": "agentBackend.importKiroSession",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "UpstreamError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamError"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Copy a local Kiro transcript into an OpenCode session",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "sessionID": {
+                    "type": "string"
+                  }
+                },
+                "required": ["sessionID"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.agentBackend.importKiroSession({\n  ...\n})"
+          }
+        ]
+      }
+    },
+    "/agent-backend/tools": {
+      "get": {
+        "tags": ["agentBackend"],
+        "operationId": "agentBackend.tools",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "group": {
+                        "type": "string",
+                        "enum": ["present", "browser", "task", "consult"]
+                      },
+                      "description": {
+                        "type": "string"
+                      }
+                    },
+                    "required": ["id", "group", "description"],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "UpstreamError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamError"
+                }
+              }
+            }
+          }
+        },
+        "summary": "List OpenCode tools that can be exposed to external ACP agents",
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.agentBackend.tools({\n  ...\n})"
+          }
+        ]
+      }
+    },
+    "/agent-backend/bridge/tools": {
+      "post": {
+        "tags": ["agentBackend"],
+        "operationId": "agentBackend.bridgeTools",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "description": {
+                        "type": "string"
+                      },
+                      "inputSchema": {}
+                    },
+                    "required": ["name", "description", "inputSchema"],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "UpstreamError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamError"
+                }
+              }
+            }
+          }
+        },
+        "summary": "List the OpenCode tools exposed to one external agent through the MCP bridge",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "advisor": {
+                    "type": "string",
+                    "enum": [
+                      "codex",
+                      "claude",
+                      "grok",
+                      "dsh",
+                      "pi",
+                      "cline",
+                      "droid",
+                      "qoder",
+                      "antigravity",
+                      "devin",
+                      "kiro"
+                    ]
+                  },
+                  "sessionID": {
+                    "type": "string"
+                  },
+                  "depth": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "string",
+                        "enum": ["NaN"]
+                      },
+                      {
+                        "type": "string",
+                        "enum": ["Infinity"]
+                      },
+                      {
+                        "type": "string",
+                        "enum": ["-Infinity"]
+                      },
+                      {
+                        "type": "string",
+                        "enum": ["Infinity", "-Infinity", "NaN"]
+                      }
+                    ]
+                  }
+                },
+                "required": ["advisor", "sessionID"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.agentBackend.bridgeTools({\n  ...\n})"
+          }
+        ]
+      }
+    },
+    "/agent-backend/bridge/call": {
+      "post": {
+        "tags": ["agentBackend"],
+        "operationId": "agentBackend.bridgeCall",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "isError": {
+                      "type": "boolean"
+                    },
+                    "text": {
+                      "type": "string"
+                    },
+                    "images": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "mimeType": {
+                            "type": "string"
+                          },
+                          "data": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["mimeType", "data"],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": ["isError", "text", "images"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "UpstreamError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamError"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Run an exposed OpenCode tool on behalf of an external agent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "advisor": {
+                    "type": "string",
+                    "enum": [
+                      "codex",
+                      "claude",
+                      "grok",
+                      "dsh",
+                      "pi",
+                      "cline",
+                      "droid",
+                      "qoder",
+                      "antigravity",
+                      "devin",
+                      "kiro"
+                    ]
+                  },
+                  "sessionID": {
+                    "type": "string"
+                  },
+                  "depth": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "string",
+                        "enum": ["NaN"]
+                      },
+                      {
+                        "type": "string",
+                        "enum": ["Infinity"]
+                      },
+                      {
+                        "type": "string",
+                        "enum": ["-Infinity"]
+                      },
+                      {
+                        "type": "string",
+                        "enum": ["Infinity", "-Infinity", "NaN"]
+                      }
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "arguments": {}
+                },
+                "required": ["advisor", "sessionID", "name", "arguments"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.agentBackend.bridgeCall({\n  ...\n})"
           }
         ]
       }
@@ -24888,7 +25498,7 @@
         "properties": {
           "advisor": {
             "type": "string",
-            "enum": ["codex", "claude", "grok", "dsh", "pi", "cline", "droid", "qoder", "antigravity", "devin"]
+            "enum": ["codex", "claude", "grok", "dsh", "pi", "cline", "droid", "qoder", "antigravity", "devin", "kiro"]
           },
           "sourceMessageID": {
             "type": "string",
@@ -24920,7 +25530,7 @@
           },
           "advisor": {
             "type": "string",
-            "enum": ["codex", "claude", "grok", "dsh", "pi", "cline", "droid", "qoder", "antigravity", "devin"]
+            "enum": ["codex", "claude", "grok", "dsh", "pi", "cline", "droid", "qoder", "antigravity", "devin", "kiro"]
           },
           "model": {
             "type": "string"
@@ -25277,6 +25887,9 @@
           "background": {
             "type": "boolean"
           },
+          "observed": {
+            "type": "boolean"
+          },
           "status": {
             "type": "string",
             "enum": ["running", "completed", "error", "stopped"]
@@ -25335,7 +25948,7 @@
             "type": "string"
           }
         },
-        "required": ["id", "sessionID", "ptyID", "command", "cwd", "background", "status", "startedAt"],
+        "required": ["id", "sessionID", "command", "cwd", "background", "status", "startedAt"],
         "additionalProperties": false
       },
       "SessionStatus": {
@@ -26142,6 +26755,9 @@
               "devin_consult": {
                 "$ref": "#/components/schemas/PermissionActionConfig"
               },
+              "kiro_consult": {
+                "$ref": "#/components/schemas/PermissionActionConfig"
+              },
               "gpt_pro_consult": {
                 "$ref": "#/components/schemas/PermissionActionConfig"
               },
@@ -26866,6 +27482,13 @@
                       "permission": {
                         "type": "string",
                         "enum": ["deny", "ask"]
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
                       }
                     },
                     "required": ["type", "command"],
@@ -26944,6 +27567,13 @@
                       "permission": {
                         "type": "string",
                         "enum": ["deny", "ask"]
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
                       }
                     },
                     "required": ["type", "command"],
@@ -27022,6 +27652,13 @@
                       "permission": {
                         "type": "string",
                         "enum": ["deny", "ask"]
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
                       }
                     },
                     "required": ["type", "command"],
@@ -27100,6 +27737,13 @@
                       "permission": {
                         "type": "string",
                         "enum": ["deny", "ask"]
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
                       }
                     },
                     "required": ["type", "command"],
@@ -27178,6 +27822,13 @@
                       "permission": {
                         "type": "string",
                         "enum": ["deny", "ask"]
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
                       }
                     },
                     "required": ["type", "command"],
@@ -27256,6 +27907,13 @@
                       "permission": {
                         "type": "string",
                         "enum": ["deny", "ask"]
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
                       }
                     },
                     "required": ["type", "command"],
@@ -27334,6 +27992,13 @@
                       "permission": {
                         "type": "string",
                         "enum": ["deny", "ask"]
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
                       }
                     },
                     "required": ["type", "command"],
@@ -27412,6 +28077,13 @@
                       "permission": {
                         "type": "string",
                         "enum": ["deny", "ask"]
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
                       }
                     },
                     "required": ["type", "command"],
@@ -27490,6 +28162,13 @@
                       "permission": {
                         "type": "string",
                         "enum": ["deny", "ask"]
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
                       }
                     },
                     "required": ["type", "command"],
@@ -27568,6 +28247,98 @@
                       "permission": {
                         "type": "string",
                         "enum": ["deny", "ask"]
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "required": ["type", "command"],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "kiro": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": ["cli-json"]
+                      }
+                    },
+                    "required": ["type"],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": ["native-rpc"]
+                      }
+                    },
+                    "required": ["type"],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": ["acp"]
+                      },
+                      "command": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "managed": {
+                        "type": "object",
+                        "properties": {
+                          "advisor": {
+                            "type": "string",
+                            "enum": ["claude", "codex", "pi", "cline", "droid", "qoder", "devin"]
+                          },
+                          "version": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": ["advisor", "version"],
+                        "additionalProperties": false
+                      },
+                      "env": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "string"
+                        }
+                      },
+                      "model": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "mode": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "permission": {
+                        "type": "string",
+                        "enum": ["deny", "ask"]
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
                       }
                     },
                     "required": ["type", "command"],
@@ -27836,6 +28607,28 @@
                 "additionalProperties": false
               },
               "devin": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "binaryPath": {
+                    "type": "string"
+                  },
+                  "configHome": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "context": {
+                    "type": "string",
+                    "enum": ["none", "files", "skills", "task", "recent"]
+                  }
+                },
+                "additionalProperties": false
+              },
+              "kiro": {
                 "type": "object",
                 "properties": {
                   "enabled": {
@@ -28843,7 +29636,7 @@
         "properties": {
           "advisor": {
             "type": "string",
-            "enum": ["codex", "claude", "grok", "dsh", "pi", "cline", "droid", "qoder", "antigravity", "devin"]
+            "enum": ["codex", "claude", "grok", "dsh", "pi", "cline", "droid", "qoder", "antigravity", "devin", "kiro"]
           },
           "model": {
             "type": "string"
@@ -31603,6 +32396,9 @@
           "background": {
             "type": "boolean"
           },
+          "observed": {
+            "type": "boolean"
+          },
           "status": {
             "type": "string",
             "enum": ["running", "completed", "error", "stopped"]
@@ -31653,7 +32449,7 @@
             "type": "string"
           }
         },
-        "required": ["id", "sessionID", "ptyID", "command", "cwd", "background", "status", "startedAt"],
+        "required": ["id", "sessionID", "command", "cwd", "background", "status", "startedAt"],
         "additionalProperties": false
       },
       "Config7": {
@@ -31733,6 +32529,13 @@
                       "permission": {
                         "type": "string",
                         "enum": ["deny", "ask"]
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
                       }
                     },
                     "required": ["type", "command"],
@@ -31811,6 +32614,13 @@
                       "permission": {
                         "type": "string",
                         "enum": ["deny", "ask"]
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
                       }
                     },
                     "required": ["type", "command"],
@@ -31889,6 +32699,13 @@
                       "permission": {
                         "type": "string",
                         "enum": ["deny", "ask"]
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
                       }
                     },
                     "required": ["type", "command"],
@@ -31967,6 +32784,13 @@
                       "permission": {
                         "type": "string",
                         "enum": ["deny", "ask"]
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
                       }
                     },
                     "required": ["type", "command"],
@@ -32045,6 +32869,13 @@
                       "permission": {
                         "type": "string",
                         "enum": ["deny", "ask"]
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
                       }
                     },
                     "required": ["type", "command"],
@@ -32123,6 +32954,13 @@
                       "permission": {
                         "type": "string",
                         "enum": ["deny", "ask"]
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
                       }
                     },
                     "required": ["type", "command"],
@@ -32201,6 +33039,13 @@
                       "permission": {
                         "type": "string",
                         "enum": ["deny", "ask"]
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
                       }
                     },
                     "required": ["type", "command"],
@@ -32279,6 +33124,13 @@
                       "permission": {
                         "type": "string",
                         "enum": ["deny", "ask"]
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
                       }
                     },
                     "required": ["type", "command"],
@@ -32357,6 +33209,13 @@
                       "permission": {
                         "type": "string",
                         "enum": ["deny", "ask"]
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
                       }
                     },
                     "required": ["type", "command"],
@@ -32435,6 +33294,98 @@
                       "permission": {
                         "type": "string",
                         "enum": ["deny", "ask"]
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "required": ["type", "command"],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "kiro": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": ["cli-json"]
+                      }
+                    },
+                    "required": ["type"],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": ["native-rpc"]
+                      }
+                    },
+                    "required": ["type"],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": ["acp"]
+                      },
+                      "command": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "managed": {
+                        "type": "object",
+                        "properties": {
+                          "advisor": {
+                            "type": "string",
+                            "enum": ["claude", "codex", "pi", "cline", "droid", "qoder", "devin"]
+                          },
+                          "version": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": ["advisor", "version"],
+                        "additionalProperties": false
+                      },
+                      "env": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "string"
+                        }
+                      },
+                      "model": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "mode": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "permission": {
+                        "type": "string",
+                        "enum": ["deny", "ask"]
+                      },
+                      "tools": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
                       }
                     },
                     "required": ["type", "command"],
@@ -32703,6 +33654,28 @@
                 "additionalProperties": false
               },
               "devin": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "binaryPath": {
+                    "type": "string"
+                  },
+                  "configHome": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "context": {
+                    "type": "string",
+                    "enum": ["none", "files", "skills", "task", "recent"]
+                  }
+                },
+                "additionalProperties": false
+              },
+              "kiro": {
                 "type": "object",
                 "properties": {
                   "enabled": {

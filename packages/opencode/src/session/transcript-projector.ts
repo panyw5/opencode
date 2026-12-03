@@ -123,6 +123,19 @@ export function makeTranscriptProjector(input: {
             written.set(key, signature)
             continue
           }
+          // Calls routed through the opencode-tools MCP bridge are already recorded as real
+          // tool parts by the host, so the agent's generic echo of them is not repeated.
+          // Errors stay visible because they may never have reached the host.
+          if (
+            item.kind !== "message" &&
+            item.kind !== "reasoning" &&
+            item.kind !== "thinking" &&
+            item.status !== "error" &&
+            /opencode[-_]tools/i.test(item.title ?? "")
+          ) {
+            written.set(key, signature)
+            continue
+          }
           const ref = parts.get(key) ?? {
             id: PartID.ascending(),
             messageID: assistant.id,
@@ -223,7 +236,27 @@ export function makeTranscriptProjector(input: {
       }),
     )
 
-  return { apply }
+  /**
+   * Message that receives parts for the turn in progress; creates the turn first
+   * when no transcript event has been projected yet. Lets host-executed tool
+   * calls (the opencode-tools MCP bridge) land inside the agent's own reply.
+   */
+  const ensureAssistant = () =>
+    lock.withPermit(
+      Effect.gen(function* () {
+        if (!initialized) {
+          yield* turn(
+            input.initialText,
+            input.initialMessageID,
+            input.writeInitialUser !== false,
+            input.initialTimestamp,
+          )
+          initialized = true
+        }
+        return assistant.id
+      }),
+    )
+  return { apply, ensureAssistant }
 }
 
 export * as TranscriptProjector from "./transcript-projector"

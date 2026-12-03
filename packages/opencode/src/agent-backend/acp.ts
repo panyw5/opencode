@@ -14,6 +14,7 @@ import type { AcpConfig } from "./schema"
 import { AcpAgentClient } from "./acp-client"
 import { AcpTranscript } from "./acp-transcript"
 import { acpMcpServers, type McpConfig } from "./mcp-servers"
+import { AgentToolHost } from "./tool-host"
 
 const log = Log.create({ service: "agent-backend" })
 
@@ -46,6 +47,10 @@ export function acpBackend(
           yield* assertExternalDirectoryEffect(ctx, cwd, { kind: "directory" })
           const live = new AcpTranscript()
           attachExternalTranscript(ctx, live)
+          // Bridged tool calls from this consultation land in the consult tool's own reply.
+          const sink = () => Effect.succeed(ctx.messageID)
+          AgentToolHost.registerSink(ctx.sessionID, sink)
+          yield* Effect.addFinalizer(() => Effect.sync(() => AgentToolHost.unregisterSink(ctx.sessionID, sink)))
           let closed = false
           let publishing = Promise.resolve()
           let publicationError: unknown
@@ -96,6 +101,13 @@ export function acpBackend(
                 servers: info?.mcp as McpConfig | undefined,
                 allow: info?.agent_channels?.mcp,
                 capabilities,
+                bridge: {
+                  advisor,
+                  sessionID: ctx.sessionID,
+                  directory: instance.directory,
+                  depth: typeof ctx.extra?.bridgeDepth === "number" ? ctx.extra.bridgeDepth : 0,
+                  tools: config.tools,
+                },
               }),
             onEvent: (event) => {
               live.apply(event)

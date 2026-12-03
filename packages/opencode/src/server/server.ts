@@ -75,6 +75,9 @@ export let url: URL
 
 export async function listen(opts: ListenOptions): Promise<Listener> {
   const listener = await Effect.runPromise(listenEffect(opts))
+  // External ACP agents reach OpenCode tools through a stdio bridge that connects back here.
+  const { setBridgeBaseUrl } = await import("@/agent-backend/mcp-servers")
+  setBridgeBaseUrl(listener.url)
   // Start IM channel runtimes (Feishu WS, …) against this server URL.
   void startChannelRuntimes(listener.url).catch((err) => {
     log.warn("channel runtime start failed", { error: err })

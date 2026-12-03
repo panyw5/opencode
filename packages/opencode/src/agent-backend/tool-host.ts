@@ -1,0 +1,269 @@
+import { Cause, Effect } from "effect"
+import { ulid } from "ulid"
+import * as Log from "@opencode-ai/core/util/log"
+import { Agent } from "@/agent/agent"
+import { Config } from "@/config/config"
+import { Permission } from "@/permission"
+import { Plugin } from "@/plugin"
+import { ModelID, ProviderID } from "@/provider/schema"
+import { MessageV2 } from "@/session/message-v2"
+import { MessageID, PartID, type SessionID } from "@/session/schema"
+import { Session } from "@/session/session"
+import { ToolRegistry } from "@/tool/registry"
+import { ToolJsonSchema } from "@/tool/json-schema"
+import type { Tool } from "@/tool/tool"
+import { ToolExposure } from "./tool-exposure"
+
+const log = Log.create({ service: "agent-backend.tool-host" })
+
+export type ListedTool = { name: string; description: string; inputSchema: unknown }
+export type CatalogTool = { id: string; group: ToolExposure.ToolGroup; description: string }
+export type CallResult = {
+  isError: boolean
+  text: string
+  images: Array<{ mimeType: string; data: string }>
+}
+
+/**
+ * Message that should receive host-executed tool parts for a session, so a
+ * bridged call lands inside the external agent's own reply. Owners (the channel
+ * runtime) register while a turn is live.
+ */
+const sinks = new Map<string, () => Effect.Effect<MessageID>>()
+
+export function registerSink(sessionID: SessionID, resolve: () => Effect.Effect<MessageID>) {
+  sinks.set(sessionID, resolve)
+  log.info("sink registered", { sessionID })
+}
+
+export function unregisterSink(sessionID: SessionID, resolve?: () => Effect.Effect<MessageID>) {
+  if (resolve && sinks.get(sessionID) !== resolve) return
+  sinks.delete(sessionID)
+  log.info("sink removed", { sessionID })
+}
+
+/** Exposable tools that exist in the registry right now, for the settings UI. */
+export const catalog = Effect.fn("AgentToolHost.catalog")(function* () {
+  const registry = yield* ToolRegistry.Service
+  const defs = new Map((yield* registry.all()).map((item) => [item.id, item] as const))
+  const result: CatalogTool[] = []
+  for (const item of ToolExposure.EXPOSABLE_TOOLS) {
+    const def = defs.get(item.id)
+    if (!def) continue
+    result.push({ id: item.id, group: item.group, description: def.description.split("\n", 1)[0]?.trim() ?? "" })
+  }
+  log.info("catalog built", { exposable: ToolExposure.EXPOSABLE_TOOLS.length, available: result.length })
+  return result
+})
+
+const selection = Effect.fn("AgentToolHost.selection")(function* (
+  advisor: string,
+  sessionID: SessionID,
+  depth: number,
+) {
+  const config = yield* Config.Service
+  const sessions = yield* Session.Service
+  const info = yield* config.get()
+  const backend = (info.agent_backends as Record<string, { type: string; tools?: readonly string[] } | undefined>)?.[
+    advisor
+  ]
+  const session = yield* sessions.get(sessionID)
+  const nested = session.parentID !== undefined || depth > 0
+  const allowed = ToolExposure.allowedTools({
+    selected: backend?.type === "acp" ? backend.tools : undefined,
+    nested,
+  })
+  log.info("selection resolved", {
+    advisor,
+    sessionID,
+    backend: backend?.type ?? "none",
+    selected: backend?.type === "acp" ? (backend.tools?.length ?? 0) : 0,
+    allowed: allowed.length,
+    nested,
+    depth,
+  })
+  return { session, allowed }
+})
+
+export const list = Effect.fn("AgentToolHost.list")(function* (input: {
+  advisor: string
+  sessionID: SessionID
+  depth: number
+}) {
+  const registry = yield* ToolRegistry.Service
+  const { allowed } = yield* selection(input.advisor, input.sessionID, input.depth)
+  const defs = new Map((yield* registry.all()).map((item) => [item.id, item] as const))
+  const tools: ListedTool[] = []
+  for (const id of allowed) {
+    const def = defs.get(id)
+    if (!def) {
+      log.warn("exposed tool missing from registry", { advisor: input.advisor, tool: id })
+      continue
+    }
+    tools.push({ name: id, description: def.description, inputSchema: ToolJsonSchema.fromTool(def) })
+  }
+  log.info("tools listed", { advisor: input.advisor, sessionID: input.sessionID, count: tools.length })
+  return tools
+})
+
+const failure = (text: string): CallResult => ({ isError: true, text, images: [] })
+
+function images(attachments: Tool.ExecuteResult["attachments"]) {
+  const out: CallResult["images"] = []
+  for (const item of attachments ?? []) {
+    const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.*)$/s.exec(item.url ?? "")
+    if (match) out.push({ mimeType: match[1], data: match[2] })
+  }
+  return out
+}
+
+export const call = Effect.fn("AgentToolHost.call")(function* (input: {
+  advisor: string
+  sessionID: SessionID
+  depth: number
+  name: string
+  arguments: unknown
+}) {
+  const registry = yield* ToolRegistry.Service
+  const sessions = yield* Session.Service
+  const permission = yield* Permission.Service
+  const plugin = yield* Plugin.Service
+  const agents = yield* Agent.Service
+  const started = Date.now()
+  log.info("call start", { advisor: input.advisor, sessionID: input.sessionID, tool: input.name })
+
+  const { session, allowed } = yield* selection(input.advisor, input.sessionID, input.depth)
+  if (!allowed.includes(input.name)) {
+    log.warn("call rejected: tool not exposed", { advisor: input.advisor, tool: input.name })
+    return failure(`Tool ${input.name} is not exposed to ${input.advisor}.`)
+  }
+  const def = (yield* registry.all()).find((item) => item.id === input.name)
+  if (!def) {
+    log.warn("call rejected: tool missing", { tool: input.name })
+    return failure(`Tool ${input.name} is unavailable.`)
+  }
+  const args =
+    input.arguments && typeof input.arguments === "object" ? (input.arguments as Record<string, unknown>) : {}
+
+  const sink = sinks.get(input.sessionID)
+  const messageID = sink
+    ? yield* sink()
+    : yield* Effect.gen(function* () {
+        const message = yield* sessions.updateMessage({
+          id: MessageID.ascending(),
+          role: "assistant",
+          parentID: MessageID.ascending(),
+          sessionID: input.sessionID,
+          mode: input.advisor,
+          agent: input.advisor,
+          path: { cwd: session.directory, root: session.directory },
+          cost: 0,
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          modelID: ModelID.make("default"),
+          providerID: ProviderID.make(`external-${input.advisor}`),
+          time: { created: Date.now() },
+        })
+        return message.id
+      })
+  log.info("call target message", { messageID, sink: Boolean(sink) })
+
+  const callID = ulid()
+  let part: MessageV2.ToolPart = yield* sessions.updatePart({
+    id: PartID.ascending(),
+    messageID,
+    sessionID: input.sessionID,
+    type: "tool",
+    callID,
+    tool: def.id,
+    state: { status: "running", input: args, time: { start: started } },
+  })
+  yield* plugin.trigger("tool.execute.before", { tool: def.id, sessionID: input.sessionID, callID }, { args })
+
+  const abort = new AbortController()
+  const agent = yield* agents.defaultAgent()
+  const agentInfo = yield* agents.get(agent)
+  const ruleset = Permission.merge(agentInfo.permission, session.permission ?? [])
+  let error: Error | undefined
+  const result = yield* def
+    .execute(args, {
+      sessionID: input.sessionID,
+      messageID,
+      agent,
+      abort: abort.signal,
+      callID,
+      extra: { bridgeDepth: input.depth + 1 },
+      messages: [],
+      metadata: (value) =>
+        Effect.gen(function* () {
+          if (part.state.status !== "running") return
+          part = yield* sessions.updatePart({
+            ...part,
+            state: {
+              ...part.state,
+              ...(value.title === undefined ? {} : { title: value.title }),
+              ...(value.metadata === undefined ? {} : { metadata: { ...part.state.metadata, ...value.metadata } }),
+            },
+          } satisfies MessageV2.ToolPart)
+        }),
+      ask: (req) => {
+        log.info("permission requested", { tool: def.id, permission: req.permission })
+        return permission
+          .ask({ ...req, sessionID: input.sessionID, tool: { messageID, callID }, ruleset })
+          .pipe(Effect.orDie)
+      },
+    })
+    .pipe(
+      Effect.catchCause((cause) => {
+        const defect = Cause.squash(cause)
+        error = defect instanceof Error ? defect : new Error(String(defect))
+        log.error("call failed", { tool: def.id, sessionID: input.sessionID, error })
+        return Effect.void
+      }),
+      Effect.onInterrupt(() => Effect.sync(() => abort.abort())),
+    )
+
+  if (!result) {
+    const message = error?.message ?? "Tool execution failed"
+    yield* sessions.updatePart({
+      ...part,
+      state: {
+        status: "error",
+        error: `Tool execution failed: ${message}`,
+        input: args,
+        metadata: part.state.status === "running" ? part.state.metadata : undefined,
+        time: { start: started, end: Date.now() },
+      },
+    } satisfies MessageV2.ToolPart)
+    return failure(message)
+  }
+
+  const attachments = result.attachments?.map((attachment) => ({
+    ...attachment,
+    id: PartID.ascending(),
+    sessionID: input.sessionID,
+    messageID,
+  }))
+  yield* plugin.trigger("tool.execute.after", { tool: def.id, sessionID: input.sessionID, callID, args }, result)
+  yield* sessions.updatePart({
+    ...part,
+    state: {
+      status: "completed",
+      input: args,
+      title: result.title,
+      metadata: result.metadata,
+      output: result.output,
+      attachments,
+      time: { start: started, end: Date.now() },
+    },
+  } satisfies MessageV2.ToolPart)
+  log.info("call completed", {
+    tool: def.id,
+    sessionID: input.sessionID,
+    ms: Date.now() - started,
+    outputBytes: result.output.length,
+    attachments: attachments?.length ?? 0,
+  })
+  return { isError: false, text: result.output, images: images(result.attachments) } satisfies CallResult
+})
+
+export * as AgentToolHost from "./tool-host"

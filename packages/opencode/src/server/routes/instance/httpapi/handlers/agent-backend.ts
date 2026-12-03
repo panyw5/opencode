@@ -5,6 +5,8 @@ import { InstanceState } from "@/effect/instance-state"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { AgentInstallError, managedAgents } from "@/agent-backend/install"
 import { probeAdapter, probeAgentSessionPreview, probeAgentSessions, probeChannelOptions } from "@/agent-backend/probe"
+import { AgentToolHost } from "@/agent-backend/tool-host"
+import { SessionID } from "@/session/schema"
 import { listKiroSessions, readKiroSession } from "@/agent-backend/kiro-sessions"
 import type { AgentSessionList, AgentSessionPreview, ChannelOptions } from "@/session/channel-schema"
 import { importKiroSession } from "@/session/kiro-import"
@@ -167,6 +169,23 @@ export const agentBackendHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent
             return yield* new InvalidRequestError({ message: "No importable Kiro history for this workspace" })
           return result
         }),
+      )
+      .handle("tools", () => AgentToolHost.catalog())
+      .handle("bridgeTools", (ctx) =>
+        AgentToolHost.list({
+          advisor: ctx.payload.advisor,
+          sessionID: SessionID.make(ctx.payload.sessionID),
+          depth: ctx.payload.depth ?? 0,
+        }).pipe(Effect.mapError(mapped)),
+      )
+      .handle("bridgeCall", (ctx) =>
+        AgentToolHost.call({
+          advisor: ctx.payload.advisor,
+          sessionID: SessionID.make(ctx.payload.sessionID),
+          depth: ctx.payload.depth ?? 0,
+          name: ctx.payload.name,
+          arguments: ctx.payload.arguments,
+        }).pipe(Effect.mapError(mapped)),
       )
   }),
 )

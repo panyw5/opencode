@@ -9,6 +9,20 @@ import { InstanceContextMiddleware } from "../middleware/instance-context"
 import { WorkspaceRoutingMiddleware, WorkspaceRoutingQuery } from "../middleware/workspace-routing"
 import { InvalidRequestError, ConflictError, UpstreamError, ForbiddenError } from "../errors"
 
+const ToolGroupSchema = Schema.Literals(["present", "browser", "task", "consult"])
+const ExposableTool = Schema.Struct({ id: Schema.String, group: ToolGroupSchema, description: Schema.String })
+const BridgeTarget = Schema.Struct({
+  advisor: Advisor,
+  sessionID: Schema.String,
+  depth: Schema.optional(Schema.Number),
+})
+const BridgeTool = Schema.Struct({ name: Schema.String, description: Schema.String, inputSchema: Schema.Unknown })
+const BridgeResult = Schema.Struct({
+  isError: Schema.Boolean,
+  text: Schema.String,
+  images: Schema.Array(Schema.Struct({ mimeType: Schema.String, data: Schema.String })),
+})
+
 const errors = [InvalidRequestError, ConflictError, UpstreamError, ForbiddenError] as const
 export const AgentBackendApi = HttpApi.make("agent-backend").add(
   HttpApiGroup.make("agentBackend")
@@ -102,6 +116,38 @@ export const AgentBackendApi = HttpApi.make("agent-backend").add(
         OpenApi.annotations({
           identifier: "agentBackend.importKiroSession",
           summary: "Copy a local Kiro transcript into an OpenCode session",
+        }),
+      ),
+      HttpApiEndpoint.get("tools", "/agent-backend/tools", {
+        query: WorkspaceRoutingQuery,
+        success: Schema.Array(ExposableTool),
+        error: errors,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "agentBackend.tools",
+          summary: "List OpenCode tools that can be exposed to external ACP agents",
+        }),
+      ),
+      HttpApiEndpoint.post("bridgeTools", "/agent-backend/bridge/tools", {
+        query: WorkspaceRoutingQuery,
+        payload: BridgeTarget,
+        success: Schema.Array(BridgeTool),
+        error: errors,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "agentBackend.bridgeTools",
+          summary: "List the OpenCode tools exposed to one external agent through the MCP bridge",
+        }),
+      ),
+      HttpApiEndpoint.post("bridgeCall", "/agent-backend/bridge/call", {
+        query: WorkspaceRoutingQuery,
+        payload: Schema.Struct({ ...BridgeTarget.fields, name: Schema.String, arguments: Schema.Unknown }),
+        success: BridgeResult,
+        error: errors,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "agentBackend.bridgeCall",
+          summary: "Run an exposed OpenCode tool on behalf of an external agent",
         }),
       ),
     )

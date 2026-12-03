@@ -215,6 +215,11 @@ let cli = yargs(args)
     ),
   )
   .command(
+    lazy({ command: "agent-tools-bridge", describe: false }, () =>
+      import("./cli/cmd/agent-tools-bridge").then((m) => m.AgentToolsBridgeCommand),
+    ),
+  )
+  .command(
     lazy({ command: "math", describe: "math mode (fact graph MCP + detached workers)" }, () =>
       import("./cli/cmd/math").then((m) => m.MathCommand),
     ),

@@ -18,6 +18,7 @@ import { mainDomain } from "@/pages/layout/extra-agents"
 import { parseAcpCommand, parseAcpEnvironment } from "./agent-backend-config"
 import { createAgentBackendStatus } from "./agent-backend-status"
 import { AgentSettingsCard, AgentSettingsDetails, AgentSettingsField, AgentSettingsGrid } from "./agent-settings-layout"
+import { AgentToolsExposure } from "./agent-tools-exposure"
 import { Link } from "./link"
 
 export type AdvisorID =
@@ -147,6 +148,9 @@ export function AgentBackendSettings(props: {
       model: state.model.trim() || undefined,
       mode: state.mode.trim() || undefined,
       permission: state.permission === "ask" ? "ask" : "deny",
+      ...(active()?.type === "acp" && (active() as AcpConfig).tools?.length
+        ? { tools: (active() as AcpConfig).tools }
+        : {}),
     }
   }
   const tested = () => {
@@ -518,6 +522,15 @@ export function AgentBackendSettings(props: {
             {active()?.type === "acp" ? t("agentBackend.unsavedChanges") : t("agentBackend.notEnabled")}
           </p>
         </Show>
+        <Show when={state.type === "acp" && active()?.type === "acp"}>
+          <AgentToolsExposure
+            advisor={props.advisor}
+            client={props.client}
+            config={props.config}
+            backend={active() as AcpConfig}
+            onSave={props.onSave}
+          />
+        </Show>
         <Show when={state.type === "acp"}>
           <AgentSettingsCard size="wide">
             <AgentSettingsDetails title={t("agentBackend.advanced")}>
@@ -772,19 +785,21 @@ export function RemoteAgentBackendSettings() {
   const { t } = useLanguage()
   const sdk = useGlobalSDK()
   const server = useServer()
-  const advisorOptions = ([
-    "claude",
-    "codex",
-    "pi",
-    "grok",
-    "dsh",
-    "cline",
-    "droid",
-    "qoder",
-    "antigravity",
-    "devin",
-    "kiro",
-  ] satisfies AdvisorID[]).map((id) => ({
+  const advisorOptions = (
+    [
+      "claude",
+      "codex",
+      "pi",
+      "grok",
+      "dsh",
+      "cline",
+      "droid",
+      "qoder",
+      "antigravity",
+      "devin",
+      "kiro",
+    ] satisfies AdvisorID[]
+  ).map((id) => ({
     value: id,
     label: id === "kiro" ? "Kiro" : id,
   }))

@@ -130,6 +130,22 @@ pure mode.
 The `src/acp` module serves the opposite direction: OpenCode as an ACP agent for
 external editors. It is not the client backend implemented here.
 
+## Exposing OpenCode tools to ACP agents
+
+`agent_backends.<advisor>.tools` lists OpenCode tool ids offered to that agent through an
+`opencode-tools` stdio MCP server (`opencode agent-tools-bridge`, added to the ACP `mcpServers`
+next to your configured servers). The default is empty: nothing is exposed. Only ids in
+`tool-exposure.ts` (present, browser, task/query and consult tools) can be selected; shell and
+edit tools never appear. Select them per agent in **Config > External Agents**.
+
+- The bridge calls back into this sidecar (`/agent-backend/bridge/*`). Calls run with a real
+  tool context, follow OpenCode permission rules, and are recorded as normal tool parts in the
+  session, so `present_*` cards render. The agent's own echo of the call is hidden.
+- The bridge receives the sidecar address, session id and (when set) the server basic-auth
+  credentials through its environment. Treat the adapter as trusted.
+- Consult tools are withheld inside a nested consultation (`OPENCODE_BRIDGE_DEPTH`).
+- Changes apply to agent processes started afterwards.
+
 ## Verification
 
 From `packages/opencode`:

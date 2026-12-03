@@ -32,6 +32,7 @@ import type { PromptInput } from "@/session/prompt"
 import { AcpAgentClient, AcpAuthenticationRequired } from "./acp-client"
 import { AcpTranscript } from "./acp-transcript"
 import { applyAdapterLease, managedAgents } from "./install"
+import { AgentToolHost } from "./tool-host"
 import { acpMcpServers, type McpConfig } from "./mcp-servers"
 import { commandOptions, modeOptions, modelOptions } from "./options"
 import type { AcpConfig } from "./schema"
@@ -52,6 +53,8 @@ type Entry = {
   ruleset: Permission.Ruleset
   live?: AcpTranscript
   projector?: Projector
+  /** Resolves the assistant message that receives opencode-tools bridge calls for the live turn. */
+  sink?: () => Effect.Effect<MessageID>
   bridge?: EffectBridge.Shape
   publishing: Promise<void>
   /** Slash commands the agent last advertised via available_commands_update. */
@@ -284,6 +287,12 @@ export const layer = Layer.effect(
             servers: info.mcp as McpConfig | undefined,
             allow: info.agent_channels?.mcp,
             capabilities,
+            bridge: {
+              advisor: channel.advisor,
+              sessionID: session.id,
+              directory: session.directory,
+              tools: selection.tools,
+            },
           }),
         onEvent: (event) => {
           const target = holder.entry
@@ -536,6 +545,8 @@ export const layer = Layer.effect(
         finalIdle: true,
       })
       entry.projector = projector
+      entry.sink = () => projector.ensureAssistant()
+      AgentToolHost.registerSink(session.id, entry.sink)
 
       const prompt = [text || "Continue.", context].filter(Boolean).join("\n\n")
       const supportsImage = Boolean(entry.client.capabilities?.promptCapabilities?.image)
@@ -605,6 +616,8 @@ export const layer = Layer.effect(
                   entry.bridge = undefined
                   entry.live = undefined
                   entry.projector = undefined
+                  AgentToolHost.unregisterSink(session.id, entry.sink)
+                  entry.sink = undefined
                   entry.lastUsed = Date.now()
                   if (entry.timer) {
                     clearTimeout(entry.timer)

@@ -1638,6 +1638,7 @@ export type Config = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
     claude?:
       | {
@@ -1659,6 +1660,7 @@ export type Config = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
     grok?:
       | {
@@ -1680,6 +1682,7 @@ export type Config = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
     dsh?:
       | {
@@ -1701,6 +1704,7 @@ export type Config = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
     pi?:
       | {
@@ -1722,6 +1726,7 @@ export type Config = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
     cline?:
       | {
@@ -1743,6 +1748,7 @@ export type Config = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
     droid?:
       | {
@@ -1764,6 +1770,7 @@ export type Config = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
     qoder?:
       | {
@@ -1785,6 +1792,7 @@ export type Config = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
     antigravity?:
       | {
@@ -1806,6 +1814,7 @@ export type Config = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
     devin?:
       | {
@@ -1827,6 +1836,7 @@ export type Config = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
     kiro?:
       | {
@@ -1848,6 +1858,7 @@ export type Config = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
   }
   agent_channels?: AgentChannels
@@ -3152,6 +3163,7 @@ export type Config7 = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
     claude?:
       | {
@@ -3173,6 +3185,7 @@ export type Config7 = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
     grok?:
       | {
@@ -3194,6 +3207,7 @@ export type Config7 = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
     dsh?:
       | {
@@ -3215,6 +3229,7 @@ export type Config7 = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
     pi?:
       | {
@@ -3236,6 +3251,7 @@ export type Config7 = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
     cline?:
       | {
@@ -3257,6 +3273,7 @@ export type Config7 = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
     droid?:
       | {
@@ -3278,6 +3295,7 @@ export type Config7 = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
     qoder?:
       | {
@@ -3299,6 +3317,7 @@ export type Config7 = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
     antigravity?:
       | {
@@ -3320,6 +3339,7 @@ export type Config7 = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
     devin?:
       | {
@@ -3341,6 +3361,7 @@ export type Config7 = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
     kiro?:
       | {
@@ -3362,6 +3383,7 @@ export type Config7 = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
   }
   agent_channels?: AgentChannels
@@ -7034,6 +7056,7 @@ export type AgentBackendProbeData = {
           model?: string
           mode?: string
           permission?: "deny" | "ask"
+          tools?: Array<string>
         }
     authMethod?: string
     message?: boolean
@@ -7263,6 +7286,151 @@ export type AgentBackendImportKiroSessionResponses = {
 
 export type AgentBackendImportKiroSessionResponse =
   AgentBackendImportKiroSessionResponses[keyof AgentBackendImportKiroSessionResponses]
+
+export type AgentBackendToolsData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/agent-backend/tools"
+}
+
+export type AgentBackendToolsErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * ForbiddenError
+   */
+  403: ForbiddenError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+  /**
+   * UpstreamError
+   */
+  502: UpstreamError
+}
+
+export type AgentBackendToolsError = AgentBackendToolsErrors[keyof AgentBackendToolsErrors]
+
+export type AgentBackendToolsResponses = {
+  /**
+   * Success
+   */
+  200: Array<{
+    id: string
+    group: "present" | "browser" | "task" | "consult"
+    description: string
+  }>
+}
+
+export type AgentBackendToolsResponse = AgentBackendToolsResponses[keyof AgentBackendToolsResponses]
+
+export type AgentBackendBridgeToolsData = {
+  body?: {
+    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
+    sessionID: string
+    depth?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/agent-backend/bridge/tools"
+}
+
+export type AgentBackendBridgeToolsErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * ForbiddenError
+   */
+  403: ForbiddenError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+  /**
+   * UpstreamError
+   */
+  502: UpstreamError
+}
+
+export type AgentBackendBridgeToolsError = AgentBackendBridgeToolsErrors[keyof AgentBackendBridgeToolsErrors]
+
+export type AgentBackendBridgeToolsResponses = {
+  /**
+   * Success
+   */
+  200: Array<{
+    name: string
+    description: string
+    inputSchema: unknown
+  }>
+}
+
+export type AgentBackendBridgeToolsResponse = AgentBackendBridgeToolsResponses[keyof AgentBackendBridgeToolsResponses]
+
+export type AgentBackendBridgeCallData = {
+  body?: {
+    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
+    sessionID: string
+    depth?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    name: string
+    arguments: unknown
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/agent-backend/bridge/call"
+}
+
+export type AgentBackendBridgeCallErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * ForbiddenError
+   */
+  403: ForbiddenError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+  /**
+   * UpstreamError
+   */
+  502: UpstreamError
+}
+
+export type AgentBackendBridgeCallError = AgentBackendBridgeCallErrors[keyof AgentBackendBridgeCallErrors]
+
+export type AgentBackendBridgeCallResponses = {
+  /**
+   * Success
+   */
+  200: {
+    isError: boolean
+    text: string
+    images: Array<{
+      mimeType: string
+      data: string
+    }>
+  }
+}
+
+export type AgentBackendBridgeCallResponse = AgentBackendBridgeCallResponses[keyof AgentBackendBridgeCallResponses]
 
 export type BackgroundShellListData = {
   body?: never

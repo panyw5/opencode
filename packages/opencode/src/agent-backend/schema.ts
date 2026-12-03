@@ -19,6 +19,8 @@ export const BackendConfig = Schema.Union([
     model: Schema.optional(NonEmpty),
     mode: Schema.optional(NonEmpty),
     permission: Schema.optional(Schema.Literals(["deny", "ask"])),
+    /** OpenCode tool ids exposed to this agent through the `opencode-tools` MCP bridge. Omitted or empty exposes nothing. */
+    tools: Schema.optional(Schema.mutable(Schema.Array(NonEmpty))),
   }),
 ])
 export type BackendConfig = typeof BackendConfig.Type

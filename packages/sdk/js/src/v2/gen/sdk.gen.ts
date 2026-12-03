@@ -7,6 +7,10 @@ import type {
   AgentBackendAgentSessionPreviewResponses,
   AgentBackendAgentSessionsErrors,
   AgentBackendAgentSessionsResponses,
+  AgentBackendBridgeCallErrors,
+  AgentBackendBridgeCallResponses,
+  AgentBackendBridgeToolsErrors,
+  AgentBackendBridgeToolsResponses,
   AgentBackendChannelOptionsErrors,
   AgentBackendChannelOptionsResponses,
   AgentBackendCommitErrors,
@@ -19,6 +23,8 @@ import type {
   AgentBackendProbeResponses,
   AgentBackendStatusErrors,
   AgentBackendStatusResponses,
+  AgentBackendToolsErrors,
+  AgentBackendToolsResponses,
   AgentPartInput,
   AppAgentsErrors,
   AppAgentsResponses,
@@ -1461,6 +1467,7 @@ export class AgentBackend extends HeyApiClient {
             model?: string
             mode?: string
             permission?: "deny" | "ask"
+            tools?: Array<string>
           }
       authMethod?: string
       message?: boolean
@@ -1679,6 +1686,146 @@ export class AgentBackend extends HeyApiClient {
       ThrowOnError
     >({
       url: "/agent-backend/kiro/import",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * List OpenCode tools that can be exposed to external ACP agents
+   */
+  public tools<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<AgentBackendToolsResponses, AgentBackendToolsErrors, ThrowOnError>({
+      url: "/agent-backend/tools",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * List the OpenCode tools exposed to one external agent through the MCP bridge
+   */
+  public bridgeTools<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      advisor?:
+        | "codex"
+        | "claude"
+        | "grok"
+        | "dsh"
+        | "pi"
+        | "cline"
+        | "droid"
+        | "qoder"
+        | "antigravity"
+        | "devin"
+        | "kiro"
+      sessionID?: string
+      depth?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "advisor" },
+            { in: "body", key: "sessionID" },
+            { in: "body", key: "depth" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      AgentBackendBridgeToolsResponses,
+      AgentBackendBridgeToolsErrors,
+      ThrowOnError
+    >({
+      url: "/agent-backend/bridge/tools",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Run an exposed OpenCode tool on behalf of an external agent
+   */
+  public bridgeCall<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      advisor?:
+        | "codex"
+        | "claude"
+        | "grok"
+        | "dsh"
+        | "pi"
+        | "cline"
+        | "droid"
+        | "qoder"
+        | "antigravity"
+        | "devin"
+        | "kiro"
+      sessionID?: string
+      depth?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      name?: string
+      arguments?: unknown
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "advisor" },
+            { in: "body", key: "sessionID" },
+            { in: "body", key: "depth" },
+            { in: "body", key: "name" },
+            { in: "body", key: "arguments" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      AgentBackendBridgeCallResponses,
+      AgentBackendBridgeCallErrors,
+      ThrowOnError
+    >({
+      url: "/agent-backend/bridge/call",
       ...options,
       ...params,
       headers: {
