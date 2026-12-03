@@ -778,7 +778,11 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       })
     })
 
-    const enriched = createMemo(() => server.projects.list().map(enrich))
+    const enriched = createMemo(() => {
+      const next = server.projects.list().map(enrich)
+      console.debug(`[layout] rail enriched recompute count=${next.length}`)
+      return next
+    })
     const list = createMemo(() => {
       const projects = enriched()
       // During a server switch the enriched() data transiently loses server-provided

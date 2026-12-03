@@ -41,6 +41,9 @@ export function applyGlobalEvent(input: {
   if (input.event.type !== "project.updated") return
   const properties = input.event.properties as Project
   const result = Binary.search(input.project, properties.id, (s) => s.id)
+  console.debug(
+    `[global-sync] project.updated id=${properties.id} worktree=${properties.worktree} found=${result.found} updated=${properties.time?.updated ?? "none"}`,
+  )
   if (result.found) {
     input.setGlobalProject((draft) => {
       draft[result.index] = { ...draft[result.index], ...properties }
