@@ -1,0 +1,2 @@
+export const sessionComposerPillClass =
+  "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-border-weak-base bg-surface-raised-base px-4 py-2 text-12-medium text-text-weak shadow-sm transition-colors hover:bg-surface-raised-base-hover hover:text-text-strong focus-visible:outline-2 focus-visible:outline-border-focus data-[expanded]:bg-surface-raised-base-active data-[expanded]:text-text-strong"

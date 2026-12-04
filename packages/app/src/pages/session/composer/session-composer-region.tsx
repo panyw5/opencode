@@ -32,6 +32,7 @@ import { SessionPermissionDock } from "@/pages/session/composer/session-permissi
 import { SessionQuestionDock } from "@/pages/session/composer/session-question-dock"
 import { SessionSkippedQuestionsDialog } from "@/pages/session/composer/session-skipped-questions-dialog"
 import { SessionFollowupDock } from "@/pages/session/composer/session-followup-dock"
+import { sessionComposerPillClass } from "@/pages/session/composer/session-composer-pill"
 import { SessionRevertDock } from "@/pages/session/composer/session-revert-dock"
 import type { SessionComposerState } from "@/pages/session/composer/session-composer-state"
 import { SessionTodoDock } from "@/pages/session/composer/session-todo-dock"
@@ -199,17 +200,14 @@ function SessionBackgroundShellMenu(props: {
   return (
     <DropdownMenu open={open()} onOpenChange={setOpen} gutter={6} placement="top-start">
       <DropdownMenu.Trigger
-        as={Button}
-        variant="ghost"
-        size="small"
-        icon="console"
-        class="h-auto! rounded-full! px-4! py-2! text-text-weak hover:text-text-strong data-[expanded]:bg-surface-base-active"
+        class={sessionComposerPillClass}
         aria-label="查看背景shell"
         data-testid="session-background-shell-menu-trigger"
       >
+        <Icon name="console" size="small" class="text-icon-weak" />
         <TextShimmer text="查看背景shell" active={hasRunning()} />
         <Show when={props.entries.length > 0}>
-          <span class="text-11-medium text-text-weak">({props.entries.length})</span>
+          <span class="tabular-nums">({props.entries.length})</span>
         </Show>
         <Icon name="chevron-down" size="small" class="text-icon-weak" />
       </DropdownMenu.Trigger>
@@ -517,14 +515,11 @@ function SessionChildAgentMenu(props: {
         placement="top-start"
       >
         <DropdownMenu.Trigger
-          as={Button}
-          variant="secondary"
-          size="small"
-          icon="branch"
-          class="h-auto! rounded-full! px-4! py-2! text-text-weak hover:text-text-strong data-[expanded]:bg-button-secondary-active [&>[data-component=icon]:first-child>svg]:[transform:scaleY(-1)]"
+          class={sessionComposerPillClass}
           aria-label={language.t("session.childAgents.open")}
           data-testid="session-child-agent-menu-trigger"
         >
+          <Icon name="branch" size="small" class="text-icon-weak [&>svg]:-scale-y-100" />
           <span>{language.t("session.childAgents.button", { count: props.entries.length })}</span>
           <Icon name="chevron-down" size="small" class="text-icon-weak" />
         </DropdownMenu.Trigger>
