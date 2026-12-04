@@ -1854,7 +1854,17 @@ export function MessageTimeline(props: {
       return getToolInfo(normalizeTool(part.tool), state.input ?? {}, metadata)
     })
     const title = createMemo(() => currentInfo()?.title ?? "")
-    const description = createMemo(() => currentInfo()?.subtitle?.trim() ?? "")
+    // Advisor/ACP subtitles can be a whole multi-line reply; keep only the first line for the one-line row.
+    // The full text stays reachable through the title tooltip.
+    const fullDescription = createMemo(() => currentInfo()?.subtitle?.trim() ?? "")
+    const description = createMemo(() => {
+      const line = fullDescription()
+        .split("\n")
+        .find((item) => item.trim())
+        ?.trim()
+      if (!line) return ""
+      return line.length > 200 ? line.slice(0, 200) + "…" : line
+    })
     const statusLabel = createMemo(() =>
       language.t(running() ? "ui.sessionTurn.tools.running" : "ui.sessionTurn.tools.completed", {
         title: title(),
@@ -1945,7 +1955,7 @@ export function MessageTimeline(props: {
             <TextShimmer text={statusLabel()} active={running()} />
             <Show when={description()}>
               {(value) => (
-                <span data-slot="tool-activity-description" title={value()}>
+                <span data-slot="tool-activity-description" title={fullDescription().slice(0, 2000)}>
                   {value()}
                 </span>
               )}

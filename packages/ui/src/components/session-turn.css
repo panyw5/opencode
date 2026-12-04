@@ -105,7 +105,9 @@
     > [data-component="text-shimmer"] {
       --text-shimmer-base-color: var(--text-interactive-base);
       --text-shimmer-peak-color: var(--text-strong);
-      flex: 0 1 auto;
+      /* The status label must stay readable; only the description may shrink. */
+      flex: 0 0 auto;
+      max-width: 60%;
       min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -118,7 +120,7 @@
   }
 
   [data-slot="tool-activity-description"] {
-    flex: 1 1 auto;
+    flex: 1 1 0;
     min-width: 0;
     overflow: hidden;
     color: var(--text-weaker);
