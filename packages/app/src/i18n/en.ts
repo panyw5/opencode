@@ -75,6 +75,7 @@ export const dict = {
   "agentBackend.failed": "Connection failed",
   "agentBackend.login": "Log in on target",
   "agentBackend.loginHelp": "Authenticate this adapter on the target machine, then test again.",
+  "agentBackend.loginHelp.grok": "Run `grok login` on the backend machine, then test again.",
   "agentBackend.loginHelp.cline":
     "Run `cline auth` on the backend machine or choose an advertised login method below, then test again.",
   "agentBackend.loginHelp.droid":

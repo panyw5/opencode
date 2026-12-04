@@ -37,6 +37,8 @@ type AcpConfig = Extract<NonNullable<NonNullable<Config["agent_backends"]>["clau
 
 // CLIs with a built-in ACP entry point (no managed npm adapter needed).
 const ACP_COMMAND_PRESETS: Partial<Record<AdvisorID, string[]>> = {
+  grok: ["grok", "agent", "stdio"],
+  dsh: ["dsh", "acp"],
   cline: ["cline", "--acp"],
   droid: ["droid", "exec", "--output-format", "acp"],
   qoder: ["qodercli", "--acp"],
@@ -100,6 +102,7 @@ export function AgentBackendSettings(props: {
   const status = createAgentBackendStatus(() => props.client)
   const recipe = createMemo(() => status.latest?.adapters.find((item) => item.advisor === props.advisor))
   const loginHelp = () => {
+    if (props.advisor === "grok") return t("agentBackend.loginHelp.grok")
     if (props.advisor === "cline") return t("agentBackend.loginHelp.cline")
     if (props.advisor === "droid") return t("agentBackend.loginHelp.droid")
     if (props.advisor === "qoder") return t("agentBackend.loginHelp.qoder")

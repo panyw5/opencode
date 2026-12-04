@@ -76,6 +76,7 @@ export const dict = {
   "agentBackend.failed": "连接失败",
   "agentBackend.login": "在目标机器登录",
   "agentBackend.loginHelp": "请在目标机器完成此适配器的认证，然后重新测试。",
+  "agentBackend.loginHelp.grok": "请在后端机器运行 `grok login`，然后重新测试。",
   "agentBackend.loginHelp.cline": "请在后端机器运行 `cline auth`，或使用下方列出的登录方式，然后重新测试。",
   "agentBackend.loginHelp.droid":
     "请在后端机器运行 `droid login`，或在后端进程环境中设置 FACTORY_API_KEY，然后重新测试。",
