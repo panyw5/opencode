@@ -65,9 +65,7 @@ export const dict = {
   "agentTools.selectGroup": "全选",
   "agentTools.clearGroup": "清除",
   "agentTools.consultNote": "嵌套咨询内部不提供咨询类工具，以避免递归调用链。",
-  "agentTools.applies": "修改将在之后新启动的智能体会话中生效。",
   "agentTools.loadFailed": "无法加载工具列表",
-  "agentTools.saveFailed": "无法保存选择",
   "agentBackend.safety": "ACP 不是沙箱，请使用适配器自身的只读限制。托管安装与全局 CLI 隔离，不执行包安装脚本。",
   "agentBackend.test": "测试连接（不发送模型请求）",
   "agentBackend.messageTest": "测试消息",
@@ -95,7 +93,6 @@ export const dict = {
   "agentBackend.notEnabledBadge": "未启用",
   "agentBackend.notEnabled":
     "适配器已安装，但 ACP 后端尚未生效。点击下方「保存后端设置」，通过连接检测后即可发起独立会话。",
-  "agentBackend.unsavedChanges": "配置已修改但尚未保存。点击「保存后端设置」后生效。",
   "agentBackend.working": "正在执行",
   "agentBackend.busy.save": "正在保存后端设置",
   "agentBackend.busy.probe": "正在测试连接",

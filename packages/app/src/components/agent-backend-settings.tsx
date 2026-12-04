@@ -60,8 +60,22 @@ function backendSignature(backend: NonNullable<Config["agent_backends"]>[Advisor
     model: backend.model?.trim() || undefined,
     mode: backend.mode?.trim() || undefined,
     permission: backend.permission ?? "deny",
+    tools: backend.tools?.length ? [...backend.tools].sort() : undefined,
   })
 }
+
+// The connection test covers how the agent is launched, not which tools are offered.
+// Empty and absent optional fields mean the same thing, so they are normalized away.
+const connectionKey = (config: AcpConfig) =>
+  JSON.stringify({
+    type: config.type,
+    command: config.command,
+    managed: config.managed,
+    env: Object.fromEntries(Object.entries(config.env ?? {}).sort(([a], [b]) => a.localeCompare(b))),
+    model: config.model?.trim() || undefined,
+    mode: config.mode?.trim() || undefined,
+    permission: config.permission ?? "deny",
+  })
 
 export function AgentBackendSettings(props: {
   advisor: AdvisorID
@@ -85,6 +99,7 @@ export function AgentBackendSettings(props: {
     model: "",
     mode: "",
     permission: "deny",
+    tools: ((props.config.agent_backends?.[props.advisor] as AcpConfig | undefined)?.tools ?? []) as string[],
     confirmation: undefined as AgentBackendPrepareResponse | undefined,
     result: undefined as AgentBackendProbeResponse | undefined,
     tested: "",
@@ -151,14 +166,13 @@ export function AgentBackendSettings(props: {
       model: state.model.trim() || undefined,
       mode: state.mode.trim() || undefined,
       permission: state.permission === "ask" ? "ask" : "deny",
-      ...(active()?.type === "acp" && (active() as AcpConfig).tools?.length
-        ? { tools: (active() as AcpConfig).tools }
-        : {}),
+      // Saving merges into the stored config, so clearing a saved selection must send an explicit [].
+      ...(state.tools.length || (active() as AcpConfig | undefined)?.tools?.length ? { tools: [...state.tools] } : {}),
     }
   }
   const tested = () => {
     try {
-      return state.tested === JSON.stringify(draft()) && state.result?.status === "ready"
+      return state.tested === connectionKey(draft()) && state.result?.status === "ready"
     } catch {
       return false
     }
@@ -214,6 +228,20 @@ export function AgentBackendSettings(props: {
       return false
     }
   })
+  // The save button is only useful when the form differs from what is stored. An unreadable
+  // draft counts as changed so saving can report what is wrong with it.
+  const dirty = createMemo(() => {
+    try {
+      const next =
+        state.type === "acp"
+          ? draft()
+          : { type: props.advisor === "pi" ? ("native-rpc" as const) : ("cli-json" as const) }
+      return backendSignature(next, props.advisor) !== backendKey()
+    } catch {
+      return true
+    }
+  })
+  const saveDisabled = () => !!state.busy || !status.latest || !dirty()
   let submitted: { advisor: AdvisorID; client: OpencodeClient; signature: string } | undefined
   const perform = async (name: string, fn: (signal: AbortSignal, current: () => boolean) => Promise<void>) => {
     if (state.busy) return
@@ -265,6 +293,7 @@ export function AgentBackendSettings(props: {
           model: backend?.type === "acp" ? (backend.model ?? "") : "",
           mode: backend?.type === "acp" ? (backend.mode ?? "") : "",
           permission: backend?.type === "acp" ? (backend.permission ?? "deny") : "deny",
+          tools: backend?.type === "acp" ? [...(backend.tools ?? [])] : [],
           busy: "",
           error: "",
           confirmation: undefined,
@@ -304,7 +333,7 @@ export function AgentBackendSettings(props: {
       console.info(`[agent-backend.settings] probe discarded advisor=${advisor}`)
       return false
     }
-    setState({ result: result.data, tested: result.data.status === "ready" ? JSON.stringify(config) : "" })
+    setState({ result: result.data, tested: result.data.status === "ready" ? connectionKey(config) : "" })
     console.info(`[agent-backend.settings] probe result advisor=${advisor} status=${result.data.status}`)
     return result.data.status === "ready"
   }
@@ -318,7 +347,9 @@ export function AgentBackendSettings(props: {
       const backend =
         state.type === "acp" ? draft() : { type: advisor === "pi" ? ("native-rpc" as const) : ("cli-json" as const) }
       if (backend.type === "acp") {
-        const verified = tested()
+        // Changing only the offered tools keeps the saved launch settings, so no new probe is needed.
+        const saved = active()
+        const verified = tested() || (saved?.type === "acp" && connectionKey(saved) === connectionKey(backend))
         console.info(`[agent-backend.settings] save validation advisor=${advisor} cached=${verified}`)
         if (!verified && !(await testConnection(backend, signal, current))) {
           console.info(`[agent-backend.settings] save blocked advisor=${advisor}`)
@@ -520,18 +551,17 @@ export function AgentBackendSettings(props: {
             </Show>
           </Show>
         </AgentSettingsGrid>
-        <Show when={pendingActivation()}>
+        <Show when={pendingActivation() && active()?.type !== "acp"}>
           <p class="text-12-regular text-text-warning-base" role="status">
-            {active()?.type === "acp" ? t("agentBackend.unsavedChanges") : t("agentBackend.notEnabled")}
+            {t("agentBackend.notEnabled")}
           </p>
         </Show>
-        <Show when={state.type === "acp" && active()?.type === "acp"}>
+        <Show when={state.type === "acp"}>
           <AgentToolsExposure
             advisor={props.advisor}
             client={props.client}
-            config={props.config}
-            backend={active() as AcpConfig}
-            onSave={props.onSave}
+            selected={state.tools}
+            onChange={(next) => setState({ tools: next, saved: false })}
           />
         </Show>
         <Show when={state.type === "acp"}>
@@ -769,10 +799,10 @@ export function AgentBackendSettings(props: {
               size="small"
               variant="secondary"
               icon="save"
-              disabled={!!state.busy || !status.latest}
+              disabled={saveDisabled()}
               onClick={() => void save()}
               class="config-save-button"
-              data-config-save-state={!!state.busy || !status.latest ? "disabled" : "active"}
+              data-config-save-state={saveDisabled() ? "disabled" : "active"}
             >
               {t("agentBackend.activate")}
             </Button>

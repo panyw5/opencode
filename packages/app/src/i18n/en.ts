@@ -63,9 +63,7 @@ export const dict = {
   "agentTools.selectGroup": "Select all",
   "agentTools.clearGroup": "Clear",
   "agentTools.consultNote": "Consultation tools are withheld inside a nested consultation to prevent recursive chains.",
-  "agentTools.applies": "Changes apply to agent sessions started afterwards.",
   "agentTools.loadFailed": "Could not load the tool list",
-  "agentTools.saveFailed": "Could not save the selection",
   "agentBackend.safety":
     "ACP is not a sandbox. Use the adapter's own read-only controls. Installation is isolated from global CLIs and never runs package lifecycle scripts.",
   "agentBackend.test": "Test connection (no model prompt)",
@@ -97,7 +95,6 @@ export const dict = {
   "agentBackend.notEnabledBadge": "Not enabled",
   "agentBackend.notEnabled":
     'Adapter installed, but the ACP backend is not saved yet. Click "Save backend settings" below; once the connection check passes, it can run standalone sessions.',
-  "agentBackend.unsavedChanges": 'Changes are not saved yet. Click "Save backend settings" to apply.',
   "agentBackend.working": "Working",
   "agentBackend.busy.save": "Saving backend settings",
   "agentBackend.busy.probe": "Testing connection",

@@ -1,30 +1,27 @@
-import { createResource, createSignal, For, Show } from "solid-js"
+import { createResource, For, Show } from "solid-js"
 import { Icon } from "@opencode-ai/ui/icon"
-import type { Config, OpencodeClient } from "@opencode-ai/sdk/v2/client"
+import type { OpencodeClient } from "@opencode-ai/sdk/v2/client"
 import { useLanguage } from "@/context/language"
 import { AgentSettingsCard } from "./agent-settings-layout"
 import type { AdvisorID } from "./agent-backend-settings"
 
-type AcpConfig = Extract<NonNullable<NonNullable<Config["agent_backends"]>["claude"]>, { type: "acp" }>
 type Group = "present" | "browser" | "task" | "consult"
 
 const GROUPS: Group[] = ["present", "browser", "task", "consult"]
 
 /**
  * Per-agent opt-in list of OpenCode tools offered through the `opencode-tools`
- * MCP bridge. Saved immediately; the selection is independent of the ACP
- * connection draft, and applies to agent sessions started afterwards.
+ * MCP bridge. It edits the parent's draft only; nothing is written until the
+ * backend settings are saved, and the result applies to agent sessions
+ * started afterwards.
  */
 export function AgentToolsExposure(props: {
   advisor: AdvisorID
   client: OpencodeClient
-  config: Config
-  backend: AcpConfig
-  onSave: (patch: Partial<Config>) => Promise<unknown>
+  selected: readonly string[]
+  onChange: (next: string[]) => void
 }) {
   const { t } = useLanguage()
-  const [saving, setSaving] = createSignal(false)
-  const [error, setError] = createSignal("")
   const [catalog] = createResource(
     () => props.client,
     async (client) => {
@@ -36,27 +33,11 @@ export function AgentToolsExposure(props: {
   )
   // Reading a failed resource throws, so only read it once it is ready.
   const tools = () => (catalog.state === "ready" ? catalog() : undefined) ?? []
-  const selected = () => new Set(props.backend.tools ?? [])
+  const selected = () => new Set(props.selected)
 
-  const commit = async (next: string[]) => {
-    if (saving()) return
-    setSaving(true)
-    setError("")
-    console.info(`[agent-tools.exposure] save advisor=${props.advisor} count=${next.length}`)
-    try {
-      await props.onSave({
-        agent_backends: {
-          ...props.config.agent_backends,
-          [props.advisor]: { ...props.backend, tools: next },
-        },
-      })
-      console.info(`[agent-tools.exposure] saved advisor=${props.advisor}`)
-    } catch (cause) {
-      console.warn(`[agent-tools.exposure] save failed advisor=${props.advisor} error=${String(cause)}`)
-      setError(`${t("agentTools.saveFailed")}: ${String(cause)}`)
-    } finally {
-      setSaving(false)
-    }
+  const commit = (next: string[]) => {
+    console.info(`[agent-tools.exposure] draft advisor=${props.advisor} count=${next.length}`)
+    props.onChange(next)
   }
 
   const toggle = (id: string, on: boolean) => {
@@ -97,8 +78,7 @@ export function AgentToolsExposure(props: {
                   <h4 class="text-12-medium text-text-strong">{t(`agentTools.group.${group}` as never)}</h4>
                   <button
                     type="button"
-                    disabled={saving()}
-                    class="rounded-md px-1.5 py-0.5 text-11-medium text-text-weak outline-none transition-colors hover:text-text-base focus-visible:ring-2 focus-visible:ring-border-focus disabled:opacity-50"
+                    class="rounded-md px-1.5 py-0.5 text-11-medium text-text-weak outline-none transition-colors hover:text-text-base focus-visible:ring-2 focus-visible:ring-border-focus"
                     onClick={() =>
                       toggleGroup(
                         items().map((item) => item.id),
@@ -121,8 +101,7 @@ export function AgentToolsExposure(props: {
                           data-agent-tool={item.id}
                           aria-pressed={selected().has(item.id)}
                           title={item.description}
-                          disabled={saving()}
-                          class="inline-flex h-7 items-center gap-1.5 rounded-full border px-3 font-mono text-12-regular outline-none transition-colors focus-visible:ring-2 focus-visible:ring-border-focus disabled:opacity-60"
+                          class="inline-flex h-7 items-center gap-1.5 rounded-full border px-3 font-mono text-12-regular outline-none transition-colors focus-visible:ring-2 focus-visible:ring-border-focus"
                           classList={{
                             "border-border-interactive-base bg-surface-interactive-weak text-text-strong":
                               selected().has(item.id),
@@ -145,12 +124,6 @@ export function AgentToolsExposure(props: {
           )
         }}
       </For>
-      <p class="text-11-regular text-text-weak">{t("agentTools.applies")}</p>
-      <Show when={error()}>
-        <p class="text-12-regular text-text-warning-base" role="alert">
-          {error()}
-        </p>
-      </Show>
     </AgentSettingsCard>
   )
 }
