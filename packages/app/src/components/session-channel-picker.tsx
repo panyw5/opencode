@@ -182,6 +182,7 @@ export function ChannelModelSelect(props: {
   class?: string
   modeClass?: string
   compact?: boolean
+  onImportSupport?: (supported: boolean | undefined) => void
 }) {
   const sdk = useSDK()
   const language = useLanguage()
@@ -207,6 +208,7 @@ export function ChannelModelSelect(props: {
         : await sdk.client.agentBackend.channelOptions({ advisor: props.advisor as ChannelID })
       const data = result.data
       if (data) {
+        props.onImportSupport?.(data.sessionImport)
         setState({
           options: data.models ?? [],
           current: props.sessionID ? data.model : (props.draftModel ?? data.model),
@@ -215,7 +217,7 @@ export function ChannelModelSelect(props: {
           loaded: true,
         })
         console.debug(
-          `[channel] loaded options ${target} models=${data.models?.length ?? 0} modes=${data.modes?.length ?? 0} mode=${data.mode ?? "none"}`,
+          `[channel] loaded options ${target} models=${data.models?.length ?? 0} modes=${data.modes?.length ?? 0} mode=${data.mode ?? "none"} sessionImport=${data.sessionImport ?? "unknown"}`,
         )
       }
     } catch (error) {
@@ -307,26 +309,29 @@ export function ChannelModelSelect(props: {
     void load()
   }
   const label = () => CHANNEL_LABELS[props.advisor!] ?? props.advisor
+  const ModeSelect = () => (
+    <Select
+      size={props.compact ? "small" : "normal"}
+      options={modes()}
+      current={currentMode()}
+      value={(item) => item.id}
+      label={(item) => item.name}
+      onSelect={(item) => void selectMode(item?.id)}
+      class={props.modeClass ?? props.class ?? "prompt-pick prompt-agent"}
+      valueClass="truncate"
+      triggerStyle={props.triggerStyle}
+      variant="ghost"
+      triggerProps={{
+        "aria-label": language.t("prompt.channel.mode"),
+        "data-slot": "prompt-channel-mode",
+      }}
+    />
+  )
 
   return (
     <>
-      <Show when={props.advisor && modes().length > 0}>
-        <Select
-          size={props.compact ? "small" : "normal"}
-          options={modes()}
-          current={currentMode()}
-          value={(item) => item.id}
-          label={(item) => item.name}
-          onSelect={(item) => void selectMode(item?.id)}
-          class={props.modeClass ?? props.class ?? "prompt-pick prompt-agent"}
-          valueClass="truncate"
-          triggerStyle={props.triggerStyle}
-          variant="ghost"
-          triggerProps={{
-            "aria-label": language.t("prompt.channel.mode"),
-            "data-slot": "prompt-channel-mode",
-          }}
-        />
+      <Show when={!props.compact && props.advisor && modes().length > 0}>
+        <ModeSelect />
       </Show>
       <Show
         when={props.advisor}
@@ -374,6 +379,12 @@ export function ChannelModelSelect(props: {
               style={{ "z-index": 100 }}
             >
               <Kobalte.Title class="sr-only">{language.t("prompt.channel.model")}</Kobalte.Title>
+              <Show when={props.compact && modes().length > 0}>
+                <div class="flex items-center gap-2 px-3 py-2">
+                  <span class="text-13-medium text-text-weak">{language.t("prompt.channel.mode")}</span>
+                  <ModeSelect />
+                </div>
+              </Show>
               <div
                 class="mb-2 rounded-lg border px-3 py-2.5"
                 style={{ "background-color": "var(--apple-light-alpha-5)", "border-color": "var(--border-weak-base)" }}
@@ -426,10 +437,53 @@ export function ChannelModelSelect(props: {
 
 type AgentSessionItem = { id: string; name: string; updated?: string }
 
+/** One channel toolbar for every client size; the ACP agent owns its capabilities. */
+export function ChannelControls(props: {
+  advisor: string
+  sessionID?: string
+  model?: string
+  mode?: string
+  onSelectModel: (model: string) => void
+  onSelectMode: (mode: string) => void
+  compact: boolean
+  importSessions: boolean
+  triggerStyle?: JSX.CSSProperties
+}) {
+  const [state, setState] = createStore<{ sessionImport?: boolean }>({})
+  return (
+    <>
+      <ChannelModelSelect
+        advisor={props.advisor}
+        sessionID={props.sessionID}
+        draftModel={props.model}
+        draftMode={props.mode}
+        onSelectModel={props.onSelectModel}
+        onSelectMode={props.onSelectMode}
+        compact={props.compact}
+        class={props.compact ? "prompt-model-trigger min-w-0 flex-1 h-11 justify-start gap-1 px-2" : undefined}
+        triggerStyle={props.compact ? undefined : props.triggerStyle}
+        onImportSupport={(supported) => {
+          console.debug(`[channel] import capability advisor=${props.advisor} supported=${supported ?? "unknown"}`)
+          setState("sessionImport", supported)
+        }}
+      />
+      <Show when={props.importSessions && state.sessionImport !== false}>
+        <ChannelSessionPicker
+          advisor={props.advisor}
+          model={props.model}
+          mode={props.mode}
+          compact={props.compact}
+          class={props.compact ? "size-11 shrink-0 rounded-full p-0" : undefined}
+          triggerStyle={props.compact ? undefined : props.triggerStyle}
+        />
+      </Show>
+    </>
+  )
+}
+
 /** Button that opens a floating dialog listing the agent's existing sessions. */
 export function ChannelSessionPicker(props: {
   advisor: string
-  local?: "kiro"
   model?: string
   mode?: string
   class?: string
@@ -438,7 +492,7 @@ export function ChannelSessionPicker(props: {
 }) {
   const dialog = useDialog()
   const language = useLanguage()
-  const label = () => language.t(props.local ? "prompt.channel.sessions.kiroImport" : "prompt.channel.sessions")
+  const label = () => language.t("prompt.channel.sessions")
   return (
     <Button
       type="button"
@@ -447,21 +501,24 @@ export function ChannelSessionPicker(props: {
       class={props.class ?? "prompt-pick"}
       style={props.triggerStyle}
       aria-label={label()}
-      onClick={() =>
-        dialog.show(() => (
-          <AgentSessionDialog advisor={props.advisor} local={props.local} model={props.model} mode={props.mode} />
-        ))
-      }
+      data-action="prompt-session-import"
+      title={props.compact ? label() : undefined}
+      onClick={() => {
+        console.debug(`[channel] open session import advisor=${props.advisor}`)
+        dialog.show(() => <AgentSessionDialog advisor={props.advisor} model={props.model} mode={props.mode} />)
+      }}
     >
       <Icon name="clock" size="small" class="shrink-0" />
-      <span class="truncate">{label()}</span>
+      <Show when={!props.compact}>
+        <span class="truncate">{label()}</span>
+      </Show>
     </Button>
   )
 }
 
 type PreviewMessage = { kind: string; text: string }
 
-function AgentSessionDialog(props: { advisor: string; model?: string; mode?: string; local?: "kiro" }) {
+function AgentSessionDialog(props: { advisor: string; model?: string; mode?: string }) {
   const dialog = useDialog()
   const sdk = useSDK()
   const language = useLanguage()
@@ -493,12 +550,12 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
   onMount(async () => {
     try {
       const result = await sdk.client.agentBackend.agentSessions(
-        { advisor: props.advisor as ChannelID, local: props.local },
+        { advisor: props.advisor as ChannelID },
         { throwOnError: true },
       )
       const data = result.data
       setState({
-        supported: !!data?.supported && (!!props.local || !!data?.loadable),
+        supported: !!data?.supported && !!data?.loadable,
         sessions: data?.sessions ?? [],
       })
       console.debug(`[channel] loaded agent sessions advisor=${props.advisor} count=${data?.sessions?.length ?? 0}`)
@@ -524,7 +581,6 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
         {
           advisor: props.advisor as ChannelID,
           sessionID: item.id,
-          local: props.local,
         },
         { throwOnError: true },
       )
@@ -554,32 +610,27 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
           }
         },
       ) => Promise<{ data?: Session }>
-      const session = props.local
-        ? await sdk.client.agentBackend
-            .importKiroSession({ sessionID: item.id }, { throwOnError: true })
-            .then((x) => x.data)
-        : await createSession(undefined, {
-            body: {
-              title: item.name,
-              channel: {
-                kind: "acp",
-                advisor: props.advisor,
-                acpSessionID: item.id,
-                ...(props.model ? { model: props.model } : {}),
-                ...(props.mode ? { mode: props.mode } : {}),
-              },
-            },
-          }).then((x) => x.data)
+      const session = await createSession(undefined, {
+        body: {
+          title: item.name,
+          channel: {
+            kind: "acp",
+            advisor: props.advisor,
+            acpSessionID: item.id,
+            ...(props.model ? { model: props.model } : {}),
+            ...(props.mode ? { mode: props.mode } : {}),
+          },
+        },
+      }).then((x) => x.data)
       if (!session) throw new Error("No session returned")
       console.debug(
         `[channel] bound agent session advisor=${props.advisor} agentSession=${item.id} session=${session.id}`,
       )
       sync.session.created({ directory, info: session })
       // Warm the channel process so `session/load` replays the agent history into messages.
-      if (!props.local)
-        void sdk.client.session
-          .channel({ sessionID: session.id })
-          .catch((error) => console.warn(`[channel] warm failed session=${session.id} error=${String(error)}`))
+      void sdk.client.session
+        .channel({ sessionID: session.id })
+        .catch((error) => console.warn(`[channel] warm failed session=${session.id} error=${String(error)}`))
       const draft = layout.sessionBar.drafts().find((item) => item.id === params.draftID)
       if (draft) {
         const active = !params.id && params.draftID === draft.id
@@ -617,7 +668,7 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
     <Dialog
       title={
         <span class="flex items-center gap-2.5">
-          <span>{language.t(props.local ? "prompt.channel.sessions.kiroImport" : "prompt.channel.sessions")}</span>
+          <span>{language.t("prompt.channel.sessions")}</span>
           <Tag
             size="large"
             class="inline-flex items-center gap-1.5 rounded-full"
@@ -751,15 +802,13 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
                   <Button
                     type="button"
                     variant="primary"
-                    disabled={!!state.busy || !!preview.unavailable || (!!props.local && preview.loading)}
+                    disabled={!!state.busy || !!preview.unavailable}
                     onClick={() => void pick(item())}
                   >
                     <Show when={state.busy === item().id}>
                       <Icon name="refresh" size="small" class="shrink-0 animate-spin" />
                     </Show>
-                    <span>
-                      {language.t(props.local ? "prompt.channel.sessions.import" : "prompt.channel.sessions.open")}
-                    </span>
+                    <span>{language.t("prompt.channel.sessions.open")}</span>
                   </Button>
                 </div>
               </div>

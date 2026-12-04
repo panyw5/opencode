@@ -15,7 +15,6 @@ import {
   For,
 } from "solid-js"
 import { createStore } from "solid-js/store"
-import { createMediaQuery } from "@solid-primitives/media"
 import { useLocal } from "@/context/local"
 import { selectionFromLines, type SelectedLineRange, useFile } from "@/context/file"
 import {
@@ -49,13 +48,13 @@ import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { ModelSelectorPopover } from "@/components/dialog-select-model"
 import {
   ChannelBadge,
-  ChannelModelSelect,
-  ChannelSessionPicker,
+  ChannelControls,
   ChannelToggles,
   readyChannels,
   type ChannelID,
 } from "@/components/session-channel-picker"
 import { createChannelBrandIconElement } from "@/components/channel-brand-icon"
+import { composerControls } from "./prompt-input/composer-controls"
 import { DialogSelectModelUnpaid } from "@/components/dialog-select-model-unpaid"
 import { useProviders } from "@/hooks/use-providers"
 import { useCommand } from "@/context/command"
@@ -452,13 +451,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const kw = (...keys: DictKey[]) => (language.locale() === "en" ? undefined : keys.map((k) => enDict[k]).join(" "))
   const platform = usePlatform()
   const server = useServer()
-  const compactWidth = createMediaQuery("(max-width: 1439px)")
   const [composerSize, setComposerSize] = createStore({ width: 0 })
-  const compactComposer = () =>
-    platform.platform === "web" && (compactWidth() || (composerSize.width > 0 && composerSize.width < 760))
+  const compactComposer = () => composerControls({ width: composerSize.width }).compact
   let composerElement: HTMLDivElement | undefined
   onMount(() => {
-    if (platform.platform !== "web" || !composerElement) return
+    if (!composerElement) return
     setComposerSize("width", composerElement.clientWidth)
     const observer = new ResizeObserver(([entry]) => {
       if (!entry) return
@@ -467,6 +464,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     observer.observe(composerElement)
     onCleanup(() => observer.disconnect())
   })
+  createEffect(
+    on(compactComposer, (compact) => {
+      console.debug(
+        `[responsive-composer] layout=${compact ? "compact" : "full"} width=${composerSize.width} client=${platform.platform}`,
+      )
+    }),
+  )
   const win = createMemo(() => platform.platform === "desktop" && platform.os === "windows")
   const placeholderSuggestions = createMemo(() =>
     promptPlaceholderSuggestions({
@@ -625,9 +629,22 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const draftChannel = createMemo(() => local.channel.current()?.advisor)
   const draftChannelModel = createMemo(() => local.channel.current()?.model)
   const draftChannelMode = createMemo(() => local.channel.current()?.mode)
-  const currentChannel = createMemo(() => sessionChannel() ?? draftChannel())
+  const currentChannel = createMemo(() => (params.id ? sessionChannel() : draftChannel()))
+  const controls = createMemo(() =>
+    composerControls({
+      width: composerSize.width,
+      advisor: currentChannel(),
+      sessionID: params.id,
+      hideAgent: hideAgentSelector(),
+      hideVariant: hideVariantSelector(),
+      agentChoose: hasAgentChoose(),
+    }),
+  )
   const isChannel = createMemo(() => !!currentChannel())
-  const setChannel = (advisor: string | undefined) => local.channel.set(advisor ? { advisor } : undefined)
+  const setChannel = (advisor: string | undefined) => {
+    console.debug(`[channel] select draft advisor=${advisor ?? "opencode"} sessionImport=${!!advisor}`)
+    local.channel.set(advisor ? { advisor } : undefined)
+  }
   const setChannelModel = (model: string) => {
     const advisor = draftChannel()
     if (advisor) local.channel.set({ ...local.channel.current(), advisor, model })
@@ -2672,12 +2689,34 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     return (x: string) => (x === "default" ? defaultText : x)
   })
 
-  const openMobileOptions = () => {
-    console.debug(`[responsive-composer] options-open width=${window.innerWidth}`)
+  const ProBackgroundToggle = () => (
+    <Show when={prompt.current().some((part) => part.type === "agent" && part.name === "gpt-pro")}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="small"
+        data-testid="gpt-pro-background-toggle"
+        aria-pressed={proMode.background}
+        title={language.t("gptPro.backgroundHint")}
+        onClick={() => {
+          const background = !proMode.background
+          setProMode("background", background)
+          console.debug(`[gpt-pro-composer] background=${background}`)
+        }}
+      >
+        {language.t(proMode.background ? "gptPro.background" : "gptPro.foreground")}
+      </Button>
+    </Show>
+  )
+
+  const openComposerOptions = () => {
+    console.debug(
+      `[responsive-composer] options-open width=${composerSize.width} advisor=${currentChannel() ?? "opencode"}`,
+    )
     dialog.showForOwner(() => (
-      <Dialog title={language.t("prompt.mobile.options")} fit class="mobile-composer-options">
-        <div class="flex flex-col gap-4 p-4 pt-0">
-          <Show when={!hideAgentSelector() && !hasAgentChoose() && !isChannel()}>
+      <Dialog title={language.t("prompt.mobile.options")} fit class="composer-options">
+        <div class="flex min-h-0 flex-col gap-4 overflow-y-auto p-4 pt-0">
+          <Show when={controls().nativeAgent}>
             <label class="flex flex-col gap-2 text-13-medium text-text-weak">
               {language.t("command.agent.cycle")}
               <Select
@@ -2690,7 +2729,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
               />
             </label>
           </Show>
-          <Show when={!hideVariantSelector() && !hasAgentChoose() && !isChannel()}>
+          <Show when={controls().nativeVariant}>
             <label class="flex flex-col gap-2 text-13-medium text-text-weak">
               {language.t("command.model.variant.cycle")}
               <Select
@@ -2703,6 +2742,43 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
               />
             </label>
           </Show>
+          <Show when={platform.createTempMarkdownAttachment}>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                dialog.close()
+                void attachMarkdown()
+              }}
+            >
+              <Icon name="sticky-note" />
+              {language.t("prompt.action.markdownAttachment")}
+            </Button>
+          </Show>
+          <SessionPickerPopover
+            onSelect={async (item) => {
+              await insertSessionRef(item)
+              dialog.close()
+            }}
+            currentSessionID={params.id}
+            ariaLabel={language.t("prompt.action.insertSession")}
+            headerText={language.t("prompt.session.menuTitle")}
+            emptyText={language.t("prompt.session.empty")}
+            placement="top-start"
+          />
+          <Show when={platform.platform === "desktop"}>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                dialog.close()
+                expand()
+              }}
+            >
+              <Icon name="expand-corners" />
+              {language.t("prompt.action.expand")}
+            </Button>
+          </Show>
+          <GitContext />
+          <ProBackgroundToggle />
           <Button
             variant="secondary"
             onClick={() => {
@@ -2733,6 +2809,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       inert={!!pendingSessionSubmissions.get(sdk.url, sdk.directory, params)}
       aria-busy={!!pendingSessionSubmissions.get(sdk.url, sdk.directory, params)}
       data-compact={compactComposer() ? "true" : undefined}
+      data-narrow={controls().narrow ? "true" : undefined}
       data-prompt-scope={JSON.stringify([sdk.directory, params.id ?? params.draftID])}
       class="relative size-full _max-h-[320px] flex flex-col gap-0"
     >
@@ -2893,160 +2970,77 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
             data-slot="prompt-toolbar"
             class="px-1.75 pb-2 flex items-center gap-2 min-w-0 pt-[calc(8px+var(--dock-shell-radius,12px))]"
           >
-            <Show when={compactComposer()}>
-              <div data-slot="prompt-mobile-controls" class="flex min-w-0 flex-1 items-center gap-1">
-                <IconButton
-                  data-action="prompt-mobile-attach"
-                  type="button"
-                  icon="plus"
-                  variant="ghost"
-                  class="size-11 shrink-0 rounded-full"
-                  aria-label={language.t("prompt.action.attachFile")}
-                  onClick={pick}
-                />
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  accept={ACCEPTED_FILE_TYPES.join(",")}
-                  class="hidden"
-                  onChange={(event) => {
-                    if (event.currentTarget.files) void addAttachments(Array.from(event.currentTarget.files))
-                    event.currentTarget.value = ""
-                  }}
-                />
-                <Show
-                  when={currentChannel()}
-                  keyed
-                  fallback={
-                    <ModelSelectorPopover
-                      triggerAs={Button}
-                      triggerProps={{
-                        variant: "ghost",
-                        class: "mobile-model-trigger min-w-0 flex-1 h-11 justify-start gap-1 px-2",
-                        "data-action": "prompt-mobile-model",
-                        "aria-label": language.t("command.model.choose"),
-                      }}
-                    >
-                      <span
-                        data-slot="prompt-mobile-model-name"
-                        class="min-w-0 flex-1 truncate text-13-medium text-text-strong"
-                      >
-                        {local.model.current()?.name ?? language.t("dialog.model.select.title")}
-                      </span>
-                      <Icon name="chevron-down" size="small" class="shrink-0" />
-                    </ModelSelectorPopover>
-                  }
-                >
-                  {(advisor) => (
-                    <>
-                      <ChannelModelSelect
-                        sessionID={params.id}
-                        advisor={advisor}
-                        draftModel={draftChannelModel()}
-                        onSelectModel={setChannelModel}
-                        draftMode={draftChannelMode()}
-                        onSelectMode={setChannelMode}
-                        compact
-                        class="mobile-model-trigger min-w-0 flex-1 h-11 justify-start gap-1 px-2"
-                      />
-                      <Show when={!params.id}>
-                        <ChannelSessionPicker
-                          advisor={advisor}
-                          model={draftChannelModel()}
-                          mode={draftChannelMode()}
-                          compact
-                          class="mobile-model-trigger min-w-0 flex-1 h-11 justify-start gap-1 px-2"
-                        />
-                      </Show>
-                    </>
-                  )}
-                </Show>
-                <Show when={!params.id && !currentChannel()}>
-                  <ChannelSessionPicker advisor="kiro" local="kiro" compact />
-                </Show>
-                <IconButton
-                  data-action="prompt-mobile-options"
-                  type="button"
-                  icon="settings-gear"
-                  variant="ghost"
-                  class="size-11 shrink-0 rounded-full"
-                  aria-label={language.t("prompt.mobile.options")}
-                  onClick={openMobileOptions}
-                />
+            <div class="flex items-center gap-1.5 min-w-0 flex-1 relative">
+              <div
+                class="h-7 flex items-center gap-1.5 max-w-[160px] min-w-0 absolute inset-y-0 left-0"
+                style={{
+                  padding: "0 4px 0 8px",
+                  ...shell(),
+                }}
+              >
+                <span class="truncate text-13-medium text-text-strong">{language.t("prompt.mode.shell")}</span>
+                <div class="size-4 shrink-0" />
               </div>
-            </Show>
-            <Show when={!compactComposer()}>
-              <div class="flex items-center gap-1.5 min-w-0 flex-1 relative">
+              <div class="flex items-center gap-1.5 min-w-0 flex-1">
                 <div
-                  class="h-7 flex items-center gap-1.5 max-w-[160px] min-w-0 absolute inset-y-0 left-0"
-                  style={{
-                    padding: "0 4px 0 8px",
-                    ...shell(),
+                  data-slot="prompt-actions"
+                  aria-hidden={store.mode !== "normal"}
+                  class="flex items-center gap-2.5 shrink-0 transition-all duration-200 ease-out"
+                  classList={{
+                    "opacity-100 translate-y-0 scale-100 pointer-events-auto": store.mode === "normal",
+                    "opacity-0 translate-y-2 scale-95 pointer-events-none": store.mode !== "normal",
                   }}
                 >
-                  <span class="truncate text-13-medium text-text-strong">{language.t("prompt.mode.shell")}</span>
-                  <div class="size-4 shrink-0" />
-                </div>
-                <div class="flex items-center gap-1.5 min-w-0 flex-1">
-                  <div
-                    data-slot="prompt-actions"
-                    aria-hidden={store.mode !== "normal"}
-                    class="flex items-center gap-2.5 shrink-0 transition-all duration-200 ease-out"
-                    classList={{
-                      "opacity-100 translate-y-0 scale-100 pointer-events-auto": store.mode === "normal",
-                      "opacity-0 translate-y-2 scale-95 pointer-events-none": store.mode !== "normal",
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept={ACCEPTED_FILE_TYPES.join(",")}
+                    class="hidden"
+                    onChange={(e) => {
+                      const list = e.currentTarget.files
+                      if (list) void addAttachments(Array.from(list))
+                      e.currentTarget.value = ""
                     }}
+                  />
+                  <TooltipKeybind
+                    {...hover}
+                    placement="top"
+                    title={language.t("prompt.action.attachFile")}
+                    keybind={command.keybind("file.attach")}
                   >
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      multiple
-                      accept={ACCEPTED_FILE_TYPES.join(",")}
-                      class="hidden"
-                      onChange={(e) => {
-                        const list = e.currentTarget.files
-                        if (list) void addAttachments(Array.from(list))
-                        e.currentTarget.value = ""
-                      }}
-                    />
-                    <TooltipKeybind
-                      {...hover}
-                      placement="top"
-                      title={language.t("prompt.action.attachFile")}
-                      keybind={command.keybind("file.attach")}
+                    <Button
+                      data-action="prompt-attach"
+                      type="button"
+                      variant="ghost"
+                      class="size-9 rounded-full p-0"
+                      style={buttons()}
+                      onClick={pick}
+                      disabled={store.mode !== "normal"}
+                      tabIndex={store.mode === "normal" ? undefined : -1}
+                      aria-label={language.t("prompt.action.attachFile")}
                     >
-                      <Button
-                        data-action="prompt-attach"
+                      <Icon name={claudeTheme() ? "plus" : "link"} class="size-5" />
+                    </Button>
+                  </TooltipKeybind>
+                  <Show when={!compactComposer() && platform.createTempMarkdownAttachment}>
+                    <Tooltip {...hover} placement="top" value={language.t("prompt.action.markdownAttachment")}>
+                      <IconButton
+                        data-action="prompt-markdown-attachment"
                         type="button"
+                        icon="sticky-note"
+                        iconSize="normal"
                         variant="ghost"
-                        class="size-9 rounded-full p-0"
+                        class="size-9 rounded-full"
                         style={buttons()}
-                        onClick={pick}
+                        onClick={attachMarkdown}
                         disabled={store.mode !== "normal"}
                         tabIndex={store.mode === "normal" ? undefined : -1}
-                        aria-label={language.t("prompt.action.attachFile")}
-                      >
-                        <Icon name={claudeTheme() ? "plus" : "link"} class="size-5" />
-                      </Button>
-                    </TooltipKeybind>
-                    <Show when={platform.createTempMarkdownAttachment}>
-                      <Tooltip {...hover} placement="top" value={language.t("prompt.action.markdownAttachment")}>
-                        <IconButton
-                          data-action="prompt-markdown-attachment"
-                          type="button"
-                          icon="sticky-note"
-                          iconSize="normal"
-                          variant="ghost"
-                          class="size-9 rounded-full"
-                          style={buttons()}
-                          onClick={attachMarkdown}
-                          disabled={store.mode !== "normal"}
-                          tabIndex={store.mode === "normal" ? undefined : -1}
-                          aria-label={language.t("prompt.action.markdownAttachment")}
-                        />
-                      </Tooltip>
-                    </Show>
+                        aria-label={language.t("prompt.action.markdownAttachment")}
+                      />
+                    </Tooltip>
+                  </Show>
+                  <Show when={!compactComposer()}>
                     <Tooltip {...hover} placement="top" value={language.t("prompt.action.insertSession")}>
                       <SessionPickerPopover
                         onSelect={insertSessionRef}
@@ -3058,41 +3052,29 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                         placement="top-start"
                       />
                     </Tooltip>
-                    <Show when={prompt.current().some((part) => part.type === "agent" && part.name === "gpt-pro")}>
+                  </Show>
+                  <Show when={!compactComposer()}>
+                    <ProBackgroundToggle />
+                  </Show>
+                  <Show when={!compactComposer() && platform.platform === "desktop"}>
+                    <Tooltip {...hover} placement="top" value={language.t("prompt.action.expand")}>
                       <Button
+                        data-action="prompt-expand"
                         type="button"
                         variant="ghost"
-                        size="small"
-                        data-testid="gpt-pro-background-toggle"
-                        aria-pressed={proMode.background}
-                        title={language.t("gptPro.backgroundHint")}
-                        onClick={() => {
-                          const background = !proMode.background
-                          setProMode("background", background)
-                          console.debug(`[gpt-pro-composer] background=${background}`)
-                        }}
+                        class="size-9 rounded-full p-0"
+                        style={buttons()}
+                        onClick={expand}
+                        disabled={store.mode !== "normal"}
+                        tabIndex={store.mode === "normal" ? undefined : -1}
+                        aria-label={language.t("prompt.action.expand")}
                       >
-                        {language.t(proMode.background ? "gptPro.background" : "gptPro.foreground")}
+                        <Icon name="expand-corners" size="medium" style={{ transform: "rotate(45deg)" }} />
                       </Button>
-                    </Show>
-                    <Show when={platform.platform === "desktop"}>
-                      <Tooltip {...hover} placement="top" value={language.t("prompt.action.expand")}>
-                        <Button
-                          data-action="prompt-expand"
-                          type="button"
-                          variant="ghost"
-                          class="size-9 rounded-full p-0"
-                          style={buttons()}
-                          onClick={expand}
-                          disabled={store.mode !== "normal"}
-                          tabIndex={store.mode === "normal" ? undefined : -1}
-                          aria-label={language.t("prompt.action.expand")}
-                        >
-                          <Icon name="expand-corners" size="medium" style={{ transform: "rotate(45deg)" }} />
-                        </Button>
-                      </Tooltip>
-                    </Show>
-                  </div>
+                    </Tooltip>
+                  </Show>
+                </div>
+                <Show when={!compactComposer()}>
                   <Tooltip {...hover} placement="top" value={language.t("session.read")}>
                     <IconButton
                       data-action="prompt-read"
@@ -3107,133 +3089,79 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                       aria-pressed={read()}
                     />
                   </Tooltip>
-                  <Show
-                    when={hasAgentChoose()}
-                    fallback={
-                      <>
-                        <Show when={!hideAgentSelector() && !isChannel()}>
-                          <TooltipKeybind
-                            {...hover}
-                            placement="top"
-                            gutter={4}
-                            openDelay={promptTooltipDelay}
-                            lazyExpand={true}
+                </Show>
+                <Show
+                  when={hasAgentChoose()}
+                  fallback={
+                    <>
+                      <Show when={!compactComposer() && controls().nativeAgent}>
+                        <TooltipKeybind
+                          {...hover}
+                          placement="top"
+                          gutter={4}
+                          openDelay={promptTooltipDelay}
+                          lazyExpand={true}
+                          onOpenChange={
+                            trace
+                              ? (open) => {
+                                  logPromptHover("agent-selector", open ? "tooltip-open" : "tooltip-close")
+                                }
+                              : undefined
+                          }
+                          title={
+                            lockedAgent()
+                              ? language.t("session.mathMode.agentLocked")
+                              : language.t("command.agent.cycle")
+                          }
+                          keybind={command.keybind("agent.cycle")}
+                        >
+                          <Select
+                            debugName={trace ? "agent-selector" : undefined}
+                            size="normal"
+                            options={agentNames()}
+                            current={local.agent.current()?.name ?? ""}
+                            onSelect={local.agent.set}
+                            class="prompt-pick prompt-agent capitalize"
+                            valueClass="truncate"
+                            triggerStyle={control()}
+                            variant="ghost"
+                            triggerProps={{
+                              disabled: !!lockedAgent(),
+                              "aria-label": lockedAgent()
+                                ? language.t("session.mathMode.agentLocked")
+                                : language.t("command.agent.cycle"),
+                              ...(trace
+                                ? {
+                                    onPointerEnter: (e: PointerEvent) =>
+                                      logPromptHover("agent-selector", "pointer-enter", e),
+                                    onPointerLeave: (e: PointerEvent) =>
+                                      logPromptHover("agent-selector", "pointer-leave", e),
+                                    onFocus: () => logPromptHover("agent-selector", "focus"),
+                                    onBlur: () => logPromptHover("agent-selector", "blur"),
+                                    onPointerDown: (e: PointerEvent) => uiPerfTriggerDown("agent-selector", e),
+                                  }
+                                : {}),
+                            }}
                             onOpenChange={
                               trace
                                 ? (open) => {
-                                    logPromptHover("agent-selector", open ? "tooltip-open" : "tooltip-close")
+                                    logPromptHover("agent-selector", open ? "select-open" : "select-close")
+                                    logPromptOpen("agent-selector", {
+                                      open,
+                                      count: agentNames().length,
+                                      current: local.agent.current()?.name ?? "none",
+                                    })
+                                    uiPerfOpen("agent-selector", open)
                                   }
                                 : undefined
                             }
-                            title={
-                              lockedAgent()
-                                ? language.t("session.mathMode.agentLocked")
-                                : language.t("command.agent.cycle")
-                            }
-                            keybind={command.keybind("agent.cycle")}
-                          >
-                            <Select
-                              debugName={trace ? "agent-selector" : undefined}
-                              size="normal"
-                              options={agentNames()}
-                              current={local.agent.current()?.name ?? ""}
-                              onSelect={local.agent.set}
-                              class="prompt-pick prompt-agent capitalize"
-                              valueClass="truncate"
-                              triggerStyle={control()}
-                              variant="ghost"
-                              triggerProps={{
-                                disabled: !!lockedAgent(),
-                                "aria-label": lockedAgent()
-                                  ? language.t("session.mathMode.agentLocked")
-                                  : language.t("command.agent.cycle"),
-                                ...(trace
-                                  ? {
-                                      onPointerEnter: (e: PointerEvent) =>
-                                        logPromptHover("agent-selector", "pointer-enter", e),
-                                      onPointerLeave: (e: PointerEvent) =>
-                                        logPromptHover("agent-selector", "pointer-leave", e),
-                                      onFocus: () => logPromptHover("agent-selector", "focus"),
-                                      onBlur: () => logPromptHover("agent-selector", "blur"),
-                                      onPointerDown: (e: PointerEvent) => uiPerfTriggerDown("agent-selector", e),
-                                    }
-                                  : {}),
-                              }}
-                              onOpenChange={
-                                trace
-                                  ? (open) => {
-                                      logPromptHover("agent-selector", open ? "select-open" : "select-close")
-                                      logPromptOpen("agent-selector", {
-                                        open,
-                                        count: agentNames().length,
-                                        current: local.agent.current()?.name ?? "none",
-                                      })
-                                      uiPerfOpen("agent-selector", open)
-                                    }
-                                  : undefined
-                              }
-                            />
-                          </TooltipKeybind>
-                        </Show>
-                        <Show when={!isChannel()}>
-                          <Show
-                            when={providers.paid().length > 0}
-                            fallback={
-                              <TooltipKeybind
-                                {...hover}
-                                placement="top"
-                                gutter={4}
-                                openDelay={promptTooltipDelay}
-                                lazyExpand={true}
-                                onOpenChange={
-                                  trace
-                                    ? (open) => {
-                                        logPromptHover("model-selector-unpaid", open ? "tooltip-open" : "tooltip-close")
-                                      }
-                                    : undefined
-                                }
-                                title={language.t("command.model.choose")}
-                                keybind={command.keybind("model.choose")}
-                              >
-                                <Button
-                                  as="div"
-                                  variant="ghost"
-                                  size="normal"
-                                  class="prompt-pick min-w-0 max-w-[320px] group"
-                                  style={control()}
-                                  onPointerEnter={
-                                    trace
-                                      ? (e: PointerEvent) => logPromptHover("model-selector-unpaid", "pointer-enter", e)
-                                      : undefined
-                                  }
-                                  onPointerLeave={
-                                    trace
-                                      ? (e: PointerEvent) => logPromptHover("model-selector-unpaid", "pointer-leave", e)
-                                      : undefined
-                                  }
-                                  onFocus={trace ? () => logPromptHover("model-selector-unpaid", "focus") : undefined}
-                                  onBlur={trace ? () => logPromptHover("model-selector-unpaid", "blur") : undefined}
-                                  onClick={(e: MouseEvent) => {
-                                    logPromptHover("model-selector-unpaid", "click", e)
-                                    dialog.showForOwner(() => <DialogSelectModelUnpaid />)
-                                  }}
-                                >
-                                  <Show when={local.model.current()?.provider?.id}>
-                                    <ProviderIcon
-                                      id={local.model.current()!.provider.id}
-                                      class="size-4 shrink-0 opacity-100"
-                                    />
-                                  </Show>
-                                  <span class="truncate">
-                                    {local.model.current()
-                                      ? `${local.model.current()!.provider?.id} / ${local.model.current()!.name}`
-                                      : language.t("dialog.model.select.title")}
-                                  </span>
-                                  <Icon name="chevron-down" size="small" class="shrink-0" />
-                                </Button>
-                              </TooltipKeybind>
-                            }
-                          >
+                          />
+                        </TooltipKeybind>
+                      </Show>
+                      <Show when={!isChannel()}>
+                        <Show
+                          when={providers.paid().length > 0}
+                          fallback={
                             <TooltipKeybind
                               {...hover}
                               placement="top"
@@ -3243,56 +3171,42 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                               onOpenChange={
                                 trace
                                   ? (open) => {
-                                      logPromptHover("model-selector", open ? "tooltip-open" : "tooltip-close")
+                                      logPromptHover("model-selector-unpaid", open ? "tooltip-open" : "tooltip-close")
                                     }
                                   : undefined
                               }
                               title={language.t("command.model.choose")}
                               keybind={command.keybind("model.choose")}
                             >
-                              <ModelSelectorPopover
-                                debugName={trace ? "model-selector" : undefined}
-                                triggerAs={Button}
-                                triggerProps={{
-                                  variant: "ghost",
-                                  size: "normal",
-                                  style: control(),
-                                  class: "prompt-pick min-w-0 max-w-[320px] group",
-                                  ...(trace
-                                    ? {
-                                        onPointerEnter: (e: PointerEvent) =>
-                                          logPromptHover("model-selector", "pointer-enter", e),
-                                        onPointerLeave: (e: PointerEvent) =>
-                                          logPromptHover("model-selector", "pointer-leave", e),
-                                        onFocus: () => logPromptHover("model-selector", "focus"),
-                                        onBlur: () => logPromptHover("model-selector", "blur"),
-                                        onPointerDown: (e: PointerEvent) => uiPerfTriggerDown("model-selector", e),
-                                      }
-                                    : {}),
-                                }}
-                                onOpenChange={
+                              <Button
+                                as="div"
+                                variant="ghost"
+                                size="normal"
+                                class={
+                                  compactComposer()
+                                    ? "prompt-model-trigger min-w-0 flex-1 h-11 justify-start gap-1 px-2"
+                                    : "prompt-pick min-w-0 max-w-[320px] group"
+                                }
+                                style={compactComposer() ? undefined : control()}
+                                aria-label={language.t("command.model.choose")}
+                                onPointerEnter={
                                   trace
-                                    ? (open) => {
-                                        logPromptHover("model-selector", open ? "popover-open" : "popover-close")
-                                        const list = local.model.list()
-                                        const visible = list.filter((item) =>
-                                          local.model.visible({ modelID: item.id, providerID: item.provider.id }),
-                                        )
-                                        const providers = new Set(visible.map((item) => item.provider.id))
-                                        logPromptOpen("model-selector", {
-                                          open,
-                                          total: list.length,
-                                          visible: visible.length,
-                                          providers: providers.size,
-                                          current: local.model.current()?.id ?? "none",
-                                          current_provider: local.model.current()?.provider?.id ?? "none",
-                                        })
-                                        uiPerfOpen("model-selector", open)
-                                      }
+                                    ? (e: PointerEvent) => logPromptHover("model-selector-unpaid", "pointer-enter", e)
                                     : undefined
                                 }
+                                onPointerLeave={
+                                  trace
+                                    ? (e: PointerEvent) => logPromptHover("model-selector-unpaid", "pointer-leave", e)
+                                    : undefined
+                                }
+                                onFocus={trace ? () => logPromptHover("model-selector-unpaid", "focus") : undefined}
+                                onBlur={trace ? () => logPromptHover("model-selector-unpaid", "blur") : undefined}
+                                onClick={(e: MouseEvent) => {
+                                  logPromptHover("model-selector-unpaid", "click", e)
+                                  dialog.showForOwner(() => <DialogSelectModelUnpaid />)
+                                }}
                               >
-                                <Show when={local.model.current()?.provider?.id}>
+                                <Show when={!compactComposer() && local.model.current()?.provider?.id}>
                                   <ProviderIcon
                                     id={local.model.current()!.provider.id}
                                     class="size-4 shrink-0 opacity-100"
@@ -3300,15 +3214,16 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                                 </Show>
                                 <span class="truncate">
                                   {local.model.current()
-                                    ? `${local.model.current()!.provider?.id} / ${local.model.current()!.name}`
+                                    ? compactComposer()
+                                      ? local.model.current()!.name
+                                      : `${local.model.current()!.provider?.id} / ${local.model.current()!.name}`
                                     : language.t("dialog.model.select.title")}
                                 </span>
                                 <Icon name="chevron-down" size="small" class="shrink-0" />
-                              </ModelSelectorPopover>
+                              </Button>
                             </TooltipKeybind>
-                          </Show>
-                        </Show>
-                        <Show when={!hideVariantSelector() && !isChannel()}>
+                          }
+                        >
                           <TooltipKeybind
                             {...hover}
                             placement="top"
@@ -3318,95 +3233,165 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                             onOpenChange={
                               trace
                                 ? (open) => {
-                                    logPromptHover("variant-selector", open ? "tooltip-open" : "tooltip-close")
+                                    logPromptHover("model-selector", open ? "tooltip-open" : "tooltip-close")
                                   }
                                 : undefined
                             }
-                            title={language.t("command.model.variant.cycle")}
-                            keybind={command.keybind("model.variant.cycle")}
+                            title={language.t("command.model.choose")}
+                            keybind={command.keybind("model.choose")}
                           >
-                            <Select
-                              size="normal"
-                              options={variants()}
-                              current={local.model.variant.current() ?? "default"}
-                              label={variantLabel()}
-                              onSelect={(x) => local.model.variant.set(x === "default" ? undefined : x)}
-                              class="prompt-pick prompt-variant capitalize max-w-[160px]"
-                              valueClass="truncate"
-                              triggerStyle={control()}
-                              variant="ghost"
-                              triggerProps={
-                                trace
+                            <ModelSelectorPopover
+                              debugName={trace ? "model-selector" : undefined}
+                              triggerAs={Button}
+                              triggerProps={{
+                                variant: "ghost",
+                                size: "normal",
+                                style: compactComposer() ? undefined : control(),
+                                class: compactComposer()
+                                  ? "prompt-model-trigger min-w-0 flex-1 h-11 justify-start gap-1 px-2"
+                                  : "prompt-pick min-w-0 max-w-[320px] group",
+                                "aria-label": language.t("command.model.choose"),
+                                ...(trace
                                   ? {
                                       onPointerEnter: (e: PointerEvent) =>
-                                        logPromptHover("variant-selector", "pointer-enter", e),
+                                        logPromptHover("model-selector", "pointer-enter", e),
                                       onPointerLeave: (e: PointerEvent) =>
-                                        logPromptHover("variant-selector", "pointer-leave", e),
-                                      onFocus: () => logPromptHover("variant-selector", "focus"),
-                                      onBlur: () => logPromptHover("variant-selector", "blur"),
+                                        logPromptHover("model-selector", "pointer-leave", e),
+                                      onFocus: () => logPromptHover("model-selector", "focus"),
+                                      onBlur: () => logPromptHover("model-selector", "blur"),
+                                      onPointerDown: (e: PointerEvent) => uiPerfTriggerDown("model-selector", e),
                                     }
-                                  : undefined
-                              }
+                                  : {}),
+                              }}
                               onOpenChange={
                                 trace
                                   ? (open) => {
-                                      logPromptHover("variant-selector", open ? "select-open" : "select-close")
+                                      logPromptHover("model-selector", open ? "popover-open" : "popover-close")
+                                      const list = local.model.list()
+                                      const visible = list.filter((item) =>
+                                        local.model.visible({ modelID: item.id, providerID: item.provider.id }),
+                                      )
+                                      const providers = new Set(visible.map((item) => item.provider.id))
+                                      logPromptOpen("model-selector", {
+                                        open,
+                                        total: list.length,
+                                        visible: visible.length,
+                                        providers: providers.size,
+                                        current: local.model.current()?.id ?? "none",
+                                        current_provider: local.model.current()?.provider?.id ?? "none",
+                                      })
+                                      uiPerfOpen("model-selector", open)
                                     }
                                   : undefined
                               }
-                            />
-                          </TooltipKeybind>
-                        </Show>
-                        <Show when={!params.id && !currentChannel()}>
-                          <ChannelSessionPicker advisor="kiro" local="kiro" triggerStyle={control()} />
-                        </Show>
-                        <Show when={currentChannel()} keyed>
-                          {(advisor) => (
-                            <>
-                              <ChannelModelSelect
-                                sessionID={params.id}
-                                advisor={advisor}
-                                draftModel={draftChannelModel()}
-                                onSelectModel={setChannelModel}
-                                draftMode={draftChannelMode()}
-                                onSelectMode={setChannelMode}
-                                triggerStyle={control()}
-                              />
-                              <Show when={!params.id}>
-                                <ChannelSessionPicker
-                                  advisor={advisor}
-                                  model={draftChannelModel()}
-                                  mode={draftChannelMode()}
-                                  triggerStyle={control()}
+                            >
+                              <Show when={!compactComposer() && local.model.current()?.provider?.id}>
+                                <ProviderIcon
+                                  id={local.model.current()!.provider.id}
+                                  class="size-4 shrink-0 opacity-100"
                                 />
                               </Show>
-                            </>
-                          )}
+                              <span class="truncate">
+                                {local.model.current()
+                                  ? compactComposer()
+                                    ? local.model.current()!.name
+                                    : `${local.model.current()!.provider?.id} / ${local.model.current()!.name}`
+                                  : language.t("dialog.model.select.title")}
+                              </span>
+                              <Icon name="chevron-down" size="small" class="shrink-0" />
+                            </ModelSelectorPopover>
+                          </TooltipKeybind>
                         </Show>
-                      </>
-                    }
-                  >
-                    <div class="flex items-center gap-1.5 min-w-0">
-                      <Button
-                        as="div"
-                        variant="ghost"
-                        size="normal"
-                        class="prompt-pick min-w-0 max-w-[160px]"
-                        style={control()}
-                      >
-                        <span class="truncate">OpenClaw</span>
-                      </Button>
-                      <Button
-                        as="div"
-                        variant="ghost"
-                        size="normal"
-                        class="prompt-pick min-w-0 max-w-[220px]"
-                        style={control()}
-                      >
-                        <span class="truncate">Claw</span>
-                      </Button>
-                    </div>
-                  </Show>
+                      </Show>
+                      <Show when={!compactComposer() && controls().nativeVariant}>
+                        <TooltipKeybind
+                          {...hover}
+                          placement="top"
+                          gutter={4}
+                          openDelay={promptTooltipDelay}
+                          lazyExpand={true}
+                          onOpenChange={
+                            trace
+                              ? (open) => {
+                                  logPromptHover("variant-selector", open ? "tooltip-open" : "tooltip-close")
+                                }
+                              : undefined
+                          }
+                          title={language.t("command.model.variant.cycle")}
+                          keybind={command.keybind("model.variant.cycle")}
+                        >
+                          <Select
+                            size="normal"
+                            options={variants()}
+                            current={local.model.variant.current() ?? "default"}
+                            label={variantLabel()}
+                            onSelect={(x) => local.model.variant.set(x === "default" ? undefined : x)}
+                            class="prompt-pick prompt-variant capitalize max-w-[160px]"
+                            valueClass="truncate"
+                            triggerStyle={control()}
+                            variant="ghost"
+                            triggerProps={
+                              trace
+                                ? {
+                                    onPointerEnter: (e: PointerEvent) =>
+                                      logPromptHover("variant-selector", "pointer-enter", e),
+                                    onPointerLeave: (e: PointerEvent) =>
+                                      logPromptHover("variant-selector", "pointer-leave", e),
+                                    onFocus: () => logPromptHover("variant-selector", "focus"),
+                                    onBlur: () => logPromptHover("variant-selector", "blur"),
+                                  }
+                                : undefined
+                            }
+                            onOpenChange={
+                              trace
+                                ? (open) => {
+                                    logPromptHover("variant-selector", open ? "select-open" : "select-close")
+                                  }
+                                : undefined
+                            }
+                          />
+                        </TooltipKeybind>
+                      </Show>
+                      <Show when={currentChannel()} keyed>
+                        {(advisor) => (
+                          <ChannelControls
+                            sessionID={params.id}
+                            advisor={advisor}
+                            model={draftChannelModel()}
+                            onSelectModel={setChannelModel}
+                            mode={draftChannelMode()}
+                            onSelectMode={setChannelMode}
+                            compact={compactComposer()}
+                            importSessions={controls().channelImport}
+                            triggerStyle={control()}
+                          />
+                        )}
+                      </Show>
+                    </>
+                  }
+                >
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <Button
+                      as="div"
+                      variant="ghost"
+                      size="normal"
+                      class="prompt-pick min-w-0 max-w-[160px]"
+                      style={control()}
+                    >
+                      <span class="truncate">OpenClaw</span>
+                    </Button>
+                    <Button
+                      as="div"
+                      variant="ghost"
+                      size="normal"
+                      class="prompt-pick min-w-0 max-w-[220px]"
+                      style={control()}
+                    >
+                      <span class="truncate">Claw</span>
+                    </Button>
+                  </div>
+                </Show>
+                <Show when={!compactComposer()}>
                   <GitContext />
                   <TooltipKeybind
                     {...hover}
@@ -3437,11 +3422,24 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                       </Show>
                     </Button>
                   </TooltipKeybind>
-                </div>
+                </Show>
+                <Show when={compactComposer()}>
+                  <IconButton
+                    data-action="prompt-options"
+                    type="button"
+                    icon="settings-gear"
+                    variant="ghost"
+                    class="size-11 shrink-0 rounded-full"
+                    aria-label={language.t("prompt.mobile.options")}
+                    onClick={openComposerOptions}
+                  />
+                </Show>
               </div>
-            </Show>
+            </div>
             <div data-slot="prompt-send-actions" class="flex items-center gap-2.5 shrink-0">
-              <Show when={params.id && currentChannel()}>{(channel) => <ChannelBadge id={channel()} />}</Show>
+              <Show when={controls().channelBadge && currentChannel()}>
+                {(channel) => <ChannelBadge id={channel()} />}
+              </Show>
               <Show when={working() && prompt.dirty() && (props.canIntervene?.() ?? true)}>
                 <Tooltip {...hover} placement="top" value={language.t("prompt.action.intervene")}>
                   <IconButton

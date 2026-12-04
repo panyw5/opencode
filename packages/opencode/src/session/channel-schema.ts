@@ -37,6 +37,8 @@ export const ChannelOptions = Schema.Struct({
   models: Schema.Array(ChannelOption),
   modes: Schema.Array(ChannelOption),
   commands: Schema.Array(ChannelCommand),
+  /** Both ACP session/list and session/load are required for importing a session. */
+  sessionImport: Schema.optional(Schema.Boolean),
 }).annotate({ identifier: "ChannelOptions" })
 export type ChannelOptions = Schema.Schema.Type<typeof ChannelOptions>
 

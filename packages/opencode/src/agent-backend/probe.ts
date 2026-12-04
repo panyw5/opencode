@@ -47,7 +47,7 @@ export async function probeChannelOptions(
     await client.start(input.signal, {})
     const options = channelOptions(client, input.advisor, live.commands)
     log.info(
-      `options ready advisor=${input.advisor} models=${options.models.length} modes=${options.modes.length} model=${options.model ?? "none"}`,
+      `options ready advisor=${input.advisor} models=${options.models.length} modes=${options.modes.length} model=${options.model ?? "none"} sessionImport=${options.sessionImport}`,
     )
     return options
   } finally {

@@ -3,7 +3,6 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/unstable
 import { InstallStatus, PrepareInput, PreparedInstall, ProbeInput, ProbeResult } from "@/agent-backend/install-schema"
 import { Advisor } from "@/session/external-schema"
 import { AgentSessionList, AgentSessionPreview, ChannelOptions } from "@/session/channel-schema"
-import { Session } from "@/session/session"
 import { Authorization } from "../middleware/authorization"
 import { InstanceContextMiddleware } from "../middleware/instance-context"
 import { WorkspaceRoutingMiddleware, WorkspaceRoutingQuery } from "../middleware/workspace-routing"
@@ -83,7 +82,7 @@ export const AgentBackendApi = HttpApi.make("agent-backend").add(
       ),
       HttpApiEndpoint.post("agentSessions", "/agent-backend/agent-sessions", {
         query: WorkspaceRoutingQuery,
-        payload: Schema.Struct({ advisor: Advisor, local: Schema.optional(Schema.Literal("kiro")) }),
+        payload: Schema.Struct({ advisor: Advisor }),
         success: AgentSessionList,
         error: errors,
       }).annotateMerge(
@@ -97,7 +96,6 @@ export const AgentBackendApi = HttpApi.make("agent-backend").add(
         payload: Schema.Struct({
           advisor: Advisor,
           sessionID: Schema.String,
-          local: Schema.optional(Schema.Literal("kiro")),
         }),
         success: AgentSessionPreview,
         error: errors,
@@ -105,17 +103,6 @@ export const AgentBackendApi = HttpApi.make("agent-backend").add(
         OpenApi.annotations({
           identifier: "agentBackend.agentSessionPreview",
           summary: "Replay the head of an agent session for a history preview",
-        }),
-      ),
-      HttpApiEndpoint.post("importKiroSession", "/agent-backend/kiro/import", {
-        query: WorkspaceRoutingQuery,
-        payload: Schema.Struct({ sessionID: Schema.String }),
-        success: Session.Info,
-        error: errors,
-      }).annotateMerge(
-        OpenApi.annotations({
-          identifier: "agentBackend.importKiroSession",
-          summary: "Copy a local Kiro transcript into an OpenCode session",
         }),
       ),
       HttpApiEndpoint.get("tools", "/agent-backend/tools", {

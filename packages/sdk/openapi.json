@@ -3398,10 +3398,6 @@
                       "devin",
                       "kiro"
                     ]
-                  },
-                  "local": {
-                    "type": "string",
-                    "enum": ["kiro"]
                   }
                 },
                 "required": ["advisor"],
@@ -3524,10 +3520,6 @@
                   },
                   "sessionID": {
                     "type": "string"
-                  },
-                  "local": {
-                    "type": "string",
-                    "enum": ["kiro"]
                   }
                 },
                 "required": ["advisor", "sessionID"],
@@ -3540,112 +3532,6 @@
           {
             "lang": "js",
             "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.agentBackend.agentSessionPreview({\n  ...\n})"
-          }
-        ]
-      }
-    },
-    "/agent-backend/kiro/import": {
-      "post": {
-        "tags": ["agentBackend"],
-        "operationId": "agentBackend.importKiroSession",
-        "parameters": [
-          {
-            "name": "directory",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            },
-            "required": false
-          },
-          {
-            "name": "workspace",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            },
-            "required": false
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Session"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "InvalidRequestError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/InvalidRequestError"
-                    },
-                    {
-                      "$ref": "#/components/schemas/InvalidRequestError"
-                    }
-                  ]
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "ForbiddenError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ForbiddenError"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "ConflictError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ConflictError"
-                }
-              }
-            }
-          },
-          "502": {
-            "description": "UpstreamError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UpstreamError"
-                }
-              }
-            }
-          }
-        },
-        "summary": "Copy a local Kiro transcript into an OpenCode session",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "sessionID": {
-                    "type": "string"
-                  }
-                },
-                "required": ["sessionID"],
-                "additionalProperties": false
-              }
-            }
-          }
-        },
-        "x-codeSamples": [
-          {
-            "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.agentBackend.importKiroSession({\n  ...\n})"
           }
         ]
       }
@@ -29681,6 +29567,9 @@
             "items": {
               "$ref": "#/components/schemas/ChannelCommand"
             }
+          },
+          "sessionImport": {
+            "type": "boolean"
           }
         },
         "required": ["advisor", "models", "modes", "commands"],

@@ -2261,6 +2261,7 @@ export type ChannelOptions = {
     name: string
   }>
   commands: Array<ChannelCommand>
+  sessionImport?: boolean
 }
 
 export type AgentSession = {
@@ -7156,7 +7157,6 @@ export type AgentBackendChannelOptionsResponse =
 export type AgentBackendAgentSessionsData = {
   body?: {
     advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
-    local?: "kiro"
   }
   path?: never
   query?: {
@@ -7201,7 +7201,6 @@ export type AgentBackendAgentSessionPreviewData = {
   body?: {
     advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
     sessionID: string
-    local?: "kiro"
   }
   path?: never
   query?: {
@@ -7242,50 +7241,6 @@ export type AgentBackendAgentSessionPreviewResponses = {
 
 export type AgentBackendAgentSessionPreviewResponse =
   AgentBackendAgentSessionPreviewResponses[keyof AgentBackendAgentSessionPreviewResponses]
-
-export type AgentBackendImportKiroSessionData = {
-  body?: {
-    sessionID: string
-  }
-  path?: never
-  query?: {
-    directory?: string
-    workspace?: string
-  }
-  url: "/agent-backend/kiro/import"
-}
-
-export type AgentBackendImportKiroSessionErrors = {
-  /**
-   * InvalidRequestError
-   */
-  400: InvalidRequestError
-  /**
-   * ForbiddenError
-   */
-  403: ForbiddenError
-  /**
-   * ConflictError
-   */
-  409: ConflictError
-  /**
-   * UpstreamError
-   */
-  502: UpstreamError
-}
-
-export type AgentBackendImportKiroSessionError =
-  AgentBackendImportKiroSessionErrors[keyof AgentBackendImportKiroSessionErrors]
-
-export type AgentBackendImportKiroSessionResponses = {
-  /**
-   * Session
-   */
-  200: Session
-}
-
-export type AgentBackendImportKiroSessionResponse =
-  AgentBackendImportKiroSessionResponses[keyof AgentBackendImportKiroSessionResponses]
 
 export type AgentBackendToolsData = {
   body?: never

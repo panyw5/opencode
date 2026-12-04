@@ -1,6 +1,7 @@
 @import "@opencode-ai/ui/styles/tailwind";
 @import "@opencode-ai/ui/v2/styles/tailwind.css";
 @import "./responsive-web.css";
+@import "./components/prompt-input/composer-controls.css";
 
 @font-face {
   font-family: "JetBrainsMono Nerd Font Mono";

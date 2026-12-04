@@ -52,83 +52,6 @@ html[data-web-layout] [data-slot="dialog-content"].remote-settings-dialog {
   }
 }
 
-html[data-web-layout] [data-prompt-kind="main"][data-compact="true"] {
-  --dock-shell-radius: 20px;
-  --prompt-control-size: 44px;
-  border: 1px solid var(--border-weak-base);
-  border-radius: 20px;
-  background: var(--background-base);
-  box-shadow: 0 3px 16px rgb(0 0 0 / 0.05);
-
-  [data-dock-surface="shell"][data-slot="prompt-shell"] {
-    border: 0;
-    border-radius: 20px 20px 0 0;
-    background: transparent;
-    box-shadow: none;
-  }
-
-  [data-slot="prompt-editor-scroll"] {
-    max-height: min(160px, calc(var(--app-viewport-height, 100dvh) * 0.26));
-  }
-
-  [data-component="prompt-input"] {
-    min-height: 40px;
-    padding: 12px 14px 4px;
-    font-family: var(--font-family-sans);
-    font-size: 16px;
-    line-height: 24px;
-  }
-
-  [data-slot="prompt-placeholder"] {
-    padding: 12px 14px 4px;
-    font-size: 16px;
-    line-height: 24px;
-  }
-
-  [data-dock-surface="tray"] {
-    margin: 0;
-    overflow: visible;
-    border: 0;
-    border-radius: 0 0 20px 20px;
-    background: transparent;
-  }
-
-  [data-slot="prompt-toolbar"] {
-    gap: 4px;
-    padding: 2px 6px 6px;
-  }
-
-  [data-action="prompt-mobile-model"] {
-    height: var(--prompt-control-size);
-    min-height: var(--prompt-control-size);
-    max-height: var(--prompt-control-size);
-  }
-
-  [data-action="prompt-mobile-attach"],
-  [data-action="prompt-mobile-options"] {
-    width: var(--prompt-control-size);
-    height: var(--prompt-control-size);
-    min-width: var(--prompt-control-size);
-    min-height: var(--prompt-control-size);
-  }
-
-  [data-slot="prompt-send-actions"] {
-    gap: 4px;
-  }
-
-  [data-action="prompt-submit"],
-  [data-slot="prompt-primary-action"] {
-    width: var(--prompt-control-size);
-    height: var(--prompt-control-size);
-  }
-
-  [data-slot="prompt-primary-action"] {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-}
-
 @media (max-width: 1439px) {
   html[data-web-layout] {
     [data-component="titlebar"] {
@@ -213,13 +136,6 @@ html[data-web-layout] [data-prompt-kind="main"][data-compact="true"] {
     [data-component="select-content"] {
       max-width: calc(100vw - 24px);
       max-height: calc(var(--app-viewport-height, 100dvh) - 88px);
-    }
-
-    .mobile-composer-options {
-      [data-slot="select-select-trigger"],
-      [data-component="button"] {
-        min-height: 44px;
-      }
     }
   }
 }
@@ -355,23 +271,6 @@ html[data-web-layout] [data-prompt-kind="main"][data-compact="true"] {
     [data-component="icon-button"] > [data-component="icon"] {
       width: 18px;
       height: 18px;
-    }
-  }
-
-  html[data-web-layout] [data-prompt-kind="main"][data-compact="true"] {
-    --prompt-control-size: 32px;
-
-    [data-slot="prompt-toolbar"] [data-component="icon-button"] {
-      width: var(--prompt-control-size);
-      height: var(--prompt-control-size);
-      min-width: var(--prompt-control-size);
-      min-height: var(--prompt-control-size);
-      padding: 0;
-    }
-
-    [data-slot="prompt-toolbar"] [data-component="icon-button"] > [data-component="icon"] {
-      width: 16px;
-      height: 16px;
     }
   }
 

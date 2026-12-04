@@ -19,8 +19,6 @@ The equivalent OpenCode configuration for ACP is:
 
 Use `{ "type": "cli-json" }` for the headless CLI backend. If the executable is not on the backend's `PATH`, configure its absolute path.
 
-## Import a local transcript
+## Existing sessions
 
-In a new OpenCode session draft, choose **Import Kiro session**, select a session, preview it, and confirm **Import copy**. OpenCode copies the local history into an ordinary session in the current workspace. It does not start Kiro, require a Kiro login, or edit the source. Importing the same source again in the same workspace opens the existing copy; it does not sync later changes.
-
-Import supports Kiro v3 local history under `~/.kiro/sessions`. It copies user and assistant text and supported tool history. Cloud sessions, legacy SQLite stores, attachments, and Kiro checkpoints are outside the scope of this importer. Large transcripts are bounded to the first 32 MiB of history, and individual records over 512 KiB are skipped.
+Select the Kiro channel in a new session draft and choose **Import session**. Like other ACP channels, this requires the agent to advertise session listing and loading. The imported session remains bound to Kiro and resumes through ACP; OpenCode does not read or copy Kiro's local session store.

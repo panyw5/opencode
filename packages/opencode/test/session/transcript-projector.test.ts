@@ -14,9 +14,6 @@ import { SyncEvent } from "@/sync"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { BackgroundJob } from "@/background/job"
 import { BackgroundShell } from "@/background/shell"
-import { importKiroSession } from "@/session/kiro-import"
-import { TestInstance } from "../fixture/fixture"
-import path from "node:path"
 
 const it = testEffect(
   Layer.mergeAll(
@@ -45,59 +42,6 @@ const reasoningParts = (messages: MessageV2.WithParts[]) =>
 
 const toolParts = (messages: MessageV2.WithParts[]) =>
   messages.flatMap((msg) => msg.parts.filter((part): part is MessageV2.ToolPart => part.type === "tool"))
-
-it.instance("imports a local Kiro transcript once without binding an ACP channel", () =>
-  Effect.gen(function* () {
-    const { directory } = yield* TestInstance
-    const sessions = yield* SessionNs.Service
-    const home = path.join(directory, "test-home")
-    const sessionID = "9b4a83c3-9981-4a7b-9479-5efc70c32204"
-    const folder = path.join(home, ".kiro", "sessions", "7dadb68bbbfe7822", sessionID)
-    const timestamp = "2026-11-01T00:00:00.000Z"
-    yield* Effect.promise(async () => {
-      await Bun.write(
-        path.join(folder, "session.json"),
-        JSON.stringify({
-          schemaVersion: "1.0.0",
-          dataModelVersion: 1,
-          id: sessionID,
-          title: "Kiro import fixture",
-          rootPaths: [directory],
-          workspacePaths: [directory],
-          createdAt: timestamp,
-          lastModifiedAt: timestamp,
-          modelId: "test-model",
-        }),
-      )
-      await Bun.write(
-        path.join(folder, "messages.jsonl"),
-        [
-          ["user", "first question"],
-          ["assistant", "first answer"],
-          ["user", "next question"],
-          ["assistant", "next answer"],
-        ]
-          .map(([type, content], index) => JSON.stringify({ id: String(index), timestamp, payload: { type, content } }))
-          .join("\n") + "\n",
-      )
-    })
-    const input = { sessionID, sessions, statuses, home }
-    const result = yield* importKiroSession(input)
-    if (!result) throw new Error("Expected imported session")
-    expect(result.title).toBe("Kiro import fixture")
-    expect(result.channel).toBeUndefined()
-    expect((yield* importKiroSession(input))?.id).toBe(result.id)
-    const messages = yield* sessions.messages({ sessionID: result.id })
-    expect(messages.map((m) => m.info.role)).toEqual(["user", "assistant", "user", "assistant"])
-    expect(messages.flatMap((m) => m.parts.flatMap((p) => (p.type === "text" ? [p.text] : [])))).toEqual([
-      "first question",
-      "first answer",
-      "next question",
-      "next answer",
-    ])
-    expect(messages[0]?.info.time.created).toBe(Date.parse(timestamp))
-  }),
-)
 
 describe("transcript projector chunk closure", () => {
   it.instance("stamps time.end on a reasoning chunk once a newer transcript item arrives", () =>

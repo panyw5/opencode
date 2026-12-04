@@ -38,7 +38,11 @@ export function commandOptions(commands?: AvailableCommand[]): ChannelOptions["c
   }))
 }
 
-export function channelOptions(client: AcpAgentClient, advisor: Advisor, commands?: AvailableCommand[]): ChannelOptions {
+export function channelOptions(
+  client: AcpAgentClient,
+  advisor: Advisor,
+  commands?: AvailableCommand[],
+): ChannelOptions {
   return {
     advisor,
     ...(client.model ? { model: client.model } : {}),
@@ -46,5 +50,6 @@ export function channelOptions(client: AcpAgentClient, advisor: Advisor, command
     models: modelOptions(client),
     modes: modeOptions(client),
     commands: commandOptions(commands),
+    sessionImport: client.canListSessions && Boolean(client.capabilities?.loadSession),
   }
 }

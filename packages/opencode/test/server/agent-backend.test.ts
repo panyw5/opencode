@@ -51,11 +51,21 @@ describe("ACP management API", () => {
       expect((yield* request("/agent-backend/probe", { advisor: "claude", config: { type: "cli-json" } })).status).toBe(
         400,
       )
-      const kiro = yield* request("/agent-backend/agent-sessions", { advisor: "kiro", local: "kiro" })
-      expect(kiro.status).toBe(200)
-      expect(kiro.body).toEqual({ supported: true, loadable: false, sessions: [] })
-      expect((yield* request("/agent-backend/agent-sessions", { advisor: "claude", local: "kiro" })).status).toBe(400)
-      expect((yield* request("/agent-backend/kiro/import", { sessionID: "../outside" })).status).toBe(400)
+      // Kiro follows the same ACP configuration requirement as every other channel.
+      for (const advisor of ["kiro", "claude"])
+        expect((yield* request("/agent-backend/agent-sessions", { advisor })).status).toBe(400)
+    }),
+  )
+  it.instance("does not expose a local Kiro import endpoint in the API contract", () =>
+    Effect.gen(function* () {
+      const api = yield* Effect.promise(() => Server.openapi())
+      expect(api.paths).not.toHaveProperty("/agent-backend/kiro/import")
+      for (const route of ["/agent-backend/agent-sessions", "/agent-backend/session-preview"]) {
+        const body = api.paths?.[route]?.post?.requestBody as {
+          content: { "application/json": { schema: { properties: Record<string, unknown> } } }
+        }
+        expect(body.content["application/json"].schema.properties).not.toHaveProperty("local")
+      }
     }),
   )
 })
