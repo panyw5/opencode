@@ -104,6 +104,27 @@ describe("prompt-input editor dom", () => {
     container.remove()
   })
 
+  test("file pills use the full mention for serialization and cursor offsets", () => {
+    const container = document.createElement("div")
+    const pill = document.createElement("span")
+    pill.dataset.type = "file"
+    const content = "@docs/reference.md"
+    pill.dataset.content = content
+    pill.textContent = "@reference.md"
+    const tail = document.createTextNode(" end")
+    container.append(pill, tail)
+    document.body.append(container)
+
+    expect(serialize(container)).toBe(`${content} end`)
+    expect(getNodeLength(pill)).toBe(content.length)
+    expect(getTextLength(container)).toBe(content.length + 4)
+    setCursorPosition(container, content.length + 2)
+    expect(window.getSelection()?.getRangeAt(0).startContainer).toBe(tail)
+    expect(getCursorPosition(container)).toBe(content.length + 2)
+
+    container.remove()
+  })
+
   test("serialize keeps blank lines as newlines", () => {
     const container = document.createElement("div")
     container.appendChild(document.createTextNode("saffs"))

@@ -31,7 +31,7 @@ export function getNodeLength(node: Node): number {
   if (node.nodeType === Node.ELEMENT_NODE && (node as HTMLElement).tagName === "BR") return 1
   if (node.nodeType === Node.ELEMENT_NODE && (node as HTMLElement).dataset.type === "im")
     return ((node as HTMLElement).dataset.content ?? "@IM").length
-  if (node.nodeType === Node.ELEMENT_NODE && ["skill", "session"].includes((node as HTMLElement).dataset.type ?? ""))
+  if (node.nodeType === Node.ELEMENT_NODE && ["file", "skill", "session"].includes((node as HTMLElement).dataset.type ?? ""))
     return ((node as HTMLElement).dataset.content ?? node.textContent ?? "").length
   return (node.textContent ?? "").replace(/\u200B/g, "").length
 }
@@ -41,7 +41,7 @@ export function serialize(node: Node): string {
   if (node.nodeType === Node.ELEMENT_NODE && (node as HTMLElement).tagName === "BR") return "\n"
   if (node.nodeType === Node.ELEMENT_NODE && (node as HTMLElement).dataset.type === "im")
     return (node as HTMLElement).dataset.content ?? "@IM"
-  if (node.nodeType === Node.ELEMENT_NODE && ["skill", "session"].includes((node as HTMLElement).dataset.type ?? ""))
+  if (node.nodeType === Node.ELEMENT_NODE && ["file", "skill", "session"].includes((node as HTMLElement).dataset.type ?? ""))
     return (node as HTMLElement).dataset.content ?? node.textContent ?? ""
   return Array.from(node.childNodes).map(serialize).join("")
 }
@@ -51,7 +51,7 @@ export function getTextLength(node: Node): number {
   if (node.nodeType === Node.ELEMENT_NODE && (node as HTMLElement).tagName === "BR") return 1
   if (node.nodeType === Node.ELEMENT_NODE && (node as HTMLElement).dataset.type === "im")
     return ((node as HTMLElement).dataset.content ?? "@IM").length
-  if (node.nodeType === Node.ELEMENT_NODE && ["skill", "session"].includes((node as HTMLElement).dataset.type ?? ""))
+  if (node.nodeType === Node.ELEMENT_NODE && ["file", "skill", "session"].includes((node as HTMLElement).dataset.type ?? ""))
     return ((node as HTMLElement).dataset.content ?? node.textContent ?? "").length
   let length = 0
   for (const child of Array.from(node.childNodes)) {

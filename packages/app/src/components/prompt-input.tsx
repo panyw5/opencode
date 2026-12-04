@@ -1604,9 +1604,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       pill.className =
         "inline-flex max-w-full items-center rounded-full border border-border-weak-base bg-surface-raised-base px-2 align-middle text-syntax-string"
       pill.title = part.path
+      pill.dataset.content = part.content
       const label = document.createElement("span")
       label.className = "truncate"
-      label.textContent = part.content
+      label.textContent = `@${getFilename(part.path)}`
       pill.append(label)
     } else {
       pill.textContent = part.content
@@ -1784,7 +1785,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     }
 
     const pushFile = (file: HTMLElement) => {
-      const content = file.textContent ?? ""
+      const content = file.dataset.content ?? file.textContent ?? ""
       parts.push({
         type: "file",
         path: file.dataset.path!,
