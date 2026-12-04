@@ -54,6 +54,20 @@ export async function mockOpenCodeServer(page: Page, config: MockServerConfig) {
       return json(route, session ?? {})
     }
 
+    const overviewMatch = path.match(/^\/session\/([^/]+)\/overview$/)
+    if (overviewMatch) {
+      const id = overviewMatch[1]
+      const messages = config.pageMessages(id, Number(url.searchParams.get("limit") ?? 80))
+      return json(route, {
+        session: config.sessions.find((session) => session.id === id),
+        messages: messages.items,
+        nextCursor: messages.cursor,
+        children: config.sessions.filter((session) => session.parentID === id),
+        todo: [],
+        userMessageIndex: [],
+      })
+    }
+
     if (/^\/session\/[^/]+\/(children|todo|diff)$/.test(path)) return json(route, [])
 
     const messagesMatch = path.match(/^\/session\/([^/]+)\/message$/)

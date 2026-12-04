@@ -849,7 +849,7 @@ export function SessionComposerRegion(props: {
 
   createEffect(() => {
     console.debug(
-      `[composer-scroll-to-latest] visible=${String(jumpToLatestVisible())} handler=${String(!!props.onScrollToBottom)} requested=${String(props.showJumpToLatest === true)}`,
+      `[composer-scroll-to-latest] visible=${String(jumpToLatestVisible())} handler=${String(!!props.onScrollToBottom)} requested=${String(props.showJumpToLatest === true)} toolbar=${String(showPromptToolbar())} centeredNavigation=${String(!!visibleSubagentNavigation())}`,
     )
   })
 
@@ -981,7 +981,8 @@ export function SessionComposerRegion(props: {
       <Show when={jumpToLatestVisible()}>
         <div
           data-component="composer-scroll-to-latest"
-          class="pointer-events-auto absolute left-1/2 bottom-full mb-3 -translate-x-1/2 z-20"
+          class="pointer-events-auto absolute left-1/2 bottom-full -translate-x-1/2 z-20"
+          classList={{ "mb-3": !visibleSubagentNavigation(), "mb-14": !!visibleSubagentNavigation() }}
         >
           <Tooltip placement="top" value={language.t("session.messages.jumpToLatest")}>
             <IconButton
@@ -1073,17 +1074,18 @@ export function SessionComposerRegion(props: {
             }
           >
             <Show when={showPromptToolbar()}>
+              {/* The full-width toolbar overlaps Jump to latest. Only its controls should capture pointers. */}
               <div
                 data-component="session-prompt-toolbar"
                 classList={{
-                  "absolute inset-x-0 bottom-full z-20 mb-2 min-h-7 items-center gap-2": true,
+                  "pointer-events-none absolute inset-x-0 bottom-full z-20 mb-2 min-h-7 items-center gap-2": true,
                   "grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]": !!visibleSubagentNavigation(),
                   flex: !visibleSubagentNavigation(),
                 }}
               >
                 <div
                   classList={{
-                    "min-w-0 flex items-center gap-2": true,
+                    "min-w-0 flex items-center gap-2 [&>*]:pointer-events-auto": true,
                     "flex-1": !visibleSubagentNavigation(),
                     "overflow-hidden": !!visibleSubagentNavigation(),
                   }}
@@ -1145,7 +1147,7 @@ export function SessionComposerRegion(props: {
                 <Show when={visibleSubagentNavigation()} keyed>
                   {(navigation) => (
                     <div class="flex justify-center" data-testid="subagent-session-navigation">
-                      <div class="flex items-center gap-0.5 rounded-lg border border-border-weak-base bg-background-stronger px-1 py-0.5 shadow-sm">
+                      <div class="pointer-events-auto flex items-center gap-0.5 rounded-lg border border-border-weak-base bg-background-stronger px-1 py-0.5 shadow-sm">
                         <Button
                           size="small"
                           variant="ghost"
@@ -1191,7 +1193,7 @@ export function SessionComposerRegion(props: {
                 <Show when={!!visibleSubagentNavigation() || skippedQuestionCount() > 0 || showTodoHover()}>
                   <div
                     classList={{
-                      "min-w-0 flex items-center justify-end gap-2": true,
+                      "min-w-0 flex items-center justify-end gap-2 [&>*]:pointer-events-auto": true,
                       "flex-1": !visibleSubagentNavigation(),
                     }}
                   >

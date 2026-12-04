@@ -70,6 +70,45 @@ test.describe("smoke: session timeline", () => {
     await expectPatchDiffExpandable(page)
   })
 
+  test("jumps to the latest message through the composer toolbar's empty center", async ({ page }) => {
+    await mockOpenCodeServer(page, {
+      sessions: fixture.sessions.map((session) =>
+        session.id === fixture.sourceID ? { ...session, parentID: fixture.targetID } : session,
+      ),
+      provider: fixture.provider,
+      directory: fixture.directory,
+      project: fixture.project,
+      pageMessages,
+    })
+    await configureSmokePage(page, fixture.directory)
+    await navigateToSession(page, fixture.directory, fixture.targetID, fixture.expected.targetTitle)
+    const toolbar = page.locator('[data-component="session-prompt-toolbar"]')
+    const childMenu = toolbar.getByTestId("session-child-agent-menu-trigger")
+    await expect(childMenu).toBeVisible()
+    const overlay = page.locator('[data-component="sidebar-dismiss-overlay"]')
+    if (await overlay.isVisible()) await overlay.click({ force: true })
+
+    const scroller = page.locator('[data-component="message-timeline"] [data-slot="scroll-view-viewport"]')
+    await expect(scroller.locator("[data-timeline-row]").first()).toBeVisible()
+    await expect.poll(() => scroller.evaluate((root) => root.scrollHeight - root.clientHeight)).toBeGreaterThan(100)
+    const bottomGap = () => scroller.evaluate((root) => root.scrollHeight - root.clientHeight - root.scrollTop)
+    await expect.poll(bottomGap).toBeLessThanOrEqual(1)
+    const box = await scroller.boundingBox()
+    if (!box) throw new Error("Timeline viewport is not visible")
+    await page.mouse.move(box.x + box.width - 24, box.y + box.height / 2)
+    await page.mouse.wheel(0, -500)
+    await expect.poll(bottomGap).toBeGreaterThan(20)
+
+    const jump = page.getByRole("button", { name: "Jump to latest" })
+    await jump.click({ timeout: 10_000 })
+    await expect.poll(bottomGap).toBeLessThanOrEqual(1)
+    await expect(jump).toHaveCount(0)
+    await childMenu.click({ timeout: 10_000 })
+    await expect(
+      page.getByTestId("session-child-agent-menu-item").filter({ hasText: fixture.expected.sourceTitle }),
+    ).toBeVisible()
+  })
+
   for (const reducedMotion of ["no-preference", "reduce"] as const) {
     test(`bottom elasticity respects ${reducedMotion} without moving scroll geometry`, async ({ page }) => {
       await page.emulateMedia({ reducedMotion })
