@@ -4,8 +4,19 @@ import type { AgentBackendStatusResponse, OpencodeClient } from "@opencode-ai/sd
 
 const snapshots = new WeakMap<OpencodeClient, AgentBackendStatusResponse>()
 
+type Adapter = AgentBackendStatusResponse["adapters"][number]
+
+export function managedAcpUpgrade(adapter: Adapter | undefined, activeVersion?: string) {
+  if (!adapter) return undefined
+  const { recommended: version, releases, installed } = adapter
+  const ready = installed.some((item) => item.version === version)
+  const older = (candidate: string) => releases.indexOf(candidate) > releases.indexOf(version)
+  const outdated = activeVersion ? older(activeVersion) : !ready && installed.some((item) => older(item.version))
+  return outdated ? { version, installed: ready } : undefined
+}
+
 /** Inspection is local to the connected backend and never clears the form. */
-export function createAgentBackendStatus(client: Accessor<OpencodeClient>) {
+export function createAgentBackendStatus(client: Accessor<OpencodeClient>, enabled: Accessor<boolean> = () => true) {
   let owner = client()
   const [state, set] = createStore({
     latest: snapshots.get(owner),
@@ -55,12 +66,9 @@ export function createAgentBackendStatus(client: Accessor<OpencodeClient>) {
     return pending
   }
 
-  let inspected: OpencodeClient | undefined
   createEffect(
-    on(client, (target) => {
-      if (inspected === target) return
-      inspected = target
-      void refresh()
+    on([client, enabled], ([, inspect]) => {
+      if (inspect) void refresh()
     }),
   )
   onCleanup(invalidate)

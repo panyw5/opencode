@@ -20,6 +20,7 @@ import { Button } from "@opencode-ai/ui/button"
 import { GptProSettings } from "@/components/gpt-pro-settings"
 import { DshDefaultsEditor } from "@/components/dsh-defaults-editor"
 import { AgentBackendSettings, RemoteAgentBackendSettings } from "@/components/agent-backend-settings"
+import { createAgentBackendStatus, managedAcpUpgrade } from "@/components/agent-backend-status"
 import { DirectoryInput } from "@/components/directory-input"
 import { ExtraAgentInfoCard } from "@/components/extra-agent-info-card"
 import { ExtraAgentBrandIcon } from "@/components/extra-agent-brand-icon"
@@ -4745,6 +4746,22 @@ export default function ConfigPage() {
     await sessionTabs.activate({ type: "home" }, { replace: true })
   }
   const clawsSectionEnabled = createMemo(() => platform.platform === "desktop")
+  const agentBackendClient = () => globalSDK.forDomain(mainDomain).client
+  const agentBackendStatus = createAgentBackendStatus(
+    agentBackendClient,
+    () => clawsSectionEnabled() && state.section === "claws",
+  )
+  const agentUpdates = createMemo(() => {
+    const backends = cfg().agent_backends
+    return new Set(
+      (agentBackendStatus.latest?.adapters ?? []).flatMap((adapter) => {
+        const backend = backends?.[adapter.advisor]
+        return managedAcpUpgrade(adapter, backend?.type === "acp" ? backend.managed?.version : undefined)
+          ? [`claw:${adapter.advisor}`]
+          : []
+      }),
+    )
+  })
   const querySection = createMemo<Section | undefined>(() => {
     const value = query.section
     if (typeof value === "string" && isKnownSection(value)) {
@@ -9232,16 +9249,23 @@ export default function ConfigPage() {
                               icon={<ExtraAgentBrandIcon id={item.id.slice(5)} />}
                               onClick={() => selectClaw(item.id)}
                               extra={
-                                <span
-                                  class="rounded-full border px-1.5 py-0.5 text-[10px] uppercase tracking-[0.08em]"
-                                  classList={{
-                                    "border-border-success-base/60 bg-surface-success-base text-text-on-success-base":
-                                      item.enabled,
-                                    "border-transparent bg-surface-secondary text-text-weak": !item.enabled,
-                                  }}
-                                >
-                                  {item.enabled ? t("config.claws.badge.enabled") : t("config.claws.badge.disabled")}
-                                </span>
+                                <div class="flex shrink-0 flex-col items-end gap-1">
+                                  <Show when={agentUpdates().has(item.id)}>
+                                    <span class="whitespace-nowrap rounded-full border border-border-weak-base bg-surface-secondary px-1.5 py-0.5 text-[10px] text-text-strong">
+                                      {t("agentBackend.updateAvailable")}
+                                    </span>
+                                  </Show>
+                                  <span
+                                    class="rounded-full border px-1.5 py-0.5 text-[10px] uppercase tracking-[0.08em]"
+                                    classList={{
+                                      "border-border-success-base/60 bg-surface-success-base text-text-on-success-base":
+                                        item.enabled,
+                                      "border-transparent bg-surface-secondary text-text-weak": !item.enabled,
+                                    }}
+                                  >
+                                    {item.enabled ? t("config.claws.badge.enabled") : t("config.claws.badge.disabled")}
+                                  </span>
+                                </div>
                               }
                             />
                           )}
@@ -9874,7 +9898,8 @@ export default function ConfigPage() {
                               cliInstalled={cliAgentInfo[descriptor().id]?.installed}
                               advisor={descriptor().id}
                               config={cfg()}
-                              client={globalSDK.forDomain(mainDomain).client}
+                               client={agentBackendClient()}
+                               adapterStatus={agentBackendStatus}
                               remote={server.current?.type !== "sidecar"}
                               sourceUrl={selectedClaw()?.sourceUrl}
                               onSave={async (patch) => {
