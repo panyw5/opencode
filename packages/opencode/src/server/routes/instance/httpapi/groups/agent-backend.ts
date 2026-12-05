@@ -69,6 +69,21 @@ export const AgentBackendApi = HttpApi.make("agent-backend").add(
           summary: "Explicitly connect, authenticate or send an ACP test message",
         }),
       ),
+      HttpApiEndpoint.post("recommendCommand", "/agent-backend/recommend-command", {
+        query: WorkspaceRoutingQuery,
+        payload: Schema.Struct({ advisor: Advisor }),
+        success: Schema.Struct({
+          command: Schema.optional(Schema.Array(Schema.String)),
+          list: Schema.Boolean,
+          load: Schema.Boolean,
+        }),
+        error: errors,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "agentBackend.recommendCommand",
+          summary: "Detect the best built-in ACP command for the installed CLI",
+        }),
+      ),
       HttpApiEndpoint.post("channelOptions", "/agent-backend/channel-options", {
         query: WorkspaceRoutingQuery,
         payload: Schema.Struct({ advisor: Advisor }),

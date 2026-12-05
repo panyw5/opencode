@@ -5,6 +5,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { AgentInstallError, managedAgents } from "@/agent-backend/install"
 import { probeAdapter, probeAgentSessionPreview, probeAgentSessions, probeChannelOptions } from "@/agent-backend/probe"
+import { recommendAcpCommand } from "@/agent-backend/recommend"
 import { AgentToolHost } from "@/agent-backend/tool-host"
 import { SessionID } from "@/session/schema"
 import type { AgentSessionList, AgentSessionPreview, ChannelOptions } from "@/session/channel-schema"
@@ -51,6 +52,7 @@ export const agentBackendHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent
           return yield* run((signal) => probeAdapter({ ...ctx.payload, config: probeConfig, cwd, signal }))
         }),
       )
+      .handle("recommendCommand", (ctx) => run((signal) => recommendAcpCommand(ctx.payload.advisor, signal)))
       .handle("channelOptions", (ctx) =>
         Effect.gen(function* () {
           const info = yield* config.get()

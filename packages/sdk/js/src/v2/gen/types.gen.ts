@@ -7111,6 +7111,54 @@ export type AgentBackendProbeResponses = {
 
 export type AgentBackendProbeResponse = AgentBackendProbeResponses[keyof AgentBackendProbeResponses]
 
+export type AgentBackendRecommendCommandData = {
+  body?: {
+    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/agent-backend/recommend-command"
+}
+
+export type AgentBackendRecommendCommandErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * ForbiddenError
+   */
+  403: ForbiddenError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+  /**
+   * UpstreamError
+   */
+  502: UpstreamError
+}
+
+export type AgentBackendRecommendCommandError =
+  AgentBackendRecommendCommandErrors[keyof AgentBackendRecommendCommandErrors]
+
+export type AgentBackendRecommendCommandResponses = {
+  /**
+   * Success
+   */
+  200: {
+    command?: Array<string>
+    list: boolean
+    load: boolean
+  }
+}
+
+export type AgentBackendRecommendCommandResponse =
+  AgentBackendRecommendCommandResponses[keyof AgentBackendRecommendCommandResponses]
+
 export type AgentBackendChannelOptionsData = {
   body?: {
     advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"

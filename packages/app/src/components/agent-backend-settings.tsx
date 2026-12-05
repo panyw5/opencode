@@ -5,6 +5,7 @@ import { Icon } from "@opencode-ai/ui/icon"
 import { SegmentedControl } from "@opencode-ai/ui/segmented-control"
 import { Select } from "@opencode-ai/ui/select"
 import { TextField } from "@opencode-ai/ui/text-field"
+import { acpCommands } from "@opencode-ai/util/acp-command"
 import type {
   Config,
   OpencodeClient,
@@ -34,20 +35,6 @@ export type AdvisorID =
   | "devin"
   | "kiro"
 type AcpConfig = Extract<NonNullable<NonNullable<Config["agent_backends"]>["claude"]>, { type: "acp" }>
-
-// CLIs with a built-in ACP entry point (no managed npm adapter needed).
-const ACP_COMMAND_PRESETS: Partial<Record<AdvisorID, string[]>> = {
-  grok: ["grok", "agent", "stdio"],
-  dsh: ["dsh", "acp"],
-  cline: ["cline", "--acp"],
-  droid: ["droid", "exec", "--output-format", "acp"],
-  qoder: ["qodercli", "--acp"],
-  antigravity: ["agy", "acp"],
-  devin: ["devin", "acp"],
-  kiro: ["kiro-cli", "acp"],
-}
-
-const defaultAcpCommand = (advisor: AdvisorID) => JSON.stringify(ACP_COMMAND_PRESETS[advisor] ?? [])
 
 function backendSignature(backend: NonNullable<Config["agent_backends"]>[AdvisorID], advisor: AdvisorID) {
   if (backend?.type !== "acp")
@@ -95,7 +82,8 @@ export function AgentBackendSettings(props: {
       (props.advisor === "pi" ? "native-rpc" : "cli-json")) as string,
     source: "managed",
     version: "",
-    command: defaultAcpCommand(props.advisor),
+    command: "[]",
+    recommendation: "",
     env: "{}",
     model: "",
     mode: "",
@@ -152,7 +140,7 @@ export function AgentBackendSettings(props: {
     (!!recipe() || !status.latest || (active()?.type === "acp" && !!(active() as AcpConfig).managed))
   const customMode = () => state.source === "custom" || (!!status.latest && !recipe() && !managedMode())
   const invalidate = () => {
-    setState({ tested: "", result: undefined, saved: false, confirmation: undefined })
+    setState({ tested: "", result: undefined, saved: false, confirmation: undefined, recommendation: "" })
   }
   const change = (
     key: "type" | "source" | "version" | "command" | "env" | "model" | "mode" | "permission",
@@ -198,6 +186,8 @@ export function AgentBackendSettings(props: {
         return t("agentBackend.busy.save")
       case "probe":
         return t("agentBackend.busy.probe")
+      case "recommend":
+        return t("agentBackend.busy.recommend")
       case "message":
         return t("agentBackend.busy.message")
       case "login":
@@ -297,7 +287,8 @@ export function AgentBackendSettings(props: {
           type: backend?.type ?? (advisor === "pi" ? "native-rpc" : "cli-json"),
           source: backend?.type === "acp" && !backend.managed ? "custom" : "managed",
           version: backend?.type === "acp" ? (backend.managed?.version ?? "") : "",
-          command: backend?.type === "acp" ? JSON.stringify(backend.command) : defaultAcpCommand(advisor),
+          command: backend?.type === "acp" ? JSON.stringify(backend.command) : "[]",
+          recommendation: "",
           env: backend?.type === "acp" ? JSON.stringify(backend.env ?? {}) : "{}",
           model: backend?.type === "acp" ? (backend.model ?? "") : "",
           mode: backend?.type === "acp" ? (backend.mode ?? "") : "",
@@ -314,6 +305,23 @@ export function AgentBackendSettings(props: {
       },
     ),
   )
+  const recommend = () =>
+    perform("recommend", async (signal, current) => {
+      const { data } = await props.client.agentBackend.recommendCommand(
+        { advisor: props.advisor },
+        { signal, throwOnError: true },
+      )
+      if (!current()) return
+      if (!data?.command?.length) {
+        setState("recommendation", t("agentBackend.recommendation.unavailable"))
+        return
+      }
+      change("command", JSON.stringify(data.command))
+      setState(
+        "recommendation",
+        t(data.list && data.load ? "agentBackend.recommendation.import" : "agentBackend.recommendation.limited"),
+      )
+    })
   const prepare = (action: "install" | "remove", version = state.version) =>
     perform(action === "remove" ? "remove" : "prepare", async (signal, current) => {
       const adapter = recipe()
@@ -528,22 +536,20 @@ export function AgentBackendSettings(props: {
                   value={state.command}
                   disabled={!!state.busy}
                   onChange={(value) => change("command", value)}
-                  placeholder={JSON.stringify(ACP_COMMAND_PRESETS[props.advisor] ?? ["/path/to/adapter", "--acp"])}
+                  placeholder={JSON.stringify(acpCommands(props.advisor)[0] ?? ["/path/to/adapter", "--acp"])}
                   suffix={
-                    <Show when={ACP_COMMAND_PRESETS[props.advisor]}>
-                      {(preset) => (
-                        <Button
-                          size="small"
-                          variant="secondary"
-                          disabled={!!state.busy || state.command.trim() === JSON.stringify(preset())}
-                          onClick={() => change("command", JSON.stringify(preset()))}
-                        >
-                          {t("agentBackend.suggestedCommand")}
-                        </Button>
-                      )}
+                    <Show when={acpCommands(props.advisor).length > 0}>
+                      <Button size="small" variant="secondary" disabled={!!state.busy} onClick={() => void recommend()}>
+                        {t("agentBackend.suggestedCommand")}
+                      </Button>
                     </Show>
                   }
                 />
+                <Show when={state.recommendation}>
+                  <p class="text-12-regular text-text-weak" role="status">
+                    {state.recommendation}
+                  </p>
+                </Show>
               </AgentSettingsCard>
             </Show>
           </Show>

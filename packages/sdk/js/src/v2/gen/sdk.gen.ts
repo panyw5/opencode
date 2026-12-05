@@ -19,6 +19,8 @@ import type {
   AgentBackendPrepareResponses,
   AgentBackendProbeErrors,
   AgentBackendProbeResponses,
+  AgentBackendRecommendCommandErrors,
+  AgentBackendRecommendCommandResponses,
   AgentBackendStatusErrors,
   AgentBackendStatusResponses,
   AgentBackendToolsErrors,
@@ -1489,6 +1491,56 @@ export class AgentBackend extends HeyApiClient {
     )
     return (options?.client ?? this.client).post<AgentBackendProbeResponses, AgentBackendProbeErrors, ThrowOnError>({
       url: "/agent-backend/probe",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Detect the best built-in ACP command for the installed CLI
+   */
+  public recommendCommand<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      advisor?:
+        | "codex"
+        | "claude"
+        | "grok"
+        | "dsh"
+        | "pi"
+        | "cline"
+        | "droid"
+        | "qoder"
+        | "antigravity"
+        | "devin"
+        | "kiro"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "advisor" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      AgentBackendRecommendCommandResponses,
+      AgentBackendRecommendCommandErrors,
+      ThrowOnError
+    >({
+      url: "/agent-backend/recommend-command",
       ...options,
       ...params,
       headers: {
