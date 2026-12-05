@@ -180,14 +180,14 @@ export function AgentBackendSettings(props: {
       : state.result?.status === "authentication_required"
         ? t("agentBackend.authRequired")
         : t("agentBackend.failed")
+  const recommending = () => state.busy === "recommend"
+  const cardBusy = () => !!state.busy && !recommending()
   const busyLabel = () => {
     switch (state.busy) {
       case "save":
         return t("agentBackend.busy.save")
       case "probe":
         return t("agentBackend.busy.probe")
-      case "recommend":
-        return t("agentBackend.busy.recommend")
       case "message":
         return t("agentBackend.busy.message")
       case "login":
@@ -249,7 +249,7 @@ export function AgentBackendSettings(props: {
     const advisor = props.advisor
     const current = () => run === generation && !operation.signal.aborted
     controller = operation
-    setState({ busy: name, busyDetail: "", error: "", saved: false })
+    setState({ busy: name, busyDetail: "", error: "", ...(name === "recommend" ? {} : { saved: false }) })
     console.info(`[agent-backend.settings] start advisor=${advisor} action=${name} run=${run}`)
     try {
       await fn(operation.signal, current)
@@ -307,6 +307,7 @@ export function AgentBackendSettings(props: {
   )
   const recommend = () =>
     perform("recommend", async (signal, current) => {
+      setState("recommendation", "")
       const { data } = await props.client.agentBackend.recommendCommand(
         { advisor: props.advisor },
         { signal, throwOnError: true },
@@ -316,11 +317,12 @@ export function AgentBackendSettings(props: {
         setState("recommendation", t("agentBackend.recommendation.unavailable"))
         return
       }
-      change("command", JSON.stringify(data.command))
-      setState(
-        "recommendation",
-        t(data.list && data.load ? "agentBackend.recommendation.import" : "agentBackend.recommendation.limited"),
+      const command = JSON.stringify(data.command)
+      if (command !== state.command) change("command", command)
+      console.info(
+        `[agent-backend.settings] recommendation selected advisor=${props.advisor} list=${data.list} load=${data.load}`,
       )
+      if (!data.list || !data.load) setState("recommendation", t("agentBackend.recommendation.limited"))
     })
   const prepare = (action: "install" | "remove", version = state.version) =>
     perform(action === "remove" ? "remove" : "prepare", async (signal, current) => {
@@ -539,7 +541,16 @@ export function AgentBackendSettings(props: {
                   placeholder={JSON.stringify(acpCommands(props.advisor)[0] ?? ["/path/to/adapter", "--acp"])}
                   suffix={
                     <Show when={acpCommands(props.advisor).length > 0}>
-                      <Button size="small" variant="secondary" disabled={!!state.busy} onClick={() => void recommend()}>
+                      <Button
+                        size="small"
+                        variant="secondary"
+                        disabled={!!state.busy}
+                        aria-busy={recommending()}
+                        onClick={() => void recommend()}
+                      >
+                        <Show when={recommending()}>
+                          <Icon name="refresh" size="small" class="shrink-0 animate-spin motion-reduce:animate-none" />
+                        </Show>
                         {t("agentBackend.suggestedCommand")}
                       </Button>
                     </Show>
@@ -704,13 +715,13 @@ export function AgentBackendSettings(props: {
             {state.error}
           </p>
         </Show>
-        <Show when={state.busy || state.result || state.saved}>
+        <Show when={cardBusy() || state.result || state.saved}>
           <AgentSettingsCard
-            title={state.busy ? t("agentBackend.working") : state.result ? resultTitle() : t("agentBackend.saved")}
+            title={cardBusy() ? t("agentBackend.working") : state.result ? resultTitle() : t("agentBackend.saved")}
             size="wide"
           >
             <div class="flex flex-col gap-3 whitespace-pre-wrap break-words text-12-regular">
-              <Show when={state.result && !state.busy}>
+              <Show when={state.result && !cardBusy()}>
                 <div role="status">
                   <Show when={state.result?.status !== "ready" && state.result?.message}>
                     <p>{state.result?.message}</p>
@@ -745,13 +756,13 @@ export function AgentBackendSettings(props: {
                   </Show>
                 </div>
               </Show>
-              <Show when={state.saved && !state.busy && state.result}>
+              <Show when={state.saved && !cardBusy() && state.result}>
                 <span role="status" class="flex items-center gap-2">
                   <Icon name="circle-check" size="small" class="shrink-0 text-icon-success-base" />
                   {t("agentBackend.saved")}
                 </span>
               </Show>
-              <Show when={state.busy}>
+              <Show when={cardBusy()}>
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <span role="status" class="flex min-w-0 items-center gap-2 text-12-regular text-text-weak">
                     <Icon name="refresh" size="small" class="shrink-0 animate-spin" />
