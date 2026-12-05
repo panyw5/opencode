@@ -93,6 +93,7 @@ import {
   shouldFocusTerminalOnKeyDown,
 } from "@/pages/session/helpers"
 import { MessageTimeline, type MessageTimelineViewport } from "@/pages/session/timeline/message-timeline"
+import { freezeTimelineInput, TimelineKeepAlive } from "@/pages/session/timeline/keepalive"
 import { PRESENTATION_SOURCE_EVENT, type PresentationSourceRequest } from "@/pages/session/presentation-source"
 import { markdownHeadingLine } from "@/pages/session/markdown-heading-line"
 import { type DiffStyle, SessionReviewTab, type SessionReviewTabProps } from "@/pages/session/review-tab"
@@ -794,7 +795,16 @@ export default function Page() {
   })
   // Draft readiness is not permission to mount a timeline during a route transition.
   const timelineKey = createMemo(() => (params.id && messagesReady() ? sessionKey() : undefined))
-  createEffect(on(timelineKey, () => setTimelineLaidOut(false)))
+  createComputed(on(timelineKey, () => setTimelineLaidOut(false)))
+  const openTimelineSessions = createMemo(() => {
+    const directory = directoryKey(sdk.directory, sdk.pathContext)
+    return new Set(
+      layout.sessionBar
+        .all()
+        .filter((tab) => directoryKey(tab.directory, sdk.pathContext) === directory)
+        .map((tab) => tab.id),
+    )
+  })
   const [sessionRenderState, setSessionRenderState] = createSignal(initialSessionRenderState)
   const optimisticSessionEntry = () => {
     const pending = layout.handoff.tabs()
@@ -2690,9 +2700,10 @@ export default function Page() {
     geometry?: { scrollTop: number; scrollHeight: number; clientHeight: number },
     _userDelta?: number,
   ) => {
+    if (el !== scroller || viewportOwnerKey !== sessionKey() || !el.isConnected) return
     const clientHeight = geometry?.clientHeight ?? el.clientHeight
     const scrollHeight = geometry?.scrollHeight ?? el.scrollHeight
-    if (el !== scroller || !el.isConnected || clientHeight <= 0 || scrollHeight <= 0) return
+    if (clientHeight <= 0 || scrollHeight <= 0) return
     debug("state:before", el)
     const max = scrollHeight - clientHeight
     const top = geometry?.scrollTop ?? el.scrollTop
@@ -2818,7 +2829,7 @@ export default function Page() {
     ),
   )
 
-  const bindViewport = (viewport: MessageTimelineViewport) => {
+  const bindViewport = (viewport: MessageTimelineViewport, { resumed }: { resumed: boolean }) => {
     const el = viewport.root
     const key = sessionKey()
     const id = params.id
@@ -2830,7 +2841,7 @@ export default function Page() {
       `[session] scroll-root-bind sid=${params.id ?? "none"} previousConnected=${String(scroller?.isConnected ?? false)} nextConnected=${String(el.isConnected)} same=${String(scroller === el)}`,
     )
     if (!el.isConnected) return () => {}
-    if (id)
+    if (id && !resumed)
       dispatchSessionRender(
         { type: "viewport-bound", sessionID: id, optimistic: optimisticSessionEntry() },
         "viewport-remount",
@@ -2839,7 +2850,24 @@ export default function Page() {
     viewportOwnerKey = key
     content = viewport.content
     prepareMessageNavigation = viewport.prepareNavigation
-    if (viewportSnapshot?.key === key && navigationState.sessionKey === key && viewportIntent()?.kind === "reading") {
+    if (resumed && id) {
+      until = 0
+      const top = el.scrollTop
+      const gap = el.scrollHeight - el.clientHeight - top
+      const kind = gap <= scrollBottomThreshold ? "live" : "reading"
+      viewportSnapshot = { key, top }
+      restoreViewport(key, kind)
+      setTimelineLaidOut(true)
+      dispatchSessionRender({ type: "keepalive-resume", sessionID: id, sessionKey: key })
+      markSessionProfile(id, "keepalive-resume", `intent=${kind}`)
+      console.debug(
+        `[timeline-keepalive] resume key=${key} intent=${kind} top=${Math.round(top)} gap=${Math.round(gap)}`,
+      )
+    } else if (
+      viewportSnapshot?.key === key &&
+      navigationState.sessionKey === key &&
+      viewportIntent()?.kind === "reading"
+    ) {
       el.scrollTop = viewportSnapshot.top
       console.debug(`[session] viewport-reading-restore key=${key} top=${Math.round(el.scrollTop)}`)
     }
@@ -2853,17 +2881,26 @@ export default function Page() {
     // triggering the initial scroll when the ref arrives late.
     if (key && messagesReady()) {
       initialScrollKey = key
-      initialScrollStableFrames = 0
-      initialScrollHeight = undefined
-      armInitialScrollDeadline(key)
-      const generation = initialScrollGeneration
-      if (initialScrollFrame !== undefined) cancelAnimationFrame(initialScrollFrame)
-      initialScrollFrame = requestAnimationFrame(() => settle(key, generation))
+      if (!resumed) {
+        initialScrollStableFrames = 0
+        initialScrollHeight = undefined
+        armInitialScrollDeadline(key)
+        const generation = initialScrollGeneration
+        if (initialScrollFrame !== undefined) cancelAnimationFrame(initialScrollFrame)
+        initialScrollFrame = requestAnimationFrame(() => settle(key, generation))
+      }
     }
     return () => {
       const current = scroller === el
       console.debug(`[session] scroll-root-release sid=${params.id ?? "none"} current=${String(current)}`)
       if (!current) return
+      if (scrollStateFrame !== undefined) cancelAnimationFrame(scrollStateFrame)
+      scrollStateFrame = undefined
+      scrollStateTarget = undefined
+      scrollStateGeometry = undefined
+      if (contentResizeFrame !== undefined) cancelAnimationFrame(contentResizeFrame)
+      contentResizeFrame = undefined
+      contentResizeTarget = undefined
       if (initialScrollFrame !== undefined) cancelAnimationFrame(initialScrollFrame)
       initialScrollFrame = undefined
       initialScrollKey = undefined
@@ -3576,6 +3613,7 @@ export default function Page() {
 
   const {
     navigationState,
+    restoreViewport,
     finishNavigation,
     failNavigation,
     viewportIntent: readViewportIntent,
@@ -3697,106 +3735,123 @@ export default function Page() {
         >
           <div class="relative flex-1 min-h-0">
             <div class="absolute inset-0 overflow-hidden">
+              <TimelineKeepAlive
+                activeKey={mobileChanges() ? undefined : timelineKey()}
+                sessionID={params.id}
+                enabled={platform.platform === "desktop"}
+                open={openTimelineSessions()}
+                busy={(id) => working(sync.session.status.get(id), sync.data.message[id])}
+                onRetain={(id) => sync.session.retainMessages(id)}
+              >
+                {(slot, active) => {
+                  // Also check the live route key so a stale slot cannot capture the
+                  // next route's messages while Solid propagates the switch.
+                  const ownsInputs = () => active() && sessionKey() === slot.key
+                  const userMessages = freezeTimelineInput(ownsInputs, visibleUserMessages)
+                  const navigation = freezeTimelineInput(ownsInputs, () => ({ ...navigationState }))
+                  const scroll = freezeTimelineInput(ownsInputs, () => ({ ...ui.scroll }))
+                  return (
+                    <MessageTimeline
+                      sessionID={slot.sessionID}
+                      sessionKey={slot.key}
+                      active={ownsInputs()}
+                      actions={actions}
+                      onSendQueued={composer.blocked() ? undefined : flushQueued}
+                      onEditQueued={composer.blocked() ? undefined : (id) => void editQueuedMessage(id)}
+                      onCancelQueued={composer.blocked() ? undefined : cancelQueuedMessage}
+                      onBackgroundShell={platform.remoteMode ? undefined : backgroundShell}
+                      onBackgroundTask={backgroundTask}
+                      scroll={scroll()}
+                      onResumeScroll={resumeScroll}
+                      bindViewport={bindViewport}
+                      onScheduleScrollState={scheduleScrollState}
+                      onMarkScrollGesture={markScrollGesture}
+                      onUserScroll={markUserScroll}
+                      onReadingTakeover={takeoverReading}
+                      onSelectionToPrompt={appendSelectionToPromptInput}
+                      onUserMotion={observeUserMotion}
+                      onFindNavigate={scrollToFind}
+                      onFindRelease={(reason) => {
+                        if (reason === "open" || reason === "query" || viewportIntent()?.kind === "find") {
+                          takeoverReading()
+                        }
+                      }}
+                      onHistoryScroll={(scrollTop) => {
+                        if (!scroller || viewportIntent()?.kind !== "reading") return
+                        const decision = historyEdge.observePosition({ top: scrollTop, cursor: historyCursor() })
+                        if (decision.shouldRequest && !historyInFlight() && historyMore()) {
+                          void loadEarlier().catch(fail)
+                        }
+                      }}
+                      navigationState={navigation}
+                      onNavigationSettled={finishNavigation}
+                      onNavigationFailed={failNavigation}
+                      centered={centered()}
+                      shouldAnimateMessage={(id) => ownsInputs() && consumeUserMessageAnimation(id)}
+                      userMessages={userMessages()}
+                      onReviewTurnDiff={openTurnReviewDiff}
+                      onReviewTurnAll={openTurnReviewAll}
+                      onPreviewDiffFile={previewTurnDiffFile}
+                      onRevealDiffFile={revealTurnDiffFile}
+                      onCopyDiffFilePath={copyTurnDiffFilePath}
+                      canRevealDiffFile={canRevealTurnDiffFile}
+                      anchor={anchor}
+                      onContentReady={(detail) => {
+                        if (detail.sessionKey !== sessionKey()) return
+                        const id = params.id
+                        if (!id) return
+                        markSessionProfile(
+                          id,
+                          "timeline-content-ready",
+                          `rows=${String(detail.rows)} cached=${String(detail.cached)}`,
+                        )
+                        dispatchSessionRender({ type: "content-ready", sessionID: id })
+                      }}
+                      onWarmReady={(key) => {
+                        const id = params.id
+                        if (!id || key !== sessionKey() || viewportOwnerKey !== key) return
+                        if (initialScrollFrame !== undefined) cancelAnimationFrame(initialScrollFrame)
+                        initialScrollFrame = undefined
+                        initialScrollKey = undefined
+                        clearInitialScrollDeadline()
+                        markSessionProfile(id, "warm-layout-restored", "source=validated-viewport-cache")
+                        dispatchSessionRender(
+                          { type: "warm-ready", sessionID: id, generation: initialScrollGeneration },
+                          "viewport-cache",
+                        )
+                        if (scroller) scheduleScrollState(scroller)
+                      }}
+                      onViewportTurnChange={(id) => setRailActiveMessageId(() => id)}
+                      onFirstLayout={() => setTimelineLaidOut(true)}
+                    />
+                  )
+                }}
+              </TimelineKeepAlive>
               <Switch>
                 <Match when={params.id}>
-                  <Show when={timelineKey()} keyed fallback={<div class="size-full bg-background-stronger" />}>
-                    <Show
-                      when={!mobileChanges()}
-                      fallback={
-                        <div class="relative h-full overflow-hidden">
-                          {reviewContent({
-                            diffStyle: "unified",
-                            classes: { root: "pb-8", header: "px-4", container: "px-4" },
-                            loadingClass: "px-4 py-4 text-text-weak",
-                            emptyClass:
-                              "h-full pb-64 -mt-4 flex flex-col items-center justify-center text-center gap-6",
-                          })}
-                        </div>
-                      }
-                    >
-                      <MessageTimeline
-                        actions={actions}
-                        onSendQueued={composer.blocked() ? undefined : flushQueued}
-                        onEditQueued={composer.blocked() ? undefined : (id) => void editQueuedMessage(id)}
-                        onCancelQueued={composer.blocked() ? undefined : cancelQueuedMessage}
-                        onBackgroundShell={platform.remoteMode ? undefined : backgroundShell}
-                        onBackgroundTask={backgroundTask}
-                        scroll={ui.scroll}
-                        onResumeScroll={resumeScroll}
-                        bindViewport={bindViewport}
-                        onScheduleScrollState={scheduleScrollState}
-                        onMarkScrollGesture={markScrollGesture}
-                        onUserScroll={markUserScroll}
-                        onReadingTakeover={takeoverReading}
-                        onSelectionToPrompt={appendSelectionToPromptInput}
-                        onUserMotion={observeUserMotion}
-                        onFindNavigate={scrollToFind}
-                        onFindRelease={(reason) => {
-                          if (reason === "open" || reason === "query" || viewportIntent()?.kind === "find") {
-                            takeoverReading()
-                          }
-                        }}
-                        onHistoryScroll={(scrollTop) => {
-                          if (!scroller || viewportIntent()?.kind !== "reading") return
-                          const decision = historyEdge.observePosition({ top: scrollTop, cursor: historyCursor() })
-                          if (decision.shouldRequest && !historyInFlight() && historyMore()) {
-                            void loadEarlier().catch(fail)
-                          }
-                        }}
-                        navigationState={() => navigationState}
-                        onNavigationSettled={finishNavigation}
-                        onNavigationFailed={failNavigation}
-                        centered={centered()}
-                        shouldAnimateMessage={consumeUserMessageAnimation}
-                        userMessages={visibleUserMessages()}
-                        onReviewTurnDiff={openTurnReviewDiff}
-                        onReviewTurnAll={openTurnReviewAll}
-                        onPreviewDiffFile={previewTurnDiffFile}
-                        onRevealDiffFile={revealTurnDiffFile}
-                        onCopyDiffFilePath={copyTurnDiffFilePath}
-                        canRevealDiffFile={canRevealTurnDiffFile}
-                        anchor={anchor}
-                        onContentReady={(detail) => {
-                          if (detail.sessionKey !== sessionKey()) return
-                          const id = params.id
-                          if (!id) return
-                          markSessionProfile(
-                            id,
-                            "timeline-content-ready",
-                            `rows=${String(detail.rows)} cached=${String(detail.cached)}`,
-                          )
-                          dispatchSessionRender({ type: "content-ready", sessionID: id })
-                        }}
-                        onWarmReady={(key) => {
-                          const id = params.id
-                          if (!id || key !== sessionKey() || viewportOwnerKey !== key) return
-                          if (initialScrollFrame !== undefined) cancelAnimationFrame(initialScrollFrame)
-                          initialScrollFrame = undefined
-                          initialScrollKey = undefined
-                          clearInitialScrollDeadline()
-                          markSessionProfile(id, "warm-layout-restored", "source=validated-viewport-cache")
-                          dispatchSessionRender(
-                            { type: "warm-ready", sessionID: id, generation: initialScrollGeneration },
-                            "viewport-cache",
-                          )
-                          if (scroller) scheduleScrollState(scroller)
-                        }}
-                        onViewportTurnChange={(id) => setRailActiveMessageId(() => id)}
-                        onFirstLayout={() => setTimelineLaidOut(true)}
+                  <Show when={timelineKey()}>
+                    <Show when={mobileChanges()}>
+                      <div class="relative h-full overflow-hidden">
+                        {reviewContent({
+                          diffStyle: "unified",
+                          classes: { root: "pb-8", header: "px-4", container: "px-4" },
+                          loadingClass: "px-4 py-4 text-text-weak",
+                          emptyClass: "h-full pb-64 -mt-4 flex flex-col items-center justify-center text-center gap-6",
+                        })}
+                      </div>
+                    </Show>
+                    <Show when={isDesktop() && userMessageEntries().length > 0}>
+                      <SessionUserMessageRail
+                        entries={userMessageEntries()}
+                        space={contentGap().left}
+                        activeId={railActiveMessageId()}
+                        loading={params.id ? sync.session.userMessageIndex.loading(params.id) : false}
+                        complete={
+                          indexedUserMessages() !== undefined ||
+                          !!(params.id && sync.session.userMessageIndex.failed(params.id))
+                        }
+                        onOpen={openUserMessage}
                       />
-                      <Show when={isDesktop() && userMessageEntries().length > 0}>
-                        <SessionUserMessageRail
-                          entries={userMessageEntries()}
-                          space={contentGap().left}
-                          activeId={railActiveMessageId()}
-                          loading={params.id ? sync.session.userMessageIndex.loading(params.id) : false}
-                          complete={
-                            indexedUserMessages() !== undefined ||
-                            !!(params.id && sync.session.userMessageIndex.failed(params.id))
-                          }
-                          onOpen={openUserMessage}
-                        />
-                      </Show>
                     </Show>
                   </Show>
                 </Match>

@@ -21,6 +21,7 @@ export type SessionRenderState = {
 export type SessionRenderEvent = (
   | { type: "session-change"; sessionID?: string; sessionKey?: string; cached: boolean; optimistic?: boolean }
   | { type: "viewport-bound"; sessionID: string; optimistic?: boolean }
+  | { type: "keepalive-resume"; sessionID: string; sessionKey: string }
   | { type: "messages-invalidated"; sessionID: string }
   | { type: "messages-ready"; sessionID: string }
   | { type: "content-ready"; sessionID: string }
@@ -69,6 +70,10 @@ export function reduceSessionRenderState(state: SessionRenderState, event: Sessi
 
   if (state.sessionID !== event.sessionID) return state
   if (event.generation !== undefined && state.generation !== event.generation) return state
+  if (event.type === "keepalive-resume") {
+    if (event.sessionKey !== state.sessionKey || !state.hasContent) return state
+    return { ...state, generation: state.generation + 1, phase: "interactive", overlay: "hidden" }
+  }
 
   if (event.type === "messages-invalidated")
     return { ...state, generation: state.generation + 1, phase: "fetching", overlay: "showing", hasContent: false }
@@ -91,6 +96,7 @@ export function reduceSessionRenderState(state: SessionRenderState, event: Sessi
     }
   }
   if (event.type === "content-ready") {
+    if (state.phase === "interactive" && state.overlay === "hidden") return state
     return {
       ...state,
       phase: state.phase === "cached-visible" ? "reconciling" : "settling",

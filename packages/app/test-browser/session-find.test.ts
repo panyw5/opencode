@@ -12,6 +12,8 @@ const setup = (query = "needle", events?: string[]) => {
   const navigated: unknown[] = []
   const released: string[] = []
   const [parts, setParts] = createSignal([part("part-a", "needle here"), part("part-b", "needle again")])
+  const [active, setActive] = createSignal(true)
+  let dispose!: () => void
   let totalSize = 1000
   let virtualScrolls = 0
   const virtualizer = {
@@ -21,10 +23,12 @@ const setup = (query = "needle", events?: string[]) => {
       virtualScrolls++
     },
   } as any
-  const controller = createRoot(() =>
-    createSessionFind({
+  const controller = createRoot((cleanup) => {
+    dispose = cleanup
+    return createSessionFind({
       virtualizer,
       listRoot: () => root as HTMLDivElement,
+      active,
       timelineRows: () => rows(),
       rowByKey: () => new Map([["user-message:message-a", rows()[0]]]),
       getMessageParts: () => parts(),
@@ -37,14 +41,19 @@ const setup = (query = "needle", events?: string[]) => {
         released.push(reason)
         events?.push("release")
       },
-    }),
-  )
+    })
+  })
   if (query) controller.openFind(query)
   return {
     controller,
     root,
     navigated,
     released,
+    setActive,
+    dispose: () => {
+      dispose()
+      root.remove()
+    },
     setParts,
     setRows,
     virtualScrolls: () => virtualScrolls,
@@ -53,6 +62,29 @@ const setup = (query = "needle", events?: string[]) => {
 }
 
 describe("session find viewport contract", () => {
+  test("deactivation cancels pending find layout without sending a release to the page", async () => {
+    const { controller, root, setActive, released, navigated, dispose } = setup()
+    try {
+      let reads = 0
+      root.getBoundingClientRect = () => {
+        reads++
+        return new DOMRect()
+      }
+      setActive(false)
+      expect(controller.open()).toBe(false)
+      expect(controller.positionMatch(navigated[0] as any).geometry).toBe("inactive")
+      controller.openFind("needle")
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      expect(reads).toBe(0)
+      expect(released).toEqual(["open"])
+      expect(navigated).toHaveLength(1)
+      setActive(true)
+      controller.openFind("needle")
+      expect(navigated).toHaveLength(2)
+    } finally {
+      dispose()
+    }
+  })
   test("openFind releases before submitting the new find target", () => {
     const events: string[] = []
     const { controller } = setup("", events)

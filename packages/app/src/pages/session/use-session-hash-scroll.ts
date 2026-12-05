@@ -184,6 +184,17 @@ export const useSessionHashScroll = (input: {
     const id = messageIdFromHash(hash)
     return id ? { kind: "message", id, behavior } : { kind: "anchor", id: hash.replace(/^#/, ""), behavior }
   }
+  let restoredViewport: { key: string; kind: "live" | "reading" } | undefined
+  const restoreViewport = (key: string, kind: "live" | "reading") => {
+    if (location.hash || key !== input.sessionKey()) return
+    const state = navigation.state()
+    if (state.sessionKey !== key) {
+      restoredViewport = { key, kind }
+      return
+    }
+    // Explicit jumps (including pending message links) take precedence.
+    if (state.target?.kind === "live" || state.target?.kind === "reading") request({ kind }, false)
+  }
   createEffect(
     on(
       () => [input.sessionKey(), input.sessionID(), location.hash] as const,
@@ -192,8 +203,14 @@ export const useSessionHashScroll = (input: {
           navigation.reset(key, hash, "session")
           if (!sessionID) return
           const pending = input.consumePendingMessage(key)
+          const restored = restoredViewport?.key === key ? restoredViewport : undefined
+          restoredViewport = undefined
           request(
-            pending ? { kind: "message", id: pending, behavior: "auto" } : targetFromHash(hash, "auto"),
+            pending
+              ? { kind: "message", id: pending, behavior: "auto" }
+              : !hash && restored
+                ? { kind: restored.kind }
+                : targetFromHash(hash, "auto"),
             !!pending,
           )
           return
@@ -236,6 +253,7 @@ export const useSessionHashScroll = (input: {
     viewportTarget,
     viewportIntent,
     navigationState,
+    restoreViewport,
     finishNavigation: (token: MessageNavigationToken, success: boolean) => {
       const finished = navigation.finishSeek(token, success)
       trace(

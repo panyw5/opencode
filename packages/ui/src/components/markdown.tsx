@@ -11,6 +11,7 @@ import fileIconSprite from "./file-icons/sprite.svg"
 import {
   batch,
   ComponentProps,
+  createContext,
   createEffect,
   createMemo,
   createResource,
@@ -20,12 +21,16 @@ import {
   onMount,
   splitProps,
   untrack,
+  useContext,
 } from "solid-js"
 import { isServer } from "solid-js/web"
 
 type Mark = Record<string, string | number | boolean | undefined>
 
 export type MarkdownStage = "lite" | "structure" | "full"
+
+/** A retained surface can pause Markdown DOM work without remounting its contents. */
+export const MarkdownActive = createContext<() => boolean>(() => true)
 
 export function beginMarkdownDomUpdate(
   container: HTMLDivElement,
@@ -209,7 +214,7 @@ export function updateCodeCollapse(root: HTMLElement, streaming: boolean, labels
     ensureExpandButton(wrapper, labels, expanded)
   }
 }
-const anchoredUpgrades = new Map<HTMLElement, { viewport?: HTMLElement; promote: () => void }>()
+const anchoredUpgrades = new Map<HTMLElement, { viewport?: HTMLElement; active: () => boolean; promote: () => void }>()
 let anchoredUpgradeFrame: number | undefined
 
 function scheduleAnchoredUpgrade() {
@@ -218,7 +223,7 @@ function scheduleAnchoredUpgrade() {
     anchoredUpgradeFrame = undefined
     for (const [container, request] of anchoredUpgrades) {
       anchoredUpgrades.delete(container)
-      if (!container.isConnected) continue
+      if (!container.isConnected || !request.active()) continue
       const box = container.getBoundingClientRect()
       const viewport = request.viewport?.getBoundingClientRect()
       const top = viewport?.top ?? 0
@@ -1017,6 +1022,7 @@ export function Markdown(
     "onBeforeDomUpdate",
   ])
   const marked = useMarked()
+  const active = useContext(MarkdownActive)
   const rendererScope = markdownRendererScope(marked)
   const i18n = useI18n()
   const [root, setRoot] = createSignal<HTMLDivElement>()
@@ -1240,6 +1246,7 @@ export function Markdown(
   let copyCleanup: (() => void) | undefined
   let live = true
   let domMathMode: "full" | "defer" | undefined
+  let enhancedHtml: string | undefined
   let info = {
     key: local.cacheKey ?? "",
     text: local.text.length,
@@ -1270,20 +1277,22 @@ export function Markdown(
 
   createEffect(
     on(
-      () => [root(), local.viewport, eager(), local.anchorBlocks] as const,
-      ([container, viewport, eager, anchored]) => {
+      () => [root(), local.viewport, eager(), local.anchorBlocks, active()] as const,
+      ([container, viewport, eager, anchored, visible]) => {
+        if (!visible) return
         if (!container || eager) {
           if (eager) setSeen(true)
           return
         }
         const observer = new IntersectionObserver(
           (entries) => {
-            if (!live || !container.isConnected) return
+            if (!live || !active() || !container.isConnected) return
             if (!entries.some((entry) => entry.isIntersecting)) return
             if (anchored) {
               if (untrack(() => seen() && mathSeen())) return
               anchoredUpgrades.set(container, {
                 viewport,
+                active,
                 promote: () => {
                   if (!live || !container.isConnected) return
                   console.debug(`[markdown] anchored promote key=${info.key || "none"} text=${info.text}`)
@@ -1314,8 +1323,9 @@ export function Markdown(
 
   createEffect(
     on(
-      () => [root(), local.viewport, eager(), mathMode(), local.anchorBlocks] as const,
-      ([container, viewport, eager, math, anchored]) => {
+      () => [root(), local.viewport, eager(), mathMode(), local.anchorBlocks, active()] as const,
+      ([container, viewport, eager, math, anchored, visible]) => {
+        if (!visible) return
         if (anchored && !eager && math === "defer") return
         if (!container || eager || math !== "defer") {
           setMathSeen(true)
@@ -1323,7 +1333,7 @@ export function Markdown(
         }
         const observer = new IntersectionObserver(
           (entries) => {
-            if (!live || !container.isConnected) {
+            if (!live || !active() || !container.isConnected) {
               console.debug("[markdown] skip stale math observer", {
                 key: info.key,
                 text: info.text,
@@ -1359,6 +1369,7 @@ export function Markdown(
   })
 
   createEffect(() => {
+    if (!active()) return
     const container = root()
     const rendered = html()
     const content = rendered?.html
@@ -1485,8 +1496,8 @@ export function Markdown(
       // where the browser has already settled layout — reading them here would
       // force a synchronous reflow on every streamed frame.
       if ((isStreaming && before && pane) || (upgrading && pane && upgradeBox && paneBox && upgradeHeight)) {
-        requestAnimationFrame(() => {
-          if (!container.isConnected) return
+        const frame = requestAnimationFrame(() => {
+          if (!active() || !container.isConnected) return
           if (isStreaming && before && pane) {
             const after = snap(pane)
             if (after) {
@@ -1515,24 +1526,10 @@ export function Markdown(
             }
           }
         })
+        onCleanup(() => cancelAnimationFrame(frame))
       }
 
       updateCodeCollapse(container, !!isStreaming, next, before?.client)
-
-      cancelCopySetup?.()
-      const setup = () => {
-        if (!live || !container.isConnected) return
-        if (copyCleanup) copyCleanup()
-        copyCleanup = setupCodeCopy(container, next)
-        setLabels(container, next)
-      }
-      if ("requestIdleCallback" in window) {
-        const id = window.requestIdleCallback(setup, { timeout: 1_000 })
-        cancelCopySetup = () => window.cancelIdleCallback(id)
-      } else {
-        const id = setTimeout(setup, 150)
-        cancelCopySetup = () => clearTimeout(id)
-      }
 
       const m = src()?.math
       domMathMode = m === "full" || m === "defer" ? m : undefined
@@ -1603,19 +1600,22 @@ export function Markdown(
   })
 
   createEffect(() => {
+    if (!active()) return
+    const content = html()?.html
     const container = root()
     const next = labels()
     if (!container) return
     if (isServer) return
-    if (!container.dataset.html) return
-    if (labelsEqual(container, next)) return
+    if (!content || !container.dataset.html) return
+    if (enhancedHtml === content && labelsEqual(container, next)) return
 
     cancelCopySetup?.()
     const setup = () => {
-      if (!live || !container.isConnected) return
+      if (!live || !active() || !container.isConnected) return
       if (copyCleanup) copyCleanup()
       copyCleanup = setupCodeCopy(container, next)
       setLabels(container, next)
+      enhancedHtml = content
     }
     if ("requestIdleCallback" in window) {
       const id = window.requestIdleCallback(setup, { timeout: 1_000 })
@@ -1624,6 +1624,7 @@ export function Markdown(
       const id = setTimeout(setup, 150)
       cancelCopySetup = () => clearTimeout(id)
     }
+    onCleanup(() => cancelCopySetup?.())
   })
 
   onCleanup(() => {

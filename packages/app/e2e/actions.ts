@@ -7,6 +7,7 @@ import { execSync } from "node:child_process"
 import { terminalAttr, type E2EWindow } from "../src/testing/terminal"
 import { createSdk, modKey, resolveDirectory, serverUrl } from "./utils"
 import {
+  activeTimelineViewportSelector,
   dropdownMenuTriggerSelector,
   dropdownMenuContentSelector,
   projectSwitchSelector,
@@ -534,7 +535,7 @@ export async function hoverSessionItem(page: Page, sessionID: string) {
 export async function openSessionMoreMenu(page: Page, sessionID: string) {
   await expect(page).toHaveURL(new RegExp(`/session/${sessionID}(?:[/?#]|$)`))
 
-  const scroller = page.locator('[data-slot="scroll-view-viewport"]').first()
+  const scroller = page.locator(activeTimelineViewportSelector)
   await expect(scroller).toBeVisible()
   await expect(scroller.getByRole("heading", { level: 1 }).first()).toBeVisible({ timeout: 30_000 })
 

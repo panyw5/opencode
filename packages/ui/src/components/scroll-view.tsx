@@ -1,4 +1,4 @@
-import { onCleanup, onMount, splitProps, type ComponentProps, Show, mergeProps } from "solid-js"
+import { createEffect, onCleanup, onMount, splitProps, type ComponentProps, Show, mergeProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useI18n } from "../context/i18n"
 
@@ -48,6 +48,8 @@ export function scrollDragMotion(input: {
 }
 
 export interface ScrollViewProps extends ComponentProps<"div"> {
+  /** Pause geometry reads while an enclosing surface is kept mounted but hidden. */
+  active?: boolean
   viewportRef?: (el: HTMLDivElement) => void
   orientation?: "vertical" | "horizontal"
   /** Optional cached geometry for virtual scrollers; avoids forced layout on every scroll frame. */
@@ -163,6 +165,7 @@ export function ScrollView(props: ScrollViewProps) {
       "children",
       "viewportRef",
       "orientation",
+      "active",
       "style",
       "scrollContentHeight",
       "scrollViewportHeight",
@@ -203,9 +206,10 @@ export function ScrollView(props: ScrollViewProps) {
 
   let rafId: number | null = null
   let latestScrollTop = 0
+  const active = () => local.active !== false
 
   const updateThumb = () => {
-    if (!viewportRef) return
+    if (!viewportRef || !active()) return
     const started = lagDebug ? performance.now() : 0
     const scrollHeight = local.scrollContentHeight ?? viewportRef.scrollHeight
     const clientHeight = local.scrollViewportHeight ?? viewportRef.clientHeight
@@ -238,6 +242,7 @@ export function ScrollView(props: ScrollViewProps) {
   }
 
   const scheduleUpdateThumb = (scrollTop?: number) => {
+    if (!active()) return
     if (scrollTop !== undefined) latestScrollTop = scrollTop
     if (rafId !== null) {
       cancelAnimationFrame(rafId)
@@ -249,11 +254,15 @@ export function ScrollView(props: ScrollViewProps) {
   }
 
   onMount(() => {
-    latestScrollTop = viewportRef.scrollTop
     if (local.viewportRef) {
       local.viewportRef(viewportRef)
     }
+  })
 
+  let stopDrag: (() => void) | undefined
+  createEffect(() => {
+    if (!active()) return
+    latestScrollTop = viewportRef.scrollTop
     const observer = new ResizeObserver(() => {
       trace("resize", `scheduled=${String(rafId !== null)}`)
       scheduleUpdateThumb()
@@ -266,6 +275,7 @@ export function ScrollView(props: ScrollViewProps) {
     }
 
     onCleanup(() => {
+      stopDrag?.()
       observer.disconnect()
       if (rafId !== null) {
         cancelAnimationFrame(rafId)
@@ -279,6 +289,8 @@ export function ScrollView(props: ScrollViewProps) {
   let thumbGesture = 0
 
   const onThumbPointerDown = (e: PointerEvent) => {
+    if (!active()) return
+    stopDrag?.()
     e.preventDefault()
     e.stopPropagation()
     const gestureId = `thumb-${++thumbGesture}`
@@ -289,6 +301,7 @@ export function ScrollView(props: ScrollViewProps) {
     thumbRef.setPointerCapture(e.pointerId)
 
     const onPointerMove = (e: PointerEvent) => {
+      if (!active()) return
       const { scrollHeight, clientHeight } = viewportRef
       // Integrate new pointer motion only; layout growth cannot rescale earlier motion.
       const motion = scrollDragMotion({
@@ -310,15 +323,17 @@ export function ScrollView(props: ScrollViewProps) {
       }
     }
 
-    const onPointerUp = (e: PointerEvent) => {
+    const end = () => {
       setState("isDragging", false)
-      thumbRef.releasePointerCapture(e.pointerId)
       thumbRef.removeEventListener("pointermove", onPointerMove)
-      thumbRef.removeEventListener("pointerup", onPointerUp)
+      thumbRef.removeEventListener("lostpointercapture", end)
+      if (thumbRef.hasPointerCapture(e.pointerId)) thumbRef.releasePointerCapture(e.pointerId)
+      stopDrag = undefined
     }
 
     thumbRef.addEventListener("pointermove", onPointerMove)
-    thumbRef.addEventListener("pointerup", onPointerUp)
+    thumbRef.addEventListener("lostpointercapture", end)
+    stopDrag = end
   }
 
   // Keybinds implementation
@@ -326,7 +341,7 @@ export function ScrollView(props: ScrollViewProps) {
   // We can also explicitly catch PageUp/Down if we want smooth scroll or specific behavior,
   // but native usually handles this perfectly. Let's explicitly ensure it behaves well.
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.defaultPrevented) return
+    if (!active() || e.defaultPrevented) return
     // If user is focused on an input inside the scroll view, don't hijack keys
     if (document.activeElement && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) {
       return
@@ -398,6 +413,7 @@ export function ScrollView(props: ScrollViewProps) {
         ref={viewportRef}
         data-slot="scroll-view-viewport"
         onScroll={(e) => {
+          if (!active()) return
           const started = lagDebug ? performance.now() : 0
           const geometry = scrollEventGeometry({
             scrollTop: e.currentTarget.scrollTop,

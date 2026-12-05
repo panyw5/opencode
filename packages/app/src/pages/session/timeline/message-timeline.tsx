@@ -1,4 +1,5 @@
 import {
+  batch,
   createEffect,
   createMemo,
   createSignal,
@@ -15,7 +16,6 @@ import { createStore } from "solid-js/store"
 import {
   createVirtualizer,
   defaultRangeExtractor,
-  observeElementOffset as observeVirtualElementOffset,
   type VirtualItem,
   type Virtualizer,
 } from "@tanstack/solid-virtual"
@@ -26,6 +26,7 @@ import { ContextMenu } from "@opencode-ai/ui/context-menu"
 import { DiffChanges } from "@opencode-ai/ui/diff-changes"
 import { FileIcon } from "@opencode-ai/ui/file-icon"
 import { Icon } from "@opencode-ai/ui/icon"
+import { MarkdownActive } from "@opencode-ai/ui/markdown"
 import {
   Message,
   MessageDivider,
@@ -34,11 +35,7 @@ import {
   type MessageProps,
   type UserActions,
 } from "@opencode-ai/ui/message-part"
-import {
-  clearToolPartHydration,
-  hydrateCachedViewportTools,
-  markToolHydrationScrollActivity,
-} from "./deferred-tool-helpers"
+import { hydrateCachedViewportTools, markToolHydrationScrollActivity } from "./deferred-tool-helpers"
 import { DeferredMessagePart } from "./deferred-tool-part"
 import { SessionRetry } from "@opencode-ai/ui/session-retry"
 import { ScrollView } from "@opencode-ai/ui/scroll-view"
@@ -60,7 +57,6 @@ import { useSettings } from "@/context/settings"
 import { useSync } from "@/context/sync"
 import { useSDK } from "@/context/sdk"
 import { useGlobalSync } from "@/context/global-sync"
-import { useSessionKey } from "@/pages/session/session-layout"
 import { markSessionProfile } from "@/utils/session-profile"
 import { useComponentMountProfile } from "@/utils/component-mount-profile"
 import { SessionSelectionToolbar } from "@/components/session-selection-toolbar"
@@ -172,6 +168,7 @@ function formatFileSize(bytes: number) {
 const localFileSizes = new Map<string, number>()
 
 function TimelineDiffSummaryRow(props: {
+  active: boolean
   diffs: SummaryDiff[]
   onReviewDiff?: (file: string, event: MouseEvent) => void
   onReviewAll?: () => void
@@ -220,7 +217,9 @@ function TimelineDiffSummaryRow(props: {
 
   onMount(() => {
     if (!grid) return
-    const update = () => setColumns(Math.max(2, Math.floor((grid!.clientWidth + 6) / 180)))
+    const update = () => {
+      if (props.active) setColumns(Math.max(2, Math.floor((grid!.clientWidth + 6) / 180)))
+    }
     const observer = new ResizeObserver(update)
     observer.observe(grid)
     update()
@@ -345,6 +344,9 @@ export type MessageTimelineViewport = {
 }
 
 export function MessageTimeline(props: {
+  sessionID: string
+  sessionKey: string
+  active: boolean
   actions?: UserActions
   onSendQueued?: () => void
   onEditQueued?: (messageID: string) => void
@@ -353,7 +355,7 @@ export function MessageTimeline(props: {
   onBackgroundTask?: MessageProps["onBackgroundTask"]
   scroll: { overflow: boolean; bottom: boolean }
   onResumeScroll: () => void
-  bindViewport: (viewport: MessageTimelineViewport) => () => void
+  bindViewport: (viewport: MessageTimelineViewport, options: { resumed: boolean }) => () => void
   onScheduleScrollState: (
     el: HTMLDivElement,
     geometry?: { scrollTop: number; scrollHeight: number; clientHeight: number },
@@ -391,12 +393,18 @@ export function MessageTimeline(props: {
   const globalSync = useGlobalSync()
   const theme = useTheme()
   const language = useLanguage()
-  const { params, sessionKey } = useSessionKey()
-  const ownerSessionKey = sessionKey()
+  // A mounted timeline belongs to one slot for its entire lifetime.
+  const id = props.sessionID
+  const sessionID = () => id
+  const ownerSessionKey = props.sessionKey
   const [listRoot, setListRoot] = createSignal<HTMLDivElement>()
+  const [viewportReady, setViewportReady] = createSignal(false)
   const [prewarm, setPrewarm] = createStore<{ key?: string }>({})
+  let mounted = true
+  let activation: object | undefined
+  const active = () => mounted && props.active
+  const canLayout = () => active() && viewportReady()
 
-  const sessionID = createMemo(() => params.id)
   useComponentMountProfile(() => ({
     name: "MessageTimeline",
     session: sessionID(),
@@ -438,26 +446,9 @@ export function MessageTimeline(props: {
     recordTimelineDebug(line)
     console.debug(line)
   }
-  createEffect(
-    on(
-      sessionID,
-      (id, prev) => {
-        if (lagging())
-          console.debug(`[timeline] session-id from=${prev ?? "none"} to=${id ?? "none"} owner=${ownerSessionKey}`)
-        if (prev && prev !== id) clearToolPartHydration(prev)
-        if (!id) clearToolPartHydration()
-      },
-      { defer: true },
-    ),
-  )
-  const sessionStatus = createMemo(() => {
-    const id = sessionID()
-    return id ? (sync.session.status.get(id) ?? idle) : idle
-  })
+  const sessionStatus = createMemo(() => sync.session.status.get(id) ?? idle)
   const sessionMessages = createMemo(
     () => {
-      const id = sessionID()
-      if (!id) return emptyMessages
       // Hidden reverted turns must not own the active row or repeatedly rebuild
       // visible geometry as the server deletes their messages one at a time.
       const all = selectTimelineMessages(sync.data.message[id] ?? emptyMessages, props.userMessages)
@@ -512,7 +503,6 @@ export function MessageTimeline(props: {
     updateViewportWidth()
     onCleanup(() => window.removeEventListener("resize", updateViewportWidth))
   })
-  let listResizeObserver: ResizeObserver | undefined
   const textMetrics = createMemo(() => {
     // Markdown metrics scale with the user's base font size setting.
     settings.appearance.fontSize()
@@ -553,20 +543,19 @@ export function MessageTimeline(props: {
     if (tool === "bash") return settings.general.shellToolPartsExpanded()
     if (["edit", "write", "apply_patch"].includes(tool)) return settings.general.editToolPartsExpanded()
   }
-  // --- Batched row measurement (single ResizeObserver owned by the virtualizer) ---
-  // All height commits funnel through the measureElement option below: the
-  // virtualizer's own ResizeObserver delivers border-box entry heights without
-  // explicit layout reads, and each committed height goes through the owning row's handler
-  // (live-shrink guard + contentHeight signal + row cache persistence).
+  // One row observer per activation. Re-observing retained rows on return
+  // delivers fresh heights even if a pending sample was discarded on hide.
   const rowHeightHandlers = new Map<string, (raw: number) => number>()
+  const rowElements = new Map<string, HTMLElement>()
   const elementRowKey = new WeakMap<HTMLElement, string>()
-  let mounted = true
+  let rowObserver: ResizeObserver | undefined
   const observerMeasurements = new Map<
     string,
     { element: HTMLElement; size: number; width: number; contentVersion: string | undefined }
   >()
   let observerMeasurementFrame: number | undefined
   const scheduleObserverMeasurement = (key: string, element: HTMLElement, size: number) => {
+    if (!canLayout()) return
     const row = timelineRowByKey().get(key)
     observerMeasurements.set(key, {
       element,
@@ -577,7 +566,7 @@ export function MessageTimeline(props: {
     if (observerMeasurementFrame !== undefined) return
     observerMeasurementFrame = requestAnimationFrame(() => {
       observerMeasurementFrame = undefined
-      if (!mounted) return
+      if (!canLayout()) return
       const pending = [...observerMeasurements.entries()]
       observerMeasurements.clear()
       if (lagging()) timelineLag("observer-frame", `rows=${String(pending.length)}`)
@@ -613,7 +602,7 @@ export function MessageTimeline(props: {
       }
       for (const measurement of resolved) {
         if (
-          !mounted ||
+          !canLayout() ||
           !measurement.element.isConnected ||
           elementRowKey.get(measurement.element) !== measurement.rowKey
         )
@@ -646,7 +635,7 @@ export function MessageTimeline(props: {
   const bottomMotion = typeof window === "undefined" ? undefined : window.matchMedia("(prefers-reduced-motion: reduce)")
   const bottomElasticity = createBottomElasticity({
     root: listRoot,
-    enabled: () => !bottomMotion?.matches && !activeNavigation(),
+    enabled: () => canLayout() && !bottomMotion?.matches && !activeNavigation(),
     write: (root, offset, phase) => {
       // Move the viewport and its rows together so relative reading anchors stay unchanged.
       if (phase) {
@@ -677,7 +666,14 @@ export function MessageTimeline(props: {
   })
   let programmaticScrollDelta = 0
   let reportVirtualOffset: ((top: number, scrolling: boolean) => void) | undefined
+  let reportVirtualRect: ((rect: { width: number; height: number }) => void) | undefined
+  let offsetResetTimer: number | undefined
+  const clearOffsetReset = () => {
+    if (offsetResetTimer !== undefined) window.clearTimeout(offsetResetTimer)
+    offsetResetTimer = undefined
+  }
   const applyPosition = (root: HTMLDivElement, top: number, origin: ScrollOrigin, token: MessageNavigationToken) => {
+    if (!canLayout()) return 0
     const state = props.navigationState()
     const targetKind = state.target?.kind
     const originAllowed =
@@ -691,7 +687,6 @@ export function MessageTimeline(props: {
     if (
       root !== listRoot() ||
       !root.isConnected ||
-      !mounted ||
       state.sessionKey !== ownerSessionKey ||
       token.sessionKey !== state.sessionKey ||
       token.generation !== state.generation ||
@@ -726,7 +721,7 @@ export function MessageTimeline(props: {
   let tailToken = currentNavigationToken()
   const tailFollow = createLiveBottomFollow({
     root: () => listRoot(),
-    enabled: () => props.navigationState().following && !activeNavigation(),
+    enabled: () => canLayout() && props.navigationState().following && !activeNavigation(),
     write: (root, top) => applyPosition(root, top, "bottom", tailToken),
     log: (message) => {
       if (lagging()) timelineLag("tail-follow", message)
@@ -737,6 +732,7 @@ export function MessageTimeline(props: {
     on(
       () =>
         [
+          canLayout(),
           props.navigationState().sessionKey,
           props.navigationState().generation,
           props.navigationState().target?.kind,
@@ -744,7 +740,7 @@ export function MessageTimeline(props: {
       () => {
         tailFollow.cancel("intent-change")
         tailToken = currentNavigationToken()
-        if (props.navigationState().following) followTail()
+        if (canLayout() && props.navigationState().following) followTail()
       },
     ),
   )
@@ -752,18 +748,21 @@ export function MessageTimeline(props: {
     on(
       () =>
         [
+          canLayout(),
           props.navigationState().generation,
           props.navigationState().target?.kind,
           props.navigationState().phase,
           props.navigationState().historyPending,
         ] as const,
-      ([, kind, phase, historyPending]) => {
+      ([ready, , kind, phase, historyPending]) => {
         if (navigationDeadline !== undefined) window.clearTimeout(navigationDeadline)
         navigationDeadline = undefined
-        if (!kind || kind === "live" || kind === "reading" || phase !== "seeking" || historyPending) return
+        if (!ready || !kind || kind === "live" || kind === "reading" || phase !== "seeking" || historyPending) return
         const token = currentNavigationToken()
+        const scope = activation
         navigationDeadline = window.setTimeout(() => {
           navigationDeadline = undefined
+          if (!canLayout() || scope !== activation) return
           const state = props.navigationState()
           if (
             state.generation !== token.generation ||
@@ -816,21 +815,27 @@ export function MessageTimeline(props: {
   // content hidden until that first correction has committed.
   const [firstLayoutSettled, setFirstLayoutSettled] = createSignal(false)
   const settleFirstLayout = () => {
-    if (firstLayoutSettled()) return
+    if (!canLayout() || firstLayoutSettled()) return
     setFirstLayoutSettled(true)
-    props.onFirstLayout?.()
   }
-  // Safety: never leave the timeline hidden if a measurement batch never
-  // resolves (e.g. a row path that bypasses the ResizeObserver pipeline).
-  setTimeout(() => {
-    if (mounted) settleFirstLayout()
-  }, 500)
+  createEffect(() => {
+    if (!canLayout()) return
+    if (firstLayoutSettled()) {
+      untrack(() => props.onFirstLayout?.())
+      return
+    }
+    // Safety for paths which bypass the row ResizeObserver pipeline.
+    const timeout = window.setTimeout(settleFirstLayout, 500)
+    onCleanup(() => window.clearTimeout(timeout))
+  })
   const queueMeasurementPass = () => {
-    if (!measurementBatchPending || measurementPassQueued) return
+    if (!canLayout() || !measurementBatchPending || measurementPassQueued) return
     measurementPassQueued = true
+    const scope = activation
     queueMicrotask(() => {
+      if (scope !== activation) return
       measurementPassQueued = false
-      if (!measurementBatchPending) return
+      if (!canLayout() || !measurementBatchPending) return
       measurementBatchPending = false
       if (lagging()) {
         timelineLag(
@@ -843,7 +848,7 @@ export function MessageTimeline(props: {
   }
   const afterMeasurementBatch = () => {
     const root = listRoot()
-    if (!root) return
+    if (!canLayout() || !root || props.navigationState().sessionKey !== ownerSessionKey) return
     if (virtualContent) virtualContent.style.height = `${virtualizer.getTotalSize()}px`
     const ownerToken = currentNavigationToken()
     const owner = activeNavigation() ? "navigation" : props.navigationState().following ? "bottom" : "reading"
@@ -1083,85 +1088,43 @@ export function MessageTimeline(props: {
   let resizePinFrame: number | undefined
   let resizePinnedIndexes: number[] = []
   const [visibleRange, setVisibleRange] = createStore({ start: -1, end: -1 })
-  // Explicit annotation: the measureElement option reads the virtualizer's
-  // measurement cache, which would otherwise create a circular type inference.
   const virtualizer: Virtualizer<HTMLDivElement, HTMLDivElement> = createVirtualizer<HTMLDivElement, HTMLDivElement>({
     get count() {
       return timelineRows().length
     },
+    // Keep the scroll element and item-size cache attached while hidden. The
+    // activation-scoped viewport observer below publishes only visible sizes.
     getScrollElement: () => listRoot() ?? null,
-    // TanStack's default element observer only reports after a scroll event.
-    // Initial session positioning can write scrollTop before that listener is
-    // attached, leaving its virtual range at offset 0 until the user scrolls.
-    // Read the physical offset once at observer attachment to close that race.
-    observeElementOffset: (instance, callback) => {
-      let active = true
-      let observed = false
-      const cleanup = observeVirtualElementOffset(instance, (offset, scrolling) => {
-        if (!active) return
-        observed = true
-        callback(offset, scrolling)
-      })
-      reportVirtualOffset = (top, scrolling) => {
-        if (active) callback(top, scrolling)
-      }
-      const root = instance.scrollElement
-      if (!root) return cleanup
-      const syncOffset = (phase: "bind" | "frame") => {
-        if (!mounted || !root.isConnected) return
-        if (phase === "frame" && observed) return
-        const offset = root.scrollTop
-        if (lagging()) {
-          timelineLag(
-            `offset-${phase}`,
-            `physical=${Math.round(offset)} logical=${Math.round(instance.getLogicalScrollOffset())} rows=${String(timelineRows().length)}`,
-          )
-        }
-        callback(offset, false)
-      }
-      syncOffset("bind")
-      // Parent initial-scroll positioning runs during the same mount turn as
-      // observer attachment. Re-read on the next frame in case that write did
-      // not produce a browser scroll event.
-      const frame = requestAnimationFrame(() => syncOffset("frame"))
+    observeElementRect: (_instance, callback) => {
+      reportVirtualRect = callback
       return () => {
-        active = false
-        reportVirtualOffset = undefined
-        cancelAnimationFrame(frame)
-        cleanup?.()
+        if (reportVirtualRect === callback) reportVirtualRect = undefined
+      }
+    },
+    // Guard before reading scrollTop, not just before reporting the offset.
+    // TanStack's default listener reads it even if its callback is a no-op.
+    observeElementOffset: (instance, callback) => {
+      const root = instance.scrollElement
+      if (!root) return
+      reportVirtualOffset = callback
+      const scroll = () => {
+        if (!canLayout() || !root.isConnected) return
+        const top = root.scrollTop
+        clearOffsetReset()
+        offsetResetTimer = window.setTimeout(() => {
+          offsetResetTimer = undefined
+          if (canLayout() && root.isConnected) callback(root.scrollTop, false)
+        }, instance.options.isScrollingResetDelay)
+        callback(top, true)
+      }
+      root.addEventListener("scroll", scroll, { passive: true })
+      return () => {
+        if (reportVirtualOffset === callback) reportVirtualOffset = undefined
+        clearOffsetReset()
+        root.removeEventListener("scroll", scroll)
       }
     },
     initialMeasurementsCache: initialMeasurements,
-    measureElement: (element: HTMLElement, entry: ResizeObserverEntry | undefined) => {
-      const fromEntry = heightFromResizeObserverEntry(entry)
-      if (fromEntry !== undefined) {
-        const key = elementRowKey.get(element)
-        if (key) scheduleObserverMeasurement(key, element, fromEntry)
-        const index = Number.parseInt(element.dataset.index ?? "", 10)
-        const current = Number.isFinite(index) ? virtualizer.measurementsCache[index]?.size : undefined
-        // Do not synchronously mutate virtual row geometry from inside the
-        // ResizeObserver delivery. Chromium reports an observer loop when the
-        // Solid virtualizer then mounts/moves rows before delivery completes.
-        return typeof current === "number" && current > 0 ? current : fromEntry
-      }
-      if (entry && lagging()) {
-        const key = elementRowKey.get(element) ?? "unknown"
-        timelineLag(
-          "measure-entry-unusable",
-          `index=${element.dataset.index ?? "none"} key=${key} border=${String(entry.borderBoxSize[0]?.blockSize ?? 0)} content=${String(entry.contentRect.height)}`,
-        )
-      }
-      // Synchronous call path (element registration on mount, no entry):
-      // return the current virtual size so resizeItem sees delta 0 — no
-      // forced layout per mounted row. The observer's initial entry (same
-      // frame, before paint) delivers the real height with zero layout reads.
-      const index = Number.parseInt(element.dataset.index ?? "", 10)
-      if (Number.isFinite(index)) {
-        const size = virtualizer.measurementsCache[index]?.size
-        if (typeof size === "number" && size > 0) return size
-      }
-      return element.offsetHeight
-    },
     estimateSize: (index: number) => {
       const size = listSize()
       const metrics = textMetrics()
@@ -1221,6 +1184,7 @@ export function MessageTimeline(props: {
       ].sort((a, b) => a - b)
     },
     onChange: (instance) => {
+      if (!canLayout()) return
       const start = instance.range?.startIndex ?? -1
       const end = instance.range?.endIndex ?? -1
       if (visibleRange.start === start && visibleRange.end === end) return
@@ -1238,12 +1202,12 @@ export function MessageTimeline(props: {
   let lastWheelAt = -Infinity
   let prewarmRetry = 0
   const schedulePrewarm = () => {
-    if (prewarmTimer !== undefined || cancelPrewarmIdle) return
+    if (!canLayout() || prewarmTimer !== undefined || cancelPrewarmIdle) return
     prewarmTimer = window.setTimeout(() => {
       prewarmTimer = undefined
       const run = () => {
         cancelPrewarmIdle = undefined
-        if (!mounted) return
+        if (!canLayout()) return
         if (performance.now() - lastWheelAt < 300) return schedulePrewarm()
         const root = listRoot()
         if (!root?.isConnected || activeNavigation()) return
@@ -1282,13 +1246,6 @@ export function MessageTimeline(props: {
       }
     }, 400)
   }
-  onMount(() => {
-    schedulePrewarm()
-    onCleanup(() => {
-      if (prewarmTimer !== undefined) window.clearTimeout(prewarmTimer)
-      cancelPrewarmIdle?.()
-    })
-  })
   const resizeItem = virtualizer.resizeItem
   // The turn owning the topmost visible row: every timeline row is tagged with
   // its turn's userMessageID, so the visible range start names the turn the
@@ -1300,7 +1257,9 @@ export function MessageTimeline(props: {
     return rows[Math.min(start, rows.length - 1)].userMessageID
   })
   createEffect(() => {
-    props.onViewportTurnChange?.(viewportTurnId())
+    if (!canLayout()) return
+    const turn = viewportTurnId()
+    untrack(() => props.onViewportTurnChange?.(turn))
   })
   const cacheCommittedRowHeight = (rowKey: string, size: number) => {
     const currentRow = timelineRowByKey().get(rowKey)
@@ -1308,6 +1267,7 @@ export function MessageTimeline(props: {
     timelineRowCache.setMeasured(rowKey, size, measurementVersion(currentRow), estimatorWidth())
   }
   virtualizer.resizeItem = (index, size) => {
+    if (!canLayout()) return
     const profiling = lagging()
     const started = profiling ? performance.now() : 0
     const item = virtualizer.measurementsCache[index]
@@ -1350,7 +1310,9 @@ export function MessageTimeline(props: {
         "resize",
         `index=${index} key=${String(item?.key ?? "none")} previous=${Math.round(previous ?? 0)} next=${Math.round(size)} delta=${Math.round(size - (previous ?? size))} rowTop=${Math.round(rowTop)} stages=${stages} visibility=${visibility} scrollBefore=${Math.round(beforeScroll)} scrollAfter=${Math.round(afterScroll)} scrollDelta=${Math.round(afterScroll - beforeScroll)} pinned=${pinned} rendered=${virtualizer.getVirtualItems().length} duration=${Math.round(duration)}`,
       )
+      const scope = activation
       requestAnimationFrame(() => {
+        if (!canLayout() || scope !== activation) return
         timelineLag(
           "resize-frame",
           `index=${index} key=${String(item?.key ?? "none")} scrollBefore=${Math.round(beforeScroll)} scrollFrame=${Math.round(root?.scrollTop ?? 0)} scrollDelta=${Math.round((root?.scrollTop ?? 0) - beforeScroll)}`,
@@ -1359,8 +1321,19 @@ export function MessageTimeline(props: {
     }
   }
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false
-  const virtualSnapshot = createMemo(() => snapshotVirtualItems(virtualizer.getVirtualItems()))
+  // The Solid adapter reconciles items in place (by index), so freeze copies,
+  // not its live store proxies. Keep the scroll extent frozen too: changes
+  // while hidden must not clamp the browser's preserved scrollTop on return.
+  const virtualSnapshot = createMemo<ReturnType<typeof snapshotVirtualItems<VirtualItem>>>((previous) => {
+    if (!canLayout()) return previous
+    return snapshotVirtualItems(virtualizer.getVirtualItems().map((item) => ({ ...item })))
+  }, snapshotVirtualItems([]))
+  const virtualHeight = createMemo<number>(
+    (previous) => (canLayout() ? virtualizer.getTotalSize() : previous),
+    untrack(() => virtualizer.getTotalSize()),
+  )
   createEffect(() => {
+    if (!canLayout()) return
     timelineRows().length
     listSize()
     props.navigationState().generation
@@ -1379,14 +1352,15 @@ export function MessageTimeline(props: {
   const virtualItemByKey = createMemo(() => virtualSnapshot().byKey)
   const virtualRowKeys = createMemo(() => virtualSnapshot().keys)
   const positionMessage = (id: string, source: "reveal" | "measure" | "layout", behavior: ScrollBehavior = "auto") => {
+    if (!canLayout()) return
     const token = currentNavigationToken()
     const root = listRoot()
     const index = messageRowIndex().get(id)
     if (!root) return
     const totalSize = virtualizer.getTotalSize()
     const item = index === undefined ? undefined : virtualizer.measurementsCache[index]
-    const anchor = item ? undefined : document.getElementById(id)
-    if (!item && (!(anchor instanceof HTMLElement) || !root.contains(anchor))) {
+    const anchor = item ? undefined : root.querySelector<HTMLElement>(`#${CSS.escape(id)}`)
+    if (!item && !anchor) {
       if (source === "layout")
         console.debug(
           `[timeline] message-position-wait sid=${sessionID() ?? "none"} id=${id} index=${index ?? "none"} phase=${props.navigationState().phase} historyPending=${props.navigationState().historyPending}`,
@@ -1418,14 +1392,15 @@ export function MessageTimeline(props: {
       // Retry completion on that handoff even when no geometry changes follow.
       () =>
         [
+          canLayout(),
           props.navigationState().positionTarget,
           props.navigationState().phase,
           props.navigationState().historyPending,
           messageRowIndex(),
           listRoot(),
         ] as const,
-      ([id]) => {
-        if (id) positionMessage(id, "layout")
+      ([ready, id]) => {
+        if (ready && id) positionMessage(id, "layout")
       },
     ),
   )
@@ -1437,6 +1412,7 @@ export function MessageTimeline(props: {
   }
 
   const clearNavigationAnchors = (source: MessageNavigationTarget["kind"]) => {
+    if (!canLayout()) return
     inputProvenance = undefined
     navigationResetAt = performance.now()
     console.debug(
@@ -1453,30 +1429,37 @@ export function MessageTimeline(props: {
   }
 
   // --- Session find ---
-  const prepareFindNavigation = (target: FindNavigationTarget) => props.onFindNavigate(target)
+  const prepareFindNavigation = (target: FindNavigationTarget) => {
+    if (canLayout()) props.onFindNavigate(target)
+  }
   const prepareMessageNavigation = (target: MessageNavigationTarget) => clearNavigationAnchors(target.kind)
   const sessionFind = createSessionFind({
     virtualizer,
     listRoot,
+    active: canLayout,
     timelineRows,
     rowByKey: timelineRowByKey,
     getMessageParts,
     sessionID,
     onNavigate: prepareFindNavigation,
-    onRelease: props.onFindRelease,
+    onRelease: (reason) => {
+      if (canLayout()) props.onFindRelease?.(reason)
+    },
   })
   createEffect(() => {
     virtualRowKeys()
     sessionFind.refreshHighlights()
   })
   createEffect(() => {
-    props.onFindOpenChange?.(sessionFind.open())
+    if (!canLayout()) return
+    const open = sessionFind.open()
+    untrack(() => props.onFindOpenChange?.(open))
   })
-  onCleanup(() => props.onFindOpenChange?.(false))
 
   if (lagDebug) {
     let lastRenderTrace = ""
     createEffect(() => {
+      if (!canLayout()) return
       const rows = timelineRows()
       const snapshot = virtualSnapshot()
       const messageCount = sessionMessages().length
@@ -1505,20 +1488,19 @@ export function MessageTimeline(props: {
   }
 
   let overscanTimer: number | undefined
-  let contentReadyID: string | undefined
+  let contentReady = false
   createEffect(() => {
-    const id = sessionID()
+    if (!canLayout() || contentReady) return
     const rows = timelineRows().length
     const messages = sessionMessages().length
-    if (!id || contentReadyID === id) return
     if (messages > 0 && rows === 0) return
-    contentReadyID = id
+    contentReady = true
     markSessionProfile(
       id,
       "timeline-rows-ready",
       `rows=${String(rows)} messages=${String(messages)} cachedMeasurements=${String(hasCachedMeasurements)}`,
     )
-    props.onContentReady?.({ sessionKey: ownerSessionKey, rows, cached: hasCachedMeasurements })
+    untrack(() => props.onContentReady?.({ sessionKey: ownerSessionKey, rows, cached: hasCachedMeasurements }))
   })
   onMount(() => {
     const id = sessionID()
@@ -1526,24 +1508,11 @@ export function MessageTimeline(props: {
       `[timeline] mount session=${id ?? "none"} owner=${ownerSessionKey} cached=${String(hasCachedMeasurements)} rows=${String(timelineRows().length)}`,
     )
     if (id) markSessionProfile(id, "timeline-mounted", `cachedMeasurements=${String(hasCachedMeasurements)}`)
-    overscanTimer = window.setTimeout(() => {
-      overscanTimer = undefined
-      const previousOverscan = renderOverscan()
-      if (previousOverscan < normalTimelineOverscan) setRenderOverscan(normalTimelineOverscan)
-    }, overscanExpansionDelayMs)
   })
 
   onCleanup(() => {
     mounted = false
-    inputProvenance = undefined
-    console.debug(
-      `[timeline] unmount session=${sessionID() ?? "none"} owner=${ownerSessionKey} rows=${String(timelineRows().length)}`,
-    )
-    observerMeasurements.clear()
-    if (observerMeasurementFrame !== undefined) cancelAnimationFrame(observerMeasurementFrame)
-    if (resizePinFrame !== undefined) cancelAnimationFrame(resizePinFrame)
-    if (overscanTimer !== undefined) window.clearTimeout(overscanTimer)
-    listResizeObserver?.disconnect()
+    console.debug(`[timeline] unmount session=${id} owner=${ownerSessionKey}`)
     if (debugWindow?.__opencodeTimelineStates) delete debugWindow.__opencodeTimelineStates[ownerSessionKey]
     restoreScrollTopDebug?.()
   })
@@ -1553,15 +1522,6 @@ export function MessageTimeline(props: {
     if (root === listRoot()) return
     restoreScrollTopDebug?.()
     setListRoot(root)
-    // ScrollView invokes viewportRef on mount, after its content ref has initialized.
-    const release = props.bindViewport({
-      sessionKey: ownerSessionKey,
-      root,
-      content: virtualContent!,
-      prepareNavigation: prepareMessageNavigation,
-    })
-    scrollLedger.rebase(root.scrollTop)
-    onCleanup(release)
     if (lagDebug) {
       const prototypeDescriptor = (() => {
         let current: object | null = root
@@ -1611,23 +1571,120 @@ export function MessageTimeline(props: {
         }
       }
     }
-    // Track the scroll viewport size for row height estimation (estimate.ts).
-    listResizeObserver?.disconnect()
-    listResizeObserver = new ResizeObserver((entries) => {
-      if (!mounted || !root.isConnected) return
+  }
+
+  let hasBound = false
+  let wasDeactivated = false
+  const activateViewport = (root: HTMLDivElement, content: HTMLDivElement) => {
+    const scope = (activation = {})
+    const isCurrent = () => activation === scope && active() && root.isConnected
+    // A quick switch away from a cold mount can happen before its rows have
+    // ever been laid out. Keep that viewport on the normal settle path.
+    const resumed = wasDeactivated && firstLayoutSettled()
+    wasDeactivated = false
+    console.debug(`[timeline] viewport-bind sid=${id} resumed=${resumed}`)
+    // The host restores scroll intent against the preserved DOM before fresh
+    // estimates change the extent. Bind only once per activation.
+    const release = props.bindViewport(
+      {
+        sessionKey: ownerSessionKey,
+        root,
+        content,
+        prepareNavigation: (target) => {
+          if (isCurrent()) prepareMessageNavigation(target)
+        },
+      },
+      { resumed },
+    )
+    hasBound = true
+
+    const updateViewportSize = (width: number, height: number) => {
+      if (width <= 0 || height <= 0) return
+      const previous = listSize()
+      if (width === previous.width && height === previous.height) return
+      batch(() => {
+        setListSize({ width, height })
+        reportVirtualRect?.({ width: Math.round(width), height: Math.round(height) })
+      })
+      measurementBatchPending = true
+      queueMeasurementPass()
+    }
+    const observer = new ResizeObserver((entries) => {
+      if (!isCurrent()) return
       const entry = entries[0]
-      const box = entry?.borderBoxSize
-      const border = Array.isArray(box) ? box[0] : box
-      if (border && border.inlineSize > 0 && border.blockSize > 0) {
-        setListSize({ width: border.inlineSize, height: border.blockSize })
-        return
-      }
-      if (entry?.contentRect.width && entry.contentRect.height) {
-        setListSize({ width: entry.contentRect.width, height: entry.contentRect.height })
-      }
+      if (!entry) return
+      const border = entry.borderBoxSize?.[0]
+      updateViewportSize(border?.inlineSize ?? entry.contentRect.width, border?.blockSize ?? entry.contentRect.height)
     })
-    listResizeObserver.observe(root)
-    setListSize({ width: root.clientWidth, height: root.clientHeight })
+    observer.observe(root, { box: "border-box" })
+    const rows = (rowObserver = new ResizeObserver((entries) => {
+      if (!isCurrent()) return
+      for (const entry of entries) {
+        const element = entry.target as HTMLElement
+        const key = elementRowKey.get(element)
+        const size = heightFromResizeObserverEntry(entry)
+        if (key && size !== undefined) scheduleObserverMeasurement(key, element, size)
+      }
+    }))
+    for (const element of rowElements.values()) rows.observe(element, { box: "border-box" })
+
+    const top = root.scrollTop
+    scrollLedger.reset(top)
+    programmaticScrollDelta = 0
+    batch(() => {
+      updateViewportSize(root.clientWidth, root.clientHeight)
+      reportVirtualOffset?.(top, false)
+      const range = virtualizer.range
+      setVisibleRange({ start: range?.startIndex ?? -1, end: range?.endIndex ?? -1 })
+      setViewportReady(true)
+    })
+    // Initial parent positioning may write without delivering a scroll event.
+    const frame = requestAnimationFrame(() => {
+      if (!isCurrent()) return
+      if (!virtualizer.isScrolling) reportVirtualOffset?.(root.scrollTop, false)
+    })
+    schedulePrewarm()
+    if (renderOverscan() < normalTimelineOverscan) {
+      overscanTimer = window.setTimeout(() => {
+        overscanTimer = undefined
+        if (isCurrent()) setRenderOverscan(normalTimelineOverscan)
+      }, overscanExpansionDelayMs)
+    }
+
+    onCleanup(() => {
+      activation = undefined
+      setViewportReady(false)
+      release()
+      console.debug(`[timeline] viewport-release sid=${id}`)
+      observer.disconnect()
+      rows.disconnect()
+      rowObserver = undefined
+      cancelAnimationFrame(frame)
+      clearOffsetReset()
+      tailFollow.cancel("deactivate")
+      bottomElasticity.cancel()
+      viewportAnchor = undefined
+      readingAnchor = undefined
+      navigationResetAt = 0
+      inputProvenance = undefined
+      touchGesture = undefined
+      touchOrigin = undefined
+      observerMeasurements.clear()
+      if (observerMeasurementFrame !== undefined) cancelAnimationFrame(observerMeasurementFrame)
+      observerMeasurementFrame = undefined
+      measurementBatchPending = false
+      measurementPassQueued = false
+      if (resizePinFrame !== undefined) cancelAnimationFrame(resizePinFrame)
+      resizePinFrame = undefined
+      resizePinnedIndexes = []
+      if (overscanTimer !== undefined) window.clearTimeout(overscanTimer)
+      overscanTimer = undefined
+      if (prewarmTimer !== undefined) window.clearTimeout(prewarmTimer)
+      prewarmTimer = undefined
+      cancelPrewarmIdle?.()
+      cancelPrewarmIdle = undefined
+    })
+    if (resumed) return
     // Initial setup does not know the viewport width and accepts cached rows
     // provisionally. Preserve compatible itemSizeCache entries; a full
     // measure() would otherwise discard every valid cached height on each
@@ -1649,7 +1706,7 @@ export function MessageTimeline(props: {
     // cold/prefetched data covered, but do not animate a spinner over a fully
     // restored viewport just to wait for three otherwise identical frames.
     queueMicrotask(() => {
-      if (!mounted || !root.isConnected || root !== listRoot()) return
+      if (!isCurrent()) return
       const id = sessionID()
       const empty = () =>
         !!id &&
@@ -1672,7 +1729,7 @@ export function MessageTimeline(props: {
         return
       }
       queueMicrotask(() => {
-        if (!mounted || !root.isConnected || root !== listRoot()) return
+        if (!isCurrent()) return
         const current = props.navigationState()
         if (current.sessionKey !== token.sessionKey || current.generation !== token.generation) return
         const hydrated = hydrateCachedViewportTools(root)
@@ -1705,6 +1762,18 @@ export function MessageTimeline(props: {
       })
     })
   }
+  createEffect(
+    on(
+      () => [active(), listRoot()] as const,
+      ([enabled, root]) => {
+        if (!enabled) {
+          wasDeactivated = hasBound
+          return
+        }
+        if (root?.isConnected && virtualContent) activateViewport(root, virtualContent)
+      },
+    ),
+  )
   let touchSequence = 0
   const markBoundaryGesture = (
     root: HTMLDivElement,
@@ -1752,7 +1821,7 @@ export function MessageTimeline(props: {
     event: Event & { currentTarget: HTMLDivElement },
   ) => {
     const root = event.currentTarget
-    if (!mounted || root !== listRoot() || !root.isConnected) return
+    if (!canLayout() || root !== listRoot() || !root.isConnected) return
     const user = inputProvenance !== undefined
     const motion = scrollLedger.observe(geometry.scrollTop, { user: user && !activeNavigation() })
     if (lagging()) {
@@ -1762,10 +1831,12 @@ export function MessageTimeline(props: {
       )
     }
     props.onScheduleScrollState(root, geometry)
+    if (!canLayout()) return
     sessionFind.refreshHighlights()
     if (activeNavigation() || !user || Math.abs(motion.userDisplacement) < 0.01) return
     refreshUserScrollAnchors(root, geometry.scrollTop)
     props.onUserScroll()
+    if (!canLayout()) return
     const cachedGap = geometry.scrollHeight - geometry.clientHeight - geometry.scrollTop
     const physicalGap = physicalScrollGap(root)
     if (inputProvenance?.direction === "down" && motion.userDisplacement > 0 && atPhysicalBottom(root)) {
@@ -1773,7 +1844,7 @@ export function MessageTimeline(props: {
         timelineLag("return-bottom", `cachedGap=${Math.round(cachedGap)} physicalGap=${Math.round(physicalGap)}`)
       props.onUserMotion?.({ direction: "down", atBottom: true })
     }
-    props.onHistoryScroll(geometry.scrollTop)
+    if (canLayout()) props.onHistoryScroll(geometry.scrollTop)
     // Refresh find highlights after scroll (mounted rows change)
     sessionFind.refreshHighlights()
   }
@@ -1875,7 +1946,7 @@ export function MessageTimeline(props: {
       on(
         () => {
           const part = current()
-          return `${part?.id ?? "empty"}:${part?.state.status ?? "empty"}:${running()}`
+          return `${part?.id ?? "empty"}:${part?.state.status ?? "empty"}:${running()}:${active()}`
         },
         () => {
           const part = current()
@@ -1883,7 +1954,7 @@ export function MessageTimeline(props: {
             `[tool-group] activity sid=${sessionID()} part=${part?.id} tool=${part?.tool} status=${part?.state.status} count=${refs().length} continuing=${input.item().continuing === true} end=${input.item().end ?? "none"} timer=${running() ? "start" : "stop"}`,
           )
           setNow(Date.now())
-          if (!running()) return
+          if (!active() || !running()) return
           const timer = setInterval(() => setNow(Date.now()), 100)
           onCleanup(() => clearInterval(timer))
         },
@@ -1935,6 +2006,7 @@ export function MessageTimeline(props: {
       })
     })
     const onOpenChange = (value: boolean) => {
+      if (!canLayout()) return
       props.onReadingTakeover?.()
       console.debug(
         `[tool-group] toggle sid=${sessionID()} key=${TimelineRow.key(input.item())} open=${value} virtualDetails=${refs().length}`,
@@ -2101,6 +2173,7 @@ export function MessageTimeline(props: {
                       <Show when={part()}>
                         {(part) => (
                           <DeferredMessagePart
+                            active={canLayout()}
                             sessionID={sessionID() ?? item().userMessageID}
                             part={part()}
                             message={message()}
@@ -2127,6 +2200,7 @@ export function MessageTimeline(props: {
                         <Show when={contextPart(key)}>
                           {(part) => (
                             <DeferredMessagePart
+                              active={canLayout()}
                               sessionID={sessionID() ?? item().userMessageID}
                               part={part()}
                               message={message()}
@@ -2188,6 +2262,7 @@ export function MessageTimeline(props: {
           <TimelineRowFrame row={item}>
             <div class="w-full px-4 md:px-5">
               <TimelineDiffSummaryRow
+                active={canLayout()}
                 diffs={item().diffs}
                 onReviewDiff={(file, event) =>
                   props.onReviewTurnDiff?.({ userMessageID: item().userMessageID, file, event })
@@ -2295,14 +2370,14 @@ export function MessageTimeline(props: {
           part?.type !== "reasoning" || !!element?.querySelector('[data-component="reasoning-part"][data-mode="full"]'),
       })
     }
-    // Height commits arrive through the virtualizer's single ResizeObserver
-    // (see the measureElement option): the observer's border-box entry needs
+    // The shared row observer's border-box entry needs
     // no layout read, and this handler applies the live-shrink guard, keeps
     // the overflow signal fresh, persists into the row cache (C2), and
     // schedules the post-batch anchor/bottom pass. The returned number is the
     // size the virtualizer should adopt.
     const handleRowHeight = (raw: number) => {
       const virtual = item().size
+      if (!canLayout()) return virtual
       const live = liveMeasured()
       const pending = markdownPending()
       const toolDetailsMounted = (() => {
@@ -2385,11 +2460,7 @@ export function MessageTimeline(props: {
       // value and completed resizeItem. Running it here would compensate the
       // same height delta once, then TanStack would compensate it again.
       measurementBatchPending = true
-      // TanStack's ResizeObserver closes over its original resizeItem function,
-      // so the wrapper below is not a reliable scheduling hook for observed
-      // entries. Queue from the measurement handler itself; the microtask runs
-      // after TanStack consumes this returned size, and queueMeasurementPass
-      // coalesces every entry in the same observer batch.
+      // Coalesce every entry in the same observer batch.
       queueMeasurementPass()
       cacheCommittedRowHeight(input.rowKey, raw)
       const delta = raw - virtual
@@ -2406,13 +2477,11 @@ export function MessageTimeline(props: {
       const mountedElement = element
       elementRowKey.set(mountedElement, input.rowKey)
       rowHeightHandlers.set(input.rowKey, handleRowHeight)
-      // Registers the element with the virtualizer's shared ResizeObserver.
-      // The synchronous path returns the current virtual size (zero layout
-      // reads); the observer's initial entry commits the real height in the
-      // same frame, before paint.
-      virtualizer.measureElement(mountedElement)
+      rowElements.set(input.rowKey, mountedElement)
+      rowObserver?.observe(mountedElement, { box: "border-box" })
       if (lagging()) {
         markdownObserver = new MutationObserver((records) => {
+          if (!canLayout()) return
           for (const record of records) {
             const target = record.target
             if (!(target instanceof HTMLElement)) continue
@@ -2437,7 +2506,11 @@ export function MessageTimeline(props: {
     })
     onCleanup(() => {
       rowHeightHandlers.delete(input.rowKey)
-      if (element) elementRowKey.delete(element)
+      rowElements.delete(input.rowKey)
+      if (element) {
+        rowObserver?.unobserve(element)
+        elementRowKey.delete(element)
+      }
       markdownObserver?.disconnect()
     })
     return (
@@ -2484,15 +2557,18 @@ export function MessageTimeline(props: {
       data-component="message-timeline"
       data-session-id={sessionID()}
       data-owner-session-key={ownerSessionKey}
+      data-timeline-active={props.active}
       data-viewport-intent={props.navigationState().target?.kind ?? "none"}
       data-viewport-generation={String(props.navigationState().generation)}
       class="relative w-full h-full min-w-0"
     >
       <ScrollView
         viewportRef={bindListRoot}
-        scrollContentHeight={virtualizer.getTotalSize()}
+        active={canLayout()}
+        scrollContentHeight={virtualHeight()}
         scrollViewportHeight={listSize().height}
         onWheel={(event) => {
+          if (!canLayout()) return
           // Real user input immediately revokes the programmatic-scroll marker.
           markToolHydrationScrollActivity()
           const delta = normalizeWheelDelta({
@@ -2529,6 +2605,7 @@ export function MessageTimeline(props: {
           }
         }}
         onTouchStart={(event) => {
+          if (!canLayout()) return
           bottomElasticity.cancel()
           touchSequence += 1
           touchGesture = event.touches.length === 1 ? event.touches[0]?.clientY : undefined
@@ -2536,6 +2613,7 @@ export function MessageTimeline(props: {
           markBoundaryGesture(event.currentTarget, event.target, 0, "touch")
         }}
         onTouchMove={(event) => {
+          if (!canLayout()) return
           const next = event.touches[0]?.clientY
           if (event.touches.length !== 1 || touchGesture === undefined || next === undefined) {
             touchGesture = undefined
@@ -2562,28 +2640,33 @@ export function MessageTimeline(props: {
           touchOrigin = event.touches[0].clientX
         }}
         onTouchEnd={() => {
+          if (!canLayout()) return
           touchGesture = undefined
           touchOrigin = undefined
           bottomElasticity.release()
         }}
         onTouchCancel={() => {
+          if (!canLayout()) return
           touchGesture = undefined
           touchOrigin = undefined
           inputProvenance = undefined
           bottomElasticity.cancel()
         }}
         onPointerDown={(event) => {
+          if (!canLayout()) return
           bottomElasticity.cancel()
           if (event.target === event.currentTarget)
             props.onMarkScrollGesture(event.currentTarget, { kind: "other", top: event.currentTarget.scrollTop })
         }}
         onMouseUp={(event) => {
+          if (!canLayout()) return
           const selection = window.getSelection()
           if (!selection || selection.isCollapsed || !selection.anchorNode) return
           if (event.currentTarget.contains(selection.anchorNode)) props.onReadingTakeover?.()
         }}
-        onKeyDown={() => bottomElasticity.cancel()}
+        onKeyDown={() => canLayout() && bottomElasticity.cancel()}
         onScrollInput={(root, input) => {
+          if (!canLayout()) return
           bottomElasticity.cancel()
           props.onMarkScrollGesture(root, input ?? { kind: "other", top: root.scrollTop })
           inputProvenance = {
@@ -2607,24 +2690,28 @@ export function MessageTimeline(props: {
           }}
           data-timeline-virtual-content
           style={{
-            height: `${virtualizer.getTotalSize()}px`,
+            height: `${virtualHeight()}px`,
             position: "relative",
             width: "100%",
             visibility: firstLayoutSettled() ? undefined : "hidden",
           }}
         >
-          <For each={virtualRowKeys()}>{(rowKey) => <VirtualTimelineRow rowKey={rowKey} />}</For>
-          <Show when={timelineRows().length > 0}>
+          <MarkdownActive.Provider value={canLayout}>
+            <For each={virtualRowKeys()}>{(rowKey) => <VirtualTimelineRow rowKey={rowKey} />}</For>
+          </MarkdownActive.Provider>
+          <Show when={virtualHeight() > 64}>
             <div
               aria-hidden="true"
               class="h-16 absolute top-0 left-0 w-full"
-              style={{ transform: `translateY(${virtualizer.getTotalSize() - 64}px)` }}
+              style={{ transform: `translateY(${virtualHeight() - 64}px)` }}
             />
           </Show>
         </div>
       </ScrollView>
-      <SessionSelectionToolbar root={() => listRoot()} onPrompt={props.onSelectionToPrompt} />
-      <Show when={sessionFind.open()}>
+      <Show when={canLayout()}>
+        <SessionSelectionToolbar root={listRoot} onPrompt={props.onSelectionToPrompt} />
+      </Show>
+      <Show when={canLayout() && sessionFind.open()}>
         <FileSearchBar
           pos={sessionFind.pos}
           query={sessionFind.query}

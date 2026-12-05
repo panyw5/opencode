@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createSignal, onCleanup, Show } from "solid-js"
 import { Part as MessagePart, type MessagePartProps } from "@opencode-ai/ui/message-part"
 import {
   isToolPartHydrated,
@@ -63,6 +63,7 @@ function ToolPartPlaceholder() {
 
 export type DeferredMessagePartProps = MessagePartProps & {
   sessionID: string
+  active?: boolean
 }
 
 export function DeferredMessagePart(props: DeferredMessagePartProps) {
@@ -72,6 +73,8 @@ export function DeferredMessagePart(props: DeferredMessagePartProps) {
   const deferrable = () => shouldDeferToolPart(props.part, props.defaultOpen)
   const [hydrated, setHydrated] = createSignal(!deferrable() || isToolPartHydrated(hydrationKey))
   let placeholder: HTMLDivElement | undefined
+  const active = () => props.active !== false
+  let probeFrame: number | undefined
 
   // Sample once per mounted part. Hydration can be a hot path during scrolling;
   // synchronous localStorage reads do not belong in each hydration attempt.
@@ -90,9 +93,7 @@ export function DeferredMessagePart(props: DeferredMessagePartProps) {
   }
 
   const hydrate = (source: "focus" | "pointer" | "reactive" | "viewport") => {
-    if (hydrated()) return
-    stopViewportObserve?.()
-    stopViewportObserve = undefined
+    if (!active() || hydrated()) return
     const profiling = lagging()
     const started = profiling ? performance.now() : 0
     const row = profiling ? placeholder?.closest<HTMLElement>("[data-timeline-key]") : undefined
@@ -106,7 +107,9 @@ export function DeferredMessagePart(props: DeferredMessagePartProps) {
     if (!profiling) return
     const committed = performance.now()
     logHydrate("commit", source, `row=${rowKey} sync=${Math.round(committed - started)} before=${Math.round(before)}`)
-    requestAnimationFrame(() => {
+    probeFrame = requestAnimationFrame(() => {
+      probeFrame = undefined
+      if (!active()) return
       const after = row?.isConnected ? row.getBoundingClientRect().height : 0
       const nodes = row?.isConnected ? row.querySelectorAll("*").length : 0
       logHydrate(
@@ -122,20 +125,22 @@ export function DeferredMessagePart(props: DeferredMessagePartProps) {
     if (!deferrable()) hydrate("reactive")
   })
 
-  let stopViewportObserve: (() => void) | undefined
-
-  onMount(() => {
-    logHydrate("mount", "lifecycle", `hydrated=${String(hydrated())} deferrable=${String(deferrable())}`)
-    if (hydrated()) return
+  createEffect(() => {
+    if (!active() || hydrated() || !placeholder) return
     // Hydrate as the placeholder approaches the viewport (shared observer,
     // 300px margin) instead of eagerly during the idle callback — offscreen
     // rows stay skeletons and cost nothing.
-    stopViewportObserve = observeToolPartViewport(placeholder!, () => hydrate("viewport"))
+    onCleanup(observeToolPartViewport(placeholder, () => hydrate("viewport")))
+  })
+  createEffect(() => {
+    if (!active()) return
+    onCleanup(() => {
+      if (probeFrame !== undefined) cancelAnimationFrame(probeFrame)
+    })
   })
 
   onCleanup(() => {
     logHydrate("unmount", "lifecycle", `hydrated=${String(hydrated())}`, initialPart)
-    stopViewportObserve?.()
     // Scrolled away: drop a viewport-only hydration so remounts re-enter the
     // cheap placeholder path; user-opened cards stay hydrated forever.
     releaseToolPartHydration(hydrationKey)

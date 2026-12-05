@@ -42,6 +42,7 @@ export type SessionFindController = SessionFindState & {
 export function createSessionFind(opts: {
   virtualizer: Virtualizer<HTMLDivElement, HTMLDivElement>
   listRoot: () => HTMLDivElement | undefined
+  active?: () => boolean
   timelineRows: () => TimelineRow.TimelineRow[]
   rowByKey: () => Map<string, TimelineRow.TimelineRow>
   getMessageParts: (messageID: string) => Part[]
@@ -50,8 +51,9 @@ export function createSessionFind(opts: {
   onRelease?: (reason: "open" | "query" | "close" | "empty") => void
 }): SessionFindController {
   let input: HTMLInputElement | undefined
-  let highlightFrame: number | undefined
+  let focusFrame: number | undefined
   let mountedRowsFrame: number | undefined
+  const active = () => opts.active?.() !== false
   let queryVersion = 0
   let highlightedTarget = ""
 
@@ -206,7 +208,7 @@ export function createSessionFind(opts: {
 
   function applyHighlights(currentMatch: FindMatch | undefined) {
     const listRoot = opts.listRoot()
-    if (!listRoot) return
+    if (!active() || !listRoot) return
 
     if (!supportsHighlightAPI()) return
 
@@ -311,7 +313,7 @@ export function createSessionFind(opts: {
     const current = currentMatch()
     if (current) setState("index", matches.indexOf(current))
     if (
-      state.open &&
+      active() && state.open &&
       state.query === previousQuery &&
       previousMatch &&
       !matches.some(
@@ -329,7 +331,7 @@ export function createSessionFind(opts: {
 
   // Re-apply highlights when virtualizer items change (scrolling causes mount/unmount)
   const scheduleMountedRowsHighlight = () => {
-    if (!state.open) return
+    if (!active() || !state.open) return
     if (mountedRowsFrame !== undefined) cancelAnimationFrame(mountedRowsFrame)
     mountedRowsFrame = requestAnimationFrame(() => {
       mountedRowsFrame = undefined
@@ -356,6 +358,7 @@ export function createSessionFind(opts: {
   }
 
   const focus = (query?: string) => {
+    if (!active()) return
     opts.onRelease?.("open")
     if (!state.open) setState("open", true)
 
@@ -373,27 +376,38 @@ export function createSessionFind(opts: {
       }
     }
 
-    requestAnimationFrame(() => {
+    if (focusFrame !== undefined) cancelAnimationFrame(focusFrame)
+    focusFrame = requestAnimationFrame(() => {
+      focusFrame = undefined
+      if (!active()) return
       positionBar()
       input?.focus()
       input?.select()
     })
   }
 
-  const close = () => {
+  const reset = () => {
+    if (!state.open) return
     setState("open", false)
     setState("query", "")
     setState("count", 0)
     setState("index", 0)
     setState("selected", undefined)
     clearFindHighlights()
-    if (highlightFrame !== undefined) cancelAnimationFrame(highlightFrame)
+    if (focusFrame !== undefined) cancelAnimationFrame(focusFrame)
     if (mountedRowsFrame !== undefined) cancelAnimationFrame(mountedRowsFrame)
+    focusFrame = undefined
+    mountedRowsFrame = undefined
+    highlightedTarget = ""
+  }
+  const close = () => {
+    if (!active()) return
+    reset()
     opts.onRelease?.("close")
   }
 
   const next = (dir: 1 | -1) => {
-    if (!state.open) return
+    if (!active() || !state.open) return
     const total = allMatches().length
     if (total <= 0) return
 
@@ -405,6 +419,7 @@ export function createSessionFind(opts: {
   }
 
   const setQuery = (value: string) => {
+    if (!active()) return
     opts.onRelease?.("query")
     queryVersion++
     setState("query", value)
@@ -423,22 +438,20 @@ export function createSessionFind(opts: {
   // --- FindHost registration ---
 
   const host: FindHost = {
-    element: () => opts.listRoot(),
+    element: () => (active() ? opts.listRoot() : undefined),
     open: focus,
     close,
     next,
-    isOpen: () => state.open,
+    isOpen: () => active() && state.open,
   }
 
-  // Register immediately so the page.find command can discover this host.
-  const unregister = registerFindHost(host)
-
-  // Cleanup on dispose
-  onCleanup(() => {
-    unregister()
-    if (highlightFrame !== undefined) cancelAnimationFrame(highlightFrame)
-    if (mountedRowsFrame !== undefined) cancelAnimationFrame(mountedRowsFrame)
-    clearFindHighlights()
+  createEffect(() => {
+    if (!active()) return
+    const unregister = registerFindHost(host)
+    onCleanup(() => {
+      reset()
+      unregister()
+    })
   })
 
   // --- Public API ---
@@ -470,6 +483,7 @@ export function createSessionFind(opts: {
     },
     refreshHighlights: scheduleMountedRowsHighlight,
     positionMatch: (target: FindNavigationTarget): FindPositionResult => {
+      if (!active()) return { available: false, aligned: false, geometry: "inactive" }
       const listRoot = opts.listRoot()
       if (!state.open || target.query !== state.query || target.queryVersion !== queryVersion) {
         debugFind(

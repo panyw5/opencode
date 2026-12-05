@@ -13,6 +13,28 @@ function transition(state: SessionRenderState, ...events: Parameters<typeof redu
 }
 
 describe("session render state", () => {
+  test("keepalive resume immediately exposes only the matching mounted session", () => {
+    const entering = reduceSessionRenderState(initialSessionRenderState, {
+      type: "session-change",
+      sessionID,
+      sessionKey: `project/${sessionID}`,
+      cached: true,
+    })
+    expect(reduceSessionRenderState(entering, { type: "keepalive-resume", sessionID, sessionKey: "stale" })).toBe(
+      entering,
+    )
+    const resumed = reduceSessionRenderState(entering, {
+      type: "keepalive-resume",
+      sessionID,
+      sessionKey: entering.sessionKey!,
+    })
+    expect(resumed.phase).toBe("interactive")
+    expect(resumed.overlay).toBe("hidden")
+    expect(reduceSessionRenderState(resumed, { type: "content-ready", sessionID })).toBe(resumed)
+    expect(reduceSessionRenderState(resumed, { type: "settle", sessionID, generation: entering.generation })).toBe(
+      resumed,
+    )
+  })
   test("a validated warm viewport skips the spinner and fade, not the initial data-only hit", () => {
     const entering = reduceSessionRenderState(initialSessionRenderState, {
       type: "session-change",

@@ -3,6 +3,7 @@ import { base64Encode } from "@opencode-ai/core/util/encode"
 import { fixture, pageMessages } from "./session-timeline.fixture"
 import { trackPageErrors, expectNoSmokeErrors } from "../utils/errors"
 import { mockOpenCodeServer } from "../utils/mock-server"
+import { activeTimelineSelector, activeTimelineViewportSelector } from "../selectors"
 
 const forbiddenText = ["Load details", "Show earlier steps"]
 
@@ -88,7 +89,7 @@ test.describe("smoke: session timeline", () => {
     const overlay = page.locator('[data-component="sidebar-dismiss-overlay"]')
     if (await overlay.isVisible()) await overlay.click({ force: true })
 
-    const scroller = page.locator('[data-component="message-timeline"] [data-slot="scroll-view-viewport"]')
+    const scroller = timelineScroller(page)
     await expect(scroller.locator("[data-timeline-row]").first()).toBeVisible()
     await expect.poll(() => scroller.evaluate((root) => root.scrollHeight - root.clientHeight)).toBeGreaterThan(100)
     const bottomGap = () => scroller.evaluate((root) => root.scrollHeight - root.clientHeight - root.scrollTop)
@@ -122,9 +123,7 @@ test.describe("smoke: session timeline", () => {
       await configureSmokePage(page, fixture.directory)
       await navigateToSession(page, fixture.directory, fixture.targetID, fixture.expected.targetTitle)
       await expectSessionReady(page)
-      const scroller = page.locator(
-        '[data-component="message-timeline"] > [data-component="scroll-view"] > [data-slot="scroll-view-viewport"]',
-      )
+      const scroller = timelineScroller(page)
       await scroller.evaluate((root) => (root.scrollTop = root.scrollHeight))
       await expect
         .poll(() => scroller.evaluate((root) => root.scrollHeight - root.clientHeight - root.scrollTop))
@@ -213,8 +212,8 @@ test.describe("smoke: session timeline", () => {
 })
 
 async function expectPatchDiffExpandable(page: Page) {
-  const tool = page.locator('[data-component="apply-patch-tool"]').last()
-  const scroller = page.locator('[data-slot="scroll-view-viewport"]').first()
+  const scroller = timelineScroller(page)
+  const tool = scroller.locator('[data-component="apply-patch-tool"]').last()
   const sidebarOverlay = page.locator('[data-component="sidebar-dismiss-overlay"]')
   if (await sidebarOverlay.isVisible()) await sidebarOverlay.click({ force: true })
   await scroller.hover()
@@ -267,7 +266,7 @@ async function configureSmokePage(page: Page, directory: string) {
     )
   }, directory)
 
-  await page.addInitScript(() => {
+  await page.addInitScript((viewportSelector) => {
     const smoke = window as SmokeWindow
     smoke.__timelineSmokeErrorToasts = []
     smoke.__timelineSmokeForbiddenText = []
@@ -276,9 +275,7 @@ async function configureSmokePage(page: Page, directory: string) {
       [el.dataset.timelinePartId, ...(el.dataset.timelinePartIds?.split(",") ?? [])].filter((id): id is string => !!id)
 
     smoke.__timelineSmokeState = () => {
-      const scroller = [...document.querySelectorAll<HTMLElement>('[data-slot="scroll-view-viewport"]')].find((el) =>
-        el.querySelector("[data-timeline-row], [data-session-title]"),
-      )
+      const scroller = document.querySelector<HTMLElement>(viewportSelector)
       if (!scroller) {
         return {
           ids: [],
@@ -352,7 +349,7 @@ async function configureSmokePage(page: Page, directory: string) {
         const text = toast.textContent?.trim()
         if (text && !smoke.__timelineSmokeErrorToasts!.includes(text)) smoke.__timelineSmokeErrorToasts!.push(text)
       }
-      const text = document.body?.textContent ?? ""
+      const text = document.querySelector(viewportSelector)?.textContent ?? ""
       for (const value of ["Load details", "Show earlier steps"]) {
         if (text.includes(value) && !smoke.__timelineSmokeForbiddenText!.includes(value)) {
           smoke.__timelineSmokeForbiddenText!.push(value)
@@ -368,12 +365,12 @@ async function configureSmokePage(page: Page, directory: string) {
           recordFrame = undefined
           record()
         })
-      }).observe(root, { childList: true, subtree: true })
+      }).observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-active"] })
       record()
     }
     if (document.documentElement ?? document.body) start()
     else document.addEventListener("DOMContentLoaded", start, { once: true })
-  })
+  }, activeTimelineViewportSelector)
 }
 
 async function expectCanScrollToStart(
@@ -440,7 +437,7 @@ async function timelineState(page: Page) {
 }
 
 function timelineScroller(page: Page) {
-  return page.locator('[data-slot="scroll-view-viewport"]', { has: page.locator("[data-timeline-row]") })
+  return page.locator(activeTimelineViewportSelector)
 }
 
 async function pointAtTimeline(page: Page) {
@@ -450,17 +447,9 @@ async function pointAtTimeline(page: Page) {
 }
 
 async function scrollTimelineUp(page: Page, before: SmokeState) {
-  return page.evaluate(
-    (prev) =>
+  return timelineScroller(page).evaluate(
+    (scroller, prev) =>
       new Promise<boolean>((resolve) => {
-        const scroller = [...document.querySelectorAll<HTMLElement>('[data-slot="scroll-view-viewport"]')].find((el) =>
-          el.querySelector("[data-timeline-row], [data-session-title]"),
-        )
-        if (!scroller) {
-          resolve(false)
-          return
-        }
-
         scroller.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -1, deltaMode: 0 }))
         scroller.scrollTop = Math.max(0, scroller.scrollTop - Math.max(80, Math.round(scroller.clientHeight * 0.45)))
 
@@ -565,7 +554,7 @@ async function expectSessionTimelineReady(
   errors: string[],
 ) {
   await waitForTimelineStable(page)
-  for (const text of forbiddenText) await expect(page.getByText(text)).toHaveCount(0)
+  for (const text of forbiddenText) await expect(page.locator(activeTimelineSelector).getByText(text)).toHaveCount(0)
   const currentState = await timelineState(page)
   expectNoSmokeErrors(errors, currentState.errorToasts, currentState.forbiddenText)
   expectOrderedIDs(expectedPartIDs, currentState.ids, "mounted part")
@@ -612,10 +601,7 @@ async function navigateToSession(page: Page, directory: string, sessionId: strin
 async function expectSessionReady(page: Page) {
   await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
   await expect(page.locator('[data-slot="session-render-overlay"]')).toHaveCount(0)
-  const scroller = page
-    .locator('[data-slot="scroll-view-viewport"]')
-    .filter({ has: page.locator("[data-timeline-key]") })
-    .first()
+  const scroller = timelineScroller(page)
   await expect(scroller).toBeVisible()
   await expect
     .poll(() =>

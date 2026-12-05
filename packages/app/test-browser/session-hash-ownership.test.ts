@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { createComponent, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import { render } from "solid-js/web"
-import { createBeforeLeave, createRouter, Route } from "@solidjs/router"
+import { createBeforeLeave, createRouter, Route, useLocation } from "@solidjs/router"
 import type { UserMessage } from "@opencode-ai/sdk/v2"
 import { useSessionHashScroll } from "../src/pages/session/use-session-hash-scroll"
 
@@ -79,7 +79,6 @@ function setup(options: { keepViewOnMount?: boolean } = {}) {
   const loadCalls: string[] = []
   const loadResolvers: Array<() => void> = []
   let controller!: Controller
-  const sessionKey = () => (historyFixture.current().value === "/session-b" ? "session-b" : "session-a")
 
   const loadMore = (sessionID: string) => {
     loadCalls.push(sessionID)
@@ -87,6 +86,8 @@ function setup(options: { keepViewOnMount?: boolean } = {}) {
   }
 
   const Harness = () => {
+    const location = useLocation()
+    const sessionKey = () => (location.pathname === "/session-b" ? "session-b" : "session-a")
     controller = useSessionHashScroll({
       sessionKey,
       sessionID: sessionKey,
@@ -147,6 +148,28 @@ test("metadata-only messages keep loading history until their parts arrive", asy
   expect(fixture.store.activeID).toBe("first")
   expect(fixture.controller().navigationState.historyPending).toBe(false)
   fixture.dispose()
+})
+
+test("keepalive restores reading without writing a hash or overriding an explicit jump", async () => {
+  const fixture = setup()
+  try {
+    await tick()
+    fixture.history.external("/session-b")
+    await tick()
+    const writes = fixture.history.calls.length
+    fixture.controller().restoreViewport("session-a", "reading")
+    expect(fixture.controller().viewportIntent()).toEqual({ kind: "live" })
+    fixture.controller().restoreViewport("session-b", "reading")
+    expect(fixture.controller().viewportIntent()).toEqual({ kind: "reading" })
+    expect(fixture.history.calls).toHaveLength(writes)
+
+    fixture.history.external("/session-b#message-target")
+    await tick()
+    fixture.controller().restoreViewport("session-b", "reading")
+    expect(fixture.controller().viewportIntent()).toMatchObject({ kind: "message", id: "target" })
+  } finally {
+    fixture.dispose()
+  }
 })
 
 test("user takeover clears a pending message/hash and stale history completion cannot revive it", async () => {

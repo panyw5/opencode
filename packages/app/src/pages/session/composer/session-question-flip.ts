@@ -51,9 +51,10 @@ function viewportOf(element: HTMLElement | null): QuestionFlipViewport | undefin
   }
 }
 
-function currentViewport(): HTMLElement | null {
-  const element = document.querySelector('[data-component="message-timeline"] [data-slot="scroll-view-viewport"]')
-  return element instanceof HTMLElement ? element : null
+function currentViewport(sessionID: string): HTMLElement | null {
+  const element = document.querySelector(activeTimelineViewportSelector)
+  if (!(element instanceof HTMLElement)) return null
+  return element.closest<HTMLElement>(activeTimelineSelector)?.dataset.sessionId === sessionID ? element : null
 }
 
 function expired(snapshot: QuestionFlipSnapshot): boolean {
@@ -92,7 +93,11 @@ function matchSnapshot(sessionID: string | undefined): QuestionFlipSnapshot | un
 }
 
 function findQuestionTarget(root: ParentNode, snapshot: QuestionFlipSnapshot): HTMLElement | undefined {
-  const candidates = Array.from(root.querySelectorAll<HTMLElement>(QUESTION_TOOL_SELECTOR)).filter(visible)
+  const candidates = Array.from(root.querySelectorAll<HTMLElement>(QUESTION_TOOL_SELECTOR)).filter(
+    (element) =>
+      element.closest<HTMLElement>(activeTimelineSelector)?.dataset.sessionId === snapshot.sessionID &&
+      visible(element),
+  )
   const matching = candidates.filter((element) => element.dataset.sessionId === snapshot.sessionID)
   return matching.at(-1) ?? candidates.at(-1)
 }
@@ -154,7 +159,7 @@ export function captureQuestionFlipSource(input: {
     requestID: input.requestID,
     sessionID: input.sessionID,
     rect,
-    viewport: viewportOf(currentViewport()),
+    viewport: viewportOf(currentViewport(input.sessionID)),
     createdAt: performance.now(),
   }
 
@@ -181,7 +186,7 @@ export function playPendingQuestionFlip(input: { root: ParentNode; viewport: HTM
   if (recent?.requestID === snapshot.requestID) recent = undefined
 
   const shouldPin = snapshot.viewport ? snapshot.viewport.bottomGap <= QUESTION_FLIP_BOTTOM_THRESHOLD : false
-  if (shouldPin && viewport) {
+  if (shouldPin && viewport && viewport === currentViewport(snapshot.sessionID)) {
     viewport.scrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight)
   }
 
@@ -189,3 +194,4 @@ export function playPendingQuestionFlip(input: { root: ParentNode; viewport: HTM
   animateTarget(target, snapshot.rect, last)
   return true
 }
+import { activeTimelineSelector, activeTimelineViewportSelector } from "../timeline/selectors"

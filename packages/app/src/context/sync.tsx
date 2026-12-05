@@ -188,19 +188,21 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       const created = { directory, sessions: new Set<string>() }
       seen.set(directoryKey, created)
       while (seen.size > maxDirs) {
-        const first = seen.keys().next().value
-        if (!first) break
-        const staleEntry = seen.get(first)
-        const stale = [...(staleEntry?.sessions ?? [])]
+        // Keep bookkeeping for directories with mounted timelines so that
+        // their sessions can still be evicted normally after unmount.
+        const candidate = [...seen].find(
+          ([key, entry]) => key !== directoryKey && !globalSync.session.protectedCaches(entry.directory),
+        )
+        if (!candidate) break
+        const [first, staleEntry] = candidate
+        const stale = [...staleEntry.sessions]
         seen.delete(first)
-        if (!staleEntry || !globalSync.loaded(staleEntry.directory)) {
-          if (staleEntry) clearMeta(staleEntry.directory, stale)
+        if (!globalSync.loaded(staleEntry.directory)) {
+          clearMeta(staleEntry.directory, stale)
           continue
         }
-        if (staleEntry) {
-          const [, setStore] = globalSync.child(staleEntry.directory, { bootstrap: false })
-          evict(staleEntry.directory, setStore, stale)
-        }
+        const [, setStore] = globalSync.child(staleEntry.directory, { bootstrap: false })
+        evict(staleEntry.directory, setStore, stale)
       }
       return created.sessions
     }
@@ -239,6 +241,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         seen: seenFor(directory),
         keep: sessionID,
         limit: SESSION_CACHE_LIMIT,
+        preserve: globalSync.session.protectedCaches(directory),
       })
       evict(directory, setStore, stale)
     }
@@ -318,6 +321,10 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       },
       session: {
         get: getSession,
+        /** Register the returned release function with the timeline slot's onCleanup. */
+        retainMessages(sessionID: string) {
+          return globalSync.session.retainMessages(sdk.directory, sessionID)
+        },
         revert: {
           pending(sessionID: string) {
             return globalSync.session.history.pending(sdk.directory, sessionID)

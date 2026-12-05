@@ -21,6 +21,7 @@ import { applyDirectoryEvent, applyGlobalEvent, cleanupDroppedSessionCaches } fr
 import { createRefreshQueue } from "./global-sync/queue"
 import { clearSessionPrefetch, clearSessionPrefetchDirectory, markSessionCold } from "./global-sync/session-prefetch"
 import { canCoolSessionCache, coolSessionCaches } from "./global-sync/session-cache"
+import { createSessionCacheProtection } from "./global-sync/session-cache-protection"
 import { loadRootSessions } from "./global-sync/session-load"
 import { createSessionListRequests, mergeSessionListSnapshot } from "./global-sync/session-list-snapshot"
 import { sessionDataMutation } from "./global-sync/session-data-event"
@@ -74,6 +75,9 @@ function createGlobalSync() {
   const pathContext = (directory: string) =>
     workspacePathContext({ os: platform.os, isLocal: !!server.isLocal(), directory })
   const storeKey = (directory: string) => workspaceKey(directory, pathContext(directory))
+  const cacheProtection = createSessionCacheProtection(
+    (directory) => `${domainFromDirectory(directory)}\n${storeKey(directory)}`,
+  )
   const owner = getOwner()
   if (!owner) throw new Error("GlobalSync must be created within owner")
   const [version, setVersion] = createSignal(0)
@@ -585,6 +589,8 @@ function createGlobalSync() {
 
   const sessionApi = {
     ...sessionService.api,
+    retainMessages: cacheProtection.retain,
+    protectedCaches: cacheProtection.sessions,
     cool(directory: string, sessionIDs: string[]) {
       const key = storeKey(directory)
       const child = children.lookup(key)
@@ -594,7 +600,10 @@ function createGlobalSync() {
         )
         return []
       }
-      const cooling = sessionIDs.filter((sessionID) => canCoolSessionCache(child[0], sessionID))
+      const protectedIDs = new Set(cacheProtection.sessions(directory))
+      const cooling = sessionIDs.filter(
+        (sessionID) => !protectedIDs.has(sessionID) && canCoolSessionCache(child[0], sessionID),
+      )
       const kept = sessionIDs.filter((sessionID) => !cooling.includes(sessionID))
       console.debug(
         `[global-sync] session cache cool directory=${key} requested=${String(sessionIDs.length)} cooled=${String(cooling.length)} kept=${String(kept.length)} keptIDs=${kept.join(",") || "none"}`,

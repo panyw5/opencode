@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test"
 import { test, expect } from "../fixtures"
 import { withSession } from "../actions"
 import { createSdk, modKey } from "../utils"
-import { promptSelector } from "../selectors"
+import { activeTimelineSelector, promptSelector, timelineMessageSelector } from "../selectors"
 
 async function seedConversation(input: {
   page: Page
@@ -45,7 +45,7 @@ async function seedConversation(input: {
     .toBe(true)
 
   if (!userMessageID) throw new Error("Expected a user message id")
-  await expect(input.page.locator(`[data-message-id="${userMessageID}"]`)).toHaveCount(1, { timeout: 30_000 })
+  await expect(input.page.locator(timelineMessageSelector(userMessageID))).toHaveCount(1, { timeout: 30_000 })
   return { prompt, userMessageID }
 }
 
@@ -76,7 +76,7 @@ test("slash undo sets revert and restores prior prompt", async ({ page, withProj
         .toBe(seeded.userMessageID)
 
       await expect(seeded.prompt).toContainText(token)
-      await expect(page.locator(`[data-message-id="${seeded.userMessageID}"]`)).toHaveCount(0)
+      await expect(page.locator(timelineMessageSelector(seeded.userMessageID))).toHaveCount(0)
     })
   })
 })
@@ -123,7 +123,7 @@ test("slash redo clears revert and restores latest state", async ({ page, withPr
         .toBeUndefined()
 
       await expect(seeded.prompt).not.toContainText(token)
-      await expect(page.locator(`[data-message-id="${seeded.userMessageID}"]`)).toHaveCount(1)
+      await expect(page.locator(timelineMessageSelector(seeded.userMessageID))).toHaveCount(1)
     })
   })
 })
@@ -155,8 +155,8 @@ test("slash undo/redo traverses multi-step revert stack", async ({ page, withPro
 
       expect(first.userMessageID).not.toBe(second.userMessageID)
 
-      const firstMessage = page.locator(`[data-message-id="${first.userMessageID}"]`)
-      const secondMessage = page.locator(`[data-message-id="${second.userMessageID}"]`)
+      const firstMessage = page.locator(timelineMessageSelector(first.userMessageID))
+      const secondMessage = page.locator(timelineMessageSelector(second.userMessageID))
 
       await expect(firstMessage).toHaveCount(1)
       await expect(secondMessage).toHaveCount(1)
@@ -271,7 +271,7 @@ test("reverted messages stay removed after a new prompt and session switch", asy
         const removed = await seedConversation({ page, sdk, sessionID: target.id, token: removedToken })
         const laterRemoved = await seedConversation({ page, sdk, sessionID: target.id, token: laterRemovedToken })
         const removedIDs = [removed.userMessageID, laterRemoved.userMessageID]
-        const removedMessages = removedIDs.map((id) => page.locator(`[data-message-id="${id}"]`))
+        const removedMessages = removedIDs.map((id) => page.locator(timelineMessageSelector(id)))
 
         await sdk.session.revert({ sessionID: target.id, messageID: removed.userMessageID })
         await expect
@@ -279,7 +279,7 @@ test("reverted messages stay removed after a new prompt and session switch", asy
             timeout: 30_000,
           })
           .toBe(removed.userMessageID)
-        await expect(page.locator(`[data-message-id="${first.userMessageID}"]`)).toHaveCount(1)
+        await expect(page.locator(timelineMessageSelector(first.userMessageID))).toHaveCount(1)
         for (const message of removedMessages) await expect(message).toHaveCount(0)
 
         await sdk.session.promptAsync({
@@ -318,9 +318,10 @@ test("reverted messages stay removed after a new prompt and session switch", asy
         await expect(page.locator(promptSelector)).toBeVisible()
 
         for (const message of removedMessages) await expect(message).toHaveCount(0)
-        await expect(page.getByText(removedToken, { exact: true })).toHaveCount(0)
-        await expect(page.getByText(laterRemovedToken, { exact: true })).toHaveCount(0)
-        await expect(page.getByText(replacementToken, { exact: true })).toHaveCount(1)
+        const timeline = page.locator(activeTimelineSelector)
+        await expect(timeline.getByText(removedToken, { exact: true })).toHaveCount(0)
+        await expect(timeline.getByText(laterRemovedToken, { exact: true })).toHaveCount(0)
+        await expect(timeline.getByText(replacementToken, { exact: true })).toHaveCount(1)
       })
     })
   })

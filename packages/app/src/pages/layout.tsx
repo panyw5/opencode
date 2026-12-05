@@ -1153,12 +1153,13 @@ export default function Layout(props: ParentProps) {
   }
 
   const markPrefetched = (directory: string, sessionID: string) => {
-    const lru = lruFor(directory)
+    const preserve = new Set(globalSync.session.protectedCaches(directory))
+    if (params.id && workspaceKey(directory) === routeKey()) preserve.add(params.id)
     return pickSessionCacheEvictions({
-      seen: lru,
+      seen: lruFor(directory),
       keep: sessionID,
       limit: PREFETCH_MAX_SESSIONS_PER_DIR,
-      preserve: params.id && workspaceKey(directory) === routeKey() ? [params.id] : undefined,
+      preserve,
     })
   }
 

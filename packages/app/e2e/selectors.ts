@@ -1,3 +1,8 @@
+import { activeTimelineSelector } from "../src/pages/session/timeline/selectors"
+
+export { activeTimelineSelector, activeTimelineViewportSelector } from "../src/pages/session/timeline/selectors"
+export const timelineMessageSelector = (id: string) => `${activeTimelineSelector} [data-message-id="${id}"]`
+
 export const promptSelector = '[data-component="prompt-input"]'
 export const terminalPanelSelector = '#terminal-panel[aria-hidden="false"]'
 export const terminalSelector = `${terminalPanelSelector} [data-component="terminal"]`
