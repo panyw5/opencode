@@ -137,7 +137,10 @@ const log = Log.create({ service: "session.prompt" })
 const elog = EffectLogger.create({ service: "session.prompt" })
 
 export interface Interface {
-  readonly cancel: (sessionID: SessionID) => Effect.Effect<void>
+  readonly cancel: (
+    sessionID: SessionID,
+    opts?: { readonly mode?: SessionRunState.StopMode },
+  ) => Effect.Effect<void>
   readonly flush: (sessionID: SessionID) => Effect.Effect<void>
   readonly drain: (sessionID: SessionID) => Effect.Effect<void>
   readonly prompt: (input: PromptInput) => Effect.Effect<MessageV2.WithParts, Image.Error>
@@ -193,12 +196,47 @@ export const layer = Layer.effect(
     const inbox = yield* SessionInput.Service
     const backgroundPro = yield* BackgroundGptPro.Service
     const browser = yield* Browser.Service
-    type InboxRecoveryState = { initialized: boolean; draining: Set<SessionID>; requested: Set<SessionID> }
+    type InboxRecoveryState = { initialized: boolean }
     const inboxRecovery = yield* InstanceState.make<InboxRecoveryState>(() =>
-      Effect.succeed({ initialized: false, draining: new Set<SessionID>(), requested: new Set<SessionID>() }),
+      Effect.succeed({ initialized: false }),
     )
     let promoteInbox: (sessionID: SessionID) => Effect.Effect<number> = () => Effect.succeed(0)
-    let requestDrain: (sessionID: SessionID) => Effect.Effect<void> = () => Effect.void
+    let drainStep: SessionRunState.DrainHandler = () => Effect.void
+    const ensureDrainRegistered = () => state.registerDrain((sessionID, source) => drainStep(sessionID, source))
+    const scheduleDrain = (sessionID: SessionID, source: string) =>
+      ensureDrainRegistered().pipe(Effect.andThen(state.scheduleDrain(sessionID, source)))
+    const requestDrain = (sessionID: SessionID, source = "explicit-drain") =>
+      ensureDrainRegistered().pipe(Effect.andThen(state.drainNow(sessionID, source)))
+    const claimMaterializedInboxOnCancel = Effect.fn("SessionPrompt.claimMaterializedInboxOnCancel")(function* (
+      sessionID: SessionID,
+    ) {
+      const unacked = yield* inbox.promotedUnacked(sessionID)
+      if (unacked.length === 0) return
+      const materializedIDs: SessionInput.Info["id"][] = []
+      for (const row of unacked) {
+        const messageID = MessageID.ascending(`msg_inbox_${row.id}`)
+        const partID = PartID.ascending(`prt_inbox_${row.id}`)
+        const existing = yield* MessageV2.get({ sessionID, messageID }).pipe(Effect.option)
+        if (Option.isSome(existing) && existing.value.parts.some((part) => part.id === partID)) {
+          materializedIDs.push(row.id)
+        }
+      }
+      if (materializedIDs.length === 0) {
+        yield* elog.info("cancel found unmaterialized promoted inbox inputs; leaving for recovery", {
+          sessionID,
+          unackedCount: unacked.length,
+        })
+        return
+      }
+      const claimed = yield* inbox.claim(sessionID, materializedIDs)
+      yield* elog.info("cancel claimed already-materialized inbox inputs", {
+        sessionID,
+        unackedCount: unacked.length,
+        materializedCount: materializedIDs.length,
+        claimedCount: claimed.rows.length,
+        consumedSeq: claimed.consumedSeq,
+      })
+    })
 
     const sessionOwnerMatch = Effect.fn("SessionPrompt.sessionOwnerMatch")(function* (sessionID: SessionID) {
       const [ctx, session] = yield* Effect.all([InstanceState.context, sessions.get(sessionID).pipe(Effect.orDie)])
@@ -236,66 +274,70 @@ export const layer = Layer.effect(
     const ops = Effect.fn("SessionPrompt.ops")(function* () {
       return {
         cancel: (sessionID: SessionID) => cancel(sessionID),
-        requestDrain: (sessionID: SessionID) => requestDrain(sessionID),
+        requestDrain: (sessionID: SessionID) => requestDrain(sessionID, "background-task"),
         resolvePromptParts: (template: string) => resolvePromptParts(template),
         prompt: (input: PromptInput) => prompt(input).pipe(Effect.catch(Effect.die)),
         loop: (input: LoopInput) => loop(input),
       } satisfies TaskPromptOps
     })
 
-    const cancel = Effect.fn("SessionPrompt.cancel")(function* (sessionID: SessionID) {
-      yield* backgroundPro.suppress(sessionID, true)
-      yield* elog.info("cancel start", { sessionID })
+    const cancel = Effect.fn("SessionPrompt.cancel")(function* (
+      sessionID: SessionID,
+      opts?: { readonly mode?: SessionRunState.StopMode },
+    ) {
+      const mode: SessionRunState.StopMode = opts?.mode ?? "full"
+      yield* ensureDrainRegistered()
+      if (mode === "full") {
+        yield* backgroundPro.suppress(sessionID, true)
+      }
+      yield* elog.info("cancel start", { sessionID, mode })
       const target = yield* sessions.get(sessionID).pipe(Effect.option)
       if (Option.isSome(target) && target.value.channel) {
         yield* elog.info("cancel external channel", {
           sessionID,
           advisor: target.value.channel.advisor,
+          mode,
         })
         yield* channel.cancel(sessionID)
         return
       }
       const match = yield* sessionOwnerMatch(sessionID)
-      const cancelDesktopConsultations = browser.cancelGptProOwner(match.ownerDirectory, sessionID).pipe(
-        Effect.tap((cancelled) =>
-          elog.info("gpt-pro owner cancellation persisted", {
-            sessionID,
-            ownerDirectory: match.ownerDirectory,
-            consultations: cancelled,
-          }),
-        ),
-        Effect.tapError((error) =>
-          elog.warn("gpt-pro owner cancellation bridge unavailable; local session stop continues", {
-            sessionID,
-            ownerDirectory: match.ownerDirectory,
-            error: String(error),
-          }),
-        ),
-        Effect.ignore,
-      )
-      yield* cancelDesktopConsultations.pipe(Effect.forkIn(scope, { startImmediately: true }), Effect.asVoid)
-      yield* state.cancel(sessionID, sessions.finalizeOrphanedAssistant(sessionID, { abortSource: "user-cancel" }))
-      yield* elog.info("cancel finalize done", { sessionID })
-      yield* elog.info("cancel ownership check", {
+      if (mode === "full") {
+        const cancelDesktopConsultations = browser.cancelGptProOwner(match.ownerDirectory, sessionID).pipe(
+          Effect.tap((cancelled) =>
+            elog.info("gpt-pro owner cancellation persisted", {
+              sessionID,
+              ownerDirectory: match.ownerDirectory,
+              consultations: cancelled,
+            }),
+          ),
+          Effect.tapError((error) =>
+            elog.warn("gpt-pro owner cancellation bridge unavailable; local session stop continues", {
+              sessionID,
+              ownerDirectory: match.ownerDirectory,
+              error: String(error),
+            }),
+          ),
+          Effect.ignore,
+        )
+        yield* cancelDesktopConsultations.pipe(Effect.forkIn(scope, { startImmediately: true }), Effect.asVoid)
+      }
+      yield* state.cancel(sessionID, {
+        mode,
+        cleanup: Effect.gen(function* () {
+          yield* sessions.finalizeOrphanedAssistant(sessionID, {
+            abortSource: mode === "pause" ? "user-pause" : "user-cancel",
+          })
+          yield* claimMaterializedInboxOnCancel(sessionID)
+        }),
+      })
+      yield* elog.info("cancel finalize done", {
         sessionID,
+        mode,
         owned: match.owned,
         ambientDirectory: match.ambientDirectory,
         ownerDirectory: match.ownerDirectory,
       })
-      if (!match.owned) {
-        // Math-worker sessions live in problem workspaces while the parent HTTP
-        // API runs in the project root. Abort/finalize is shared-DB work; inbox
-        // drain must stay in the owner instance or it dies as a 500 after stop.
-        yield* elog.info("cancel skip inbox drain for non-owner instance", {
-          sessionID,
-          ambientDirectory: match.ambientDirectory,
-          ownerDirectory: match.ownerDirectory,
-        })
-        return
-      }
-      yield* elog.info("cancel inbox drain start", { sessionID })
-      yield* requestDrain(sessionID)
-      yield* elog.info("cancel inbox drain finish", { sessionID })
     })
 
     // Queue flush / intervention: interrupt the in-flight step (the loop cannot
@@ -307,22 +349,15 @@ export const layer = Layer.effect(
     // blocked on a subagent session receives the restarted run's final result
     // instead of the interrupted turn's partial output.
     const flush = Effect.fn("SessionPrompt.flush")(function* (sessionID: SessionID) {
+      yield* ensureDrainRegistered()
       const target = yield* sessions.get(sessionID).pipe(Effect.option)
       if (Option.isSome(target) && target.value.channel) {
         yield* elog.info("flush external channel", { sessionID })
         yield* channel.cancel(sessionID)
         return
       }
-      const current = yield* status.get(sessionID)
-      yield* elog.info("flush start", { sessionID, status: current.type })
-      if (current.type !== "idle") {
-        yield* processor.prepareGracefulAbort(sessionID)
-        yield* state
-          .gracefulRestart(sessionID, lastAssistant(sessionID), runLoop(sessionID))
-          .pipe(Effect.ensuring(requestDrain(sessionID)))
-        return
-      }
-      yield* loop({ sessionID })
+      yield* elog.info("flush start", { sessionID })
+      yield* state.gracefulRestart(sessionID, lastAssistant(sessionID), runLoop(sessionID))
     })
 
     const resolvePromptParts = Effect.fn("SessionPrompt.resolvePromptParts")(function* (template: string) {
@@ -1994,133 +2029,130 @@ export const layer = Layer.effect(
       return materialized
     })
 
-    requestDrain = Effect.fn("SessionPrompt.requestDrain")(function* (sessionID: SessionID) {
-      const { ctx, session } = yield* requireSessionOwner(sessionID, "inbox-drain")
+    drainStep = Effect.fn("SessionPrompt.drainStep")(function* (sessionID: SessionID, source: string) {
+      const match = yield* sessionOwnerMatch(sessionID)
+      if (!match.owned) {
+        // Math-worker sessions live in problem workspaces while the parent HTTP
+        // API runs in the project root. Skip non-owner drain cleanly unless
+        // explicitly invoked by an owner-scoped caller.
+        if (source === "explicit-drain") {
+          yield* requireSessionOwner(sessionID, "inbox-drain")
+        }
+        yield* elog.info("inbox drain skipped for non-owner instance", {
+          sessionID,
+          source,
+          ambientDirectory: match.ambientDirectory,
+          ownerDirectory: match.ownerDirectory,
+        })
+        return
+      }
+      const { ctx, session } = match
       if (session.time.archived) return
       const outstanding = [...(yield* inbox.pending(sessionID)), ...(yield* inbox.promotedUnacked(sessionID))]
+      if (outstanding.length === 0) return
       const onlyPro =
         outstanding.length > 0 && outstanding.every((row) => row.prompt.metadata?.kind === gptProNotificationKind)
       if (onlyPro && (yield* backgroundPro.suppressed(sessionID))) return
       yield* elog.info("inbox drain owner verified", {
         sessionID,
-        source: "session-input",
+        source,
         directory: ctx.directory,
         projectID: ctx.project.id,
       })
-      const data = yield* InstanceState.get(inboxRecovery)
-      if (data.draining.has(sessionID)) {
-        data.requested.add(sessionID)
-        yield* elog.debug("inbox drain coalesced", { sessionID, source: "session-input", reason: "already-draining" })
-        return
-      }
-      data.draining.add(sessionID)
-      yield* Effect.gen(function* () {
-        while (true) {
-          yield* Effect.gen(function* () {
-            while (true) {
-              const currentStatus = yield* status.get(sessionID)
-              const activeAssistant = yield* sessions
-                .findMessage(
-                  sessionID,
-                  (item) => item.info.role === "assistant" && typeof item.info.time.completed !== "number",
-                )
-                .pipe(Effect.orDie)
-              if (currentStatus.type !== "idle" || Option.isSome(activeAssistant)) {
-                const pendingQuestion = (yield* question.list()).some((item) => item.sessionID === sessionID)
-                const inputs = [...(yield* inbox.pending(sessionID)), ...(yield* inbox.promotedUnacked(sessionID))]
-                const hasPro = inputs.some((row) => row.prompt.metadata?.kind === gptProNotificationKind)
-                const onlyPro =
-                  inputs.length > 0 && inputs.every((row) => row.prompt.metadata?.kind === gptProNotificationKind)
-                const proCompleted = inputs.some(
-                  (row) =>
-                    row.prompt.metadata?.kind === gptProNotificationKind &&
-                    row.prompt.metadata?.notificationType === "completed" &&
-                    row.prompt.metadata?.phase === "completed",
-                )
-                // Partial Pro updates must not disturb a user's question. A
-                // finished answer, however, supersedes a stale waiting question.
-                if (pendingQuestion && onlyPro && !proCompleted) {
-                  yield* elog.info("background Pro progress deferred for pending question", { sessionID })
-                  return
-                }
-                if (hasPro && !pendingQuestion) {
-                  const materialized = yield* promoteInbox(sessionID)
-                  yield* elog.info("background Pro progress materialized without interrupting active run", {
-                    sessionID,
-                    materialized,
-                  })
-                }
-                if (pendingQuestion) {
-                  const materialized = yield* promoteInbox(sessionID)
-                  if (materialized > 0) {
-                    const expired = yield* question.expireSuperseded({ sessionID })
-                    yield* elog.info("inbox materialized to unblock pending question", {
-                      sessionID,
-                      source: "session-input",
-                      materialized,
-                      expired,
-                      proCompleted,
-                    })
-                    return
-                  }
-                }
-                yield* elog.info("inbox drain deferred", {
-                  sessionID,
-                  source: "session-input",
-                  reason: currentStatus.type !== "idle" ? "busy" : "active-assistant",
-                })
-                return
-              }
 
-              const materialized = yield* promoteInbox(sessionID)
-              if (materialized === 0) return
-              yield* elog.info("inbox loop started", {
-                sessionID,
-                source: "session-input",
-                reason: "idle-drain",
-              })
-              const exit = yield* state
-                .ensureRunning(sessionID, lastAssistant(sessionID), runLoop(sessionID))
-                .pipe(Effect.exit)
-              if (Exit.isFailure(exit)) {
-                yield* elog.warn("inbox loop failed; pending notifications retained", {
-                  sessionID,
-                  source: "session-input",
-                  reason: Cause.pretty(exit.cause),
-                })
-                return
-              }
-              if ((yield* inbox.promotedUnacked(sessionID)).length > 0) {
-                yield* elog.warn("inbox loop ended with unclaimed notifications", {
-                  sessionID,
-                  source: "session-input",
-                })
-                return
-              }
-            }
-          })
-          const rerun = yield* Effect.sync(() => {
-            if (data.requested.delete(sessionID)) return true
-            data.draining.delete(sessionID)
-            return false
-          })
-          if (!rerun) return
-          yield* elog.debug("inbox drain rerunning after coalesced request", {
+      while (true) {
+        const runnerBusy = yield* state.isBusy(sessionID)
+        const currentStatus = yield* status.get(sessionID)
+        const activeAssistant = yield* sessions
+          .findMessage(
             sessionID,
-            source: "session-input",
+            (item) => item.info.role === "assistant" && typeof item.info.time.completed !== "number",
+          )
+          .pipe(Effect.orDie)
+        if (runnerBusy || currentStatus.type !== "idle" || Option.isSome(activeAssistant)) {
+          const pendingQuestion = (yield* question.list()).some((item) => item.sessionID === sessionID)
+          const inputs = [...(yield* inbox.pending(sessionID)), ...(yield* inbox.promotedUnacked(sessionID))]
+          const hasPro = inputs.some((row) => row.prompt.metadata?.kind === gptProNotificationKind)
+          const onlyProInputs =
+            inputs.length > 0 && inputs.every((row) => row.prompt.metadata?.kind === gptProNotificationKind)
+          const proCompleted = inputs.some(
+            (row) =>
+              row.prompt.metadata?.kind === gptProNotificationKind &&
+              row.prompt.metadata?.notificationType === "completed" &&
+              row.prompt.metadata?.phase === "completed",
+          )
+          // Partial Pro updates must not disturb a user's question. A
+          // finished answer, however, supersedes a stale waiting question.
+          if (pendingQuestion && onlyProInputs && !proCompleted) {
+            yield* elog.info("background Pro progress deferred for pending question", { sessionID })
+            return
+          }
+          if (hasPro && !pendingQuestion) {
+            const materialized = yield* promoteInbox(sessionID)
+            yield* elog.info("background Pro progress materialized without interrupting active run", {
+              sessionID,
+              materialized,
+            })
+          }
+          if (pendingQuestion) {
+            const materialized = yield* promoteInbox(sessionID)
+            if (materialized > 0) {
+              const expired = yield* question.expireSuperseded({ sessionID })
+              yield* elog.info("inbox materialized to unblock pending question", {
+                sessionID,
+                source,
+                materialized,
+                expired,
+                proCompleted,
+              })
+              return
+            }
+          }
+          yield* elog.info("inbox drain deferred", {
+            sessionID,
+            source,
+            reason: runnerBusy || currentStatus.type !== "idle" ? "busy" : "active-assistant",
           })
+          return
         }
-      }).pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            data.draining.delete(sessionID)
-            data.requested.delete(sessionID)
-          }),
-        ),
-      )
+
+        // Full stop pauses automatic inbox wake-ups until the next explicit
+        // user prompt or direct drain call.
+        if (source !== "explicit-drain" && (yield* state.getDrainPolicy(sessionID)) === "paused") {
+          yield* elog.info("inbox drain skipped while paused after full stop", { sessionID, source })
+          return
+        }
+
+        const materialized = yield* promoteInbox(sessionID)
+        if (materialized === 0) return
+        yield* elog.info("inbox loop started", {
+          sessionID,
+          source,
+          reason: "idle-drain",
+        })
+        const exit = yield* state
+          .ensureRunning(sessionID, lastAssistant(sessionID), runLoop(sessionID))
+          .pipe(Effect.exit)
+        if (Exit.isFailure(exit)) {
+          yield* elog.warn("inbox loop failed; pending notifications retained", {
+            sessionID,
+            source,
+            reason: Cause.pretty(exit.cause),
+          })
+          return
+        }
+        if ((yield* inbox.promotedUnacked(sessionID)).length > 0) {
+          yield* elog.warn("inbox loop ended with unclaimed notifications", {
+            sessionID,
+            source,
+          })
+          return
+        }
+      }
     })
 
     const ensureInboxRecovery = Effect.fn("SessionPrompt.ensureInboxRecovery")(function* (exclude?: SessionID) {
+      yield* ensureDrainRegistered()
       const data = yield* InstanceState.get(inboxRecovery)
       if (data.initialized) return
       data.initialized = true
@@ -2135,16 +2167,7 @@ export const layer = Layer.effect(
       for (const sessionID of sessionsWithPending) {
         if (sessionID === exclude) continue
         yield* sessions.finalizeOrphanedAssistant(sessionID, {}).pipe(Effect.ignore)
-        yield* requestDrain(sessionID).pipe(
-          Effect.catchCause((cause) =>
-            elog.error("inbox recovery failed", {
-              sessionID,
-              source: "session-input",
-              reason: Cause.pretty(cause),
-            }),
-          ),
-          Effect.forkIn(scope, { startImmediately: true }),
-        )
+        yield* scheduleDrain(sessionID, "startup-recovery")
       }
     })
 
@@ -2199,7 +2222,10 @@ export const layer = Layer.effect(
       let revision = yield* state.revision(input.sessionID, lastAssistant(input.sessionID))
       yield* elog.info("prompt preparation registered", { sessionID: input.sessionID, revision })
       yield* ensureBackgroundShellSubscription()
-      if (!input.noReply) yield* backgroundPro.suppress(input.sessionID, false, false)
+      if (!input.noReply) {
+        yield* state.setDrainPolicy(input.sessionID, "auto")
+        yield* backgroundPro.suppress(input.sessionID, false, false)
+      }
       yield* ensureInboxRecovery(input.sessionID)
       const { session } = yield* requireSessionOwner(input.sessionID, "prompt")
       if (session.time.archived) {
@@ -2220,11 +2246,12 @@ export const layer = Layer.effect(
         })
         yield* question.expireSuperseded({ sessionID: input.sessionID })
       } else {
-        // If there are superseded questions, cancel the stale run so ensureRunning
-        // can start a new provider run for the incoming prompt.
+        // If there are superseded questions, pause the stale run (preserving
+        // sibling background jobs) so ensureRunning can start a fresh provider
+        // run for the incoming prompt.
         const expired = yield* question.expireSuperseded({ sessionID: input.sessionID })
         if (expired > 0) {
-          yield* state.cancel(input.sessionID)
+          yield* state.cancel(input.sessionID, { mode: "pause" })
           yield* sessions.finalizeOrphanedAssistant(input.sessionID, {})
           revision = yield* state.revision(input.sessionID, lastAssistant(input.sessionID))
         }
@@ -2342,7 +2369,7 @@ export const layer = Layer.effect(
             break
           }
 
-          yield* status.set(sessionID, { type: "busy" })
+          yield* state.clearRetry(sessionID)
           yield* slog.info("loop", { step })
           if ((yield* inbox.pending(sessionID)).some((row) => row.prompt.metadata?.kind === gptProNotificationKind)) {
             yield* promoteInbox(sessionID)
@@ -2629,7 +2656,7 @@ export const layer = Layer.effect(
           // plain completion so the timeline shows no "interrupted" marker —
           // matching the in-stream graceful path in the processor.
           const finalizeInterruptedAssistant = Effect.gen(function* () {
-            const graceful = yield* processor.consumeGracefulAbort(sessionID)
+            const graceful = yield* state.consumeGracefulAbort(sessionID)
             yield* sessions.finalizeOrphanedAssistant(sessionID, {
               abortSource: graceful ? "queue-flush" : "processor-interrupted",
               error: !graceful,
@@ -2810,6 +2837,10 @@ export const layer = Layer.effect(
             }
 
             if (isLastStep) return "break" as const
+            if (handle.stopAfterStepHit || (yield* state.consumeStopAfterStep(sessionID, handle.message.id))) {
+              yield* slog.info("loop stopping due to stop-after-step", { messageID: handle.message.id })
+              return "break" as const
+            }
             if (result === "stop") return "break" as const
             if (result === "compact") {
               if (compactRetries >= MAX_COMPACTION_RETRIES) {
@@ -2872,18 +2903,16 @@ export const layer = Layer.effect(
       const unattended = yield* ScheduledTaskUnattended.ContextRef
       const imSource = yield* ScheduledTaskUnattended.IMContextRef
       const imMessageID = yield* ScheduledTaskUnattended.IMMessageRef
-      return yield* state
-        .ensureRunning(
-          input.sessionID,
-          lastAssistant(input.sessionID),
-          runLoop(input.sessionID).pipe(
-            Effect.provideService(ScheduledTaskUnattended.ContextRef, unattended),
-            Effect.provideService(ScheduledTaskUnattended.IMContextRef, imSource),
-            Effect.provideService(ScheduledTaskUnattended.IMMessageRef, imMessageID),
-          ),
-          revision,
-        )
-        .pipe(Effect.ensuring(requestDrain(input.sessionID)))
+      return yield* state.ensureRunning(
+        input.sessionID,
+        lastAssistant(input.sessionID),
+        runLoop(input.sessionID).pipe(
+          Effect.provideService(ScheduledTaskUnattended.ContextRef, unattended),
+          Effect.provideService(ScheduledTaskUnattended.IMContextRef, imSource),
+          Effect.provideService(ScheduledTaskUnattended.IMMessageRef, imMessageID),
+        ),
+        revision,
+      )
     })
 
     const backgroundShellMessage = (info: BackgroundShell.Info) => {
@@ -2945,7 +2974,7 @@ export const layer = Layer.effect(
         source: "background-shell",
         state,
       })
-      yield* requestDrain(info.sessionID)
+      yield* scheduleDrain(info.sessionID, "background-shell")
     })
 
     const backgroundShellSubscriptions = new Set<string>()
@@ -2954,7 +2983,7 @@ export const layer = Layer.effect(
       const ctx = yield* InstanceState.context
       if (backgroundProSubscriptions.has(ctx.directory)) return
       backgroundProSubscriptions.add(ctx.directory)
-      backgroundPro.registerDrain((sessionID) => requestDrain(sessionID))
+      backgroundPro.registerDrain((sessionID) => scheduleDrain(sessionID, "background-gpt-pro"))
       yield* elog.info("background Pro notification subscription started", { directory: ctx.directory })
       const poll = Effect.gen(function* () {
         while (true) {
@@ -3217,8 +3246,8 @@ export const layer = Layer.effect(
       command,
       resolvePromptParts,
       generateTitle,
-      prepareStopAfterStep: (sessionID, messageID) => processor.prepareStopAfterStep(sessionID, messageID),
-      clearStopAfterStep: (sessionID) => processor.clearStopAfterStep(sessionID),
+      prepareStopAfterStep: (sessionID, messageID) => state.armStopAfterStep(sessionID, messageID),
+      clearStopAfterStep: (sessionID) => state.clearStopAfterStep(sessionID),
     })
   }),
 )

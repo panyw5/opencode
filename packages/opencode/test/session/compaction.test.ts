@@ -17,6 +17,9 @@ import { Session as SessionNs } from "@/session/session"
 import { MessageV2 } from "../../src/session/message-v2"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { SessionStatus } from "../../src/session/status"
+import { SessionRunState } from "../../src/session/run-state"
+import { SessionHistory } from "../../src/session/history"
+import { BackgroundJob } from "../../src/background/job"
 import { SessionSummary } from "../../src/session/summary"
 import { SessionV2 } from "../../src/v2/session"
 import { ModelID, ProviderID } from "../../src/provider/schema"
@@ -205,6 +208,7 @@ function fake(
     get message() {
       return msg
     },
+    stopAfterStepHit: false,
     startToolCall: Effect.fn("TestSessionProcessor.startToolCall")(() => Effect.succeed(undefined)),
     updateToolCall: Effect.fn("TestSessionProcessor.updateToolCall")(() => Effect.succeed(undefined)),
     completeToolCall: Effect.fn("TestSessionProcessor.completeToolCall")(() => Effect.void),
@@ -288,6 +292,11 @@ function withCompaction(options?: CompactionProcessOptions) {
 function compactionProcessLayer(options?: CompactionProcessOptions) {
   const bus = Bus.layer
   const status = SessionStatus.layer.pipe(Layer.provide(bus))
+  const runState = SessionRunState.layer.pipe(
+    Layer.provide(status),
+    Layer.provide(SessionHistory.defaultLayer),
+    Layer.provide(BackgroundJob.defaultLayer),
+  )
   const processor = options?.processors
     ? options.processors
     : options?.llm
@@ -295,7 +304,7 @@ function compactionProcessLayer(options?: CompactionProcessOptions) {
           Layer.provide(summary),
           Layer.provide(Image.defaultLayer),
           Layer.provide(RuntimeFlags.layer({ experimentalEventSystem: true })),
-          Layer.provide(status),
+          Layer.provide(runState),
         )
       : layer(options?.result ?? "continue")
   return Layer.mergeAll(SessionCompaction.layer.pipe(Layer.provide(processor)), processor, bus, status).pipe(

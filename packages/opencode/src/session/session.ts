@@ -548,6 +548,7 @@ export type ToolAbortSource =
   | "processor-error"
   | "orphan-finalizer"
   | "user-cancel"
+  | "user-pause"
   | "background-cancel"
   | "tool-specific-interrupt"
   | "queue-flush"

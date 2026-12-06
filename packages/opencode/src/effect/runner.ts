@@ -5,10 +5,17 @@ export interface Runner<A, E = never> {
   readonly busy: boolean
   readonly revision: number
   readonly ensureRunning: (work: Effect.Effect<A, E>, revision?: number) => Effect.Effect<A, E>
-  readonly gracefulRestart: (work: Effect.Effect<A, E>) => Effect.Effect<A, E>
+  readonly gracefulRestart: (
+    work: Effect.Effect<A, E>,
+    revision?: number,
+    opts?: { readonly onInterrupting?: Effect.Effect<void> },
+  ) => Effect.Effect<A, E>
   readonly startShell: (work: Effect.Effect<A, E>, ready?: Latch.Latch) => Effect.Effect<A, E | Busy>
   readonly cancel: Effect.Effect<void>
-  readonly cancelWith: (cleanup: Effect.Effect<void>) => Effect.Effect<void>
+  readonly cancelWith: (
+    cleanup: Effect.Effect<void>,
+    opts?: { readonly onStopping?: Effect.Effect<void> },
+  ) => Effect.Effect<void>
 }
 
 export class Cancelled extends Schema.TaggedErrorClass<Cancelled>()("RunnerCancelled", {}) {}
@@ -39,18 +46,27 @@ interface PendingHandle<A, E> {
   work: Effect.Effect<A, E>
 }
 
+interface StoppingState {
+  readonly _tag: "Stopping"
+  readonly done: Deferred.Deferred<void>
+  readonly restarting?: boolean
+  readonly cleanups: Effect.Effect<void>[]
+  cleanupDrained: boolean
+}
+
 export type State<A, E> =
   | { readonly _tag: "Idle" }
   | { readonly _tag: "Running"; readonly run: RunHandle<A, E> }
   | { readonly _tag: "Shell"; readonly shell: ShellHandle<A, E> }
   | { readonly _tag: "ShellThenRun"; readonly shell: ShellHandle<A, E>; readonly run: PendingHandle<A, E> }
-  | { readonly _tag: "Stopping"; readonly done: Deferred.Deferred<void>; readonly restarting?: boolean }
+  | StoppingState
 
 export const make = <A, E = never>(
   scope: Scope.Scope,
   opts?: {
     onIdle?: Effect.Effect<void>
     onBusy?: Effect.Effect<void>
+    onStopping?: Effect.Effect<void>
     onInterrupt?: Effect.Effect<A, E>
     admit?: <B, E2>(work: Effect.Effect<B, E2>) => Effect.Effect<B, E2>
   },
@@ -59,7 +75,12 @@ export const make = <A, E = never>(
   const idle = (opts?.onIdle ?? Effect.void).pipe(
     Effect.catchCause((cause) => Effect.logError("runner idle notification failed", cause)),
   )
-  const onBusy = opts?.onBusy ?? Effect.void
+  const busy = (opts?.onBusy ?? Effect.void).pipe(
+    Effect.catchCause((cause) => Effect.logError("runner busy notification failed", cause)),
+  )
+  const stopping = (opts?.onStopping ?? Effect.void).pipe(
+    Effect.catchCause((cause) => Effect.logError("runner stopping notification failed", cause)),
+  )
   const onInterrupt = opts?.onInterrupt
   const admit = opts?.admit ?? (<B, E2>(work: Effect.Effect<B, E2>) => work)
   let ids = 0
@@ -96,6 +117,7 @@ export const make = <A, E = never>(
 
   const startRun = (work: Effect.Effect<A, E>, done: Deferred.Deferred<A, E | Cancelled>) =>
     Effect.gen(function* () {
+      yield* busy
       const id = next()
       const run: RunHandle<A, E> = { id, done, fiber: undefined as unknown as Fiber.Fiber<A, E> }
       const fiber = yield* work.pipe(
@@ -111,7 +133,11 @@ export const make = <A, E = never>(
       ref,
       Effect.fnUntraced(function* (st) {
         if (st._tag === "Shell" && st.shell.id === id) {
-          return [idle, { _tag: "Idle" }] as const
+          // Run idle atomically while holding the ref permit so a concurrent
+          // startShell/ensureRunning cannot interleave and have its busy state
+          // overwritten by a stale idle publication.
+          yield* idle
+          return [Effect.void, { _tag: "Idle" }] as const
         }
         if (st._tag === "ShellThenRun" && st.shell.id === id) {
           const run = yield* startRun(st.run.work, st.run.done)
@@ -162,13 +188,13 @@ export const make = <A, E = never>(
   // Interrupt the in-flight run and start replacement work, keeping every
   // caller already coalesced on the interrupted run attached to the
   // replacement: they receive its final result instead of unwinding with a
-  // cancellation. A no-op restart when idle (equivalent to ensureRunning).
-  //
-  // The modifyEffect body runs while holding the ref's permit, so it must
-  // never await a fiber whose exit handler re-enters the ref (deadlock). All
-  // blocking work lives in the returned effect, which runs after the permit
-  // is released.
-  const gracefulRestart = (work: Effect.Effect<A, E>, expectedRevision = revision): Effect.Effect<A, E> =>
+  // cancellation. Transitions Stopping(restarting) -> Running directly inside
+  // the ref permit so no spurious transient `idle` status is published mid-restart.
+  const gracefulRestart = (
+    work: Effect.Effect<A, E>,
+    expectedRevision = revision,
+    restartOpts?: { readonly onInterrupting?: Effect.Effect<void> },
+  ): Effect.Effect<A, E> =>
     SynchronizedRef.modifyEffect(
       ref,
       Effect.fnUntraced(function* (st) {
@@ -176,7 +202,7 @@ export const make = <A, E = never>(
         switch (st._tag) {
           case "Stopping":
             return [
-              Deferred.await(st.done).pipe(Effect.flatMap(() => gracefulRestart(work, expectedRevision))),
+              Deferred.await(st.done).pipe(Effect.flatMap(() => gracefulRestart(work, expectedRevision, restartOpts))),
               st,
             ] as const
           case "Idle": {
@@ -199,28 +225,55 @@ export const make = <A, E = never>(
           case "Running": {
             const old = st.run
             old.abandoned = true
+            if (restartOpts?.onInterrupting) {
+              yield* restartOpts.onInterrupting.pipe(
+                Effect.catchCause((cause) => Effect.logError("runner gracefulRestart hook failed", cause)),
+              )
+            }
             const done = yield* Deferred.make<void>()
             const replacement = yield* Effect.gen(function* () {
-              yield* Fiber.interrupt(old.fiber).pipe(
-                Effect.ensuring(
-                  SynchronizedRef.modifyEffect(
-                    ref,
-                    Effect.fnUntraced(function* () {
-                      yield* idle
-                      Deferred.doneUnsafe(done, Exit.void)
-                      return [undefined, { _tag: "Idle" } as const] as const
-                    }),
-                  ),
-                ),
-              )
-              const exit = yield* ensureRunning(work, expectedRevision).pipe(Effect.exit)
-              yield* complete(old.done, exit)
-              return yield* awaitDone(old.done)
+              yield* Fiber.interrupt(old.fiber)
+              return yield* SynchronizedRef.modifyEffect(
+                ref,
+                Effect.fnUntraced(function* () {
+                  Deferred.doneUnsafe(done, Exit.void)
+                  if (expectedRevision !== revision) {
+                    yield* idle
+                    return [
+                      Deferred.fail(old.done, new Cancelled()).pipe(Effect.andThen(awaitDone(old.done))),
+                      { _tag: "Idle" } as const,
+                    ] as const
+                  }
+                  const run = yield* startRun(work, old.done)
+                  return [awaitDone(old.done), { _tag: "Running", run } as const] as const
+                }),
+              ).pipe(Effect.flatten)
             }).pipe(
-              Effect.onExit((exit) => complete(old.done, exit)),
+              Effect.onExit((exit) =>
+                Effect.gen(function* () {
+                  if (!(yield* Deferred.isDone(done))) {
+                    yield* SynchronizedRef.modifyEffect(
+                      ref,
+                      Effect.fnUntraced(function* (current) {
+                        if (current._tag === "Stopping" && current.done === done) {
+                          yield* idle
+                          Deferred.doneUnsafe(done, Exit.void)
+                          return [undefined, { _tag: "Idle" } as const] as const
+                        }
+                        Deferred.doneUnsafe(done, Exit.void)
+                        return [undefined, current] as const
+                      }),
+                    )
+                  }
+                  yield* complete(old.done, exit)
+                }),
+              ),
               Effect.forkIn(scope),
             )
-            return [Fiber.join(replacement), { _tag: "Stopping", done, restarting: true }] as const
+            return [
+              Fiber.join(replacement),
+              { _tag: "Stopping", done, restarting: true, cleanups: [], cleanupDrained: true },
+            ] as const
           }
         }
       }),
@@ -234,7 +287,7 @@ export const make = <A, E = never>(
           const reject: Effect.Effect<A, E | Busy> = Effect.fail(new Busy())
           return [reject, st] as const
         }
-        yield* onBusy
+        yield* busy
         const id = next()
         const cancelled = yield* Deferred.make<void>()
         const fiber = yield* work.pipe(Effect.ensuring(finishShell(id)), Effect.forkChild)
@@ -257,72 +310,114 @@ export const make = <A, E = never>(
       }),
     ).pipe(admit, Effect.flatten)
 
-  const cancelWith = (cleanup: Effect.Effect<void>): Effect.Effect<void> =>
+  const cancelWith = (
+    cleanup: Effect.Effect<void>,
+    cancelOpts?: { readonly onStopping?: Effect.Effect<void> },
+  ): Effect.Effect<void> =>
     Effect.uninterruptible(
-      SynchronizedRef.modify(ref, (st) => {
-        if (st._tag === "Stopping") {
-          if (!st.restarting) return [Deferred.await(st.done), st] as const
+      SynchronizedRef.modifyEffect(
+        ref,
+        Effect.fnUntraced(function* (st) {
+          if (st._tag === "Stopping") {
+            if (st.restarting) {
+              revision += 1
+              return [
+                Deferred.await(st.done).pipe(Effect.andThen(Effect.suspend(() => cancelWith(cleanup, cancelOpts)))),
+                st,
+              ] as const
+            }
+            if (!st.cleanupDrained) {
+              st.cleanups.push(cleanup)
+              return [Deferred.await(st.done), st] as const
+            }
+            return [Deferred.await(st.done).pipe(Effect.andThen(cleanup)), st] as const
+          }
           revision += 1
-          return [Deferred.await(st.done).pipe(Effect.andThen(Effect.suspend(() => cancelWith(cleanup)))), st] as const
-        }
-        revision += 1
-        const done = Deferred.makeUnsafe<void>()
-        // Captured at cancel time: by the time `finish` runs, the state has
-        // already moved to "Stopping". An already-idle runner must stay
-        // silent (instance teardown must not emit a ghost `session.idle`);
-        // live states publish exactly once — the work's own exit handler
-        // (finishRun/finishShell) publishes first, so `finish` skips when
-        // the state has already reached Idle.
-        const publishIdle = st._tag !== "Idle"
-        const finish = SynchronizedRef.modifyEffect(
-          ref,
-          Effect.fnUntraced(function* (current) {
-            if (publishIdle && current._tag !== "Idle") yield* idle
-            Deferred.doneUnsafe(done, Exit.void)
-            return [undefined, { _tag: "Idle" } as const] as const
-          }),
-        )
-        const stop = (work: Effect.Effect<void>) =>
-          Effect.logInfo("runner stopping", { revision, previous: st._tag }).pipe(
-            Effect.andThen(work),
-            Effect.andThen(Effect.logInfo("runner task stopped; business cleanup start", { revision })),
-            Effect.andThen(cleanup),
-            Effect.ensuring(finish),
+          const done = Deferred.makeUnsafe<void>()
+          // Captured at cancel time: by the time `finish` runs, the state has
+          // already moved to "Stopping". An already-idle runner must stay
+          // silent (instance teardown must not emit a ghost `session.idle`);
+          // live states publish stopping immediately and idle once cleanup ends.
+          const publishIdle = st._tag !== "Idle"
+          if (publishIdle) {
+            if (cancelOpts?.onStopping) {
+              yield* cancelOpts.onStopping.pipe(
+                Effect.catchCause((cause) => Effect.logError("runner cancel onStopping failed", cause)),
+              )
+            }
+            yield* stopping
+          }
+          const stoppingState: StoppingState = {
+            _tag: "Stopping",
+            done,
+            cleanups: [cleanup],
+            cleanupDrained: false,
+          }
+          const drainCleanups = Effect.gen(function* () {
+            while (true) {
+              const batch = yield* SynchronizedRef.modify(ref, (current) => {
+                if (current._tag !== "Stopping" || current.done !== done) return [[] as Effect.Effect<void>[], current]
+                if (current.cleanups.length === 0) {
+                  current.cleanupDrained = true
+                  return [[] as Effect.Effect<void>[], current]
+                }
+                const nextBatch = current.cleanups.splice(0, current.cleanups.length)
+                return [nextBatch, current]
+              })
+              if (batch.length === 0) break
+              for (const task of batch) yield* task
+            }
+          })
+          const finish = SynchronizedRef.modifyEffect(
+            ref,
+            Effect.fnUntraced(function* (current) {
+              if (publishIdle && current._tag !== "Idle") yield* idle
+              Deferred.doneUnsafe(done, Exit.void)
+              return [undefined, { _tag: "Idle" } as const] as const
+            }),
           )
-        switch (st._tag) {
-          case "Idle":
-            return [stop(Effect.void), { _tag: "Stopping", done }] as const
-          case "Running":
-            return [
-              stop(
-                Effect.gen(function* () {
-                  yield* Fiber.interrupt(st.run.fiber)
-                  yield* Deferred.fail(st.run.done, new Cancelled()).pipe(Effect.asVoid)
-                }),
-              ),
-              { _tag: "Stopping", done } as const,
-            ] as const
-          case "Shell":
-            return [
-              stop(
-                Effect.gen(function* () {
-                  yield* stopShell(st.shell)
-                }),
-              ),
-              { _tag: "Stopping", done } as const,
-            ] as const
-          case "ShellThenRun":
-            return [
-              stop(
-                Effect.gen(function* () {
-                  yield* stopShell(st.shell)
-                  yield* Deferred.fail(st.run.done, new Cancelled()).pipe(Effect.asVoid)
-                }),
-              ),
-              { _tag: "Stopping", done } as const,
-            ] as const
-        }
-      }).pipe(Effect.flatten),
+          const stop = (work: Effect.Effect<void>) =>
+            Effect.logInfo("runner stopping", { revision, previous: st._tag }).pipe(
+              Effect.andThen(work),
+              Effect.andThen(Effect.logInfo("runner task stopped; business cleanup start", { revision })),
+              Effect.andThen(drainCleanups),
+              Effect.ensuring(finish),
+            )
+          switch (st._tag) {
+            case "Idle":
+              return [stop(Effect.void), stoppingState] as const
+            case "Running":
+              return [
+                stop(
+                  Effect.gen(function* () {
+                    yield* Fiber.interrupt(st.run.fiber)
+                    yield* Deferred.fail(st.run.done, new Cancelled()).pipe(Effect.asVoid)
+                  }),
+                ),
+                stoppingState,
+              ] as const
+            case "Shell":
+              return [
+                stop(
+                  Effect.gen(function* () {
+                    yield* stopShell(st.shell)
+                  }),
+                ),
+                stoppingState,
+              ] as const
+            case "ShellThenRun":
+              return [
+                stop(
+                  Effect.gen(function* () {
+                    yield* stopShell(st.shell)
+                    yield* Deferred.fail(st.run.done, new Cancelled()).pipe(Effect.asVoid)
+                  }),
+                ),
+                stoppingState,
+              ] as const
+          }
+        }),
+      ).pipe(Effect.flatten),
     )
   const cancel = cancelWith(Effect.void)
 

@@ -42,9 +42,25 @@ type PendingPrompt = {
   cleanup: VoidFunction
 }
 
+const ABORT_COALESCE_WINDOW_MS = 1_000
+const ABORT_REQUEST_TIMEOUT_MS = 15_000
+
+export type AbortMode = "full" | "pause"
+export type AbortOptions = {
+  mode?: AbortMode
+}
+
+type StoppingAttempt = {
+  mode: AbortMode
+  startedAt: number
+  controller: AbortController
+  promise: Promise<void>
+  superseded: boolean
+}
+
 const pending = new Map<string, PendingPrompt>()
 const dispatching = new Map<string, Promise<boolean>>()
-const stopping = new Map<string, Promise<void>>()
+const stopping = new Map<string, StoppingAttempt>()
 
 export type FollowupDraft = {
   sessionID: string
@@ -74,31 +90,6 @@ function errorName(err: unknown) {
   if (!err || typeof err !== "object") return
   const value = err as { name?: unknown }
   return typeof value.name === "string" ? value.name : undefined
-}
-
-// Optimistically mark the in-flight assistant turn as finished locally so the
-// timeline stops rendering it as streaming before the server confirms. Shared
-// by the composer abort and the queued-prompt flush (both interrupt the run).
-export function finalizeRunningAssistantLocally(input: {
-  globalSync: ReturnType<typeof useGlobalSync>
-  directory: string
-  sessionID: string
-}) {
-  const [, setStore] = input.globalSync.child(input.directory)
-  input.globalSync.session.todo.set(input.directory, input.sessionID, [])
-  input.globalSync.session.status.set(input.directory, input.sessionID, { type: "idle" })
-  let completed: string | undefined
-  setStore("message", input.sessionID, (list) => {
-    if (!list?.length) return list
-    const lastIdx = list.length - 1
-    const last = list[lastIdx]
-    if (!last || last.role !== "assistant" || typeof last.time.completed === "number") return list
-    completed = last.id
-    const next = list.slice()
-    next[lastIdx] = { ...last, time: { ...last.time, completed: Date.now() } }
-    return next
-  })
-  return completed
 }
 
 function aborted(err: unknown) {
@@ -470,25 +461,24 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     return language.t("common.requestFailed")
   }
 
-  const abortOnce = async (overrideSessionID?: string) => {
-    const sessionID = overrideSessionID ?? params.id
-    if (!sessionID) return Promise.resolve()
-
+  const abortOnce = async (
+    sessionID: string,
+    options: AbortOptions | undefined,
+    attempt: { controller: AbortController; superseded: boolean },
+  ) => {
+    const mode: AbortMode = options?.mode ?? "full"
     const t0 = performance.now()
     const dispatch = dispatching.get(sessionID)
-    console.debug(`[abort] start sessionID=${sessionID} directory=${sdk.directory} t=${t0}`)
+    console.debug(`[abort] start sessionID=${sessionID} directory=${sdk.directory} mode=${mode} t=${t0}`)
 
-    const optimisticTarget = finalizeRunningAssistantLocally({ globalSync, directory: sdk.directory, sessionID })
-    console.debug(
-      `[abort] optimistic local state sessionID=${sessionID} msgCompleted=${optimisticTarget ?? "none"} dt=${performance.now() - t0}`,
-    )
-
+    // Run pre-abort hooks FIRST (e.g. pause client followup queue, stop external
+    // math workers) before backend status can transition to idle.
     try {
       await input.onAbort?.()
-      console.debug(`[abort] pre-abort hook done sessionID=${sessionID} dt=${performance.now() - t0}`)
+      console.debug(`[abort] pre-abort hook done sessionID=${sessionID} mode=${mode} dt=${performance.now() - t0}`)
     } catch (error) {
       console.error(
-        `[abort] pre-abort hook failed sessionID=${sessionID} err=${error instanceof Error ? error.message : String(error)}`,
+        `[abort] pre-abort hook failed sessionID=${sessionID} mode=${mode} err=${error instanceof Error ? error.message : String(error)}`,
       )
     }
 
@@ -501,31 +491,69 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     }
     // Order stop after the send acknowledgement, not against a second HTTP request.
     await dispatch?.catch(() => false)
+    if (attempt.superseded) {
+      console.debug(`[abort] skipped superseded attempt before POST sessionID=${sessionID} mode=${mode}`)
+      return
+    }
     console.debug(
-      `[abort] POST /session/:id/abort sessionID=${sessionID} directory=${sdk.directory} queued=${!!queued}`,
+      `[abort] POST /session/:id/abort sessionID=${sessionID} directory=${sdk.directory} mode=${mode} queued=${!!queued}`,
     )
-    return sdk.client.session
-      .abort({
-        sessionID,
-      })
-      .then(() => {
-        console.debug(`[abort] POST done sessionID=${sessionID} totalMs=${performance.now() - t0}`)
-      })
-      .catch((err) => {
-        console.debug(`[abort] POST failed sessionID=${sessionID} err=${String(err)}`)
-        showToast({ title: language.t("common.requestFailed"), description: errorMessage(err) })
-      })
+    const timeout = setTimeout(() => {
+      attempt.controller.abort(new Error("Abort request timed out"))
+    }, ABORT_REQUEST_TIMEOUT_MS)
+    try {
+      await sdk.client.session.abort(
+        {
+          sessionID,
+          ...(options?.mode ? { mode: options.mode } : {}),
+        },
+        { signal: attempt.controller.signal },
+      )
+      console.debug(`[abort] POST done sessionID=${sessionID} mode=${mode} totalMs=${performance.now() - t0}`)
+    } catch (err) {
+      if (attempt.superseded) {
+        console.debug(`[abort] superseded request settled sessionID=${sessionID} mode=${mode}`)
+        return
+      }
+      console.debug(`[abort] POST failed sessionID=${sessionID} mode=${mode} err=${String(err)}`)
+      showToast({ title: language.t("common.requestFailed"), description: errorMessage(err) })
+    } finally {
+      clearTimeout(timeout)
+    }
   }
 
-  const abort = (overrideSessionID?: string) => {
+  const abort = (overrideSessionID?: string, options?: AbortOptions) => {
     const sessionID = overrideSessionID ?? params.id
     if (!sessionID) return Promise.resolve()
+    const mode: AbortMode = options?.mode ?? "full"
+    const now = Date.now()
     const existing = stopping.get(sessionID)
-    if (existing) return existing
-    const operation = abortOnce(sessionID).finally(() => {
-      if (stopping.get(sessionID) === operation) stopping.delete(sessionID)
+    if (existing) {
+      const escalates = existing.mode === "pause" && mode === "full"
+      const elapsed = now - existing.startedAt
+      if (!escalates && existing.mode === mode && elapsed < ABORT_COALESCE_WINDOW_MS) {
+        console.debug(`[abort] coalesced sessionID=${sessionID} mode=${mode} elapsedMs=${elapsed}`)
+        return existing.promise
+      }
+      console.debug(
+        `[abort] superseding in-flight abort sessionID=${sessionID} prevMode=${existing.mode} nextMode=${mode} elapsedMs=${elapsed} escalates=${escalates}`,
+      )
+      existing.superseded = true
+      existing.controller.abort()
+    }
+    const controller = new AbortController()
+    const attempt: StoppingAttempt = {
+      mode,
+      startedAt: now,
+      controller,
+      superseded: false,
+      promise: Promise.resolve(),
+    }
+    const operation = abortOnce(sessionID, options, attempt).finally(() => {
+      if (stopping.get(sessionID) === attempt) stopping.delete(sessionID)
     })
-    stopping.set(sessionID, operation)
+    attempt.promise = operation
+    stopping.set(sessionID, attempt)
     return operation
   }
 
@@ -1361,7 +1389,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
 
           const waitForWorktree = async () => {
             const stop = stopping.get(session.id)
-            if (stop) await stop
+            if (stop) await stop.promise
             const worktree = WorktreeState.get(sessionDirectory)
             if (!worktree || worktree.status !== "pending") {
               diagnose("worktree-ready", { directory: sessionDirectory, status: worktree?.status ?? "untracked" })
@@ -1461,11 +1489,9 @@ export function createPromptSubmit(input: PromptSubmitInput) {
               }
               if (early) pendingSessionSubmissions.finish(submissionKey)
               if (intervene && !stopping.has(session.id)) {
-                // Mirror flushQueued(): finalize the running assistant locally so the
-                // timeline does not show the interrupted turn as active until events
-                // land, then ask the server to gracefully interrupt the in-flight
-                // step and serve the posted prompt immediately.
-                finalizeRunningAssistantLocally({ globalSync, directory: sdk.directory, sessionID: session.id })
+                // Ask the server to gracefully restart the in-flight step and
+                // serve the posted prompt immediately; backend Runner keeps the
+                // session busy throughout without emitting a spurious idle.
                 console.debug(`[intervene] flushing session=${session.id}`)
                 void sdk.client.session
                   .flush({ sessionID: session.id })

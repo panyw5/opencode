@@ -4,14 +4,25 @@ import { MessageV2 } from "@/session/message-v2"
 import { MessageID, PartID, SessionID } from "@/session/schema"
 import { ModelID, ProviderID } from "@/provider/schema"
 import { SessionRunState } from "@/session/run-state"
+import { SessionStatus } from "@/session/status"
 import { SessionHistory } from "@/session/history"
+import { Bus } from "@/bus"
+import { BackgroundJob } from "@/background/job"
 import { InstanceBootstrap } from "@/project/bootstrap-service"
 import { LocationLifecycle } from "@/project/location-lifecycle"
 import * as Session from "@/session/session"
 import { requireInstance } from "../fixture/fixture"
 import { pollWithTimeout, testEffect } from "../lib/effect"
 
-const it = testEffect(Layer.mergeAll(SessionRunState.defaultLayer, SessionHistory.defaultLayer))
+const it = testEffect(
+  Layer.mergeAll(
+    SessionRunState.defaultLayer,
+    SessionStatus.defaultLayer,
+    SessionHistory.defaultLayer,
+    BackgroundJob.defaultLayer,
+    Bus.layer,
+  ),
+)
 
 const lifecycleIt = testEffect(
   Layer.mergeAll(SessionRunState.defaultLayer, LocationLifecycle.defaultLayer).pipe(
@@ -176,6 +187,142 @@ describe("SessionRunState", () => {
         Effect.succeed(reply(sessionID, "next")),
       )
       expect(next.parts[0]?.type === "text" ? next.parts[0].text : undefined).toBe("next")
+    }),
+  )
+
+  it.instance("projects stopAfterStep and stopping on SessionStatus and never emits transient idle on gracefulRestart", () =>
+    Effect.gen(function* () {
+      const service = yield* SessionRunState.Service
+      const status = yield* SessionStatus.Service
+      const bus = yield* Bus.Service
+      const sessionID = SessionID.descending()
+      const events: SessionStatus.Info[] = []
+      const unsub = yield* bus.subscribeCallback(SessionStatus.Event.Status, (evt) => {
+        if (evt.properties.sessionID === sessionID) events.push(evt.properties.status)
+      })
+      try {
+        const started = yield* Deferred.make<void>()
+        const releaseSecond = yield* Deferred.make<void>()
+        const first = yield* service
+          .ensureRunning(
+            sessionID,
+            Effect.succeed(reply(sessionID, "interrupted")),
+            Deferred.succeed(started, undefined).pipe(
+              Effect.andThen(Effect.never),
+              Effect.as(reply(sessionID, "first")),
+            ),
+          )
+          .pipe(Effect.forkChild)
+
+        yield* Deferred.await(started)
+        expect(yield* status.get(sessionID)).toEqual({ type: "busy" })
+
+        yield* service.armStopAfterStep(sessionID)
+        expect(yield* status.get(sessionID)).toEqual({ type: "busy", stopAfterStep: true })
+
+        yield* service.clearStopAfterStep(sessionID)
+        expect(yield* status.get(sessionID)).toEqual({ type: "busy" })
+
+        // gracefulRestart transitions Running -> Running without emitting a transient idle.
+        const secondStarted = yield* Deferred.make<void>()
+        const restarted = yield* service
+          .gracefulRestart(
+            sessionID,
+            Effect.succeed(reply(sessionID, "interrupted")),
+            Effect.gen(function* () {
+              yield* Deferred.succeed(secondStarted, undefined)
+              yield* Deferred.await(releaseSecond)
+              return reply(sessionID, "second")
+            }),
+          )
+          .pipe(Effect.forkChild)
+
+        yield* Deferred.await(secondStarted)
+        expect(yield* status.get(sessionID)).toEqual({ type: "busy" })
+        yield* pollWithTimeout(
+          Effect.sync(() => (events.some((item) => item.type === "busy" && item.stopAfterStep) ? true : undefined)),
+          "stopAfterStep status event was not published on bus",
+        )
+        expect(events.some((item) => item.type === "idle")).toBe(false)
+        // Graceful abort latch does not leak once consumed/restarted.
+        expect(yield* service.consumeGracefulAbort(sessionID)).toBe(true)
+        expect(yield* service.consumeGracefulAbort(sessionID)).toBe(false)
+
+        yield* Deferred.succeed(releaseSecond, undefined)
+        const [firstResult, secondResult] = yield* Effect.all([Fiber.join(first), Fiber.join(restarted)])
+        expect(firstResult.parts[0]?.type === "text" ? firstResult.parts[0].text : undefined).toBe("second")
+        expect(secondResult.parts[0]?.type === "text" ? secondResult.parts[0].text : undefined).toBe("second")
+        expect(yield* status.get(sessionID)).toEqual({ type: "idle" })
+        yield* pollWithTimeout(
+          Effect.sync(() => (events.at(-1)?.type === "idle" ? true : undefined)),
+          "idle status event was not published on bus",
+        )
+      } finally {
+        unsub()
+      }
+    }),
+  )
+
+  it.instance("runs cleanup from concurrent cancel callers and supports pause vs full stop modes", () =>
+    Effect.gen(function* () {
+      const service = yield* SessionRunState.Service
+      const background = yield* BackgroundJob.Service
+      const sessionID = SessionID.descending()
+      const started = yield* Deferred.make<void>()
+      const bgStarted = yield* Deferred.make<void>()
+
+      const bgJob = yield* background.start({
+        id: `bg_${sessionID}`,
+        type: "task",
+        metadata: { parentSessionId: sessionID },
+        run: Deferred.succeed(bgStarted, undefined).pipe(Effect.andThen(Effect.never)),
+      })
+      yield* Deferred.await(bgStarted)
+
+      const run = yield* service
+        .ensureRunning(
+          sessionID,
+          Effect.succeed(reply(sessionID, "interrupted")),
+          Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Effect.never),
+            Effect.as(reply(sessionID, "never")),
+          ),
+        )
+        .pipe(Effect.forkChild)
+      yield* Deferred.await(started)
+
+      // Pause stop interrupts only the foreground turn and keeps background jobs running.
+      const cleanups: string[] = []
+      const gate = yield* Deferred.make<void>()
+      const cancelA = yield* service
+        .cancel(sessionID, {
+          mode: "pause",
+          cleanup: Effect.gen(function* () {
+            yield* Deferred.await(gate)
+            cleanups.push("A")
+          }),
+        })
+        .pipe(Effect.forkChild)
+      yield* Effect.sleep("20 millis")
+      const cancelB = yield* service
+        .cancel(sessionID, {
+          mode: "pause",
+          cleanup: Effect.sync(() => {
+            cleanups.push("B")
+          }),
+        })
+        .pipe(Effect.forkChild)
+      yield* Effect.sleep("20 millis")
+      yield* Deferred.succeed(gate, undefined)
+      yield* Effect.all([Fiber.join(cancelA), Fiber.join(cancelB), Fiber.join(run)])
+      expect(cleanups).toEqual(["A", "B"])
+      expect((yield* background.get(bgJob.id))?.status).toBe("running")
+      expect(yield* service.getDrainPolicy(sessionID)).toBe("auto")
+
+      // Full stop cancels child background jobs and pauses automatic inbox wake-ups.
+      yield* service.cancel(sessionID, { mode: "full" })
+      expect((yield* background.get(bgJob.id))?.status).toBe("cancelled")
+      expect(yield* service.getDrainPolicy(sessionID)).toBe("paused")
     }),
   )
 })

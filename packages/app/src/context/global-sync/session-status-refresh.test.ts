@@ -306,4 +306,31 @@ describe("session-status-refresh", () => {
       ),
     ).toBeUndefined()
   })
+
+  test("retry status participates in stream connect, status refresh, and idle event reconciliation", () => {
+    const retry = { type: "retry", attempt: 1, message: "rate limited", next: 100 } as SessionStatus
+    const activeAssistant = {
+      id: "msg_assistant",
+      role: "assistant",
+      sessionID: "ses_retry",
+      time: { created: 1 },
+    } as Message
+
+    expect(sessionsToReconcileOnStreamConnect({ ses_retry: retry }, {})).toEqual(["ses_retry"])
+    expect(
+      sessionsToReconcileMessagesAfterStatusRefresh({ ses_retry: retry }, {}, { ses_retry: [activeAssistant] }),
+    ).toEqual(["ses_retry"])
+    expect(
+      sessionToReconcileOnStatusEvent(
+        { type: "session.status", properties: { sessionID: "ses_retry", status: { type: "idle" } } },
+        { ses_retry: retry },
+      ),
+    ).toBe("ses_retry")
+    expect(
+      sessionToReconcileOnStatusEvent(
+        { type: "session.idle", properties: { sessionID: "ses_retry" } },
+        { ses_retry: retry },
+      ),
+    ).toBe("ses_retry")
+  })
 })

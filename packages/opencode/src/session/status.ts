@@ -24,9 +24,13 @@ export const Info = Schema.Union([
       }),
     ),
     next: NonNegativeInt,
+    stopAfterStep: Schema.optional(Schema.Boolean),
+    stopping: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("busy"),
+    stopAfterStep: Schema.optional(Schema.Boolean),
+    stopping: Schema.optional(Schema.Boolean),
   }),
 ]).annotate({ identifier: "SessionStatus" })
 export type Info = Schema.Schema.Type<typeof Info>

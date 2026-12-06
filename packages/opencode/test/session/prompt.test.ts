@@ -256,6 +256,7 @@ function makePrompt(input?: { processor?: "blocking"; browser?: Layer.Layer<Brow
           Layer.provide(summary),
           Layer.provide(Image.defaultLayer),
           Layer.provide(RuntimeFlags.layer({ experimentalEventSystem: true })),
+          Layer.provideMerge(run),
           Layer.provideMerge(deps),
         )
   const compact = SessionCompaction.layer.pipe(
@@ -1178,6 +1179,10 @@ it.instance(
       ).toHaveLength(1)
       expect(yield* inbox.pending(chat.id)).toEqual([])
       expect(yield* inbox.promotedUnacked(chat.id)).toEqual([])
+      yield* pollWithTimeout(
+        status.get(chat.id).pipe(Effect.map((item) => (item.type === "idle" ? item : undefined))),
+        "follow-up drain did not return to idle",
+      )
       expect((yield* status.get(chat.id)).type).toBe("idle")
     }),
   5_000,
@@ -1553,7 +1558,7 @@ it.instance(
 )
 
 it.instance(
-  "cancel cleanup reaches idle and drains a pending notification",
+  "pause cancel reaches idle, returns immediately, and drains a pending notification asynchronously",
   () =>
     Effect.gen(function* () {
       const { llm } = yield* useServerConfig(providerCfg)
@@ -1562,7 +1567,7 @@ it.instance(
       const inbox = yield* SessionInput.Service
       const status = yield* SessionStatus.Service
       const chat = yield* sessions.create({
-        title: "Cancel drains notification",
+        title: "Pause cancel drains notification",
         permission: [{ permission: "*", pattern: "*", action: "allow" }],
       })
       yield* user(chat.id, "long request")
@@ -1583,10 +1588,13 @@ it.instance(
       })
       yield* llm.text("drained after cancel")
 
-      yield* prompt.cancel(chat.id)
+      yield* awaitWithTimeout(prompt.cancel(chat.id, { mode: "pause" }), "pause cancel blocked", "1 second")
       yield* Fiber.await(running)
-      expect((yield* status.get(chat.id)).type).toBe("idle")
-      yield* awaitWithTimeout(llm.wait(2), "cancel did not trigger a follow-up drain", "3 seconds")
+      yield* awaitWithTimeout(llm.wait(2), "pause cancel did not trigger a follow-up drain", "3 seconds")
+      yield* pollWithTimeout(
+        status.get(chat.id).pipe(Effect.map((item) => (item.type === "idle" ? item : undefined))),
+        "drained follow-up turn did not settle to idle",
+      )
 
       const messages = yield* sessions.messages({ sessionID: chat.id })
       expect(
@@ -1595,6 +1603,178 @@ it.instance(
           .filter((part) => part.type === "text" && part.text === "notification after cancel"),
       ).toHaveLength(1)
       expect(yield* inbox.pending(chat.id)).toEqual([])
+    }),
+  5_000,
+)
+
+it.instance(
+  "full cancel stops immediately, pauses pending notifications until the next prompt, and never respawns claimed turns",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const inbox = yield* SessionInput.Service
+      const status = yield* SessionStatus.Service
+      const chat = yield* sessions.create({
+        title: "Full cancel pauses auto-drain",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* user(chat.id, "first request")
+      yield* llm.hang
+      yield* llm.text("answered on next user turn")
+      const running = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+      yield* llm.wait(1)
+
+      yield* inbox.admit({
+        id: "evt_full_cancel_retained",
+        sessionID: chat.id,
+        source: "background-task",
+        prompt: {
+          text: "background task finished before full stop",
+          agent: "build",
+          model: { providerID: ref.providerID, modelID: ref.modelID },
+          metadata: { kind: "background-task-injection", state: "completed" },
+        },
+      })
+
+      yield* awaitWithTimeout(prompt.cancel(chat.id), "full cancel blocked", "1 second")
+      yield* Fiber.await(running)
+      yield* Effect.sleep("100 millis")
+
+      expect((yield* status.get(chat.id)).type).toBe("idle")
+      expect(yield* llm.calls).toBe(1)
+      expect((yield* inbox.pending(chat.id)).map((item) => item.id)).toEqual(["evt_full_cancel_retained"])
+
+      // Next explicit user prompt clears pause and merges the durable notification.
+      const resumed = yield* prompt.prompt({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        parts: [{ type: "text", text: "resume with this" }],
+      })
+      expect(resumed.info.role).toBe("assistant")
+      expect(yield* llm.calls).toBe(2)
+      expect(yield* inbox.pending(chat.id)).toEqual([])
+      const inputs = yield* llm.inputs
+      expect(JSON.stringify(inputs[1]?.messages)).toContain("background task finished before full stop")
+      expect(JSON.stringify(inputs[1]?.messages)).toContain("resume with this")
+    }),
+  5_000,
+)
+
+it.instance(
+  "pause cancel returns promptly when a drained follow-up turn hangs and a subsequent full cancel stops it cleanly",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const inbox = yield* SessionInput.Service
+      const status = yield* SessionStatus.Service
+      const chat = yield* sessions.create({
+        title: "Non-blocking pause cancel then full stop",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* user(chat.id, "first request")
+      yield* llm.hang
+      yield* llm.hang
+      const running = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+      yield* llm.wait(1)
+
+      yield* inbox.admit({
+        id: "evt_pause_nonblocking_drain",
+        sessionID: chat.id,
+        source: "background-task",
+        prompt: {
+          text: "background task finished while busy",
+          agent: "build",
+          model: { providerID: ref.providerID, modelID: ref.modelID },
+          metadata: { kind: "background-task-injection", state: "completed" },
+        },
+      })
+
+      // Pause cancel returns immediately even while the drained turn hangs.
+      yield* awaitWithTimeout(
+        prompt.cancel(chat.id, { mode: "pause" }),
+        "pause cancel blocked on follow-up inbox drain loop",
+        "1 second",
+      )
+      yield* Fiber.await(running)
+      yield* awaitWithTimeout(llm.wait(2), "pending notification did not drain asynchronously", "3 seconds")
+
+      // Full stop terminates the drained turn immediately and stays idle without respawning.
+      yield* awaitWithTimeout(prompt.cancel(chat.id, { mode: "full" }), "full cancel blocked", "1 second")
+      expect((yield* status.get(chat.id)).type).toBe("idle")
+      expect(yield* inbox.pending(chat.id)).toEqual([])
+      expect(yield* inbox.promotedUnacked(chat.id)).toEqual([])
+      yield* Effect.sleep("100 millis")
+      expect(yield* llm.calls).toBe(2)
+    }),
+  5_000,
+)
+
+it.instance(
+  "cancel claims an already-materialized promoted-unacked notification instead of respawning it",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const inbox = yield* SessionInput.Service
+      const status = yield* SessionStatus.Service
+      const chat = yield* sessions.create({
+        title: "Cancel claims materialized inbox",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* user(chat.id, "initial prompt")
+
+      const inputID = "evt_cancel_materialized_unclaimed"
+      const admitted = yield* inbox.admit({
+        id: inputID,
+        sessionID: chat.id,
+        source: "background-task",
+        prompt: {
+          text: "materialized before user cancel",
+          agent: "build",
+          model: { providerID: ref.providerID, modelID: ref.modelID },
+          metadata: { kind: "background-task-injection", state: "completed" },
+        },
+      })
+      yield* inbox.promote(chat.id)
+      const messageID = MessageID.ascending(`msg_inbox_${inputID}`)
+      yield* sessions.updateMessage({
+        id: messageID,
+        role: "user",
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        time: { created: Date.now() },
+      })
+      yield* sessions.updatePart({
+        id: PartID.ascending(`prt_inbox_${inputID}`),
+        messageID,
+        sessionID: chat.id,
+        type: "text",
+        text: "materialized before user cancel",
+        synthetic: true,
+        metadata: {
+          kind: "background-task-injection",
+          state: "completed",
+          sessionInputID: inputID,
+          sessionInputSeq: admitted.admittedSeq,
+        },
+      })
+
+      yield* llm.text("should never run after cancel")
+      yield* awaitWithTimeout(prompt.cancel(chat.id, { mode: "pause" }), "cancel blocked on materialized inbox", "1 second")
+      yield* Effect.sleep("100 millis")
+
+      expect((yield* status.get(chat.id)).type).toBe("idle")
+      expect(yield* llm.calls).toBe(0)
+      expect(yield* inbox.promotedUnacked(chat.id)).toEqual([])
+      const messages = yield* sessions.messages({ sessionID: chat.id })
+      expect(messages.some((message) => message.info.id === messageID)).toBe(true)
     }),
   5_000,
 )
@@ -5186,6 +5366,83 @@ it.instance(
 
       const state = yield* status.get(chat.id)
       expect(state.type).toBe("idle")
+    }),
+  5_000,
+)
+
+it.instance(
+  "stop-after-step stops cleanly after an in-flight tool finishes and allows pending background notifications to wake the session",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const gate = yield* Deferred.make<void>()
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const inbox = yield* SessionInput.Service
+      const status = yield* SessionStatus.Service
+      const chat = yield* sessions.create({
+        title: "Stop after step allows background wake",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+
+      yield* llm.push(
+        reply().wait(deferredAsPromise(gate)).text("Let me look for the files.").tool("glob", { pattern: "**/*.txt" }),
+        reply().text("woken by background notification").stop(),
+      )
+
+      const runFiber = yield* prompt
+        .prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: ref,
+          parts: [{ type: "text", text: "find text files" }],
+        })
+        .pipe(Effect.forkChild)
+
+      yield* llm.wait(1)
+
+      const msgID = yield* pollWithTimeout(
+        sessions.messages({ sessionID: chat.id }).pipe(
+          Effect.map((msgs) => {
+            const active = msgs.find(
+              (msg) => msg.info.role === "assistant" && typeof msg.info.time.completed !== "number",
+            )
+            return active?.info.id
+          }),
+        ),
+        "timed out waiting for the active assistant message",
+      )
+
+      yield* inbox.admit({
+        id: "evt_bg_wakes_after_stop_after_step",
+        sessionID: chat.id,
+        source: "background-task",
+        prompt: {
+          text: "background task finished before stop-after-step",
+          agent: "build",
+          model: { providerID: ref.providerID, modelID: ref.modelID },
+          metadata: { kind: "background-task-injection", state: "completed" },
+        },
+      })
+
+      yield* prompt.prepareStopAfterStep(chat.id, msgID)
+      expect(yield* status.get(chat.id)).toEqual({ type: "busy", stopAfterStep: true })
+      yield* Deferred.succeed(gate, void 0)
+
+      const exit = yield* Fiber.await(runFiber)
+      expect(Exit.isSuccess(exit)).toBe(true)
+
+      // Background notification wakes the session asynchronously once the stopped step reaches idle.
+      yield* awaitWithTimeout(llm.wait(2), "background notification did not wake after stop-after-step", "3 seconds")
+      yield* pollWithTimeout(
+        status.get(chat.id).pipe(Effect.map((item) => (item.type === "idle" ? item : undefined))),
+        "woken background turn did not settle to idle",
+      )
+
+      expect(yield* llm.calls).toBe(2)
+      expect(yield* inbox.pending(chat.id)).toEqual([])
+      const inputs = yield* llm.inputs
+      expect(JSON.stringify(inputs[1]?.messages)).toContain("background task finished before stop-after-step")
     }),
   5_000,
 )

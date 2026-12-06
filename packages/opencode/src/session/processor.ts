@@ -15,7 +15,7 @@ import { isOverflow } from "./overflow"
 import { PartID } from "./schema"
 import type { SessionID } from "./schema"
 import { SessionRetry } from "./retry"
-import { SessionStatus } from "./status"
+import { SessionRunState } from "./run-state"
 import { SessionSummary } from "./summary"
 import type { Provider } from "@/provider/provider"
 import { Question } from "@/question"
@@ -51,6 +51,7 @@ export type Result = "compact" | "stop" | "continue"
 
 export interface Handle {
   readonly message: MessageV2.Assistant
+  readonly stopAfterStepHit: boolean
   readonly startToolCall: (
     toolCallID: string,
     name: string,
@@ -142,52 +143,18 @@ export const layer = Layer.effect(
     const plugin = yield* Plugin.Service
     const summary = yield* SessionSummary.Service
     const scope = yield* Scope.Scope
-    const status = yield* SessionStatus.Service
+    const runState = yield* SessionRunState.Service
     const image = yield* Image.Service
     const events = yield* EventV2Bridge.Service
     const flags = yield* RuntimeFlags.Service
 
-    const gracefulAborts = new Map<SessionID, number>()
-
-    const takeGracefulAbort = (sessionID: SessionID) =>
-      Effect.sync(() => {
-        const armedAt = gracefulAborts.get(sessionID)
-        if (armedAt === undefined) return false
-        gracefulAborts.delete(sessionID)
-        return Date.now() - armedAt < 60_000
-      })
-
-    const prepareGracefulAbort = Effect.fn("SessionProcessor.prepareGracefulAbort")(function* (sessionID: SessionID) {
-      gracefulAborts.set(sessionID, Date.now())
-      yield* Effect.log("graceful abort armed").pipe(Effect.annotateLogs({ sessionID }))
-    })
-
-    const stopAfterSteps = new Map<SessionID, { messageID?: string; armedAt: number }>()
-
-    const prepareStopAfterStep = Effect.fn("SessionProcessor.prepareStopAfterStep")(function* (
-      sessionID: SessionID,
-      messageID?: string,
-    ) {
-      stopAfterSteps.set(sessionID, { messageID, armedAt: Date.now() })
-      yield* Effect.log("stop-after-step armed").pipe(Effect.annotateLogs({ sessionID, messageID: messageID ?? "" }))
-    })
-
-    const clearStopAfterStep = Effect.fn("SessionProcessor.clearStopAfterStep")(function* (sessionID: SessionID) {
-      stopAfterSteps.delete(sessionID)
-      yield* Effect.log("stop-after-step cleared").pipe(Effect.annotateLogs({ sessionID }))
-    })
+    const prepareGracefulAbort = (sessionID: SessionID) => runState.prepareGracefulAbort(sessionID)
+    const consumeGracefulAbort = (sessionID: SessionID) => runState.consumeGracefulAbort(sessionID)
+    const prepareStopAfterStep = (sessionID: SessionID, messageID?: string) =>
+      runState.armStopAfterStep(sessionID, messageID)
+    const clearStopAfterStep = (sessionID: SessionID) => runState.clearStopAfterStep(sessionID)
 
     const create = Effect.fn("SessionProcessor.create")(function* (input: Input) {
-      // Graceful abort latches are armed by SessionPrompt.flush right before it
-      // cancels the run. takeGracefulAbort consumes the latch so it can never
-      // leak into a later, unrelated abort of the same session.
-      const takeGracefulAbort = () => {
-        const armedAt = gracefulAborts.get(input.sessionID)
-        if (armedAt === undefined) return false
-        gracefulAborts.delete(input.sessionID)
-        return Date.now() - armedAt < 60_000
-      }
-
       // Pre-capture snapshot before the LLM stream starts. The AI SDK
       // may execute tools internally before emitting start-step events,
       // so capturing inside the event handler can be too late.
@@ -215,30 +182,8 @@ export const layer = Layer.effect(
           return { value: yield* action, files: [] as string[] }
         })
 
-      // Stop-after-step latches are armed by the UI while a reply streams. A
-      // latch pinned to a specific assistant message is stale once the loop
-      // moves on to a different message — drop it so it can never block a
-      // later step's tools. Wildcard latches (no messageID) stay until they
-      // expire or are consumed.
-      const armedLatch = stopAfterSteps.get(input.sessionID)
-      if (armedLatch?.messageID && armedLatch.messageID !== input.assistantMessage.id) {
-        stopAfterSteps.delete(input.sessionID)
-        slog.info("stale stop-after-step latch dropped", { armedFor: armedLatch.messageID })
-      }
-
-      // Non-consuming check: every tool call that starts while the latch is
-      // armed must be blocked, not just the first one. The latch expires with
-      // the step (message-pinned) or after the TTL.
-      const checkStopAfterStep = () => {
-        const latch = stopAfterSteps.get(input.sessionID)
-        if (!latch) return false
-        if (Date.now() - latch.armedAt >= 60_000) {
-          stopAfterSteps.delete(input.sessionID)
-          return false
-        }
-        if (latch.messageID && latch.messageID !== ctx.assistantMessage.id) return false
-        return true
-      }
+      // Drop any stop-after-step latch pinned to an earlier assistant message.
+      yield* runState.pruneStaleStopAfterStep(input.sessionID, input.assistantMessage.id)
 
       const parse = (e: unknown) =>
         MessageV2.fromError(e, {
@@ -478,7 +423,7 @@ export const layer = Layer.effect(
         // The execute wrapper (tools.ts) fails out before running the tool when
         // this fails, and the AI SDK surfaces the rejection as a tool-error
         // event; the part keeps the aborted state written here.
-        if (checkStopAfterStep()) {
+        if (yield* runState.isStopAfterStepArmed(ctx.sessionID, ctx.assistantMessage.id)) {
           ctx.stopAfterStepHit = true
           yield* session.abortToolPart({
             sessionID: match.part.sessionID,
@@ -1106,7 +1051,6 @@ export const layer = Layer.effect(
           sessionID: ctx.assistantMessage.sessionID,
           error: ctx.assistantMessage.error,
         })
-        yield* status.set(ctx.sessionID, { type: "idle" })
       })
 
       const process = Effect.fn("SessionProcessor.process")(function* (streamInput: LLM.StreamInput) {
@@ -1118,7 +1062,7 @@ export const layer = Layer.effect(
           yield* Effect.gen(function* () {
             ctx.currentText = undefined
             ctx.reasoningMap = {}
-            yield* status.set(ctx.sessionID, { type: "busy" })
+            yield* runState.markProcessorBusy(ctx.sessionID)
             const stream = llm.stream(streamInput)
 
             yield* stream.pipe(
@@ -1130,7 +1074,7 @@ export const layer = Layer.effect(
             Effect.onInterrupt(() =>
               Effect.gen(function* () {
                 aborted = true
-                if (takeGracefulAbort()) {
+                if (yield* runState.consumeGracefulAbort(ctx.sessionID)) {
                   // Queue flush: settle tool parts and let the ensuring cleanup
                   // finalize the assistant message as a plain completion — no
                   // MessageAbortedError on the message and no error event, so the
@@ -1180,8 +1124,7 @@ export const layer = Layer.effect(
                   }).pipe(
                     Effect.andThen(event),
                     Effect.andThen(
-                      status.set(ctx.sessionID, {
-                        type: "retry",
+                      runState.setRetry(ctx.sessionID, {
                         attempt: info.attempt,
                         message: info.message,
                         action: info.action,
@@ -1193,7 +1136,19 @@ export const layer = Layer.effect(
               }),
             ),
             Effect.catch(halt),
-            Effect.ensuring(Effect.uninterruptible(cleanup())),
+            Effect.ensuring(
+              Effect.uninterruptible(
+                cleanup().pipe(
+                  Effect.andThen(
+                    Effect.suspend(() =>
+                      ctx.assistantMessage.error || aborted
+                        ? runState.markProcessorSettled(ctx.sessionID)
+                        : Effect.void,
+                    ),
+                  ),
+                ),
+              ),
+            ),
           )
 
           if (ctx.needsCompaction) return "compact"
@@ -1207,6 +1162,9 @@ export const layer = Layer.effect(
         get message() {
           return ctx.assistantMessage
         },
+        get stopAfterStepHit() {
+          return ctx.stopAfterStepHit
+        },
         startToolCall,
         updateToolCall,
         completeToolCall,
@@ -1219,7 +1177,7 @@ export const layer = Layer.effect(
     return Service.of({
       create,
       prepareGracefulAbort,
-      consumeGracefulAbort: takeGracefulAbort,
+      consumeGracefulAbort,
       prepareStopAfterStep,
       clearStopAfterStep,
     })
@@ -1235,7 +1193,7 @@ export const defaultLayer = Layer.suspend(() =>
     Layer.provide(Permission.defaultLayer),
     Layer.provide(Plugin.defaultLayer),
     Layer.provide(SessionSummary.defaultLayer),
-    Layer.provide(SessionStatus.defaultLayer),
+    Layer.provide(SessionRunState.defaultLayer),
     Layer.provide(Image.defaultLayer),
     Layer.provide(Bus.layer),
     Layer.provide(Config.defaultLayer),

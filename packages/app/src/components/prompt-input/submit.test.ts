@@ -36,7 +36,7 @@ const sentCommands: Array<{ directory: string; messageID?: string }> = []
 const availableCommands: Array<{ name: string }> = []
 const sentPrompts: Array<{ directory: string; sessionID: string }> = []
 const flushedSessions: Array<{ directory: string; sessionID: string }> = []
-const abortedSessions: Array<{ directory: string; sessionID: string }> = []
+const abortedSessions: Array<{ directory: string; sessionID: string; mode?: "full" | "pause" }> = []
 const syncedDirectories: string[] = []
 const messagePages: Record<string, Array<{ info: { id: string } }>> = {}
 const syncEvents: string[] = []
@@ -119,8 +119,8 @@ const clientFor = (directory: string, track = true) => {
         sentCommands.push({ directory, messageID: input.messageID })
         return { data: undefined }
       },
-      abort: async (input: { sessionID: string }) => {
-        abortedSessions.push({ directory, sessionID: input.sessionID })
+      abort: async (input: { sessionID: string; mode?: "full" | "pause" }) => {
+        abortedSessions.push({ directory, sessionID: input.sessionID, ...(input.mode ? { mode: input.mode } : {}) })
         onAbort?.()
         await abortGate
         return { data: undefined }
@@ -1332,5 +1332,66 @@ describe("prompt submit intervene", () => {
     await submit.handlePrimaryAction({ preventDefault() {} } as Event, "stop")
     expect(abortedSessions).toEqual([{ directory: "/repo/worktree-a", sessionID: "session-9" }])
     expect(sentPrompts).toEqual([])
+  })
+
+  test("abort forwards explicit pause and full modes", async () => {
+    params = { dir: "/repo/worktree-a", id: "session-9" }
+    const submit = createPromptSubmit(baseInput())
+    await submit.abort(undefined, { mode: "pause" })
+    await submit.abort(undefined, { mode: "full" })
+    expect(abortedSessions).toEqual([
+      { directory: "/repo/worktree-a", sessionID: "session-9", mode: "pause" },
+      { directory: "/repo/worktree-a", sessionID: "session-9", mode: "full" },
+    ])
+  })
+
+  test("full stop escalates and supersedes an in-flight pause abort", async () => {
+    params = { dir: "/repo/worktree-a", id: "session-9" }
+    const gate = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    let calls = 0
+    abortGate = gate.promise
+    onAbort = () => {
+      calls++
+      if (calls === 1) started.resolve()
+    }
+    const submit = createPromptSubmit(baseInput())
+    try {
+      const pauseOp = submit.abort(undefined, { mode: "pause" })
+      await started.promise
+      const fullOp = submit.abort(undefined, { mode: "full" })
+      expect(fullOp).not.toBe(pauseOp)
+      gate.resolve()
+      await Promise.all([pauseOp, fullOp])
+      expect(abortedSessions).toEqual([
+        { directory: "/repo/worktree-a", sessionID: "session-9", mode: "pause" },
+        { directory: "/repo/worktree-a", sessionID: "session-9", mode: "full" },
+      ])
+    } finally {
+      gate.resolve()
+      abortGate = undefined
+      onAbort = undefined
+    }
+  })
+
+  test("abort awaits onAbort hook before sending POST /abort", async () => {
+    params = { dir: "/repo/worktree-a", id: "session-9" }
+    const order: string[] = []
+    onAbort = () => order.push("post-abort")
+    const submit = createPromptSubmit(
+      baseInput({
+        onAbort: async () => {
+          order.push("onAbort-start")
+          await Promise.resolve()
+          order.push("onAbort-end")
+        },
+      }),
+    )
+    try {
+      await submit.abort()
+      expect(order).toEqual(["onAbort-start", "onAbort-end", "post-abort"])
+    } finally {
+      onAbort = undefined
+    }
   })
 })

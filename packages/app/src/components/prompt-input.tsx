@@ -124,8 +124,8 @@ import { loadSessionReference, removeInlineSessionReference } from "./prompt-inp
 import { createSessionPill, readSessionPill } from "./prompt-input/session-pill"
 import { sessionReferencePart } from "./prompt-input/session-reference-clipboard"
 import { type SessionHistoryEntry } from "@/context/session-history"
-import { active as sessionActiveMessage, working as sessionWorking } from "@opencode-ai/ui/session-activity"
-import type { AssistantMessage, ChannelOptions, Part } from "@opencode-ai/sdk/v2/client"
+import { working as sessionWorking } from "@opencode-ai/ui/session-activity"
+import type { ChannelOptions } from "@opencode-ai/sdk/v2/client"
 import { createInputUndoEntry, createInputUndoState, recordInputUndo, stepInputUndo } from "./prompt-input/input-undo"
 import { workspaceKey } from "@/pages/layout/helpers"
 import { uiPerfTriggerDown, uiPerfOpen } from "@/utils/ui-perf"
@@ -666,12 +666,20 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     if (!id) return []
     return sync.data.message[id] ?? []
   })
+  const backendStopAfterStep = createMemo(() => {
+    const current = status()
+    return (current.type === "busy" || current.type === "retry") && current.stopAfterStep === true
+  })
+  const backendStopping = createMemo(() => {
+    const current = status()
+    return (current.type === "busy" || current.type === "retry") && current.stopping === true
+  })
   const working = createMemo(() => sessionWorking(status(), messages()))
   const tip = () => {
     if (working()) {
       return (
         <div class="flex items-center gap-2">
-          <span>{language.t("prompt.action.stop")}</span>
+          <span>{backendStopping() ? language.t("prompt.action.stopping") : language.t("prompt.action.stop")}</span>
           <span class="text-icon-base text-12-medium text-[10px]!">{language.t("common.key.esc")}</span>
         </div>
       )
@@ -771,6 +779,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         setShellHistory({ entries: [], nextOffset: 0, hasMore: true, loading: false })
         setStore("historyIndex", -1)
         setStore("savedPrompt", null)
+        setStore("submitting", false)
+        setPendingStopAfterStep(undefined)
         console.debug("[prompt-history] resident pages released", { sessionID: params.id })
       },
       { defer: true },
@@ -2314,6 +2324,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       props.onSubmit?.(sessionID, options)
     },
     onSubmitFailed: (sessionID) => {
+      if (store.submitting) {
+        console.debug("[prompt-submit]", { stage: "submitting-reset", reason: "submit-failed", sessionID })
+        setStore("submitting", false)
+      }
       props.onSubmitFailed?.(sessionID)
     },
     onSubmitted: (options) => {
@@ -2323,13 +2337,28 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   })
 
   const [actionsHovered, setActionsHovered] = createSignal(false)
-  const [stopAfterTool, setStopAfterTool] = createSignal<
-    { sessionID: string; messageID: string; parts: string[] } | undefined
+  const [pendingStopAfterStep, setPendingStopAfterStep] = createSignal<
+    { sessionID: string; armed: boolean } | undefined
   >()
-  const stopAfterToolArmed = createMemo(() => !!stopAfterTool())
-  const stopAfterToolRevealed = createMemo(() => actionsHovered() || stopAfterToolArmed())
+  const stopAfterToolArmed = createMemo(() => {
+    const sessionID = params.id
+    if (!sessionID || !working()) return false
+    const pending = pendingStopAfterStep()
+    if (pending && pending.sessionID === sessionID) return pending.armed
+    return backendStopAfterStep()
+  })
+  createEffect(() => {
+    const pending = pendingStopAfterStep()
+    if (!pending) return
+    if (pending.sessionID !== params.id || !working() || backendStopAfterStep() === pending.armed) {
+      setPendingStopAfterStep(undefined)
+    }
+  })
 
-  // 32px pause button + 10px gap to the stop button
+  const stopAfterToolRevealed = createMemo(() => actionsHovered() || stopAfterToolArmed())
+  const pauseRevealed = createMemo(() => actionsHovered())
+
+  // 32px button + 10px gap to the next button
   const STOP_REVEAL_WIDTH = 42
   const stopRevealSpring = useSpring(() => (stopAfterToolRevealed() ? 1 : 0), {
     visualDuration: 0.35,
@@ -2348,8 +2377,28 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   })
   // Slides in from the right (tucked toward the stop button) while springing
   // open; the bounce carries it a few px past its resting spot before settling.
-  const stopPauseMotion = createMemo(() => {
+  const stopAfterStepMotion = createMemo(() => {
     const v = stopRevealSpring()
+    return {
+      transform: `translateX(${(1 - v) * 20}px) scale(${0.5 + 0.5 * v})`,
+    }
+  })
+
+  const pauseRevealSpring = useSpring(() => (pauseRevealed() ? 1 : 0), {
+    visualDuration: 0.35,
+    bounce: 0.5,
+  })
+  const pauseRevealMotion = createMemo(() => {
+    const v = pauseRevealSpring()
+    return {
+      width: `${Math.max(0, STOP_REVEAL_WIDTH * v)}px`,
+      opacity: `${Math.min(1, Math.max(0, v))}`,
+      overflow: v > 0 && v < 1 ? ("hidden" as const) : ("visible" as const),
+      "pointer-events": v > 0.5 ? ("auto" as const) : ("none" as const),
+    }
+  })
+  const pauseButtonMotion = createMemo(() => {
+    const v = pauseRevealSpring()
     return {
       transform: `translateX(${(1 - v) * 20}px) scale(${0.5 + 0.5 * v})`,
     }
@@ -2388,98 +2437,52 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     }
   })
 
-  const toolInFlight = (part: Part) =>
-    part.type === "tool" && (part.state.status === "pending" || part.state.status === "running")
-
-  const inFlightToolParts = (messageID: string | undefined) =>
-    messageID ? (sync.data.part[messageID] ?? []).filter(toolInFlight).map((part) => part.id) : []
-
   const toggleStopAfterTool = () => {
-    if (stopAfterTool()) {
-      console.debug("[stop-after-tool] disarmed by user", { sessionID: params.id })
-      setStopAfterTool(undefined)
-      const sessionID = params.id
-      if (sessionID) {
-        void sdk.client.session.clearStopAfterStep({ sessionID }).catch(() => {})
-      }
-      return
-    }
     const sessionID = params.id
     if (!sessionID || !working()) return
-    const active = sessionActiveMessage(messages())
-    let messageID = active?.id
-    let tracked = inFlightToolParts(messageID)
-    // The locally active assistant message may be missing or already completed
-    // while a tool still runs (between steps, or message list sync lag). Fall
-    // back to scanning the session's messages so an in-flight tool elsewhere
-    // is still tracked instead of aborting instantly.
-    if (tracked.length === 0) {
-      const sessionMessages = sync.data.message[sessionID] ?? []
-      for (let i = sessionMessages.length - 1; i >= 0; i--) {
-        const msg = sessionMessages[i]
-        if (msg.role !== "assistant") continue
-        const found = inFlightToolParts(msg.id)
-        if (found.length > 0) {
-          messageID = msg.id
-          tracked = found
-          break
-        }
-      }
-    }
-    console.debug("[stop-after-tool] armed", { sessionID, messageID: messageID ?? "", tracked })
-    setStopAfterTool({ sessionID, messageID: messageID ?? "", parts: tracked })
-    // With no tool in flight the wait target is the armed message itself. Arm a
-    // backend latch too so tool calls the model emits later in that same
-    // message are blocked from executing instead of running to completion.
-    if (tracked.length === 0 && messageID) {
+    if (stopAfterToolArmed()) {
+      console.debug(`[stop-after-step] disarming sessionID=${sessionID}`)
+      setPendingStopAfterStep({ sessionID, armed: false })
       void sdk.client.session
-        .stopAfterStep({ sessionID, messageID })
-        .catch((error) => console.debug("[stop-after-tool] latch arm failed", error))
-    }
-  }
-
-  // Abort once every tool call that was in flight when the user armed the
-  // stop-after-tool button has left the pending/running state. Tool parts are
-  // snapshotted by id at arm time so a follow-up step starting a new tool call
-  // in between does not extend the wait. When no tool was in flight at arm
-  // time (step gap or pure text generation), wait for the armed message to
-  // complete instead of aborting instantly, so the button keeps a graceful
-  // stop meaning.
-  createEffect(() => {
-    const armed = stopAfterTool()
-    if (!armed) return
-    const armedWorking = sessionWorking(sync.session.status.get(armed.sessionID), sync.data.message[armed.sessionID])
-    if (!armedWorking) {
-      console.debug("[stop-after-tool] session finished on its own — disarming", { sessionID: armed.sessionID })
-      setStopAfterTool(undefined)
+        .clearStopAfterStep({ sessionID })
+        .then(() => {
+          console.debug(`[stop-after-step] disarmed sessionID=${sessionID}`)
+        })
+        .catch((error) => {
+          const msg = error instanceof Error ? error.message : JSON.stringify(error)
+          console.warn(`[stop-after-step] disarm failed sessionID=${sessionID} error=${msg}`)
+          setPendingStopAfterStep((current) => (current?.sessionID === sessionID ? undefined : current))
+          showToast({
+            title: language.t("common.requestFailed"),
+            description: msg,
+          })
+        })
       return
     }
-    const parts = armed.messageID ? (sync.data.part[armed.messageID] ?? []) : []
-    const inFlight = armed.parts.filter((id) => {
-      const part = parts.find((item) => item.id === id)
-      return !!part && toolInFlight(part)
-    })
-    if (inFlight.length > 0) return
-    if (armed.parts.length === 0 && armed.messageID) {
-      const armedMessage = (sync.data.message[armed.sessionID] ?? []).find(
-        (item): item is AssistantMessage => item.role === "assistant" && item.id === armed.messageID,
-      )
-      if (armedMessage && typeof armedMessage.time.completed !== "number") {
-        console.debug("[stop-after-tool] no tools in flight — waiting for the message to finish", {
-          sessionID: armed.sessionID,
-          messageID: armed.messageID,
+    console.debug(`[stop-after-step] arming sessionID=${sessionID}`)
+    setPendingStopAfterStep({ sessionID, armed: true })
+    void sdk.client.session
+      .stopAfterStep({ sessionID })
+      .then(() => {
+        console.debug(`[stop-after-step] armed sessionID=${sessionID}`)
+      })
+      .catch((error) => {
+        const msg = error instanceof Error ? error.message : JSON.stringify(error)
+        console.warn(`[stop-after-step] arm failed sessionID=${sessionID} error=${msg}`)
+        setPendingStopAfterStep((current) => (current?.sessionID === sessionID ? undefined : current))
+        showToast({
+          title: language.t("common.requestFailed"),
+          description: msg,
         })
-        return
-      }
-    }
-    console.debug("[stop-after-tool] tracked tool calls finished — aborting", {
-      sessionID: armed.sessionID,
-      messageID: armed.messageID,
-      tracked: armed.parts,
-    })
-    setStopAfterTool(undefined)
-    void abort(armed.sessionID)
-  })
+      })
+  }
+
+  const pauseSession = () => {
+    const sessionID = params.id
+    if (!sessionID || !working()) return
+    console.debug(`[pause] requesting pause abort sessionID=${sessionID}`)
+    void abort(sessionID, { mode: "pause" })
+  }
 
   const handleKeyDown = (event: KeyboardEvent) => {
     const mod = event.metaKey || event.ctrlKey
@@ -2979,6 +2982,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                               class="whitespace-pre-wrap"
                               style={{
                                 "font-family": "var(--font-family-mono)",
+                                "font-size": "calc(var(--font-size-small) + 1px)",
                                 "border-radius": "var(--radius-lg)",
                                 "overflow-wrap": "anywhere",
                                 "max-width": "min(320px, calc(100vw - 16px))",
@@ -3519,10 +3523,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                             : language.t("prompt.action.stopAfterTool")
                         }
                       >
-                        <div class="relative size-8 shrink-0" style={stopPauseMotion()}>
+                        <div class="relative size-8 shrink-0" style={stopAfterStepMotion()}>
                           <IconButton
                             data-action="prompt-stop-after-tool"
-                            icon="pause"
+                            icon="clock"
                             variant="secondary"
                             iconSize="normal"
                             tabIndex={stopAfterToolRevealed() ? undefined : -1}
@@ -3544,6 +3548,24 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                               class="pointer-events-none absolute -inset-[2.5px] rounded-full border-2 border-transparent border-t-current text-icon-warning-base"
                             />
                           </Show>
+                        </div>
+                      </Tooltip>
+                    </div>
+                  </div>
+                  <div class="flex justify-end overflow-hidden py-[3px] -my-[3px]" style={pauseRevealMotion()}>
+                    <div class="flex w-[42px] shrink-0 items-center pr-2.5">
+                      <Tooltip {...hover} placement="top" value={language.t("prompt.action.pause")}>
+                        <div class="relative size-8 shrink-0" style={pauseButtonMotion()}>
+                          <IconButton
+                            data-action="prompt-pause"
+                            icon="pause"
+                            variant="secondary"
+                            iconSize="normal"
+                            tabIndex={pauseRevealed() ? undefined : -1}
+                            onClick={pauseSession}
+                            class="size-8 shrink-0 rounded-full"
+                            aria-label={language.t("prompt.action.pause")}
+                          />
                         </div>
                       </Tooltip>
                     </div>
@@ -3596,10 +3618,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                         void handlePrimaryAction(event, event.currentTarget.dataset.icon === "stop" ? "stop" : "send")
                       }}
                       disabled={
-                        store.mode !== "normal" ||
-                        store.submitting ||
-                        (!!params.id && globalSync.session.history.pending(sdk.directory, params.id)) ||
-                        (!prompt.dirty() && !working() && commentCount() === 0 && sessionReferenceCount() === 0)
+                        working()
+                          ? store.mode !== "normal"
+                          : store.mode !== "normal" ||
+                            store.submitting ||
+                            (!!params.id && globalSync.session.history.pending(sdk.directory, params.id)) ||
+                            (!prompt.dirty() && commentCount() === 0 && sessionReferenceCount() === 0)
                       }
                       tabIndex={store.mode === "normal" ? undefined : -1}
                       icon={

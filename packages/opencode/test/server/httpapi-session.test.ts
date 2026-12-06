@@ -703,6 +703,51 @@ describe("session HttpApi", () => {
         ).toBe(true)
 
         expect(
+          yield* requestJson<boolean>(pathFor(SessionPaths.abort, { sessionID: created.id }), {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ mode: "pause" }),
+          }),
+        ).toBe(true)
+
+        expect(
+          yield* requestJson<boolean>(pathFor(SessionPaths.abort, { sessionID: created.id }), {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ mode: "full" }),
+          }),
+        ).toBe(true)
+
+        const badAbort = yield* request(pathFor(SessionPaths.abort, { sessionID: created.id }), {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ mode: "invalid" }),
+        })
+        expect(badAbort.status).toBe(400)
+
+        expect(
+          yield* requestJson<boolean>(pathFor(SessionPaths.stopAfterStep, { sessionID: created.id }), {
+            method: "POST",
+            headers,
+          }),
+        ).toBe(true)
+
+        expect(
+          yield* requestJson<boolean>(pathFor(SessionPaths.stopAfterStep, { sessionID: created.id }), {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ messageID: MessageID.ascending() }),
+          }),
+        ).toBe(true)
+
+        expect(
+          yield* requestJson<boolean>(pathFor(SessionPaths.stopAfterStep, { sessionID: created.id }), {
+            method: "DELETE",
+            headers,
+          }),
+        ).toBe(true)
+
+        expect(
           yield* requestJson<boolean>(pathFor(SessionPaths.remove, { sessionID: created.id }), {
             method: "DELETE",
             headers,

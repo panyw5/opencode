@@ -72,6 +72,9 @@ export function authoritativeSessionStatusMap(
   return { ...data }
 }
 
+const isActiveStatus = (status: SessionStatus | undefined): boolean =>
+  status?.type === "busy" || status?.type === "retry"
+
 /**
  * A full status snapshot is authoritative. Pending user messages are not proof
  * of activity: they may outlive a detached worker process indefinitely.
@@ -88,7 +91,7 @@ export function mergeSessionStatusRefresh(
   const next = authoritativeSessionStatusMap(remote)
   const pending = new Set(pendingIDs)
   const staleBusy = Object.entries(local)
-    .filter(([sessionID, status]) => status?.type === "busy" && next[sessionID] === undefined && pending.has(sessionID))
+    .filter(([sessionID, status]) => isActiveStatus(status) && next[sessionID] === undefined && pending.has(sessionID))
     .map(([sessionID, status]) => [sessionID, status] as const)
   for (const [sessionID, status] of staleBusy) next[sessionID] = status!
   const requestIDs = new Set([...Object.keys(requestStatuses), ...Object.keys(local)])
@@ -104,10 +107,10 @@ export function mergeSessionStatusRefresh(
   }
   const cleared = Object.entries(local)
     .filter(
-      ([sessionID, status]) => status?.type === "busy" && next[sessionID] === undefined && !pending.has(sessionID),
+      ([sessionID, status]) => isActiveStatus(status) && next[sessionID] === undefined && !pending.has(sessionID),
     )
     .map(([sessionID]) => sessionID)
-  if (cleared.length) console.debug(`[global-sync] status snapshot cleared omitted busy sessions=${cleared.join(",")}`)
+  if (cleared.length) console.debug(`[global-sync] status snapshot cleared omitted active sessions=${cleared.join(",")}`)
   return next
 }
 
@@ -116,7 +119,7 @@ export function sessionsToReconcileOnStreamConnect(
   _messages: Record<string, readonly Message[] | undefined>,
 ) {
   return Object.entries(statuses)
-    .filter(([, status]) => status?.type === "busy")
+    .filter(([, status]) => isActiveStatus(status))
     .map(([sessionID]) => sessionID)
 }
 
@@ -128,7 +131,7 @@ export function sessionsToReconcileMessagesAfterStatusRefresh(
   return Object.entries(previous)
     .filter(
       ([sessionID, status]) =>
-        status?.type === "busy" && next[sessionID]?.type !== "busy" && active(messages[sessionID]) !== undefined,
+        isActiveStatus(status) && !isActiveStatus(next[sessionID]) && active(messages[sessionID]) !== undefined,
     )
     .map(([sessionID]) => sessionID)
 }
@@ -137,11 +140,19 @@ export function sessionToReconcileOnStatusEvent(
   event: { type: string; properties?: unknown },
   statuses: Record<string, SessionStatus | undefined>,
 ) {
-  if (event.type !== "session.status") return
-  const properties = event.properties as { sessionID?: string; status?: { type?: string } } | undefined
-  if (!properties?.sessionID || properties.status?.type !== "idle") return
-  if (statuses[properties.sessionID]?.type !== "busy") return
-  return properties.sessionID
+  if (event.type === "session.status") {
+    const properties = event.properties as { sessionID?: string; status?: { type?: string } } | undefined
+    if (!properties?.sessionID || properties.status?.type !== "idle") return
+    if (!isActiveStatus(statuses[properties.sessionID])) return
+    return properties.sessionID
+  }
+  if (event.type === "session.idle") {
+    const properties = event.properties as { sessionID?: string } | undefined
+    if (!properties?.sessionID) return
+    if (!isActiveStatus(statuses[properties.sessionID])) return
+    return properties.sessionID
+  }
+  return
 }
 
 /** Whether a visibility restore should pull a status snapshot after backgrounding. */

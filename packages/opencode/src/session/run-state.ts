@@ -2,7 +2,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { Runner } from "@/effect/runner"
 import { BackgroundJob } from "@/background/job"
 import { LocationLifecycle } from "@/project/location-lifecycle"
-import { Effect, Latch, Layer, Scope, Context } from "effect"
+import { Cause, Context, Deferred, Effect, Latch, Layer, Scope } from "effect"
 import * as Session from "./session"
 import { MessageV2 } from "./message-v2"
 import { SessionID } from "./schema"
@@ -12,10 +12,40 @@ import * as EffectLogger from "@opencode-ai/core/effect/logger"
 
 const elog = EffectLogger.create({ service: "session.run-state" })
 
+export type StopMode = "full" | "pause"
+export type StopReason = "none" | "user-cancel" | "user-pause" | "graceful-restart" | "stop-after-step"
+export type DrainPolicy = "auto" | "paused"
+export type RetryState = Omit<Extract<SessionStatus.Info, { type: "retry" }>, "type" | "stopAfterStep" | "stopping">
+
+export interface CancelOptions {
+  readonly mode?: StopMode
+  readonly cleanup?: Effect.Effect<void>
+}
+
+export type DrainHandler = (sessionID: SessionID, source: string) => Effect.Effect<void>
+
+interface SessionEntry {
+  readonly runner: Runner.Runner<MessageV2.WithParts>
+  interruptHandler?: Effect.Effect<MessageV2.WithParts>
+  stopReason: StopReason
+  stopAfterStep?: { messageID?: string; armedAt: number }
+  retry?: RetryState
+  stopping: boolean
+  drainPolicy: DrainPolicy
+  draining: boolean
+  drainRequested: boolean
+  drainDone?: Deferred.Deferred<void>
+}
+
 export interface Interface {
   readonly assertNotBusy: (sessionID: SessionID) => Effect.Effect<void, Session.BusyError>
+  readonly isBusy: (sessionID: SessionID) => Effect.Effect<boolean>
   readonly invalidate: (sessionID: SessionID) => Effect.Effect<void, Session.BusyError>
-  readonly cancel: (sessionID: SessionID, cleanup?: Effect.Effect<void>) => Effect.Effect<void>
+  readonly cancel: (
+    sessionID: SessionID,
+    cleanupOrOptions?: Effect.Effect<void> | CancelOptions,
+  ) => Effect.Effect<void>
+  readonly dispose: (sessionID: SessionID) => Effect.Effect<void>
   readonly revision: (sessionID: SessionID, onInterrupt: Effect.Effect<MessageV2.WithParts>) => Effect.Effect<number>
   readonly ensureRunning: (
     sessionID: SessionID,
@@ -39,6 +69,26 @@ export interface Interface {
     work: Effect.Effect<MessageV2.WithParts>,
     ready?: Latch.Latch,
   ) => Effect.Effect<MessageV2.WithParts, Session.BusyError>
+
+  // Unified lifecycle latches & retry status projection (single source of truth)
+  readonly prepareGracefulAbort: (sessionID: SessionID) => Effect.Effect<void>
+  readonly consumeGracefulAbort: (sessionID: SessionID) => Effect.Effect<boolean>
+  readonly armStopAfterStep: (sessionID: SessionID, messageID?: string) => Effect.Effect<void>
+  readonly clearStopAfterStep: (sessionID: SessionID) => Effect.Effect<void>
+  readonly isStopAfterStepArmed: (sessionID: SessionID, messageID?: string) => Effect.Effect<boolean>
+  readonly pruneStaleStopAfterStep: (sessionID: SessionID, activeMessageID: string) => Effect.Effect<void>
+  readonly consumeStopAfterStep: (sessionID: SessionID, messageID?: string) => Effect.Effect<boolean>
+  readonly setRetry: (sessionID: SessionID, retry: RetryState) => Effect.Effect<void>
+  readonly clearRetry: (sessionID: SessionID) => Effect.Effect<void>
+  readonly markProcessorBusy: (sessionID: SessionID) => Effect.Effect<void>
+  readonly markProcessorSettled: (sessionID: SessionID) => Effect.Effect<void>
+
+  // Unified per-session drain policy & serialized inbox drain scheduler
+  readonly setDrainPolicy: (sessionID: SessionID, policy: DrainPolicy) => Effect.Effect<void>
+  readonly getDrainPolicy: (sessionID: SessionID) => Effect.Effect<DrainPolicy>
+  readonly registerDrain: (handler: DrainHandler) => Effect.Effect<void>
+  readonly scheduleDrain: (sessionID: SessionID, source: string) => Effect.Effect<void>
+  readonly drainNow: (sessionID: SessionID, source: string) => Effect.Effect<void>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionRunState") {}
@@ -53,33 +103,187 @@ export const layer = Layer.effect(
     const state = yield* InstanceState.make(
       Effect.fn("SessionRunState.state")(function* () {
         const scope = yield* Scope.Scope
-        const runners = new Map<SessionID, Runner.Runner<MessageV2.WithParts>>()
-        const interruptHandlers = new Map<SessionID, Effect.Effect<MessageV2.WithParts>>()
+        const sessions = new Map<SessionID, SessionEntry>()
+        let drainHandler: DrainHandler | undefined
         yield* Effect.addFinalizer(
           Effect.fnUntraced(function* () {
-            yield* Effect.forEach(runners.values(), (runner) => runner.cancel, {
+            yield* Effect.forEach(sessions.values(), (entry) => entry.runner.cancel, {
               concurrency: "unbounded",
               discard: true,
             })
-            runners.clear()
-            interruptHandlers.clear()
+            sessions.clear()
+            drainHandler = undefined
           }),
         )
-        return { runners, interruptHandlers, scope }
+        return {
+          sessions,
+          scope,
+          get drainHandler() {
+            return drainHandler
+          },
+          set drainHandler(next: DrainHandler | undefined) {
+            drainHandler = next
+          },
+        }
       }),
     )
 
-    const runner = Effect.fn("SessionRunState.runner")(function* (
+    const projectStatus = (entry: SessionEntry): SessionStatus.Info => {
+      if (entry.stopping) {
+        return { type: "busy", stopping: true }
+      }
+      if (entry.retry) {
+        return {
+          type: "retry",
+          ...entry.retry,
+          ...(entry.stopAfterStep ? { stopAfterStep: true } : {}),
+        }
+      }
+      if (entry.runner.busy) {
+        return {
+          type: "busy",
+          ...(entry.stopAfterStep ? { stopAfterStep: true } : {}),
+        }
+      }
+      return { type: "idle" }
+    }
+
+    const publishProjected = (sessionID: SessionID, entry: SessionEntry) =>
+      status.set(sessionID, projectStatus(entry)).pipe(
+        Effect.catchCause((cause) =>
+          elog.error("lifecycle status projection failed", {
+            sessionID,
+            source: "lifecycle",
+            reason: cause,
+          }),
+        ),
+      )
+
+    const runDrainLoop = (sessionID: SessionID, source: string, awaitExisting: boolean): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const data = yield* InstanceState.get(state)
+        const handler = data.drainHandler
+        if (!handler) return
+        const entry = yield* ensureEntry(sessionID)
+        if (entry.draining) {
+          entry.drainRequested = true
+          yield* elog.debug("inbox drain coalesced", { sessionID, source, reason: "already-draining" })
+          if (awaitExisting && entry.drainDone) {
+            yield* Deferred.await(entry.drainDone)
+          }
+          return
+        }
+        entry.draining = true
+        entry.drainRequested = false
+        const done = yield* Deferred.make<void>()
+        entry.drainDone = done
+        yield* Effect.gen(function* () {
+          let currentSource = source
+          while (true) {
+            yield* handler(sessionID, currentSource)
+            if (!entry.drainRequested) break
+            entry.drainRequested = false
+            currentSource = "coalesced"
+            yield* elog.debug("inbox drain rerunning after coalesced request", {
+              sessionID,
+              source: currentSource,
+            })
+          }
+        }).pipe(
+          Effect.ensuring(
+            Effect.gen(function* () {
+              entry.draining = false
+              entry.drainRequested = false
+              if (entry.drainDone === done) entry.drainDone = undefined
+              yield* Deferred.succeed(done, undefined).pipe(Effect.asVoid)
+            }),
+          ),
+        )
+      })
+
+    const scheduleDrain = Effect.fn("SessionRunState.scheduleDrain")(function* (sessionID: SessionID, source: string) {
+      const data = yield* InstanceState.get(state)
+      if (!data.drainHandler) return
+      yield* elog.debug("inbox drain scheduled", { sessionID, source })
+      yield* runDrainLoop(sessionID, source, false).pipe(
+        Effect.catchCause((cause) =>
+          elog.error("scheduled inbox drain failed", {
+            sessionID,
+            source,
+            reason: Cause.pretty(cause),
+          }),
+        ),
+        Effect.forkIn(data.scope),
+        Effect.asVoid,
+      )
+    })
+
+    const drainNow = Effect.fn("SessionRunState.drainNow")(function* (sessionID: SessionID, source: string) {
+      yield* runDrainLoop(sessionID, source, true)
+    })
+
+    const ensureEntry = Effect.fn("SessionRunState.ensureEntry")(function* (
       sessionID: SessionID,
       onInterrupt?: Effect.Effect<MessageV2.WithParts>,
     ) {
       const data = yield* InstanceState.get(state)
-      if (onInterrupt) data.interruptHandlers.set(sessionID, onInterrupt)
-      const existing = data.runners.get(sessionID)
-      if (existing) return existing
+      const existing = data.sessions.get(sessionID)
+      if (existing) {
+        if (onInterrupt) existing.interruptHandler = onInterrupt
+        return existing
+      }
+      const entry: SessionEntry = {
+        runner: undefined as unknown as Runner.Runner<MessageV2.WithParts>,
+        interruptHandler: onInterrupt,
+        stopReason: "none",
+        stopAfterStep: undefined,
+        retry: undefined,
+        stopping: false,
+        drainPolicy: "auto",
+        draining: false,
+        drainRequested: false,
+      }
       const next = Runner.make<MessageV2.WithParts>(data.scope, {
         admit: (work) => history.withLock(sessionID, work),
+        onBusy: Effect.gen(function* () {
+          entry.stopping = false
+          entry.retry = undefined
+          if (entry.stopReason !== "graceful-restart") entry.stopReason = "none"
+          yield* status
+            .set(sessionID, {
+              type: "busy",
+              ...(entry.stopAfterStep ? { stopAfterStep: true } : {}),
+            })
+            .pipe(
+              Effect.catchCause((cause) =>
+                elog.error("runner busy status update failed", {
+                  sessionID,
+                  source: "runner",
+                  reason: cause,
+                }),
+              ),
+            )
+        }),
+        onStopping: Effect.gen(function* () {
+          entry.stopping = true
+          entry.stopAfterStep = undefined
+          entry.retry = undefined
+          yield* status.set(sessionID, { type: "busy", stopping: true }).pipe(
+            Effect.catchCause((cause) =>
+              elog.error("runner stopping status update failed", {
+                sessionID,
+                source: "runner",
+                reason: cause,
+              }),
+            ),
+          )
+        }),
         onIdle: Effect.gen(function* () {
+          const policy = entry.drainPolicy
+          entry.stopping = false
+          entry.retry = undefined
+          entry.stopAfterStep = undefined
+          entry.stopReason = "none"
           yield* status.set(sessionID, { type: "idle" }).pipe(
             Effect.catchCause((cause) =>
               elog.error("runner idle status update failed", {
@@ -89,44 +293,109 @@ export const layer = Layer.effect(
               }),
             ),
           )
+          if (policy === "auto" && data.drainHandler) {
+            yield* runDrainLoop(sessionID, "run-idle", false).pipe(
+              Effect.catchCause((cause) =>
+                elog.error("post-idle inbox drain failed", {
+                  sessionID,
+                  source: "run-idle",
+                  reason: Cause.pretty(cause),
+                }),
+              ),
+              Effect.forkIn(data.scope),
+              Effect.asVoid,
+            )
+          }
         }),
-        onBusy: status.set(sessionID, { type: "busy" }),
-        onInterrupt: Effect.suspend(() => data.interruptHandlers.get(sessionID) ?? Effect.interrupt),
+        onInterrupt: Effect.suspend(() => entry.interruptHandler ?? Effect.interrupt),
       })
-      data.runners.set(sessionID, next)
-      return next
+      ;(entry as { runner: Runner.Runner<MessageV2.WithParts> }).runner = next
+      data.sessions.set(sessionID, entry)
+      return entry
     })
 
     const assertNotBusy = Effect.fn("SessionRunState.assertNotBusy")(function* (sessionID: SessionID) {
       const data = yield* InstanceState.get(state)
-      const existing = data.runners.get(sessionID)
-      if (existing?.busy) yield* busyError(sessionID)
+      const existing = data.sessions.get(sessionID)
+      if (existing?.runner.busy) yield* busyError(sessionID)
+    })
+
+    const isBusy = Effect.fn("SessionRunState.isBusy")(function* (sessionID: SessionID) {
+      const data = yield* InstanceState.get(state)
+      return data.sessions.get(sessionID)?.runner.busy ?? false
     })
 
     const cancel = Effect.fn("SessionRunState.cancel")(function* (
       sessionID: SessionID,
-      cleanup: Effect.Effect<void> = Effect.void,
+      cleanupOrOptions?: Effect.Effect<void> | CancelOptions,
     ) {
-      // A task's wrapper re-enters session cancellation from its onInterrupt.
-      // Cancel that wrapper before moving the runner to Stopping, or its
-      // finalizer and the runner's cleanup will wait on each other.
-      const task = yield* background.get(sessionID)
-      if (task?.type === "task" && task.status === "running") {
-        yield* elog.info("cancel stopping task wrapper", { sessionID })
-        yield* background.cancel(sessionID)
-        yield* elog.info("cancel task wrapper stopped", { sessionID })
+      const opts: CancelOptions =
+        cleanupOrOptions && Effect.isEffect(cleanupOrOptions)
+          ? { mode: "full", cleanup: cleanupOrOptions }
+          : (cleanupOrOptions ?? { mode: "full" })
+      const mode: StopMode = opts.mode ?? "full"
+      const cleanup = opts.cleanup ?? Effect.void
+      const entry = yield* ensureEntry(sessionID)
+
+      // Full stop pauses auto-wake of pending notifications and stops all child
+      // background jobs; pause stop interrupts only the foreground turn so
+      // running background tasks keep running and can wake the session later.
+      if (mode === "full") {
+        entry.drainPolicy = "paused"
+      } else {
+        entry.drainPolicy = "auto"
       }
+      entry.stopAfterStep = undefined
+      entry.retry = undefined
+
+      yield* elog.info("lifecycle cancel start", { sessionID, mode, drainPolicy: entry.drainPolicy })
+
+      if (mode === "full") {
+        // A task's wrapper re-enters session cancellation from its onInterrupt.
+        // Cancel that wrapper before moving the runner to Stopping, or its
+        // finalizer and the runner's cleanup will wait on each other.
+        const task = yield* background.get(sessionID)
+        if (task?.type === "task" && task.status === "running") {
+          yield* elog.info("cancel stopping task wrapper", { sessionID })
+          yield* background.cancel(sessionID)
+          yield* elog.info("cancel task wrapper stopped", { sessionID })
+        }
+      }
+
       // Stop the session runner first so the agent loop cannot keep producing
       // turns while background-job teardown (or a re-entrant cancel) is in flight.
-      const existing = yield* runner(sessionID)
-      yield* existing.cancelWith(
+      yield* entry.runner.cancelWith(
         Effect.gen(function* () {
-          yield* elog.info("cancel stopping background jobs", { sessionID })
-          yield* cancelBackgroundJobs(background, sessionID)
-          yield* elog.info("cancel finalizing messages", { sessionID })
+          if (mode === "full") {
+            yield* elog.info("cancel stopping background jobs", { sessionID })
+            yield* cancelBackgroundJobs(background, sessionID)
+          }
+          yield* elog.info("cancel finalizing messages", { sessionID, mode })
           yield* cleanup
         }),
+        {
+          onStopping: Effect.sync(() => {
+            entry.stopReason = mode === "full" ? "user-cancel" : "user-pause"
+          }),
+        },
       )
+
+      entry.stopReason = "none"
+      entry.stopAfterStep = undefined
+      entry.retry = undefined
+      entry.stopping = false
+
+      if (mode === "pause") {
+        yield* scheduleDrain(sessionID, "pause-cancel")
+      }
+    })
+
+    const dispose = Effect.fn("SessionRunState.dispose")(function* (sessionID: SessionID) {
+      yield* cancel(sessionID, { mode: "full" })
+      const data = yield* InstanceState.get(state)
+      data.sessions.delete(sessionID)
+      yield* status.set(sessionID, { type: "idle" }).pipe(Effect.ignore)
+      yield* elog.info("lifecycle disposed", { sessionID })
     })
 
     const invalidate = (sessionID: SessionID) =>
@@ -134,7 +403,8 @@ export const layer = Layer.effect(
         sessionID,
         Effect.gen(function* () {
           yield* assertNotBusy(sessionID)
-          yield* (yield* runner(sessionID)).cancel
+          const entry = yield* ensureEntry(sessionID)
+          yield* entry.runner.cancel
           yield* elog.info("history mutation invalidated prepared prompts", { sessionID })
         }),
       )
@@ -156,7 +426,8 @@ export const layer = Layer.effect(
       work: Effect.Effect<MessageV2.WithParts>,
       revision?: number,
     ) {
-      return yield* (yield* runner(sessionID, onInterrupt)).ensureRunning(leased(work), revision)
+      const entry = yield* ensureEntry(sessionID, onInterrupt)
+      return yield* entry.runner.ensureRunning(leased(work), revision)
     })
 
     const gracefulRestart = Effect.fn("SessionRunState.gracefulRestart")(function* (
@@ -164,7 +435,15 @@ export const layer = Layer.effect(
       onInterrupt: Effect.Effect<MessageV2.WithParts>,
       work: Effect.Effect<MessageV2.WithParts>,
     ) {
-      return yield* (yield* runner(sessionID, onInterrupt)).gracefulRestart(leased(work))
+      const entry = yield* ensureEntry(sessionID, onInterrupt)
+      entry.drainPolicy = "auto"
+      return yield* entry.runner.gracefulRestart(leased(work), undefined, {
+        onInterrupting: Effect.sync(() => {
+          entry.stopReason = "graceful-restart"
+          entry.stopAfterStep = undefined
+          entry.retry = undefined
+        }),
+      })
     })
 
     const startShell = Effect.fn("SessionRunState.startShell")(function* (
@@ -173,7 +452,9 @@ export const layer = Layer.effect(
       work: Effect.Effect<MessageV2.WithParts>,
       ready?: Latch.Latch,
     ) {
-      return yield* (yield* runner(sessionID, onInterrupt))
+      const entry = yield* ensureEntry(sessionID, onInterrupt)
+      entry.drainPolicy = "auto"
+      return yield* entry.runner
         .startShell(leased(work), ready)
         .pipe(Effect.catchTag("RunnerBusy", () => Effect.fail(busyError(sessionID))))
     })
@@ -182,9 +463,205 @@ export const layer = Layer.effect(
       sessionID: SessionID,
       onInterrupt: Effect.Effect<MessageV2.WithParts>,
     ) {
-      return (yield* runner(sessionID, onInterrupt)).revision
+      return (yield* ensureEntry(sessionID, onInterrupt)).runner.revision
     })
-    return Service.of({ assertNotBusy, invalidate, cancel, revision, ensureRunning, gracefulRestart, startShell })
+
+    const prepareGracefulAbort = Effect.fn("SessionRunState.prepareGracefulAbort")(function* (sessionID: SessionID) {
+      const entry = yield* ensureEntry(sessionID)
+      entry.stopReason = "graceful-restart"
+      yield* elog.info("graceful abort armed", { sessionID })
+    })
+
+    const consumeGracefulAbort = Effect.fn("SessionRunState.consumeGracefulAbort")(function* (sessionID: SessionID) {
+      const data = yield* InstanceState.get(state)
+      const entry = data.sessions.get(sessionID)
+      if (!entry || entry.stopReason !== "graceful-restart") return false
+      entry.stopReason = "none"
+      return true
+    })
+
+    const armStopAfterStep = Effect.fn("SessionRunState.armStopAfterStep")(function* (
+      sessionID: SessionID,
+      messageID?: string,
+    ) {
+      const entry = yield* ensureEntry(sessionID)
+      entry.stopAfterStep = { messageID, armedAt: Date.now() }
+      // Stop-after-step allows background tasks to remain alive and wake the session later.
+      entry.drainPolicy = "auto"
+      yield* elog.info("stop-after-step armed", { sessionID, messageID: messageID ?? "" })
+      if (entry.runner.busy && !entry.stopping) {
+        yield* publishProjected(sessionID, entry)
+      }
+    })
+
+    const clearStopAfterStep = Effect.fn("SessionRunState.clearStopAfterStep")(function* (sessionID: SessionID) {
+      const data = yield* InstanceState.get(state)
+      const entry = data.sessions.get(sessionID)
+      if (!entry) return
+      const hadLatch = entry.stopAfterStep !== undefined
+      entry.stopAfterStep = undefined
+      yield* elog.info("stop-after-step cleared", { sessionID, hadLatch })
+      if (hadLatch && entry.runner.busy && !entry.stopping) {
+        yield* publishProjected(sessionID, entry)
+      }
+    })
+
+    const isStopAfterStepArmed = Effect.fn("SessionRunState.isStopAfterStepArmed")(function* (
+      sessionID: SessionID,
+      messageID?: string,
+    ) {
+      const data = yield* InstanceState.get(state)
+      const latch = data.sessions.get(sessionID)?.stopAfterStep
+      if (!latch) return false
+      if (latch.messageID && messageID && latch.messageID !== messageID) return false
+      return true
+    })
+
+    const pruneStaleStopAfterStep = Effect.fn("SessionRunState.pruneStaleStopAfterStep")(function* (
+      sessionID: SessionID,
+      activeMessageID: string,
+    ) {
+      const data = yield* InstanceState.get(state)
+      const entry = data.sessions.get(sessionID)
+      if (!entry?.stopAfterStep?.messageID) return
+      if (entry.stopAfterStep.messageID === activeMessageID) return
+      const armedFor = entry.stopAfterStep.messageID
+      entry.stopAfterStep = undefined
+      yield* elog.info("stale stop-after-step latch dropped", { sessionID, armedFor, activeMessageID })
+      if (entry.runner.busy && !entry.stopping) {
+        yield* publishProjected(sessionID, entry)
+      }
+    })
+
+    const consumeStopAfterStep = Effect.fn("SessionRunState.consumeStopAfterStep")(function* (
+      sessionID: SessionID,
+      messageID?: string,
+    ) {
+      const data = yield* InstanceState.get(state)
+      const entry = data.sessions.get(sessionID)
+      const latch = entry?.stopAfterStep
+      if (!entry || !latch) return false
+      if (latch.messageID && messageID && latch.messageID !== messageID) return false
+      entry.stopAfterStep = undefined
+      entry.stopReason = "stop-after-step"
+      yield* elog.info("stop-after-step consumed at step boundary", {
+        sessionID,
+        messageID: messageID ?? "",
+      })
+      return true
+    })
+
+    const setRetry = Effect.fn("SessionRunState.setRetry")(function* (sessionID: SessionID, retry: RetryState) {
+      const entry = yield* ensureEntry(sessionID)
+      if (entry.stopping) return
+      entry.retry = retry
+      yield* status
+        .set(sessionID, {
+          type: "retry",
+          ...retry,
+          ...(entry.stopAfterStep ? { stopAfterStep: true } : {}),
+        })
+        .pipe(
+          Effect.catchCause((cause) =>
+            elog.error("lifecycle retry status update failed", { sessionID, reason: cause }),
+          ),
+        )
+    })
+
+    const clearRetry = Effect.fn("SessionRunState.clearRetry")(function* (sessionID: SessionID) {
+      const data = yield* InstanceState.get(state)
+      const entry = data.sessions.get(sessionID)
+      if (!entry) return
+      entry.retry = undefined
+      if (entry.runner.busy && !entry.stopping) {
+        yield* publishProjected(sessionID, entry)
+      }
+    })
+
+    const markProcessorBusy = Effect.fn("SessionRunState.markProcessorBusy")(function* (sessionID: SessionID) {
+      const entry = yield* ensureEntry(sessionID)
+      if (entry.stopping) return
+      entry.retry = undefined
+      if (entry.runner.busy) {
+        yield* publishProjected(sessionID, entry)
+        return
+      }
+      // Standalone SessionProcessor execution (e.g. direct unit tests without a Runner).
+      yield* status
+        .set(sessionID, {
+          type: "busy",
+          ...(entry.stopAfterStep ? { stopAfterStep: true } : {}),
+        })
+        .pipe(
+          Effect.catchCause((cause) =>
+            elog.error("standalone processor busy status update failed", { sessionID, reason: cause }),
+          ),
+        )
+    })
+
+    const markProcessorSettled = Effect.fn("SessionRunState.markProcessorSettled")(function* (sessionID: SessionID) {
+      const data = yield* InstanceState.get(state)
+      const entry = data.sessions.get(sessionID)
+      // When managed by a Runner, the Runner owns the atomic Running -> Idle
+      // transition after runLoop exits. Only standalone processor runs settle directly.
+      if (entry?.runner.busy) return
+      if (entry) {
+        entry.retry = undefined
+        entry.stopAfterStep = undefined
+      }
+      yield* status.set(sessionID, { type: "idle" }).pipe(
+        Effect.catchCause((cause) =>
+          elog.error("standalone processor idle status update failed", { sessionID, reason: cause }),
+        ),
+      )
+    })
+
+    const setDrainPolicy = Effect.fn("SessionRunState.setDrainPolicy")(function* (
+      sessionID: SessionID,
+      policy: DrainPolicy,
+    ) {
+      const entry = yield* ensureEntry(sessionID)
+      entry.drainPolicy = policy
+      yield* elog.debug("lifecycle drain policy updated", { sessionID, policy })
+    })
+
+    const getDrainPolicy = Effect.fn("SessionRunState.getDrainPolicy")(function* (sessionID: SessionID) {
+      const data = yield* InstanceState.get(state)
+      return data.sessions.get(sessionID)?.drainPolicy ?? "auto"
+    })
+
+    const registerDrain = Effect.fn("SessionRunState.registerDrain")(function* (handler: DrainHandler) {
+      const data = yield* InstanceState.get(state)
+      data.drainHandler = handler
+    })
+
+    return Service.of({
+      assertNotBusy,
+      isBusy,
+      invalidate,
+      cancel,
+      dispose,
+      revision,
+      ensureRunning,
+      gracefulRestart,
+      startShell,
+      prepareGracefulAbort,
+      consumeGracefulAbort,
+      armStopAfterStep,
+      clearStopAfterStep,
+      isStopAfterStepArmed,
+      pruneStaleStopAfterStep,
+      consumeStopAfterStep,
+      setRetry,
+      clearRetry,
+      markProcessorBusy,
+      markProcessorSettled,
+      setDrainPolicy,
+      getDrainPolicy,
+      registerDrain,
+      scheduleDrain,
+      drainNow,
+    })
   }),
 )
 

@@ -171,6 +171,7 @@ function makeHttp() {
     Layer.provide(SessionSummary.defaultLayer),
     Layer.provide(Image.defaultLayer),
     Layer.provide(RuntimeFlags.layer({ experimentalEventSystem: true })),
+    Layer.provideMerge(run),
     Layer.provideMerge(deps),
   )
   const compact = SessionCompaction.layer.pipe(

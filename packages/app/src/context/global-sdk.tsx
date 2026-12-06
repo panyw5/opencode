@@ -196,7 +196,9 @@ export function GlobalSDKProvider(props: ParentProps) {
       const aborted = (error: unknown) => abortError.safeParse(error).success
       const deltaKey = (directory: string, messageID: string, partID: string) => `${directory}:${messageID}:${partID}`
       const key = (directory: string, payload: GlobalEvent["payload"]) => {
-        if (payload.type === "session.status") return `session.status:${directory}:${payload.properties.sessionID}`
+        // Never coalesce session.status: preserving every busy/stopping/idle
+        // transition guarantees authoritative message reconciliation sees
+        // fast turns and rapid pause→wake cycles within a single 16ms frame.
         if (payload.type === "lsp.updated") return `lsp.updated:${directory}`
         if (payload.type === "message.part.updated") {
           const part = payload.properties.part

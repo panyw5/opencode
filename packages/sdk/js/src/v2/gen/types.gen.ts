@@ -1081,9 +1081,13 @@ export type SessionStatus =
         link?: string
       }
       next: number
+      stopAfterStep?: boolean
+      stopping?: boolean
     }
   | {
       type: "busy"
+      stopAfterStep?: boolean
+      stopping?: boolean
     }
 
 export type QuestionOption = {
@@ -11669,7 +11673,9 @@ export type SessionForkResponses = {
 export type SessionForkResponse = SessionForkResponses[keyof SessionForkResponses]
 
 export type SessionAbortData = {
-  body?: never
+  body?: {
+    mode?: "full" | "pause"
+  }
   path: {
     sessionID: string
   }

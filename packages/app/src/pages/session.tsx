@@ -74,7 +74,6 @@ import { useSettings } from "@/context/settings"
 import { useSync } from "@/context/sync"
 import { useTerminal } from "@/context/terminal"
 import {
-  finalizeRunningAssistantLocally,
   type FollowupDraft,
   type SubmitOptions,
   sendFollowupDraft,
@@ -3461,10 +3460,6 @@ export default function Page() {
     const sessionID = params.id
     if (!sessionID) return
     if (composer.blocked()) return
-
-    // Mirror submit abort(): finalize the running assistant locally so the
-    // timeline does not show the interrupted turn as active until events land.
-    finalizeRunningAssistantLocally({ globalSync, directory: sdk.directory, sessionID })
 
     void stopCurrentMathWorkerOnAbort().catch(() => {})
 

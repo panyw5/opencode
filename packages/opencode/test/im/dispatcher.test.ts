@@ -217,6 +217,7 @@ const processor = SessionProcessor.layer.pipe(
   Layer.provide(summary),
   Layer.provide(Image.defaultLayer),
   Layer.provide(RuntimeFlags.layer({ experimentalEventSystem: true })),
+  Layer.provideMerge(runState),
   Layer.provideMerge(dependencies),
 )
 const compaction = SessionCompaction.layer.pipe(

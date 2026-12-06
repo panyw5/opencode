@@ -207,6 +207,9 @@ export const UpdatePayload = Schema.Struct({
   ),
 })
 export const ForkPayload = Schema.Struct(Struct.omit(Session.ForkInput.fields, ["sessionID"]))
+export const AbortPayload = Schema.Struct({
+  mode: Schema.optional(Schema.Literals(["full", "pause"])),
+})
 export const InitPayload = Schema.Struct({
   modelID: ModelID,
   providerID: ProviderID,
@@ -565,13 +568,15 @@ export const SessionApi = HttpApi.make("session")
         HttpApiEndpoint.post("abort", SessionPaths.abort, {
           params: { sessionID: SessionID },
           query: WorkspaceRoutingQuery,
+          payload: Schema.optional(AbortPayload),
           success: described(Schema.Boolean, "Aborted session"),
           error: [HttpApiError.BadRequest, ApiNotFoundError],
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "session.abort",
             summary: "Abort session",
-            description: "Abort an active session and stop any ongoing AI processing or command execution.",
+            description:
+              "Abort an active session. Mode 'full' (default) stops the session and all child background jobs and pauses automatic wake-ups; mode 'pause' stops only the foreground turn so background jobs continue and can wake the session later.",
           }),
         ),
         HttpApiEndpoint.get("channel", SessionPaths.channel, {
@@ -708,7 +713,7 @@ export const SessionApi = HttpApi.make("session")
           query: WorkspaceRoutingQuery,
           payload: SummarizePayload,
           success: described(Schema.Boolean, "Summarized session"),
-          error: [HttpApiError.BadRequest, ApiNotFoundError],
+          error: [HttpApiError.BadRequest, ApiNotFoundError, SessionBusyError],
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "session.summarize",

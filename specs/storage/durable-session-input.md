@@ -56,10 +56,13 @@ No SQL migration is required when only the TypeScript JSON payload type changes 
 
 ### Drain scheduling
 
-- `requestDrain` returns immediately while session status is not idle or an incomplete assistant exists; the database row remains pending.
-- No 300 ms polling loop and no 60-second timeout are permitted.
-- Every parent `loop` terminal path uses an ensuring finalizer to request a drain.
-- A real user prompt materializes pending notifications before writing the real user message, so that the user remains the latest trigger and one loop sees both notifications and user input.
+- `SessionRunState` owns one serialized per-session drain scheduler and `DrainPolicy` (`"auto" | "paused"`).
+- Producers admit rows durably and emit a non-blocking drain signal; no 300 ms polling loop and no 60-second timeout are permitted.
+- Stop modes control background job teardown and auto-wake policy:
+  - **Full stop** (`mode: "full"`, default `cancel`): cancels the active turn and all descendant background jobs, claims already-materialized `promotedUnacked` inputs, sets `DrainPolicy = "paused"`, and returns immediately without blocking on follow-up runs. Pending rows remain durable and merge automatically on the next explicit user prompt.
+  - **Pause** (`mode: "pause"`): cancels only the foreground turn, preserves running background jobs, claims already-materialized `promotedUnacked` inputs of the paused turn, keeps `DrainPolicy = "auto"`, and schedules asynchronous drain without blocking `/abort`.
+  - **Stop after step** (`POST /stop-after-step`): finishes in-flight tools in the current step, blocks newly emitted tools, exits cleanly at the step boundary, preserves running background jobs, and keeps `DrainPolicy = "auto"` so background completions can wake the session once idle.
+- A real user prompt resets `DrainPolicy = "auto"` and materializes pending notifications before writing the real user message, so that the user remains the latest trigger and one loop sees both notifications and user input.
 - Concurrent drain requests coalesce per instance/session; database claim remains the cross-caller source of truth.
 
 ### Status ordering

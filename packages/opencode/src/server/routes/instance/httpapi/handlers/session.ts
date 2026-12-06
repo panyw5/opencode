@@ -60,6 +60,7 @@ import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { HttpApiBuilder, HttpApiError, HttpApiSchema } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
 import {
+  AbortPayload,
   CommandPayload,
   ExternalSessionPayload,
   ExternalControlPayload,
@@ -1091,6 +1092,10 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     })
 
     const remove = Effect.fn("SessionHttpApi.remove")(function* (ctx: { params: { sessionID: SessionID } }) {
+      // Dispose any active runner/channel/background jobs and clear SessionStatus
+      // before deleting persisted session rows so no zombie fibers survive deletion.
+      yield* promptSvc.cancel(ctx.params.sessionID, { mode: "full" }).pipe(Effect.catchCause(() => Effect.void))
+      yield* runState.dispose(ctx.params.sessionID).pipe(Effect.catchCause(() => Effect.void))
       yield* SessionError.mapStorageNotFound(session.remove(ctx.params.sessionID))
       return true
     })
@@ -1151,14 +1156,31 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       return yield* fork({ params: ctx.params, payload })
     })
 
-    const abort = Effect.fn("SessionHttpApi.abort")(function* (ctx: { params: { sessionID: SessionID } }) {
-      const current = yield* requireSession(ctx.params.sessionID)
-      if (current.external) {
+    const abort = Effect.fn("SessionHttpApi.abort")(function* (ctx: {
+      params: { sessionID: SessionID }
+      payload?: typeof AbortPayload.Type
+    }) {
+      const current = yield* session.get(ctx.params.sessionID).pipe(Effect.catch(() => Effect.succeed(undefined)))
+      if (current?.external) {
         yield* external.control(current, "stop").pipe(Effect.catchCause(() => Effect.void))
         return true
       }
-      yield* promptSvc.cancel(ctx.params.sessionID)
+      yield* promptSvc.cancel(ctx.params.sessionID, { mode: ctx.payload?.mode })
       return true
+    })
+
+    const abortRaw = Effect.fn("SessionHttpApi.abortRaw")(function* (ctx: {
+      params: { sessionID: SessionID }
+      request: HttpServerRequest.HttpServerRequest
+    }) {
+      const body = yield* Effect.orDie(ctx.request.text)
+      if (body.trim().length === 0) return yield* abort({ params: ctx.params })
+
+      const json = yield* tryParseJson(body)
+      const payload = yield* Schema.decodeUnknownEffect(AbortPayload)(json).pipe(
+        Effect.mapError(() => new HttpApiError.BadRequest({})),
+      )
+      return yield* abort({ params: ctx.params, payload })
     })
 
     const stopAfterStep = Effect.fn("SessionHttpApi.stopAfterStep")(function* (ctx: {
@@ -1167,6 +1189,20 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     }) {
       yield* promptSvc.prepareStopAfterStep(ctx.params.sessionID, ctx.payload?.messageID)
       return true
+    })
+
+    const stopAfterStepRaw = Effect.fn("SessionHttpApi.stopAfterStepRaw")(function* (ctx: {
+      params: { sessionID: SessionID }
+      request: HttpServerRequest.HttpServerRequest
+    }) {
+      const body = yield* Effect.orDie(ctx.request.text)
+      if (body.trim().length === 0) return yield* stopAfterStep({ params: ctx.params })
+
+      const json = yield* tryParseJson(body)
+      const payload = yield* Schema.decodeUnknownEffect(StopAfterStepPayload)(json).pipe(
+        Effect.mapError(() => new HttpApiError.BadRequest({})),
+      )
+      return yield* stopAfterStep({ params: ctx.params, payload })
     })
 
     const clearStopAfterStep = Effect.fn("SessionHttpApi.clearStopAfterStep")(function* (ctx: {
@@ -1230,6 +1266,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof SummarizePayload.Type
     }) {
       yield* requireRegularSession(ctx.params.sessionID)
+      yield* SessionError.mapBusy(runState.assertNotBusy(ctx.params.sessionID))
       yield* revertSvc.cleanup(yield* requireSession(ctx.params.sessionID))
       const messages = yield* SessionError.mapStorageNotFound(session.messages({ sessionID: ctx.params.sessionID }))
       const defaultAgent = yield* agentSvc.defaultAgent()
@@ -1488,11 +1525,12 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       // A queued user prompt is not consumed by the running turn yet. Removing it
       // while the session is busy is safe and is what "cancel queued prompt"
       // does in the UI, so only guard turns that already started.
-      const target = (yield* SessionError.mapStorageNotFound(
+      const allMessages = yield* SessionError.mapStorageNotFound(
         session.messages({ sessionID: ctx.params.sessionID }),
-      )).find((item) => item.info.id === ctx.params.messageID)
+      )
+      const target = allMessages.find((item) => item.info.id === ctx.params.messageID)
       const status = yield* statusSvc.get(ctx.params.sessionID)
-      if (SessionQueuedMessage.isQueuedPrompt({ status, message: target?.info })) {
+      if (SessionQueuedMessage.isQueuedPrompt({ status, message: target?.info, messages: allMessages })) {
         log.info("deleteMessage queued prompt", {
           sessionID: ctx.params.sessionID,
           messageID: ctx.params.messageID,
@@ -1560,11 +1598,11 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       .handle("remove", remove)
       .handle("update", update)
       .handleRaw("fork", forkRaw)
-      .handle("abort", abort)
+      .handleRaw("abort", abortRaw)
       .handle("channel", channelOptions)
       .handle("channelUpdate", channelUpdate)
       .handle("flush", flush)
-      .handle("stopAfterStep", stopAfterStep)
+      .handleRaw("stopAfterStep", stopAfterStepRaw)
       .handle("clearStopAfterStep", clearStopAfterStep)
       .handle("hooks", hooks)
       .handle("hookControl", hookControl)
