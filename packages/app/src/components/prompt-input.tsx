@@ -2371,7 +2371,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       opacity: `${Math.min(1, Math.max(0, v))}`,
       // Clip only mid-flight (the reveal wipe); at rest the circle must render
       // unclipped — anti-aliasing and the overshoot scale bleed past the box.
-      overflow: v > 0 && v < 1 ? ("hidden" as const) : ("visible" as const),
+      overflow: v > 0.01 && v < 0.99 ? ("hidden" as const) : ("visible" as const),
       "pointer-events": v > 0.5 ? ("auto" as const) : ("none" as const),
     }
   })
@@ -2393,7 +2393,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     return {
       width: `${Math.max(0, STOP_REVEAL_WIDTH * v)}px`,
       opacity: `${Math.min(1, Math.max(0, v))}`,
-      overflow: v > 0 && v < 1 ? ("hidden" as const) : ("visible" as const),
+      overflow: v > 0.01 && v < 0.99 ? ("hidden" as const) : ("visible" as const),
       "pointer-events": v > 0.5 ? ("auto" as const) : ("none" as const),
     }
   })
@@ -2426,7 +2426,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       opacity: `${Math.min(1, Math.max(0, v))}`,
       // Clip only mid-flight (the reveal wipe); at rest the circle must render
       // unclipped — anti-aliasing and the overshoot scale bleed past the box.
-      overflow: v > 0 && v < 1 ? ("hidden" as const) : ("visible" as const),
+      overflow: v > 0.01 && v < 0.99 ? ("hidden" as const) : ("visible" as const),
       "pointer-events": v > 0.5 ? ("auto" as const) : ("none" as const),
     }
   })
@@ -3526,7 +3526,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                         <div class="relative size-8 shrink-0" style={stopAfterStepMotion()}>
                           <IconButton
                             data-action="prompt-stop-after-tool"
-                            icon="clock"
+                            icon="play-pause"
                             variant="secondary"
                             iconSize="normal"
                             tabIndex={stopAfterToolRevealed() ? undefined : -1}

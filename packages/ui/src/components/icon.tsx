@@ -78,6 +78,7 @@ const baseIcons = {
   task: `<path d="M9.99992 2.0835V17.9168M7.08325 3.75016H2.08325V16.2502H7.08325M12.9166 16.2502H17.9166V3.75016H12.9166" stroke="currentColor" stroke-linecap="square"/>`,
   stop: `<rect x="5" y="5" width="10" height="10" fill="currentColor"/>`,
   pause: `<path d="M7.08325 5.41699V14.5837M12.91659 5.41699V14.5837" stroke="currentColor" stroke-width="2.25" stroke-linecap="round"/>`,
+  "play-pause": `<path d="M3.25 5.9L9.1 10L3.25 14.1Z" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M12.85 6V14M16.55 6V14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>`,
   status: `<path d="M2 10V18H18V10M2 10V2H18V10M2 10H18M5 6H9M5 14H9" stroke="currentColor"/>`,
   "status-active": `<path d="M18 2H2V10H18V2Z" fill="currentColor" fill-opacity="0.1"/>
 <path d="M2 18H18V10H2V18Z" fill="currentColor" fill-opacity="0.1"/>

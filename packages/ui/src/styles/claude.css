@@ -313,8 +313,9 @@ html[data-theme="claude"] [data-component="session-prompt-dock"] [data-action="p
 }
 
 /* Same specificity as the generic icon-button radius rule above, but later —
-   keeps the hover-revealed stop-after-tool pause button circular everywhere. */
-html[data-theme="claude"] [data-action="prompt-stop-after-tool"] {
+   keeps the hover-revealed stop-after-tool and pause buttons circular everywhere. */
+html[data-theme="claude"] [data-action="prompt-stop-after-tool"],
+html[data-theme="claude"] [data-action="prompt-pause"] {
   border-radius: 50%;
 }
 
