@@ -8,25 +8,27 @@ import { ChannelIcon } from "../session-channel-picker"
 import { ExtraAgentBrandIcon } from "../extra-agent-brand-icon"
 import { getDirectory, getFilename } from "@opencode-ai/core/util/path"
 import { atCategories, type AtCategory, type AtReference } from "./at-references"
+import type { ConsultMentionID } from "./consult-mentions"
 
-const consultChips: Record<string, Pick<ProviderChipProps, "icon" | "tone">> = {
-  "gpt-pro": { icon: "openai", tone: "openai" },
+const consultChips: Record<ConsultMentionID, Pick<ProviderChipProps, "icon" | "tone">> = {
+  "gpt-pro": { icon: "openai", tone: "chatgpt" },
   codex: { icon: "openai", tone: "codex" },
   claude: { icon: "anthropic", tone: "claude" },
-  grok: { icon: "xai", tone: "neutral" },
+  grok: { icon: () => <ExtraAgentBrandIcon id="grok" />, tone: "grok" },
   dsh: { icon: "deepseek", tone: "deepseek" },
-  cline: { icon: "cline", tone: "neutral" },
-  droid: { icon: "droid", tone: "neutral" },
-  qoder: { icon: "qoder", tone: "neutral" },
-  antigravity: { icon: "antigravity", tone: "neutral" },
-  devin: { icon: "devin", tone: "neutral" },
-  kiro: { icon: "synthetic", tone: "neutral" },
+  pi: { icon: () => <ExtraAgentBrandIcon id="pi" />, tone: "pi" },
+  cline: { icon: () => <ExtraAgentBrandIcon id="cline" />, tone: "cline" },
+  droid: { icon: () => <ExtraAgentBrandIcon id="droid" />, tone: "droid" },
+  qoder: { icon: () => <ExtraAgentBrandIcon id="qoder" />, tone: "qoder" },
+  antigravity: { icon: "antigravity", tone: "antigravity" },
+  devin: { icon: () => <ExtraAgentBrandIcon id="devin" />, tone: "devin" },
+  kiro: { icon: () => <ExtraAgentBrandIcon id="kiro" />, tone: "kiro" },
 }
 
 export type AtOption =
   | { type: "im"; display: string; channelName?: string; platform?: string; botName?: string }
   | { type: "agent"; name: string; display: string }
-  | { type: "consult"; id: string; name: string; display: string }
+  | { type: "consult"; id: ConsultMentionID; name: string; display: string }
   | { type: "file"; path: string; display: string; content?: string; recent?: boolean }
 
 export type PromptAtOption = AtOption | AtReference
@@ -193,28 +195,19 @@ export const PromptPopover: Component<PromptPopoverProps> = (props) => {
                           onClick={() => props.onAtSelect(item)}
                           onMouseEnter={() => props.setAtActive(key)}
                         >
-                          <Show
-                            when={item.type === "consult"}
-                            fallback={
-                              <>
-                                <Icon name="brain" size="small" class="text-icon-info-active shrink-0" />
-                                <span class="whitespace-nowrap">@{item.name}</span>
-                              </>
-                            }
-                          >
-                            <ProviderChip
-                              {...((item.type === "consult" ? consultChips[item.id] : undefined) ?? {
-                                icon: "synthetic",
-                                tone: "neutral",
-                              })}
-                              label={item.display || item.name}
-                            />
-                          </Show>
-                          <Show when={item.type === "consult"}>
-                            <span class="text-12-regular text-text-subtle px-1.5 py-0.5 bg-surface-base rounded shrink-0">
-                              {props.t("prompt.at.badge.consult")}
-                            </span>
-                          </Show>
+                          {item.type === "consult" ? (
+                            <>
+                              <ProviderChip {...consultChips[item.id]} label={item.display || item.name} />
+                              <span class="text-12-regular text-text-subtle px-1.5 py-0.5 bg-surface-base rounded shrink-0">
+                                {props.t("prompt.at.badge.consult")}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <Icon name="brain" size="small" class="text-icon-info-active shrink-0" />
+                              <span class="whitespace-nowrap">@{item.name}</span>
+                            </>
+                          )}
                         </button>
                       )
                     }

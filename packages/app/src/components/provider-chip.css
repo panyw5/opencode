@@ -1,0 +1,62 @@
+@layer components {
+  [data-component="provider-chip"] {
+    color: var(--provider-chip-fg, inherit);
+    background-color: var(--provider-chip-bg, transparent);
+    border-color: var(--provider-chip-border, currentColor);
+  }
+
+  /* Menu-sized adaptations of the product palettes, not logo color specifications. */
+  [data-component="provider-chip"][data-tone="grok"] {
+    --provider-chip-bg: light-dark(#e9edf0, #20242a);
+    --provider-chip-fg: light-dark(#222830, #f4f6f8);
+    --provider-chip-border: light-dark(#a6afb8, #677483);
+  }
+
+  [data-component="provider-chip"][data-tone="chatgpt"] {
+    --provider-chip-bg: light-dark(#e2e1df, #484747);
+    --provider-chip-fg: light-dark(#272727, #ffffff);
+    --provider-chip-border: light-dark(#aaa8a5, #797777);
+  }
+
+  [data-component="provider-chip"][data-tone="antigravity"] {
+    --provider-chip-bg: light-dark(#e8eeff, #303c68);
+    --provider-chip-fg: light-dark(#283f81, #e2e9ff);
+    --provider-chip-border: light-dark(#a4b7f4, #697dbb);
+  }
+
+  [data-component="provider-chip"][data-tone="kiro"] {
+    --provider-chip-bg: light-dark(#f0e5ff, #483267);
+    --provider-chip-fg: light-dark(#542493, #f0e2ff);
+    --provider-chip-border: light-dark(#c2a1ed, #9273be);
+  }
+
+  [data-component="provider-chip"][data-tone="pi"] {
+    --provider-chip-bg: light-dark(#fbe9e6, #522e32);
+    --provider-chip-fg: light-dark(#733337, #ffe1dc);
+    --provider-chip-border: light-dark(#db9c91, #a76868);
+  }
+
+  [data-component="provider-chip"][data-tone="cline"] {
+    --provider-chip-bg: light-dark(#f2ebdf, #484034);
+    --provider-chip-fg: light-dark(#4b3b2a, #f6ead9);
+    --provider-chip-border: light-dark(#b7a78d, #8b795e);
+  }
+
+  [data-component="provider-chip"][data-tone="droid"] {
+    --provider-chip-bg: light-dark(#ffe9da, #613722);
+    --provider-chip-fg: light-dark(#773417, #ffdfcc);
+    --provider-chip-border: light-dark(#df9d75, #b47350);
+  }
+
+  [data-component="provider-chip"][data-tone="qoder"] {
+    --provider-chip-bg: light-dark(#e0f7ef, #23473d);
+    --provider-chip-fg: light-dark(#1c5749, #d3f8ec);
+    --provider-chip-border: light-dark(#8cc7b6, #5c9d89);
+  }
+
+  [data-component="provider-chip"][data-tone="devin"] {
+    --provider-chip-bg: light-dark(#e5f2fc, #274459);
+    --provider-chip-fg: light-dark(#24485f, #daefff);
+    --provider-chip-border: light-dark(#9abed9, #618aa7);
+  }
+}

@@ -3,10 +3,13 @@ import { ProviderIcon } from "@opencode-ai/ui/provider-icon"
 import hermesIcon from "../../../ui/src/assets/icons/agent/hermes.png"
 import genericagentIcon from "../../../ui/src/assets/icons/agent/genericagent.jpg"
 import qoderIcon from "../../../ui/src/assets/icons/agent/qoder.png"
+import kiroIcon from "../../../ui/src/assets/icons/agent/kiro.svg"
 
 /** Official brand marks for the external-agent cards on the config page. */
 export function ExtraAgentBrandIcon(props: { id: string }) {
   const vector = "size-[18px] shrink-0"
+  // Official Kiro app icon (kiro.dev/icon.svg).
+  if (props.id === "kiro") return <img src={kiroIcon} alt="" aria-hidden="true" class={vector} />
   if (props.id === "openclaw") return <Icon name="openclaw" size="medium" />
   // Official NousResearch nous-girl mark; black line art needs the light tile variant.
   if (props.id === "hermes")

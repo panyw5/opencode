@@ -1,10 +1,26 @@
+import type { JSX } from "solid-js"
 import { ProviderIcon } from "@opencode-ai/ui/provider-icon"
+import "./provider-chip.css"
 
-export type ProviderChipTone = "codex" | "claude" | "deepseek" | "openai" | "neutral"
+export type ProviderChipTone =
+  | "codex"
+  | "claude"
+  | "deepseek"
+  | "openai"
+  | "neutral"
+  | "chatgpt"
+  | "grok"
+  | "pi"
+  | "cline"
+  | "droid"
+  | "qoder"
+  | "antigravity"
+  | "devin"
+  | "kiro"
 
 export type ProviderChipProps = {
   label: string
-  icon: string
+  icon: string | (() => JSX.Element)
   tone: ProviderChipTone
 }
 
@@ -22,7 +38,11 @@ export function ProviderChip(props: ProviderChipProps) {
         "border-border-weak-base bg-surface-secondary text-text-base": props.tone === "neutral",
       }}
     >
-      <ProviderIcon id={props.icon} class="size-4 shrink-0" aria-hidden="true" />
+      {typeof props.icon === "string" ? (
+        <ProviderIcon id={props.icon} class="size-4 shrink-0" aria-hidden="true" />
+      ) : (
+        props.icon()
+      )}
       <span>{props.label}</span>
     </span>
   )
