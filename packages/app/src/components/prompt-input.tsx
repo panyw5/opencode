@@ -1,5 +1,6 @@
 import { useFilteredList } from "@opencode-ai/ui/hooks"
 import { useSpring } from "@opencode-ai/ui/motion-spring"
+import { Popper } from "@kobalte/core/popper"
 import {
   createEffect,
   on,
@@ -15,6 +16,7 @@ import {
   For,
 } from "solid-js"
 import { createStore } from "solid-js/store"
+import { Portal } from "solid-js/web"
 import { useLocal } from "@/context/local"
 import { selectionFromLines, type SelectedLineRange, useFile } from "@/context/file"
 import {
@@ -686,6 +688,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const [store, setStore] = createStore<{
     editor: HTMLDivElement | undefined
+    hoveredFile?: HTMLElement
     popover: "at" | "slash" | null
     historyIndex: number
     savedPrompt: PromptHistoryEntry | null
@@ -1070,6 +1073,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   }
 
   const clearEditor = () => {
+    setStore("hoveredFile", undefined)
     editorRef.innerHTML = ""
   }
 
@@ -1602,8 +1606,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       pill.textContent = language.t("prompt.skill.pill", { name: part.name })
     } else if (part.type === "file") {
       pill.className =
-        "inline-flex max-w-full items-center rounded-full border border-border-weak-base bg-surface-raised-base px-2 align-middle text-syntax-string"
-      pill.title = part.path
+        "inline-flex max-w-full items-center rounded-full border border-border-weak-base bg-syntax-string/12 px-2 align-middle text-syntax-string"
       pill.dataset.content = part.content
       const label = document.createElement("span")
       label.className = "truncate"
@@ -1899,6 +1902,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   }
 
   const handleInput = () => {
+    if (!store.hoveredFile?.isConnected) setStore("hoveredFile", undefined)
     const prev = prompt.current()
     const rawParts = parseFromDOM()
     const images = imageAttachments()
@@ -2909,6 +2913,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 data-slot="prompt-editor-scroll"
                 class="relative max-h-[280px] overflow-y-auto no-scrollbar"
                 ref={(el) => (scrollRef = el)}
+                onScroll={() => setStore("hoveredFile", undefined)}
               >
                 <div
                   data-component="prompt-input"
@@ -2931,6 +2936,17 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   autocapitalize="off"
                   autocorrect="off"
                   spellcheck={false}
+                  onPointerOver={(event) => {
+                    if (event.pointerType === "touch" || !(event.target instanceof Element)) return
+                    const pill = event.target.closest<HTMLElement>('[data-type="file"][data-path]')
+                    if (pill && event.currentTarget.contains(pill)) setStore("hoveredFile", pill)
+                  }}
+                  onPointerOut={(event) => {
+                    const next = event.relatedTarget
+                    if (next instanceof Node && store.hoveredFile?.contains(next)) return
+                    setStore("hoveredFile", undefined)
+                  }}
+                  onPointerDown={() => setStore("hoveredFile", undefined)}
                   onInput={handleInput}
                   onPaste={handlePaste}
                   onCompositionStart={handleCompositionStart}
@@ -2948,6 +2964,34 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     "font-mono!": !compactComposer(),
                   }}
                 />
+                {/* Keep tooltip content outside the contenteditable so it never enters the prompt. */}
+                <Show keyed when={store.hoveredFile}>
+                  {(pill) => {
+                    const [content, setContent] = createSignal<HTMLDivElement>()
+                    return (
+                      <Portal>
+                        <Popper anchorRef={() => pill} contentRef={content} placement="top-start" gutter={4}>
+                          <Popper.Positioner style={{ "pointer-events": "none" }}>
+                            <div
+                              ref={setContent}
+                              role="tooltip"
+                              data-component="tooltip"
+                              class="whitespace-pre-wrap"
+                              style={{
+                                "font-family": "var(--font-family-mono)",
+                                "border-radius": "var(--radius-lg)",
+                                "overflow-wrap": "anywhere",
+                                "max-width": "min(320px, calc(100vw - 16px))",
+                              }}
+                            >
+                              {pill.dataset.path}
+                            </div>
+                          </Popper.Positioner>
+                        </Popper>
+                      </Portal>
+                    )
+                  }}
+                </Show>
                 <Show keyed when={!prompt.dirty() ? placeholder() : undefined}>
                   {(text) => (
                     <div
