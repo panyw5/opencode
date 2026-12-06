@@ -2,6 +2,7 @@ import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import path from "node:path"
 import { writeFile } from "node:fs/promises"
+import { McpServers } from "@/agent-backend/mcp-servers"
 import type { Config } from "@/config/config"
 import { Server } from "@/server/server"
 import { MessageID, PartID } from "../../src/session/schema"
@@ -187,39 +188,104 @@ describe("session-level external channel", () => {
     { config },
   )
 
-  it.instance(
-    "keeps @advisor consultations inside channel sessions",
-    () =>
-      Effect.gen(function* () {
-        const instance = yield* TestInstance
-        const created = yield* create(instance)
-        const sessionID = created.body.id as string
+  for (const scenario of [
+    {
+      name: "guides the channel agent to call the exposed consult tool with a curated prompt",
+      mention: "claude",
+      tools: ["claude_consult"],
+      guidance: [/for @claude, use the claude_consult tool/i, /self-contained prompt.*in your own words/i],
+    },
+    {
+      name: "explains when the mentioned advisor's consult tool is not exposed",
+      mention: "claude",
+      tools: [],
+      guidance: [/@claude.*claude_consult.*not exposed/i],
+    },
+    {
+      name: "treats a self-mention as referring to the current channel agent",
+      mention: "codex",
+      tools: ["codex_consult"],
+      guidance: [/@codex.*current agent.*do not start a separate consultation/i],
+    },
+  ]) {
+    it.instance(
+      scenario.name,
+      () =>
+        Effect.gen(function* () {
+          const instance = yield* TestInstance
+          // The in-process HTTP harness does not set a bridge URL. The fixture never connects to it.
+          McpServers.setBridgeBaseUrl(new URL("http://127.0.0.1:1"))
+          const created = yield* call(instance, "/session", {
+            method: "POST",
+            body: { title: "ACP mention fixture", channel: { kind: "acp", advisor: "codex" }, permission: allowAll },
+          })
+          expect(created.status).toBe(200)
+          const sessionID = created.body.id as string
+          const mention = `@${scenario.mention}`
+          const text = `${mention} suggest a title for the readme`
 
-        const result = yield* prompt(instance, sessionID, [
-          textPart("@claude review the repository"),
-          {
-            id: PartID.ascending(),
-            type: "agent",
-            name: "claude",
-            source: { value: "@claude", start: 0, end: 7 },
+          const result = yield* prompt(instance, sessionID, [
+            textPart(text),
+            {
+              id: PartID.ascending(),
+              type: "agent",
+              name: scenario.mention,
+              source: { value: mention, start: 0, end: mention.length },
+            },
+          ])
+          expect(result.status).toBe(200)
+          expect(textOf(result.body)).toBe("ACP_REPLY_1: complete")
+
+          // The fixture never calls the MCP bridge. Only its own sample tool should be recorded.
+          const history = yield* messages(instance, sessionID)
+          expect(
+            history.flatMap((message) => message.parts.filter((part: { type: string }) => part.type === "tool")),
+          ).toEqual([expect.objectContaining({ tool: "external_tool" })])
+          const children = yield* call(instance, `/session/${sessionID}/children`)
+          expect(children.status).toBe(200)
+          expect(children.body).toEqual([])
+
+          // Inspect what reached the real ACP transport, rather than the persisted user text.
+          const requests = yield* Effect.promise(async () => {
+            const log = await Bun.file(path.join(instance.directory, "codex-acp.jsonl")).text()
+            return log
+              .trim()
+              .split("\n")
+              .map((line) => {
+                const request: {
+                  method: string
+                  params?: { prompt?: { text?: string }[]; mcpServers?: { name: string }[] }
+                } = JSON.parse(line)
+                return request
+              })
+          })
+          expect(requests.filter((request) => request.method === "initialize")).toHaveLength(1)
+          const servers = requests.find((request) => request.method === "session/new")?.params?.mcpServers ?? []
+          expect(servers.some((server) => server.name === "opencode-tools")).toBe(scenario.tools.length > 0)
+          const prompts = requests.filter((request) => request.method === "session/prompt")
+          expect(prompts).toHaveLength(1)
+          const sent = prompts[0]?.params?.prompt?.map((block) => block.text ?? "").join("\n") ?? ""
+          expect(sent).toContain(text)
+          for (const guidance of scenario.guidance) expect(sent).toMatch(guidance)
+          expect(
+            yield* Effect.promise(() => Bun.file(path.join(instance.directory, "claude-acp.jsonl")).exists()),
+          ).toBe(false)
+        }),
+      {
+        config: {
+          ...config,
+          agent_backends: {
+            codex: {
+              ...config.agent_backends.codex,
+              tools: scenario.tools,
+              env: { ACP_FIXTURE_LOG: "codex-acp.jsonl" },
+            },
+            claude: { ...config.agent_backends.claude, env: { ACP_FIXTURE_LOG: "claude-acp.jsonl" } },
           },
-        ])
-        expect(result.status).toBe(200)
-        expect(textOf(result.body)).toContain("ACP_REPLY_1: complete")
-
-        const child = yield* pollWithTimeout(
-          Effect.gen(function* () {
-            const listed = yield* call(instance, `/session/${sessionID}/children`)
-            const list = (listed.body ?? []) as any[]
-            return list.find((item) => item.external?.advisor === "claude")
-          }),
-          "consult child session was not created",
-          15000,
-        )
-        expect(child.external.advisor).toBe("claude")
-      }),
-    { config },
-  )
+        },
+      },
+    )
+  }
 
   it.instance(
     "lists the agent's existing sessions for the workspace",

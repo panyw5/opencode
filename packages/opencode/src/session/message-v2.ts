@@ -30,7 +30,7 @@ import { NonNegativeInt } from "@opencode-ai/core/schema"
 import * as EffectLogger from "@opencode-ai/core/effect/logger"
 import { MessageError } from "./message-error"
 import { AuthError, OutputLengthError } from "./message-error"
-import { isConsultMention } from "@/tool/consult-mention"
+import { CONSULT_MENTION_GUIDANCE_KIND } from "@/tool/consult-mention"
 export { AuthError, OutputLengthError } from "./message-error"
 
 const log = EffectLogger.create({ service: "session.message-v2" })
@@ -837,7 +837,12 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
       }
       for (const part of msg.parts) {
         // User message parts should never be empty
-        if (part.type === "text" && !part.ignored && part.text !== "" && (!directGptProTurn || !part.synthetic))
+        if (
+          part.type === "text" &&
+          !part.ignored &&
+          part.text !== "" &&
+          (!directGptProTurn || !part.synthetic || part.metadata?.kind === CONSULT_MENTION_GUIDANCE_KIND)
+        )
           userMessage.parts.push({
             type: "text",
             text: part.text,
@@ -1462,7 +1467,7 @@ export const filterCompactedEffect = Effect.fnUntraced(function* (sessionID: Ses
 // to user messages newer than the latest finished assistant.
 export type ConsultTask = {
   type: "consult"
-  name: string
+  name: "gpt-pro"
 }
 
 export type PendingTask = CompactionPart | SubtaskPart | ConsultTask
@@ -1496,8 +1501,8 @@ export function latest(msgs: WithParts[]) {
     if (finished && compareMessageInfo(m.info, finished) <= 0) return []
     return m.parts.flatMap((p): PendingTask[] => {
       if (p.type === "compaction" || p.type === "subtask") return [p]
-      // Reserved @codex/@claude/@grok/@dsh agent parts are direct consult tasks (not task/subagent).
-      if (p.type === "agent" && isConsultMention(p.name)) {
+      // Browser-based GPT-Pro is a distinct direct flow; CLI/ACP mentions are model guidance.
+      if (p.type === "agent" && p.name === "gpt-pro") {
         return [{ type: "consult", name: p.name }]
       }
       return []

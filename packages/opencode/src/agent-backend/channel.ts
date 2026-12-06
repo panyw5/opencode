@@ -24,7 +24,7 @@ import { MessageID, PartID, SessionID } from "@/session/schema"
 import { Session } from "@/session/session"
 import { SessionStatus } from "@/session/status"
 import { makeTranscriptProjector } from "@/session/transcript-projector"
-import { isConsultMention } from "@/tool/consult-mention"
+import { buildConsultMentionGuidance } from "@/tool/consult-mention"
 import * as ExternalAttachment from "@/tool/external-attachment"
 import { pickModel, resolveAdvisorConfig } from "@/tool/external-cli"
 import { ToolRegistry } from "@/tool/registry"
@@ -34,6 +34,7 @@ import { AcpTranscript } from "./acp-transcript"
 import { applyAdapterLease, managedAgents } from "./install"
 import { AgentToolHost } from "./tool-host"
 import { acpMcpServers, type McpConfig } from "./mcp-servers"
+import { BRIDGE_SERVER_NAME, ToolExposure } from "./tool-exposure"
 import { commandOptions, modeOptions, modelOptions } from "./options"
 import type { AcpConfig } from "./schema"
 
@@ -49,6 +50,7 @@ type Entry = {
   advisor: Advisor
   client: AcpAgentClient
   semaphore: Semaphore.Semaphore
+  consultTools: ReadonlySet<string>
   permissionPolicy: "deny" | "ask"
   ruleset: Permission.Ruleset
   live?: AcpTranscript
@@ -272,6 +274,7 @@ export const layer = Layer.effect(
       }
 
       const holder: { entry?: Entry } = {}
+      const consultTools = new Set<string>()
       // session/load replays history before the first live turn exists; buffer
       // it here and project it once startup finishes. user chunks are captured
       // so replayed turns can be reconstructed as OpenCode messages. Unlimited:
@@ -282,8 +285,8 @@ export const layer = Layer.effect(
         cwd: session.directory,
         model: pickModel(channel.model, selection.model, local?.model),
         keepAlive: true,
-        mcpServers: (capabilities) =>
-          acpMcpServers({
+        mcpServers: (capabilities) => {
+          const servers = acpMcpServers({
             servers: info.mcp as McpConfig | undefined,
             allow: info.agent_channels?.mcp,
             capabilities,
@@ -293,7 +296,17 @@ export const layer = Layer.effect(
               directory: session.directory,
               tools: selection.tools,
             },
-          }),
+          })
+          if (servers.some((server) => server.name === BRIDGE_SERVER_NAME)) {
+            for (const tool of ToolExposure.allowedTools({
+              selected: selection.tools,
+              nested: session.parentID !== undefined,
+            })) {
+              consultTools.add(tool)
+            }
+          }
+          return servers
+        },
         onEvent: (event) => {
           const target = holder.entry
           if (target && event.update.sessionUpdate === "available_commands_update")
@@ -358,6 +371,7 @@ export const layer = Layer.effect(
         advisor: channel.advisor,
         client,
         semaphore: Semaphore.makeUnsafe(1),
+        consultTools,
         permissionPolicy: selection.permission ?? "deny",
         ruleset: session.permission ? [...session.permission] : [],
         publishing: Promise.resolve(),
@@ -496,14 +510,9 @@ export const layer = Layer.effect(
         )
       }
 
-      const names = [
-        ...new Set(
-          input.parts.flatMap((part) => (part.type === "agent" && isConsultMention(part.name) ? [part.name] : [])),
-        ),
-      ]
-      const others = names.filter((name) => name !== channel.advisor)
+      const names = input.parts.flatMap((part) => (part.type === "agent" ? [part.name] : []))
       let context = ""
-      if (others.length) {
+      if (names.includes("gpt-pro")) {
         const result = yield* ConsultMentions.runConsultMentions(
           { sessions, registry, permission, plugin, directory: session.directory, worktree: session.directory },
           {
@@ -511,7 +520,7 @@ export const layer = Layer.effect(
             lastUser: user,
             msgs: yield* sessions.messages({ sessionID: session.id }).pipe(Effect.orDie),
             lastUserParts: input.parts as unknown as MessageV2.Part[],
-            names: others,
+            names: ["gpt-pro"],
             agent: { name: channel.advisor, permission: session.permission ?? [] },
             model: { id: modelID, providerID },
             mode: "channel",
@@ -519,14 +528,10 @@ export const layer = Layer.effect(
         )
         context = consultContext(result)
       }
-      if (names.includes(channel.advisor)) {
-        context = [
-          context,
-          `This session already runs on ${channel.advisor}; the @${channel.advisor} mention was not executed as a separate consultation.`,
-        ]
-          .filter(Boolean)
-          .join("\n\n")
-      }
+      const consultGuidance = buildConsultMentionGuidance(names, {
+        currentAdvisor: channel.advisor,
+        availableTools: entry.consultTools,
+      })
 
       const live = new AcpTranscript()
       live.beginTurn(text)
@@ -548,12 +553,12 @@ export const layer = Layer.effect(
       entry.sink = () => projector.ensureAssistant()
       AgentToolHost.registerSink(session.id, entry.sink)
 
-      const prompt = [text || "Continue.", context].filter(Boolean).join("\n\n")
+      const prompt = [text || "Continue.", consultGuidance, context].filter(Boolean).join("\n\n")
       const supportsImage = Boolean(entry.client.capabilities?.promptCapabilities?.image)
       const blocks = yield* promptBlocks(input.parts, prompt, supportsImage)
       const timeout = info.agent_channels?.timeout_ms
       log.info(
-        `prompt session=${session.id} advisor=${channel.advisor} chars=${prompt.length} blocks=${blocks.length} consults=${others.length} model=${modelID} timeoutMs=${timeout ?? "none"}`,
+        `prompt session=${session.id} advisor=${channel.advisor} chars=${prompt.length} blocks=${blocks.length} consultGuidance=${Boolean(consultGuidance)} model=${modelID} timeoutMs=${timeout ?? "none"}`,
       )
       const outcome = yield* Effect.exit(Effect.promise(() => entry.client.prompt(blocks, abort.signal, timeout)))
 

@@ -452,6 +452,77 @@ function providerCfg(url: string) {
   }
 }
 
+it.instance("external agent mentions reach the current model without starting a consultation", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const chat = yield* sessions.create({ title: "External consult guidance" })
+    const parts = yield* prompt.resolvePromptParts("@codex @claude Review this fixture")
+    expect(parts.filter((part) => part.type === "agent").map((part) => part.name).sort()).toEqual(["claude", "codex"])
+    yield* llm.push(reply().text("Mock model response").stop())
+    yield* prompt.prompt({ sessionID: chat.id, agent: "build", model: ref, parts })
+    expect(yield* llm.calls).toBe(1)
+    const input = JSON.stringify((yield* llm.inputs)[0]?.messages)
+    expect(input).toContain("Review this fixture")
+    expect(input).toContain("For @codex, use the codex_consult tool")
+    expect(input).toContain("For @claude, use the claude_consult tool")
+    expect(input).not.toContain("call the task tool with subagent")
+    const messages = yield* sessions.messages({ sessionID: chat.id })
+    expect(messages.map((message) => message.info.role)).toEqual(["user", "assistant"])
+    expect(messages.flatMap((message) => message.parts).some((part) => part.type === "tool")).toBe(false)
+  }),
+)
+
+it.instance("an explicit consult call sends the model's curated prompt to the configured ACP advisor", () =>
+  Effect.gen(function* () {
+    const { dir, llm } = yield* useServerConfig((url) => ({
+      ...providerCfg(url),
+      external_agents: { claude: { enabled: true } },
+      agent_backends: {
+        claude: {
+          type: "acp",
+          command: [process.execPath, `${import.meta.dir}/../fixture/acp-agent.mjs`],
+          env: { ACP_FIXTURE_LOG: "consult-acp.jsonl" },
+        },
+      },
+    }))
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const chat = yield* sessions.create({
+      title: "Curated consultation",
+      permission: [{ permission: "*", pattern: "*", action: "allow" }],
+    })
+    const original = "@claude Suggest a title for the README. Keep USER_ONLY_MARKER in this conversation."
+    const curated = "Suggest a concise README title for this project."
+    yield* llm.push(
+      reply().tool("claude_consult", { prompt: curated }).stop(),
+      reply().text("Consultation reviewed.").stop(),
+    )
+    yield* prompt.prompt({
+      sessionID: chat.id,
+      agent: "build",
+      model: ref,
+      parts: yield* prompt.resolvePromptParts(original),
+    })
+    expect(JSON.stringify((yield* llm.inputs)[0]?.messages)).toContain(original)
+    const requests = yield* Effect.promise(() => Bun.file(path.join(dir, "consult-acp.jsonl")).text())
+    const prompts = requests
+      .trim()
+      .split("\n")
+      .map((line) => {
+        const request: { method?: string; params?: { prompt?: { type: string; text?: string }[] } } = JSON.parse(line)
+        return request
+      })
+      .filter((request) => request.method === "session/prompt")
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]?.params?.prompt).toEqual([
+      { type: "text", text: `You are an external advisor consulted by OpenCode. Do not modify files.\n\n${curated}` },
+    ])
+    expect(requests).not.toContain("USER_ONLY_MARKER")
+  }),
+)
+
 directMentionIt.instance(
   "direct @gpt-pro passes local and pasted files as named, short-lived attachments",
   () =>

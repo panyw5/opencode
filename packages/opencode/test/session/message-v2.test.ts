@@ -2004,7 +2004,7 @@ describe("session.message-v2.latest", () => {
     expect(state.tasks[0]).toMatchObject({ type: "compaction", auto: true })
   })
 
-  test("reserved @codex/@claude/@grok/@dsh agent parts surface as consult tasks", () => {
+  test("CLI/ACP mentions do not enqueue direct consult tasks", () => {
     const consultUser: MessageV2.WithParts = {
       info: userInfo(CONTINUE_USER),
       parts: [
@@ -2028,7 +2028,7 @@ describe("session.message-v2.latest", () => {
 
     const state = MessageV2.latest([consultUser])
     expect(state.user?.id).toBe(CONTINUE_USER)
-    expect(state.tasks).toEqual([{ type: "consult", name: "codex" }])
+    expect(state.tasks).toEqual([])
   })
 
   test("picks the newest user by created time when ids wrap", () => {
@@ -2057,7 +2057,7 @@ describe("session.message-v2.latest", () => {
     expect(MessageV2.compareMessageInfo(state.user!, state.assistant!)).toBe(1)
   })
 
-  test("reserved @dsh agent part surfaces as consult task", () => {
+  test("browser GPT-Pro still uses its dedicated direct flow", () => {
     const consultUser: MessageV2.WithParts = {
       info: userInfo(CONTINUE_USER),
       parts: [
@@ -2069,12 +2069,12 @@ describe("session.message-v2.latest", () => {
         {
           ...basePart(CONTINUE_USER, "a1"),
           type: "agent",
-          name: "dsh",
+          name: "gpt-pro",
         },
       ] as MessageV2.Part[],
     }
 
     const state = MessageV2.latest([consultUser])
-    expect(state.tasks).toEqual([{ type: "consult", name: "dsh" }])
+    expect(state.tasks).toEqual([{ type: "consult", name: "gpt-pro" }])
   })
 })

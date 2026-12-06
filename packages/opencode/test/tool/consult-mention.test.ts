@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   buildConsultFollowupSynthetic,
+  buildConsultMentionGuidance,
   buildConsultPromptFromParts,
   consultMentionFor,
   CONSULT_MENTION_IDS,
@@ -9,6 +10,16 @@ import {
 } from "../../src/tool/consult-mention"
 
 describe("consult-mention", () => {
+  test("guidance maps each external mention once and tells the current agent to compose the prompt", () => {
+    const guidance = buildConsultMentionGuidance(["codex", "claude", "codex", "explore", "gpt-pro"])
+    expect(guidance.match(/codex_consult/g)).toHaveLength(1)
+    expect(guidance).toContain("claude_consult")
+    expect(guidance).not.toContain("explore")
+    expect(guidance).not.toContain("gpt_pro_consult")
+    expect(guidance).toContain("in your own words")
+    expect(buildConsultMentionGuidance(["explore", "gpt-pro"])).toBe("")
+  })
+
   test("recognizes reserved consult ids only", () => {
     for (const id of CONSULT_MENTION_IDS) {
       expect(isConsultMention(id)).toBe(true)

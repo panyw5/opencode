@@ -9,7 +9,6 @@ import {
   buildConsultFollowupSynthetic,
   buildConsultPromptFromParts,
   consultMentionFor,
-  isConsultMention,
 } from "@/tool/consult-mention"
 import * as ExternalAttachment from "@/tool/external-attachment"
 import type { ToolRegistry } from "@/tool/registry"
@@ -33,7 +32,7 @@ export type Result = {
 export type Mode = "native" | "channel"
 
 /**
- * Deterministically executes @codex/@claude/@grok/@dsh/@pi/@cline/@droid/@qoder/@antigravity/@devin mention parts.
+ * Executes the direct browser-based @gpt-pro flow, which has its own attachment consent.
  * Native sessions let the primary agent summarize afterwards; channel sessions
  * inject the returned summary into the external agent prompt instead.
  */
@@ -51,7 +50,7 @@ export function runConsultMentions(
     lastUser: MessageV2.User
     msgs: MessageV2.WithParts[]
     lastUserParts: MessageV2.Part[]
-    names: string[]
+    names: "gpt-pro"[]
     agent: { name: string; permission: Permission.Ruleset }
     model: { id: ModelID; providerID: ProviderID }
     mode: Mode
@@ -61,7 +60,7 @@ export function runConsultMentions(
     const { sessions } = deps
     const { session, lastUser, msgs, lastUserParts } = input
     const sessionID = session.id
-    const uniqueNames = [...new Set(input.names.filter(isConsultMention))]
+    const uniqueNames = [...new Set<string>(input.names.filter((name) => name === "gpt-pro"))]
     if (uniqueNames.length === 0) return { names: [], outcomes: [], summary: "" } satisfies Result
 
     const gptProFileCount = uniqueNames.includes("gpt-pro")

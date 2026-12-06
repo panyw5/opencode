@@ -62,7 +62,7 @@ import { Cause, Effect, Exit, Latch, Layer, Option, Scope, Context, Schema, Type
 import * as EffectLogger from "@opencode-ai/core/effect/logger"
 import { InstanceState } from "@/effect/instance-state"
 import { TaskTool, type TaskPromptOps } from "@/tool/task"
-import { isConsultMention } from "@/tool/consult-mention"
+import { buildConsultMentionGuidance, CONSULT_MENTION_GUIDANCE_KIND, isConsultMention } from "@/tool/consult-mention"
 import { SessionChannel } from "@/agent-backend/channel"
 import { ConsultMentions } from "./consult-mentions"
 import { SessionRunState } from "./run-state"
@@ -404,6 +404,10 @@ export const layer = Layer.effect(
 
           const info = yield* fsys.stat(filepath).pipe(Effect.option)
           if (Option.isNone(info)) {
+            if (isConsultMention(name) && name !== "gpt-pro") {
+              parts.push({ type: "agent", name, source: mentionSource(match) })
+              return
+            }
             const found = yield* agents.get(name)
             if (found) parts.push({ type: "agent", name: found.name })
             return
@@ -895,9 +899,8 @@ export const layer = Layer.effect(
       } satisfies MessageV2.TextPart)
     })
 
-    /** Run @codex/@claude/@grok/@dsh consults directly against the local CLI (no main-agent tool hop). */
-    const handleConsultMentions = Effect.fn("SessionPrompt.handleConsultMentions")(function* (input: {
-      names: string[]
+    /** Browser GPT-Pro has a separate direct flow for attachment consent. */
+    const handleDirectGptPro = Effect.fn("SessionPrompt.handleDirectGptPro")(function* (input: {
       model: Provider.Model
       lastUser: MessageV2.User
       sessionID: SessionID
@@ -923,7 +926,7 @@ export const layer = Layer.effect(
           lastUser,
           msgs,
           lastUserParts,
-          names: input.names,
+          names: ["gpt-pro"],
           agent: { name: agent.name, permission: agent.permission },
           model: { id: model.id, providerID: model.providerID },
           mode: "native",
@@ -1619,8 +1622,7 @@ export const layer = Layer.effect(
         }
 
         if (part.type === "agent") {
-          // @codex/@claude/@grok/@dsh are executed directly as consult tools (see handleConsultMentions).
-          // Do not inject task-tool synthetic text for reserved consult names.
+          // External advisors are not subagents; never inject task-tool guidance for them.
           if (isConsultMention(part.name)) {
             return [{ ...part, messageID: info.id, sessionID: input.sessionID }]
           }
@@ -1647,6 +1649,22 @@ export const layer = Layer.effect(
       const resolvedParts = yield* Effect.forEach(input.parts, resolvePart, { concurrency: "unbounded" }).pipe(
         Effect.map((x) => x.flat().map(assign)),
       )
+      const consultGuidance = buildConsultMentionGuidance(
+        resolvedParts.flatMap((part) => (part.type === "agent" ? [part.name] : [])),
+      )
+      if (consultGuidance) {
+        log.info("injecting external consult guidance", { sessionID: input.sessionID, messageID: info.id })
+        resolvedParts.push(
+          assign({
+            type: "text",
+            synthetic: true,
+            text: consultGuidance,
+            messageID: info.id,
+            sessionID: input.sessionID,
+            metadata: { kind: CONSULT_MENTION_GUIDANCE_KIND },
+          }),
+        )
+      }
       const directGptProFileIDs = directGptProTurn
         ? new Set(resolvedParts.flatMap((part) => (part.type === "file" ? [part.id] : [])))
         : undefined
@@ -2437,20 +2455,7 @@ export const layer = Layer.effect(
 
           if (task?.type === "consult") {
             const lastUserMsg = msgs.find((m) => m.info.id === lastUser.id)
-            const names = [
-              task.name,
-              ...tasks.filter((t): t is MessageV2.ConsultTask => t.type === "consult").map((t) => t.name),
-              ...(lastUserMsg?.parts
-                .filter((p): p is MessageV2.AgentPart => p.type === "agent" && isConsultMention(p.name))
-                .map((p) => p.name) ?? []),
-            ]
-            // Drain remaining consult tasks so a mixed queue does not re-run them.
-            while (tasks.length && tasks[tasks.length - 1]?.type === "consult") tasks.pop()
-            for (let i = tasks.length - 1; i >= 0; i--) {
-              if (tasks[i]?.type === "consult") tasks.splice(i, 1)
-            }
-            yield* handleConsultMentions({
-              names,
+            yield* handleDirectGptPro({
               model,
               lastUser,
               sessionID,
@@ -2641,7 +2646,8 @@ export const layer = Layer.effect(
 
           const outcome: "break" | "continue" = yield* Effect.gen(function* () {
             const lastUserMsg = msgs.findLast((m) => m.info.role === "user")
-            const bypassAgentCheck = lastUserMsg?.parts.some((p) => p.type === "agent") ?? false
+            const bypassAgentCheck =
+              lastUserMsg?.parts.some((part) => part.type === "agent" && !isConsultMention(part.name)) ?? false
             if (unattended) yield* slog.info("turn running unattended", { sessionID, imSource })
             const promptOps = yield* ops()
 

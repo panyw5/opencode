@@ -14,6 +14,12 @@ Session / UI
 OpenCode's built-in agents still use its own model/tool loop. Browser-based
 GPT Pro and the standalone Hermes/GenericAgent servers are separate integrations.
 
+Mentioning an external CLI/ACP advisor (such as `@codex`) in a session adds
+guidance for the current agent to use the corresponding consult tool. The current
+agent composes the prompt and selects the context to share; the mention itself
+does not start the advisor or forward the message. For an ACP session, the tool
+must be exposed to its current agent through the bridge described below.
+
 ## Configuration
 
 Add `agent_backends` to your project's `opencode.json` or global configuration.

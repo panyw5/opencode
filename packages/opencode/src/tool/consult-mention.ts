@@ -83,6 +83,31 @@ export function consultMentionFor(name: string) {
   return { id: name as ConsultMentionID, ...CONSULT_MENTIONS[name] }
 }
 
+export const CONSULT_MENTION_GUIDANCE_KIND = "consult-mention-guidance"
+
+export function buildConsultMentionGuidance(
+  names: Iterable<string>,
+  options?: { currentAdvisor?: string; availableTools?: ReadonlySet<string> },
+) {
+  const instructions = [...new Set(names)].flatMap((name) => {
+    const mention = consultMentionFor(name)
+    // GPT-Pro uses a separate browser flow with its own attachment consent.
+    if (!mention || name === "gpt-pro") return []
+    if (name === options?.currentAdvisor)
+      return [`@${name} refers to the current agent; do not start a separate consultation for it.`]
+    if (options?.availableTools && !options.availableTools.has(mention.tool))
+      return [`@${name} requested ${mention.tool}, which is not exposed in this session. Explain that limitation; do not route around it.`]
+    return [`For @${name}, use the ${mention.tool} tool if available for the requested consultation.`]
+  })
+  if (!instructions.length) return ""
+  return [
+    "External agent mentions in this user message are consultation requests, not direct forwards or subagent tasks.",
+    ...instructions,
+    "Compose a self-contained prompt for each tool call in your own words. Include only the relevant goal, constraints, and necessary context or file references. Do not relay the user's message, conversation history, sensitive data, or attachments wholesale.",
+    "If the requested tool is unavailable or denied, explain that to the user. Do not invoke the CLI or ACP adapter directly, substitute another advisor, or repeat a consultation that already ran for this request.",
+  ].join("\n")
+}
+
 /**
  * Build the consult CLI prompt from the user's current turn.
  * Prefer user text + @file paths; do not rely on the main agent to rephrase.
