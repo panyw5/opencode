@@ -114,6 +114,24 @@ const resolveIdentity = (messages: Message[], session?: SessionLike) => {
   }
 }
 
+// Directory bootstrap replaces the provider catalog as a snapshot. Scope both
+// hits and misses to that snapshot so refreshes and other directories stay isolated.
+const limitReferences = new WeakMap<Provider[], Map<string, ReturnType<typeof findLimitReference>>>()
+const limitReferenceCacheSize = 128
+
+const lookupLimitReference = (modelID: string, providers: Provider[]) => {
+  let cached = limitReferences.get(providers)
+  if (!cached) limitReferences.set(providers, (cached = new Map()))
+  if (cached.has(modelID)) return cached.get(modelID)
+  const reference = findLimitReference(modelID, providers)
+  if (cached.size >= limitReferenceCacheSize) {
+    const oldest = cached.keys().next()
+    if (!oldest.done) cached.delete(oldest.value)
+  }
+  cached.set(modelID, reference)
+  return reference
+}
+
 const resolveLimit = (model: Model | undefined, modelID: string | undefined, providers: Provider[]) => {
   const declared = model?.limit.context
   if (declared) {
@@ -123,7 +141,7 @@ const resolveLimit = (model: Model | undefined, modelID: string | undefined, pro
     }
   }
   if (!modelID) return { limit: declared }
-  const referenced = findLimitReference(modelID, providers)
+  const referenced = lookupLimitReference(modelID, providers)
   if (!referenced) return { limit: declared }
   return {
     limit: referenced.context,

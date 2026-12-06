@@ -189,4 +189,28 @@ describe("getSessionContextMetrics", () => {
     expect(metrics.context?.limitSource).toBe("openrouter")
     expect(metrics.context?.usage).toBe(0)
   })
+
+  test("reuses fallback hits and misses until the provider snapshot is replaced", () => {
+    let scans = 0
+    const models = (context: number) => ({
+      get "deepseek/deepseek-v4-flash-0731"() {
+        scans++
+        return { limit: { context } }
+      },
+    })
+    const providers = [{ id: "openrouter", models: models(1000) }]
+    const session = (id: string) => ({ model: { providerID: "custom", id } })
+    const hit = session("deepseek-v4-flash-0731")
+    const miss = session("unknown-model")
+
+    expect(getSessionContextMetrics([], providers, hit).context?.limit).toBe(1000)
+    expect(getSessionContextMetrics([], providers, miss).context?.limit).toBeUndefined()
+    expect(getSessionContextMetrics([], providers, { ...hit, cost: 2 }).totalCost).toBe(2)
+    expect(getSessionContextMetrics([], providers, miss).context?.limit).toBeUndefined()
+    expect(scans).toBe(2)
+
+    const refreshed = [{ id: "openrouter", models: { ...models(2000), "unknown-model": { limit: { context: 3000 } } } }]
+    expect(getSessionContextMetrics([], refreshed, hit).context?.limit).toBe(2000)
+    expect(getSessionContextMetrics([], refreshed, miss).context?.limit).toBe(3000)
+  })
 })
