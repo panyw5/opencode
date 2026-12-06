@@ -3641,7 +3641,6 @@ export default function Page() {
       prepareHistoryNavigation()
       prepareMessageNavigation(target)
     },
-    scroller: () => scroller,
     anchor,
     consumePendingMessage: layout.pendingMessage.consume,
     onNavigationError: fail,

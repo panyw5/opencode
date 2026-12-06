@@ -25,7 +25,6 @@ export const useSessionHashScroll = (input: {
   currentMessageId: () => string | undefined
   setActiveMessage: (message: UserMessage | undefined) => void
   prepareNavigation?: (target: MessageNavigationTarget) => void
-  scroller: () => HTMLDivElement | undefined
   anchor: (id: string) => string
   consumePendingMessage: (key: string) => string | undefined
   onNavigationError?: (error: Error) => void
@@ -50,10 +49,10 @@ export const useSessionHashScroll = (input: {
   })
 
   const trace = (stage: string, id?: string, extra = "") => {
-    const root = input.scroller()
     const state = navigation.state()
+    // Navigation diagnostics must not force layout while the active slot changes.
     console.debug(
-      `[jump] stage=${stage} generation=${state.generation} phase=${state.phase} id=${id ?? "none"} current=${input.currentMessageId() ?? "none"} hash=${location.hash || "none"} pendingHash=${state.pendingHash ?? "none"} scrollTop=${Math.round(root?.scrollTop ?? 0)} scrollHeight=${Math.round(root?.scrollHeight ?? 0)} clientHeight=${Math.round(root?.clientHeight ?? 0)} visible=${input.visibleUserMessages().length}${extra ? ` ${extra}` : ""}`,
+      `[jump] stage=${stage} generation=${state.generation} phase=${state.phase} id=${id ?? "none"} current=${input.currentMessageId() ?? "none"} hash=${location.hash || "none"} pendingHash=${state.pendingHash ?? "none"} visible=${input.visibleUserMessages().length}${extra ? ` ${extra}` : ""}`,
     )
   }
   const fail = (token: MessageNavigationToken, id: string, reason: string) => {

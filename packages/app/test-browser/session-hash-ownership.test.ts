@@ -99,7 +99,6 @@ function setup(options: { keepViewOnMount?: boolean } = {}) {
       loadMore,
       currentMessageId: () => undefined,
       setActiveMessage: (value) => setStore("activeID", value?.id),
-      scroller: () => root,
       anchor: (id) => `message-${id}`,
       consumePendingMessage: () => undefined,
     })
