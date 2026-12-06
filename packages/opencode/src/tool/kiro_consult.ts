@@ -28,7 +28,7 @@ export const Parameters = Schema.Struct({
   }),
   model: Schema.optional(Schema.String).annotate({ description: "Optional Kiro model override (passed to --model)." }),
   timeout_ms: Schema.optional(Schema.Number).annotate({
-    description: `Timeout per turn in milliseconds (default ${DEFAULT_TIMEOUT_MS}, max ${MAX_TIMEOUT_MS}).`,
+    description: `Timeout per turn in milliseconds (default ${DEFAULT_TIMEOUT_MS}, max ${MAX_TIMEOUT_MS}). For ACP this is the maximum time without activity, not a total turn limit.`,
   }),
 })
 

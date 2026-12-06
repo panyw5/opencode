@@ -71,6 +71,7 @@ export function acpBackend(
             session_id: client.sessionID,
             model: client.model ?? input.model ?? acpConfig.model ?? "default",
             timeout_ms: timeout,
+            timeout_kind: "idle",
             permission: config.permission ?? "deny",
             capabilities: client.capabilities,
             commands: live.commands.map((item) => ({ name: item.name, description: item.description })),
@@ -169,7 +170,7 @@ export function acpBackend(
           const run = (message: string) =>
             Effect.gen(function* () {
               live.beginTurn(message)
-              const response = yield* Effect.promise(() => client.prompt(message, ctx.abort, timeout)).pipe(
+              const response = yield* Effect.promise(() => client.prompt(message, ctx.abort, timeout, "idle")).pipe(
                 Effect.ensuring(
                   Effect.gen(function* () {
                     clearTimeout(timer)

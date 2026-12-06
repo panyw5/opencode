@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline"
 import { appendFileSync } from "node:fs"
+import { setTimeout as delay } from "node:timers/promises"
 
 let sessionId = `acp-fixture-${process.pid}`
 let turn = 0
@@ -171,6 +172,24 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     if (prompt === "loaded") {
       text(`SESSION=${sessionId}`)
+      reply(id, { stopReason: "end_turn" })
+      continue
+    }
+    const scenario = prompt.split("\n\n").at(-1)
+    if (["slow-progress", "slow-foreign", "slow-metadata"].includes(scenario)) {
+      for (const event of [
+        { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Thinking" } },
+        { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working" } },
+        { sessionUpdate: "tool_call", toolCallId: "slow-tool", title: "Slow tool", status: "in_progress" },
+        { sessionUpdate: "tool_call_update", toolCallId: "slow-tool", status: "completed" },
+        { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Checking" } },
+        { sessionUpdate: "tool_call_update", toolCallId: "slow-tool", status: "completed" },
+      ]) {
+        await delay(180)
+        if (scenario === "slow-metadata") update({ sessionUpdate: "session_info_update", title: "Working" })
+        else update(event, scenario === "slow-foreign" ? "foreign" : sessionId)
+      }
+      await delay(180)
       reply(id, { stopReason: "end_turn" })
       continue
     }

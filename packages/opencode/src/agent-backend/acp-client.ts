@@ -61,6 +61,7 @@ export class AcpAgentClient {
   private failure?: Error
   private exited = false
   private permissionAbort = new AbortController()
+  private refreshPromptDeadline?: () => void
   sessionID?: string
   model?: string
   mode?: string
@@ -87,16 +88,21 @@ export class AcpAgentClient {
     },
   ) {}
 
-  private async bounded<T>(work: () => Promise<T>, signal: AbortSignal, timeout?: number): Promise<T> {
+  private async bounded<T>(
+    work: () => Promise<T>,
+    signal: AbortSignal,
+    timeout?: number,
+    timeoutKind: "fixed" | "idle" = "fixed",
+  ): Promise<T> {
     if (signal.aborted) throw new Error("ACP operation aborted")
     if (this.failure) throw this.failure
     const operation = new AbortController()
     this.permissionAbort = operation
     let timer: ReturnType<typeof setTimeout> | undefined
+    let refresh: (() => void) | undefined
     let abort = () => {}
     try {
       return await Promise.race([
-        work(),
         new Promise<never>((_, reject) => {
           abort = () => {
             operation.abort()
@@ -105,21 +111,30 @@ export class AcpAgentClient {
             reject(new Error("ACP operation aborted"))
           }
           signal.addEventListener("abort", abort, { once: true })
-          if (signal.aborted) abort()
           if (timeout !== undefined && timeout > 0) {
-            timer = setTimeout(() => {
-              operation.abort()
-              log.warn(`timeout session=${this.sessionID ?? "initializing"} ms=${timeout}`)
-              void this.cancel().finally(() => this.stop())
-              reject(new Error(`ACP operation timed out after ${timeout}ms`))
-            }, timeout)
+            const arm = () => {
+              if (operation.signal.aborted) return
+              clearTimeout(timer)
+              timer = setTimeout(() => {
+                operation.abort()
+                log.warn(`timeout session=${this.sessionID ?? "initializing"} kind=${timeoutKind} ms=${timeout}`)
+                void this.cancel().finally(() => this.stop())
+                reject(
+                  new Error(`ACP operation timed out after ${timeout}ms${timeoutKind === "idle" ? " without activity" : ""}`),
+                )
+              }, timeout)
+            }
+            if (timeoutKind === "idle") this.refreshPromptDeadline = refresh = arm
+            arm()
           }
         }),
+        work(),
       ])
     } finally {
-      operation.abort()
-      if (timer) clearTimeout(timer)
+      if (refresh && this.refreshPromptDeadline === refresh) this.refreshPromptDeadline = undefined
+      clearTimeout(timer)
       signal.removeEventListener("abort", abort)
+      operation.abort()
     }
   }
 
@@ -196,9 +211,21 @@ export class AcpAgentClient {
             return
           }
           log.debug(`update session=${event.sessionId} type=${event.update.sessionUpdate}`)
+          switch (event.update.sessionUpdate) {
+            case "agent_thought_chunk":
+            case "agent_message_chunk":
+            case "tool_call":
+            case "tool_call_update":
+            case "plan":
+              this.refreshPromptDeadline?.()
+              break
+          }
           this.options.onEvent(event)
         },
-        requestPermission: (request) => this.options.requestPermission(request, this.permissionAbort.signal),
+        requestPermission: (request) => {
+          if (request.sessionId === this.sessionID) this.refreshPromptDeadline?.()
+          return this.options.requestPermission(request, this.permissionAbort.signal)
+        },
       }),
       ndJsonStream(
         Writable.toWeb(child.stdin),
@@ -350,14 +377,21 @@ export class AcpAgentClient {
     this.mode = mode
   }
 
-  async prompt(content: string | ContentBlock[], signal: AbortSignal, timeout?: number) {
+  async prompt(
+    content: string | ContentBlock[],
+    signal: AbortSignal,
+    timeout?: number,
+    timeoutKind: "fixed" | "idle" = "fixed",
+  ) {
     const connection = this.connection
     const sessionId = this.sessionID
     if (!connection || !sessionId) throw new Error("ACP client is not ready")
     const blocks: ContentBlock[] = typeof content === "string" ? [{ type: "text", text: content }] : content
     const kinds = blocks.map((block) => block.type).join("+")
     const chars = blocks.reduce((sum, block) => sum + (block.type === "text" ? block.text.length : 0), 0)
-    log.info(`prompt session=${sessionId} blocks=${blocks.length} kinds=${kinds} chars=${chars}`)
+    log.info(
+      `prompt session=${sessionId} blocks=${blocks.length} kinds=${kinds} chars=${chars} timeoutKind=${timeoutKind} timeoutMs=${timeout ?? "none"}`,
+    )
     const result = await this.bounded(
       () =>
         connection.prompt({
@@ -366,6 +400,7 @@ export class AcpAgentClient {
         }),
       signal,
       timeout,
+      timeoutKind,
     ).catch((error) => {
       throw this.failure ?? error
     })

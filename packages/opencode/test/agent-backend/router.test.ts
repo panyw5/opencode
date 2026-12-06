@@ -14,7 +14,7 @@ import {
 } from "../../src/tool/advisor-intervention"
 
 const it = testEffect(Layer.empty)
-const parameters = Schema.Struct({ prompt: Schema.String })
+const parameters = Schema.Struct({ prompt: Schema.String, timeout_ms: Schema.optional(Schema.Number) })
 const context = (): Tool.Context => ({
   sessionID: SessionID.make("ses_backend"),
   messageID: MessageID.make("msg_backend"),
@@ -193,6 +193,25 @@ describe("unified AgentBackend routing", () => {
       expect(events).toContain("fixture contents")
       expect(legacyCalls).toBe(0)
       expect(advisorInterventionSnapshot(target)).toBeUndefined()
+    }),
+  )
+
+  it.instance("ACP consultation treats timeout_ms as an inactivity limit", () =>
+    Effect.gen(function* () {
+      const tool = routeAgentBackend(
+        "kiro",
+        definition("kiro", () => {
+          throw new Error("legacy must not execute")
+        }),
+        config({
+          agent_backends: {
+            kiro: { type: "acp", command: [process.execPath, `${import.meta.dir}/../fixture/acp-agent.mjs`] },
+          },
+        }),
+      )
+      const result = yield* tool.execute({ prompt: "slow-progress", timeout_ms: 1000 }, context())
+      expect(result.output).toBe("Working")
+      expect(result.metadata.timeout_kind).toBe("idle")
     }),
   )
 

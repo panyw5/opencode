@@ -110,6 +110,36 @@ describe("ACP subprocess backend", () => {
     }
   })
 
+  test("renews the idle deadline on thoughts, messages and tool updates, then times out a silent turn", async () => {
+    const { client, live } = make()
+    try {
+      await client.start(signal())
+      live.beginTurn("slow-progress")
+      // The fixture runs beyond the deadline, with progress at 180ms intervals.
+      expect((await client.prompt("slow-progress", signal(), 350, "idle")).stopReason).toBe("end_turn")
+      expect(live.text).toBe("Working")
+      await expect(client.prompt("hang", signal(), 350, "idle")).rejects.toThrow("350ms without activity")
+    } finally {
+      await client.stop()
+    }
+  })
+
+  for (const [prompt, kind, error] of [
+    ["slow-progress", "fixed", "timed out after 350ms"],
+    ["slow-foreign", "idle", "350ms without activity"],
+    ["slow-metadata", "idle", "350ms without activity"],
+  ] as const) {
+    test(`${prompt} does not renew the ${kind} deadline`, async () => {
+      const { client } = make()
+      try {
+        await client.start(signal())
+        await expect(client.prompt(prompt, signal(), 350, kind)).rejects.toThrow(error)
+      } finally {
+        await client.stop()
+      }
+    })
+  }
+
   test("cancels in-flight work and shuts down idempotently", async () => {
     const abort = new AbortController()
     const client = new AcpAgentClient({

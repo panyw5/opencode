@@ -10,6 +10,7 @@ import { connectCdp, listTargets } from "./cdp"
 
 const log = (value: string) => console.log(`[agent-backend-e2e] ${value}`)
 const desktop = process.argv.includes("--desktop")
+const idleOnly = process.argv.includes("--acp-idle-only")
 const installUI = process.argv.includes("--install-ui")
 const managedInstall = process.argv.includes("--qoder-install-ui")
   ? { advisor: "qoder", version: "1.1.92", args: ["--acp"] }
@@ -31,7 +32,7 @@ await copyFile(path.join(root, "packages/opencode/test/tool/fixtures/dsh-consult
 await chmod(dsh, 0o700)
 const counts = new Map<string, number>()
 const scenarios = {
-  BACKEND_ACP: { tool: "claude_consult", backend: "acp", answer: "ACP_REPLY_1" },
+  BACKEND_ACP: { tool: "claude_consult", backend: "acp", answer: idleOnly ? "Working" : "ACP_REPLY_1" },
   BACKEND_CLINE: { tool: "cline_consult", backend: "acp", answer: "ACP_REPLY_1" },
   BACKEND_DROID: { tool: "droid_consult", backend: "acp", answer: "ACP_REPLY_1" },
   BACKEND_QODER: { tool: "qoder_consult", backend: "acp", answer: "ACP_REPLY_1" },
@@ -59,7 +60,14 @@ const model = Bun.serve({
               index: 0,
               id: `call_${scenario}`,
               type: "function",
-              function: { name: tool, arguments: JSON.stringify({ prompt: "Review the fixture" }) },
+              function: {
+                name: tool,
+                arguments: JSON.stringify(
+                  idleOnly && scenario === "BACKEND_ACP"
+                    ? { prompt: "slow-progress", timeout_ms: 1000 }
+                    : { prompt: "Review the fixture" },
+                ),
+              },
             },
           ],
         }
@@ -227,6 +235,7 @@ try {
     return response.status === 204 ? undefined : response.json()
   }
   for (const [scenario, expected] of managedInstall ? [] : Object.entries(scenarios)) {
+    if (idleOnly && scenario !== "BACKEND_ACP") continue
     const session = await request("/session", "POST", { title: `QA ${scenario}` })
     sessions.push(session.id)
     const result = await request(`/session/${session.id}/message`, "POST", {
@@ -242,6 +251,10 @@ try {
     const part = history.flatMap((item: any) => item.parts).find((item: any) => item.tool === expected.tool)
     assert.equal(part?.state.status, "completed", JSON.stringify(part))
     assert.equal(part.state.metadata.backend, expected.backend)
+    if (idleOnly) {
+      assert.equal(part.state.metadata.timeout_kind, "idle")
+      assert.equal(part.state.metadata.timeout_ms, 1000)
+    }
     const childID = part.state.metadata.externalSessionID
     assert.ok(childID)
     const messages = await request(`/session/${childID}/message`)
@@ -254,7 +267,7 @@ try {
         await wait(
           async () => {
             const text = await cdp!.client.evaluate<string>("document.body.innerText").catch(() => "")
-            return text.includes("Open project") || text.includes("Read fixture") ? true : undefined
+            return text.includes("Open project") || text.includes("Read fixture") || text.includes("Slow tool") ? true : undefined
           },
           "mounted app router",
           30000,
@@ -275,7 +288,7 @@ try {
       const shot = await cdp.client.call<{ data: string }>("Page.captureScreenshot", { format: "png" })
       await Bun.write(`${temporary}-${expected.tool}.png`, Buffer.from(shot.data, "base64"))
       log(`PASS ${expected.tool} child transcript visible in Electron via CDP`)
-      if (scenario === "BACKEND_ACP") {
+      if (scenario === "BACKEND_ACP" && !idleOnly) {
         const parentRoute = `/${Buffer.from(workspace).toString("base64url")}/session/${session.id}`
         await cdp.client.evaluate(`(() => {
           const link = document.createElement("a"); link.href = ${JSON.stringify(parentRoute)}; link.setAttribute("link", "");
@@ -309,7 +322,7 @@ try {
       }
     }
   }
-  for (const advisor of managedInstall ? [] : ["cline", "droid", "qoder", "antigravity", "devin"]) {
+  for (const advisor of managedInstall || idleOnly ? [] : ["cline", "droid", "qoder", "antigravity", "devin"]) {
     const options = await request("/agent-backend/channel-options", "POST", { advisor })
     assert.equal(options.advisor, advisor)
     assert.ok(options.models.length > 0)
@@ -609,7 +622,8 @@ try {
       logs.includes(`installed advisor=${managedInstall.advisor} version=${managedInstall.version} integrity=verified`),
     )
   } else {
-    for (const expected of Object.values(scenarios)) assert.ok(logs.includes(`backend=${expected.backend}`))
+    for (const expected of idleOnly ? [scenarios.BACKEND_ACP] : Object.values(scenarios))
+      assert.ok(logs.includes(`backend=${expected.backend}`))
     assert.ok(logs.includes("ready session=acp-fixture-"))
     assert.ok(logs.includes("handoff ready"))
     log("PASS backend logs inspected: routing, ACP handshake and conversation handoff confirmed")
