@@ -43,6 +43,7 @@ import { useGlobalSDK } from "@/context/global-sdk"
 import { useSettings } from "@/context/settings"
 import { useSessionTabs } from "@/context/session-tabs"
 import { sessionCreating } from "@/components/prompt-input/pending-session"
+import { ChannelIcon } from "@/components/session-channel-picker"
 import {
   configTabReturnTarget,
   isConfigRoute,
@@ -53,7 +54,7 @@ import { closeFocusedBrowserTab } from "@/browser/close-tab"
 import { dict as enDict } from "@/i18n/en"
 import { decode64 } from "@/utils/base64"
 import { ConstrainDragYAxis, getDraggableId } from "@/utils/solid-dnd"
-import { domainFromDirectory } from "@/pages/layout/extra-agents"
+import { domainFromDirectory, extraAgentByDirectory } from "@/pages/layout/extra-agents"
 import { projectOwner, sameWorkspacePath, workspaceKey } from "@/pages/layout/helpers"
 import { working } from "@opencode-ai/ui/session-activity"
 import { sessionPermissionRequest } from "@/pages/session/composer/session-request-tree"
@@ -99,6 +100,7 @@ export function SessionTabsBar() {
     activeDraggable: undefined as string | undefined,
     activeDraggableWidth: undefined as number | undefined,
     config: undefined as { href: string; directory: string; origin?: ConfigReturnTarget } | undefined,
+    restoredChannels: {} as Record<string, string | undefined>,
   })
   let tabsViewport: HTMLDivElement | undefined
   let revealFrame: number | undefined
@@ -106,6 +108,10 @@ export function SessionTabsBar() {
 
   const tabs = createMemo(() => layout.sessionBar.all())
   const drafts = createMemo(() => layout.sessionBar.drafts())
+  const tabAdvisor = (tab: SessionBarTab) => {
+    const session = globalSync.session.info.get(tab.directory, tab.id)
+    return session ? session.channel?.advisor : state.restoredChannels[tab.id]
+  }
   const parentIDs = createMemo(() => {
     const result = new Map<string, string>()
     const directories = new Map<string, string>()
@@ -318,6 +324,7 @@ export function SessionTabsBar() {
                 parentID: value.parentID,
               },
               state: value.time.archived ? ("archived" as const) : ("present" as const),
+              advisor: value.channel?.advisor,
             }
           } catch (error) {
             const status = apiErrorStatus(error)
@@ -332,6 +339,11 @@ export function SessionTabsBar() {
         `[session-tabs] persisted reconcile probes complete directory=${directory} epoch=${epoch} states=${entries.map((entry) => entry.state).join(",")}`,
       )
       const committed = await sessionTabs.reconcileDirectory({ directory, epoch, entries })
+      if (committed) {
+        for (const entry of entries) {
+          if (entry.state === "present") setState("restoredChannels", entry.tab.id, entry.advisor)
+        }
+      }
       if (committed && entries.every((entry) => entry.state !== "unknown")) {
         reconciledDirectories.set(key, marker)
       }
@@ -588,11 +600,7 @@ export function SessionTabsBar() {
         aria-current={active ? "page" : undefined}
       >
         <span class="flex size-5 shrink-0 items-center justify-center text-icon-weak" aria-hidden="true">
-          <Icon
-            name={tab.parentID ? "branch" : "bubble-5"}
-            size="small"
-            classList={{ "[transform:scaleY(-1)]": !!tab.parentID }}
-          />
+          <SessionTabBrand directory={tab.directory} advisor={tabAdvisor(tab)} />
         </span>
         <div class="flex min-w-0 flex-1 items-center gap-3">
           <DropdownMenu.ItemLabel class="min-w-0 flex-1 truncate text-13-medium text-text-strong">
@@ -699,7 +707,7 @@ export function SessionTabsBar() {
                           class="flex size-5 shrink-0 items-center justify-center text-icon-weak"
                           aria-hidden="true"
                         >
-                          <Icon name="bubble-5" size="small" />
+                          <SessionTabBrand directory={draft.directory} />
                         </span>
                         <div class="flex min-w-0 flex-1 items-center gap-3">
                           <DropdownMenu.ItemLabel class="min-w-0 flex-1 truncate text-13-medium text-text-strong">
@@ -741,6 +749,7 @@ export function SessionTabsBar() {
                       <SessionTabGroup
                         tabKey={key}
                         group={() => groupsByKey().get(key)}
+                        advisor={tabAdvisor}
                         active={(tab) => isActive(tab)}
                         hasOpenDescendants={hasOpenDescendants}
                         projectName={projectName}
@@ -805,9 +814,26 @@ const sessionTabPermissionLayoutEvent = "opencode:session-tab-permission-layout"
 const NO_SESSION_TABS: SessionBarTab[] = []
 const MISSING_SESSION_TAB: SessionBarTab = { directory: "", id: "" }
 
+function SessionTabBrand(props: { directory: string; advisor?: string }) {
+  const extra = createMemo(() => extraAgentByDirectory(props.directory))
+  return (
+    <Show
+      when={!props.advisor && extra()}
+      fallback={
+        <Show when={props.advisor ?? "opencode"} keyed>
+          {(id) => <ChannelIcon id={id} class="size-4 shrink-0" />}
+        </Show>
+      }
+    >
+      {(agent) => <Icon name={agent().icon} size="small" />}
+    </Show>
+  )
+}
+
 function SessionTabGroup(props: {
   tabKey: string
   group: () => SessionTabGroup<SessionBarTab> | undefined
+  advisor: (tab: SessionBarTab) => string | undefined
   active: (tab: SessionBarTab) => boolean
   hasOpenDescendants: (tab: SessionBarTab) => boolean
   projectName: (directory: string) => string
@@ -969,6 +995,7 @@ function SessionTabGroup(props: {
     >
       <SessionTab
         tab={group()?.tab ?? MISSING_SESSION_TAB}
+        advisor={props.advisor(group()?.tab ?? MISSING_SESSION_TAB)}
         active={groupActive()}
         relatedTabs={group()?.children.map((item) => item.tab) ?? NO_SESSION_TABS}
         childCount={group()?.children.length ?? 0}
@@ -1056,6 +1083,7 @@ function SessionTabGroup(props: {
                       <div class="flex min-w-0" style={{ "padding-left": `${((item()?.depth ?? 1) - 1) * 12}px` }}>
                         <SessionTab
                           tab={tab()}
+                          advisor={props.advisor(tab())}
                           active={props.active(tab())}
                           nested
                           hasOpenDescendants={props.hasOpenDescendants(tab())}
@@ -1172,6 +1200,7 @@ function SessionTabInfo(props: { tab: SessionBarTab; projectName: string }) {
 
 function SessionTab(props: {
   tab: SessionBarTab
+  advisor?: string
   active: boolean
   nested?: boolean
   relatedTabs?: SessionBarTab[]
@@ -1420,20 +1449,9 @@ function SessionTab(props: {
           props.onClose()
         }}
       >
-        <Show when={!props.nested}>
-          <Show
-            when={subagent()}
-            fallback={
-              <span class="session-tab-main-icon flex shrink-0" aria-hidden="true">
-                <Icon name="bubble-5" size="small" />
-              </span>
-            }
-          >
-            <span class="flex shrink-0 text-icon-weak [transform:scaleY(-1)]" aria-hidden="true">
-              <Icon name="branch" size="small" />
-            </span>
-          </Show>
-        </Show>
+        <span class="session-tab-main-icon flex shrink-0" aria-hidden="true">
+          <SessionTabBrand directory={props.tab.directory} advisor={props.advisor} />
+        </span>
         <span class="min-w-0 flex-1 truncate">{title()}</span>
         <Show when={busy()}>
           <span
@@ -1995,7 +2013,7 @@ function DraftTab(props: { draft: SessionBarDraft; active: boolean; onOpen: () =
         }}
       >
         <span class="session-tab-main-icon flex shrink-0" aria-hidden="true">
-          <Icon name="bubble-5" size="small" />
+          <SessionTabBrand directory={props.draft.directory} />
         </span>
         <span class="min-w-0 flex-1 truncate">{language.t("command.session.new")}</span>
         <span
