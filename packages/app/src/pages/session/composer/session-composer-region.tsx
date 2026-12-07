@@ -11,6 +11,7 @@ import { useSpring } from "@opencode-ai/ui/motion-spring"
 import { TextShimmer } from "@opencode-ai/ui/text-shimmer"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { PromptInput } from "@/components/prompt-input"
+import { AgentBrandChip } from "@/components/agent-brand-chip"
 import { permissionPerf } from "@/utils/permission-perf"
 import { ProviderIcon } from "@opencode-ai/ui/provider-icon"
 import { ExternalSessionComposer } from "./external-session-composer"
@@ -426,6 +427,7 @@ function SessionChildAgentMenu(props: {
   onOpen: (entry: SessionChildAgentEntry) => void
 }) {
   const language = useLanguage()
+  const platform = usePlatform()
   const entries = createChildAgentMenuEntries(() => props.entries)
   const groups = createChildAgentMenuGroups(entries)
   const visibleGroups = createMemo(() => groups.filter((group) => group.entries().length > 0))
@@ -456,7 +458,7 @@ function SessionChildAgentMenu(props: {
       ?.replace(/^@/, "")
       .split(/\s+-\s+/)[0]
       ?.trim()
-    return value ? `@${value}` : undefined
+    return value || undefined
   }
   const status = (entry: SessionChildAgentEntry) => entry.status ?? "unknown"
   const statusClass = (value: string): string => {
@@ -623,18 +625,20 @@ function SessionChildAgentMenu(props: {
                                 </Show>
                               </DropdownMenu.ItemLabel>
                               <Show when={itemAgent() || itemTime()}>
-                                <DropdownMenu.ItemDescription class="truncate text-11-regular text-text-weak">
-                                  <Show when={itemAgent()}>{(value) => <span>{value()}</span>}</Show>
-                                  <Show when={itemTime()}>
-                                    {(time) => (
-                                      <>
-                                        <Show when={itemAgent()}>
-                                          <span> - </span>
-                                        </Show>
-                                        <span>{time()}</span>
-                                      </>
-                                    )}
-                                  </Show>
+                                <DropdownMenu.ItemDescription class="min-w-0 text-11-regular text-text-weak">
+                                  <span class={`block truncate ${platform.platform === "web" ? "lg:hidden" : "md:hidden"}`}>
+                                    <Show when={itemAgent()}>{(value) => <span>@{value()}</span>}</Show>
+                                    <Show when={itemAgent() && itemTime()}> - </Show>
+                                    <Show when={itemTime()}>{(time) => <span>{time()}</span>}</Show>
+                                  </span>
+                                  <span class={`hidden min-w-0 items-center gap-1.5 ${platform.platform === "web" ? "lg:flex" : "md:flex"}`}>
+                                    <Show when={itemAgent()}>
+                                      {(value) => <AgentBrandChip name={value()} label={value()} compact />}
+                                    </Show>
+                                    <Show when={itemTime()}>
+                                      {(time) => <span class="min-w-0 truncate">{time()}</span>}
+                                    </Show>
+                                  </span>
                                 </DropdownMenu.ItemDescription>
                               </Show>
                             </div>

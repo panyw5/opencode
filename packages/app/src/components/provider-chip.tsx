@@ -8,6 +8,7 @@ export type ProviderChipTone =
   | "deepseek"
   | "openai"
   | "neutral"
+  | "opencode"
   | "chatgpt"
   | "grok"
   | "pi"
@@ -22,6 +23,7 @@ export type ProviderChipProps = {
   label: string
   icon: string | (() => JSX.Element)
   tone: ProviderChipTone
+  compact?: boolean
 }
 
 export function ProviderChip(props: ProviderChipProps) {
@@ -29,8 +31,10 @@ export function ProviderChip(props: ProviderChipProps) {
     <span
       data-component="provider-chip"
       data-tone={props.tone}
-      class="inline-flex h-7 w-fit shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-12-medium shadow-[0_8px_20px_-16px_rgba(0,0,0,0.65)]"
+      class="inline-flex w-fit min-w-0 items-center whitespace-nowrap rounded-full border shadow-[0_8px_20px_-16px_rgba(0,0,0,0.65)]"
       classList={{
+        "h-7 shrink-0 gap-1.5 px-2.5 text-12-medium": !props.compact,
+        "h-5 gap-1 px-1.5 text-11-medium [&>svg]:size-3 [&>img]:size-3": props.compact,
         "border-[#74d6ca]/45 bg-[#2f8179] text-[#ffffff]": props.tone === "codex",
         "border-[#d16b27]/30 bg-[#fff0d8] text-[#a33f0a]": props.tone === "claude",
         "border-[#7daeff]/50 bg-[#dceaff] text-[#1856c9]": props.tone === "deepseek",
@@ -43,7 +47,9 @@ export function ProviderChip(props: ProviderChipProps) {
       ) : (
         props.icon()
       )}
-      <span>{props.label}</span>
+      <span classList={{ truncate: props.compact }} title={props.compact ? props.label : undefined}>
+        {props.label}
+      </span>
     </span>
   )
 }

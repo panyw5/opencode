@@ -2,28 +2,13 @@ import { Component, createEffect, For, Match, onCleanup, Show, Switch } from "so
 import { FileIcon } from "@opencode-ai/ui/file-icon"
 import { Icon } from "@opencode-ai/ui/icon"
 import { ProviderIcon } from "@opencode-ai/ui/provider-icon"
-import { ProviderChip, type ProviderChipProps } from "../provider-chip"
+import { AgentBrandChip } from "../agent-brand-chip"
 import { ChannelBrandIcon } from "../channel-brand-icon"
 import { ChannelIcon } from "../session-channel-picker"
 import { ExtraAgentBrandIcon } from "../extra-agent-brand-icon"
 import { getDirectory, getFilename } from "@opencode-ai/core/util/path"
 import { atCategories, type AtCategory, type AtReference } from "./at-references"
 import type { ConsultMentionID } from "./consult-mentions"
-
-const consultChips: Record<ConsultMentionID, Pick<ProviderChipProps, "icon" | "tone">> = {
-  "gpt-pro": { icon: "openai", tone: "chatgpt" },
-  codex: { icon: "openai", tone: "codex" },
-  claude: { icon: "anthropic", tone: "claude" },
-  grok: { icon: () => <ExtraAgentBrandIcon id="grok" />, tone: "grok" },
-  dsh: { icon: "deepseek", tone: "deepseek" },
-  pi: { icon: () => <ExtraAgentBrandIcon id="pi" />, tone: "pi" },
-  cline: { icon: () => <ExtraAgentBrandIcon id="cline" />, tone: "cline" },
-  droid: { icon: () => <ExtraAgentBrandIcon id="droid" />, tone: "droid" },
-  qoder: { icon: () => <ExtraAgentBrandIcon id="qoder" />, tone: "qoder" },
-  antigravity: { icon: "antigravity", tone: "antigravity" },
-  devin: { icon: () => <ExtraAgentBrandIcon id="devin" />, tone: "devin" },
-  kiro: { icon: () => <ExtraAgentBrandIcon id="kiro" />, tone: "kiro" },
-}
 
 export type AtOption =
   | { type: "im"; display: string; channelName?: string; platform?: string; botName?: string }
@@ -197,7 +182,7 @@ export const PromptPopover: Component<PromptPopoverProps> = (props) => {
                         >
                           {item.type === "consult" ? (
                             <>
-                              <ProviderChip {...consultChips[item.id]} label={item.display || item.name} />
+                              <AgentBrandChip name={item.id} label={item.display || item.name} />
                               <span class="text-12-regular text-text-subtle px-1.5 py-0.5 bg-surface-base rounded shrink-0">
                                 {props.t("prompt.at.badge.consult")}
                               </span>

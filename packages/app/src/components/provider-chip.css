@@ -6,6 +6,12 @@
   }
 
   /* Menu-sized adaptations of the product palettes, not logo color specifications. */
+  [data-component="provider-chip"][data-tone="opencode"] {
+    --provider-chip-bg: light-dark(#f1eae4, #483a32);
+    --provider-chip-fg: light-dark(#533a2c, #f7e5d9);
+    --provider-chip-border: light-dark(#c5aa98, #937461);
+  }
+
   [data-component="provider-chip"][data-tone="grok"] {
     --provider-chip-bg: light-dark(#e9edf0, #20242a);
     --provider-chip-fg: light-dark(#222830, #f4f6f8);
