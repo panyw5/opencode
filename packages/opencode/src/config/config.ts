@@ -18,6 +18,7 @@ import { isRecord } from "@/util/record"
 import type { ConsoleState } from "./console-state"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { InstanceState } from "@/effect/instance-state"
+import * as ConfigDiagnostics from "@/effect/config-diagnostics"
 import { Context, Duration, Effect, Exit, Fiber, Layer, Option, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
 import { EffectFlock } from "@opencode-ai/core/util/effect-flock"
@@ -716,7 +717,7 @@ export const layer = Layer.effect(
     })
 
     const [cachedGlobal, invalidateGlobal] = yield* Effect.cachedInvalidateWithTTL(
-      loadGlobal().pipe(
+      ConfigDiagnostics.time("globalConfigLoad", loadGlobal()).pipe(
         Effect.tapError((error) =>
           Effect.sync(() => log.error("failed to load global config, using defaults", { error: String(error) })),
         ),
@@ -836,7 +837,10 @@ export const layer = Layer.effect(
           }
         }
 
-        const global = Object.keys(authEnv).length ? yield* loadGlobal(authEnv) : yield* getGlobal()
+        const global = yield* ConfigDiagnostics.time(
+          "globalConfigAccess",
+          Object.keys(authEnv).length ? ConfigDiagnostics.time("globalConfigLoad", loadGlobal(authEnv)) : getGlobal(),
+        )
         yield* merge(Global.Path.config, global, "global")
 
         if (Flag.OPENCODE_CONFIG) {
@@ -1045,12 +1049,12 @@ export const layer = Layer.effect(
 
     const state = yield* InstanceState.make<State>(
       Effect.fn("Config.state")(function* (ctx) {
-        return yield* loadInstanceState(ctx).pipe(Effect.orDie)
+        return yield* ConfigDiagnostics.time("configLoad", loadInstanceState(ctx)).pipe(Effect.orDie)
       }),
     )
 
     const get = Effect.fn("Config.get")(function* () {
-      return yield* InstanceState.use(state, (s) => s.config)
+      return (yield* InstanceState.getWithConfigTiming(state)).config
     })
 
     const directories = Effect.fn("Config.directories")(function* () {

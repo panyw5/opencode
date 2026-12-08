@@ -19,6 +19,7 @@ import { HttpClient, HttpRouter, HttpServerRequest, HttpServerResponse } from "e
 import { HttpApiMiddleware } from "effect/unstable/httpapi"
 import * as Socket from "effect/unstable/socket/Socket"
 import { InvalidRequestError } from "../errors"
+import * as ConfigDiagnostics from "@/effect/config-diagnostics"
 
 // Query fields this middleware reads from the URL. Spread into every
 // endpoint query schema in groups that apply WorkspaceRoutingMiddleware,
@@ -248,31 +249,37 @@ function routeWorkspace<E>(
 function routeHttpApiWorkspace<E>(
   client: HttpClient.HttpClient,
   effect: Effect.Effect<HttpServerResponse.HttpServerResponse, E, WorkspaceRouteContext>,
+  configTiming: boolean,
 ): Effect.Effect<
   HttpServerResponse.HttpServerResponse,
   E,
   Session.Service | Workspace.Service | HttpServerRequest.HttpServerRequest | Socket.WebSocketConstructor
 > {
   return Effect.gen(function* () {
-    const request = yield* HttpServerRequest.HttpServerRequest
-    const url = requestURL(request)
-    // Transfer is scoped to the requested source, not the stored session owner.
-    const sessionID = isSessionTransferRoute(request.method, url.pathname) ? null : getWorkspaceRouteSessionID(url)
-    const session = sessionID
-      ? yield* Session.Service.use((svc) => svc.get(sessionID)).pipe(
-          Effect.catchIf(NotFoundError.isInstance, () => Effect.succeed(undefined)),
-          Effect.catchDefect(() => Effect.succeed(undefined)),
-        )
-      : undefined
-    if (sessionID) {
-      console.log(
-        `[workspace-routing] sessionLookup id=${sessionID} found=${!!session} project=${session?.projectID ?? "-"} location=${session?.locationID ?? "-"} directory=${session?.directory ?? "-"} path=${requestURL(request).pathname}`,
-      )
-    }
-    const plan = yield* planRequest(request, session)
+    const readPlan = readRequestPlan()
+    const plan = yield* configTiming ? ConfigDiagnostics.time("workspaceRouting", readPlan) : readPlan
     return yield* routeWorkspace(client, effect, plan)
   })
 }
+
+const readRequestPlan = Effect.fnUntraced(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest
+  const url = requestURL(request)
+  // Transfer is scoped to the requested source, not the stored session owner.
+  const sessionID = isSessionTransferRoute(request.method, url.pathname) ? null : getWorkspaceRouteSessionID(url)
+  const session = sessionID
+    ? yield* Session.Service.use((svc) => svc.get(sessionID)).pipe(
+        Effect.catchIf(NotFoundError.isInstance, () => Effect.succeed(undefined)),
+        Effect.catchDefect(() => Effect.succeed(undefined)),
+      )
+    : undefined
+  if (sessionID) {
+    console.log(
+      `[workspace-routing] sessionLookup id=${sessionID} found=${!!session} project=${session?.projectID ?? "-"} location=${session?.locationID ?? "-"} directory=${session?.directory ?? "-"} path=${requestURL(request).pathname}`,
+    )
+  }
+  return yield* planRequest(request, session)
+})
 
 export const workspaceRoutingLayer = Layer.effect(
   WorkspaceRoutingMiddleware,
@@ -280,12 +287,14 @@ export const workspaceRoutingLayer = Layer.effect(
     const makeWebSocket = yield* Socket.WebSocketConstructor
     const workspace = yield* Workspace.Service
     const client = yield* HttpClient.HttpClient
-    return WorkspaceRoutingMiddleware.of((effect) =>
-      routeHttpApiWorkspace(client, effect).pipe(
+    return WorkspaceRoutingMiddleware.of((effect, { group, endpoint }) => {
+      const configTiming = ConfigDiagnostics.enabled && group.identifier === "config" && endpoint.name === "get"
+      const routed = routeHttpApiWorkspace(client, effect, configTiming)
+      return (configTiming ? ConfigDiagnostics.request(routed) : routed).pipe(
         Effect.provideService(Socket.WebSocketConstructor, makeWebSocket),
         Effect.provideService(Workspace.Service, workspace),
-      ),
-    )
+      )
+    })
   }),
 )
 

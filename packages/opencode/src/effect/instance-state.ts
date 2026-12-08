@@ -1,10 +1,11 @@
-import { Duration, Effect, Exit, ScopedCache, Scope } from "effect"
+import { Deferred, Duration, Effect, Exit, MutableHashMap, Option, ScopedCache, Scope } from "effect"
 import * as EffectLogger from "@opencode-ai/core/effect/logger"
 import type { PathIdentity } from "@opencode-ai/core/util/path"
 import type { InstanceContext } from "@/project/instance-context"
 import { InstanceRef, WorkspaceRef } from "./instance-ref"
 import { registerDisposer } from "./instance-registry"
 import { WorkspaceContext } from "@/control-plane/workspace-context"
+import * as ConfigDiagnostics from "./config-diagnostics"
 
 const TypeId = "~opencode/InstanceState"
 const elog = EffectLogger.create({ service: "instance-state" })
@@ -66,6 +67,24 @@ export const get = <A, E, R>(self: InstanceState<A, E, R>) =>
   })
 
 export const use = <A, E, R, B>(self: InstanceState<A, E, R>, select: (value: A) => B) => Effect.map(get(self), select)
+
+export const getWithConfigTiming = <A, E, R>(self: InstanceState<A, E, R>) =>
+  ConfigDiagnostics.observe("configCache", (classify) => {
+    if (!classify) return get(self)
+    return Effect.gen(function* () {
+      const key = yield* directoryKey
+      const state = self.cache.state
+      const entry = state._tag === "Open" ? Option.getOrUndefined(MutableHashMap.get(state.map, key)) : undefined
+      // InstanceState keeps successes forever and expires failures immediately.
+      // Inspect the shared deferred without mutating cache order or closing expired scopes.
+      if (state._tag === "Open") {
+        classify(
+          !entry || entry.expiresAt !== undefined ? "miss" : Deferred.isDoneUnsafe(entry.deferred) ? "hit" : "wait",
+        )
+      }
+      return yield* ScopedCache.get(self.cache, key)
+    })
+  })
 
 export const useEffect = <A, E, R, B, E2, R2>(
   self: InstanceState<A, E, R>,

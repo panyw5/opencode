@@ -1,4 +1,5 @@
 import { InstanceRef, WorkspaceRef } from "@/effect/instance-ref"
+import * as ConfigDiagnostics from "@/effect/config-diagnostics"
 import { ProjectLocation } from "@/project/location"
 import { LocationLifecycle } from "@/project/location-lifecycle"
 import { Project } from "@/project/project"
@@ -281,6 +282,11 @@ export const instanceContextLayer = Layer.effect(
     return InstanceContextMiddleware.of((effect, options) => {
       if (canUseLightweightInstanceContext({ group: options.group.identifier, endpoint: options.endpoint.name })) {
         return provideLightweightInstanceContext(effect, project, fs)
+      }
+      if (ConfigDiagnostics.enabled && options.group.identifier === "config" && options.endpoint.name === "get") {
+        return ConfigDiagnostics.before("instanceContext", effect, (next) =>
+          provideInstanceContext(next, lifecycle, project),
+        )
       }
       return provideInstanceContext(effect, lifecycle, project)
     })
