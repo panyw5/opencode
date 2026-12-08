@@ -347,6 +347,32 @@ if (process.argv[2] === "server") {
     for (const text of markers)
       assert.ok(messages.some((message: any) => message.parts.some((part: any) => part.text === text)))
     console.log("SYNC_CHECK verified-multibatch-return-preserves-local-inputs")
+    await api(authority, `/session/${clean.id}`, { title: "Authoritative update after return" }, "PATCH")
+    await until(
+      "returned-session-reconciles-authoritative-update",
+      async () =>
+        (await graph(replica!, clean.id))?.nodes.some(
+          (node: any) => node.id === clean.id && node.title === "Authoritative update after return",
+        ) || undefined,
+    )
+    await replica.stop()
+    replica = await start("replica", authority.url, Number(process.env.FORK_SYNC_REPLICA_PORT ?? 0))
+    await api(replica, "/sync/start", {})
+    await until(
+      "returned-session-survives-replica-restart",
+      async () =>
+        (await graph(replica!, clean.id))?.nodes.some(
+          (node: any) => node.id === clean.id && node.title === "Authoritative update after return",
+        ) || undefined,
+    )
+    await api(authority, `/session/${clean.id}`, { title: "Returned session after restart" }, "PATCH")
+    await until(
+      "returned-session-resumes-after-restart",
+      async () =>
+        (await graph(replica!, clean.id))?.nodes.some(
+          (node: any) => node.id === clean.id && node.title === "Returned session after restart",
+        ) || undefined,
+    )
     const result = {
       root,
       directory,
@@ -365,6 +391,8 @@ if (process.argv[2] === "server") {
       detachedID: detached.id,
       divergentReturnRefused: true,
       cleanReturn: clean.id,
+      reconciledAfterReturn: true,
+      restartedAfterReturn: true,
     }
     await writeFile(path.join(root, "result.json"), JSON.stringify(result, null, 2))
     console.log(`SYNC_PASS ${JSON.stringify(result)}`)

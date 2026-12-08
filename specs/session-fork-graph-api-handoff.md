@@ -13,6 +13,11 @@
 `cfd577c8a8`，补迁回时的严格历史前缀验证、对端能力与范围确认、生成 SDK、
 SSE 静默连接监测及实际双后端回归。以该文的最新结果和限制为准。
 
+第五轮最新交接见 `specs/session-fork-graph-api-round5.md`：承接 ACP 激活修复
+`8a1f977f8d`，补只读查询不会激活 writer 的 HTTP 断言，并修复无可导出 journal
+的 checkpoint 将 undefined 编码成 null、导致迁回后持续对账失败的问题。
+本轮实际命令、结果、失败证据和剩余风险以第五轮文档为准。
+
 ## 实际文件
 
 - `packages/opencode/src/session/graph{,-schema,-scope,.sql}.ts`：轻量 DTO、授权范围、图遍历、祖先路径、签名游标、能力提示、图时钟 schema。

@@ -67,12 +67,33 @@ for (const endpoint of ["message", "prompt_async"]) {
           .map((line) => JSON.parse(line))
         expect(records.filter((r) => r.method === "session/prompt" || r.method === "session/new")).toHaveLength(0)
         expect(records.filter((r) => r.method === "session/fork")).toHaveLength(1)
+        const graph = yield* request(ctx.directory, `/session/graph?focus=${target.id}`)
+        expect(graph.status).toBe(200)
+        expect((yield* json(graph)).nodes.find((node: any) => node.id === target.id)).toMatchObject({
+          access: "live",
+          kind: "acp",
+          fork: { id: operation.id, status: "ready" },
+        })
+        const polled = yield* request(ctx.directory, `/session/fork/${operation.id}`)
+        expect(polled.status).toBe(200)
+        expect(yield* json(polled)).toMatchObject({ id: operation.id, status: "ready" })
+        expect((yield* request(ctx.directory, `/session/${target.id}/fork-capabilities`)).status).toBe(200)
+        // Read-only graph/operation/capability queries cannot acquire a writer.
+        expect(yield* Effect.promise(() => readFile(path.join(ctx.directory, "activation.log"), "utf8"))).toBe(
+          records.map((record) => JSON.stringify(record)).join("\n") + "\n",
+        )
         // Only the test's simulated owner releases its lease, never the application.
         yield* Effect.promise(() => unlink(lease))
         const retried = yield* request(ctx.directory, `/session/${target.id}/message`, payload)
         expect(retried.status).toBe(200)
         expect(JSON.stringify(yield* json(retried))).toContain(`SESSION=forked-busy-${endpoint}`)
         expect((yield* sessions.get(target.id)).channel?.acpSessionID).toBe(operation.remoteSessionID)
+        yield* sessions.remove(source.id)
+        const surviving = yield* json(yield* request(ctx.directory, `/session/graph?focus=${target.id}`))
+        expect(surviving.nodes.find((node: any) => node.id === source.id)?.access).toBe("deleted")
+        expect(surviving.nodes.find((node: any) => node.id === target.id)?.access).toBe("live")
+        expect(surviving.edges).toHaveLength(1)
+        expect(SessionLineage.byTarget(target.id)?.remoteSessionID).toBe(operation.remoteSessionID)
       }),
     {
       config: {

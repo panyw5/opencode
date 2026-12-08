@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, mock, spyOn } from "bun:test"
-import { Context, Effect } from "effect"
+import { Context, Effect, Schema } from "effect"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { Server } from "../../src/server/server"
 import { SyncPaths } from "../../src/server/routes/instance/httpapi/groups/sync"
 import { HttpApiApp } from "../../src/server/routes/instance/httpapi/server"
 import { Session } from "@/session/session"
 import { SyncEvent } from "@/sync"
+import { SyncCheckpoint } from "@/sync/checkpoint"
 import { Database, eq } from "@/storage/db"
 import { EventTable, EventSequenceTable } from "@/sync/event.sql"
 import { WorkspaceTable } from "@/control-plane/workspace.sql"
@@ -137,6 +138,23 @@ describe("sync HttpApi", () => {
         )
         expect(stolen.status).toBe(200)
         expect((yield* session.get(source.id)).workspaceID).toBe(workspace)
+        const checkpoint = yield* Effect.promise(() =>
+          Promise.resolve(
+            app().request(`${SyncPaths.checkpoint}?workspace=${workspace}`, {
+              method: "POST",
+              headers,
+              body: "{}",
+            }),
+          ),
+        )
+        expect(checkpoint.status).toBe(200)
+        const packet = yield* Effect.promise(() => checkpoint.json())
+        // A handback includes old positioning events that cannot be exported as
+        // replay history. Its projection must still survive the actual HTTP codec.
+        expect(packet.sessions.find((item: any) => item.info.id === source.id)).not.toHaveProperty("events")
+        expect(() => Schema.decodeUnknownSync(SyncCheckpoint.Packet)(packet)).not.toThrow()
+        SyncCheckpoint.apply({ projectID: source.projectID, workspaceID: workspace }, packet)
+        expect(SyncCheckpoint.known(workspace)[source.id]).toBeString()
       }),
     { git: true, config: { formatter: false, lsp: false } },
   )

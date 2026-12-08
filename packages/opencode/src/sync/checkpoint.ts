@@ -141,7 +141,9 @@ export function produce(scope: Scope, known: Record<string, string>) {
       const value = {
         info,
         messages,
-        events,
+        // An explicit undefined is encoded as null by the HTTP response codec,
+        // but an unavailable journal must be absent, not an invalid journal.
+        ...(events ? { events } : {}),
         next: db
           .select({
             id: SessionMessageTable.id,
