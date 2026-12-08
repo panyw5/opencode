@@ -138,3 +138,47 @@ it.instance(
     }),
   { config: config("") },
 )
+
+it.instance(
+  "ACP seed first-question disconnect persists unknown delivery and rejects a second send",
+  () =>
+    Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const channels = yield* SessionChannel.Service
+      const source = yield* sessions.create({})
+      const request = {
+        sessionID: source.id,
+        strategy: "context-seed" as const,
+        target: { backend: "acp" as const, advisor: "codex" as const },
+      }
+      const preview = yield* SessionFork.preview(sessions, SessionFork.normalize(request))
+      const branch = yield* sessions.fork({
+        ...request,
+        seedConsent: { previewHash: preview.previewHash!, acceptOmissions: true },
+      })
+      const result = yield* Effect.exit(
+        channels.prompt({ sessionID: branch.id, parts: [{ type: "text", text: "first test question" }] }),
+      )
+      expect(Exit.isFailure(result)).toBe(true)
+      expect(SessionLineage.byTarget(branch.id)?.seed?.delivery).toBe("unknown")
+      const messages = yield* sessions.messages({ sessionID: branch.id })
+      const second = yield* Effect.exit(
+        channels.prompt({ sessionID: branch.id, parts: [{ type: "text", text: "must not be sent" }] }),
+      )
+      expect(Exit.isFailure(second)).toBe(true)
+      expect(yield* sessions.messages({ sessionID: branch.id })).toEqual(messages)
+      expect(yield* sessions.messages({ sessionID: source.id })).toHaveLength(0)
+      yield* channels.dispose(branch.id)
+    }),
+  {
+    config: {
+      agent_backends: {
+        codex: {
+          type: "acp",
+          command: [process.execPath, `${import.meta.dir}/../fixture/acp-agent.mjs`],
+          env: { ACP_FIXTURE_LOAD_SESSION: "1", ACP_FIXTURE_PROMPT_EXIT: "1" },
+        },
+      },
+    },
+  },
+)

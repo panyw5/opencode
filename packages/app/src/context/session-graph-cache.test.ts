@@ -30,6 +30,37 @@ const tick = async () => {
   await Promise.resolve()
 }
 
+test("fork changes wholly outside an explicit project scope do not clear or restart its graph", async () => {
+  let calls = 0
+  const scoped = { ...query, projectID: "project-a", scope: "project" as const }
+  const cache = createSessionGraphCache({
+    fetch: async () => {
+      calls++
+      return page("a")
+    },
+  })
+  const stop = cache.watch(scoped, () => {})
+  await tick()
+  cache.event(query.server, query.domain, {
+    type: "session.fork.changed",
+    properties: {
+      forkID: "fork-other",
+      previousRevision: 0,
+      info: {
+        sourceSessionID: "other-source",
+        targetSessionID: "other-target",
+        source: { projectID: "project-b", directory: "/other" },
+        target: { projectID: "project-b", directory: "/other" },
+      },
+    },
+  })
+  expect(cache.read(scoped).page?.nodes[0].id).toBe("a")
+  await tick()
+  expect(calls).toBe(1)
+  stop()
+  cache.dispose()
+})
+
 test("request admission project timestamp touches cannot self-invalidate the graph forever", async () => {
   let calls = 0
   const cache = createSessionGraphCache({

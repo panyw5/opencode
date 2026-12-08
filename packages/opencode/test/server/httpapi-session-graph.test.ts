@@ -3,6 +3,8 @@ import { Effect } from "effect"
 import { Server } from "@/server/server"
 import { Session } from "@/session/session"
 import { SessionLineage } from "@/session/lineage"
+import { SessionFork } from "@/session/fork"
+import { RequestID } from "@/session/fork-schema"
 import { MessageID, PartID } from "@/session/schema"
 import { TestInstance, disposeAllInstances, tmpdirScoped } from "../fixture/fixture"
 import { resetDatabase } from "../fixture/db"
@@ -24,6 +26,50 @@ afterEach(async () => {
   await disposeAllInstances()
   await resetDatabase()
 })
+
+for (const endpoint of ["message", "prompt_async"]) {
+  it.instance(
+    `failed fork input admission returns a declared conflict before accepting ${endpoint}`,
+    () =>
+      Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const ctx = yield* TestInstance
+        const source = yield* sessions.create({
+          channel: { kind: "acp", advisor: "codex", acpSessionID: "fixture-source" },
+        })
+        const requestID = RequestID.make(`failed-admission-${endpoint}`)
+        yield* sessions
+          .fork({
+            sessionID: source.id,
+            requestID,
+            strategy: "acp-native",
+            anchor: { kind: "end", basis: "agent-tail" },
+            target: { backend: "acp", advisor: "codex" },
+          })
+          .pipe(Effect.exit)
+        const operation = SessionLineage.byRequest(yield* SessionFork.scope, requestID)!
+        expect(operation.status).toBe("failed")
+        const response = yield* request(ctx.directory, `/session/${operation.targetSessionID}/${endpoint}`, {
+          parts: [{ type: "text", text: "must never be accepted" }],
+        })
+        console.log(`FORK_ADMISSION endpoint=${endpoint} actual=${response.status} expected=409`)
+        expect(response.status).toBe(409)
+        expect(yield* json(response)).toMatchObject({ code: "FORK_NOT_READY", forkID: operation.id })
+        expect(yield* sessions.messages({ sessionID: operation.targetSessionID })).toHaveLength(0)
+      }),
+    {
+      config: {
+        agent_backends: {
+          codex: {
+            type: "acp",
+            command: [process.execPath, `${import.meta.dir}/../fixture/acp-agent.mjs`],
+            env: { ACP_FIXTURE_FORK: "1", ACP_FIXTURE_LOAD_SESSION: "0" },
+          },
+        },
+      },
+    },
+  )
+}
 
 it.instance(
   "graph HTTP pages, declared cursor errors, capabilities, preview and operation are SDK-visible",

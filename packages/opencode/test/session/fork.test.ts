@@ -468,3 +468,61 @@ it.instance("seed delivery uncertainty blocks resend and payload hashing is cano
     )
   }),
 )
+
+it.instance("long history preserves exact anchors, inline attachments and signed reasoning without sharing IDs", () =>
+  Effect.gen(function* () {
+    const sessions = yield* Session.Service
+    const source = yield* sessions.create({})
+    const turns = []
+    for (let i = 0; i < 150; i++) turns.push(yield* turn(source.id, `turn-${i}:${"x".repeat(512)}`))
+    const first = turns[0]
+    const url = "data:text/plain;base64,aXNvbGF0ZWQtYXR0YWNobWVudA=="
+    yield* sessions.updatePart({
+      id: PartID.ascending(),
+      sessionID: source.id,
+      messageID: first.user.id,
+      type: "file",
+      mime: "text/plain",
+      filename: "inline.txt",
+      url,
+    })
+    yield* sessions.updatePart({
+      id: PartID.ascending(),
+      sessionID: source.id,
+      messageID: first.assistant.id,
+      type: "reasoning",
+      text: "signed historical thinking",
+      time: { start: 1, end: 2 },
+      metadata: { anthropic: { signature: "opaque-signature" } },
+    })
+    const before = yield* sessions.fork({ sessionID: source.id, messageID: turns[75].user.id })
+    const after = yield* sessions.fork({
+      sessionID: source.id,
+      anchor: { kind: "message", store: "legacy", messageID: turns[75].assistant.id, side: "after" },
+    })
+    const beforeMessages = yield* sessions.messages({ sessionID: before.id })
+    const afterMessages = yield* sessions.messages({ sessionID: after.id })
+    expect(beforeMessages).toHaveLength(150)
+    expect(afterMessages).toHaveLength(152)
+    expect(afterMessages.at(-1)?.parts.some((p) => p.type === "text" && p.text.includes("turn-75:"))).toBe(true)
+    const copiedParts = afterMessages.flatMap((m) => m.parts)
+    expect(copiedParts.find((p) => p.type === "file")).toMatchObject({ url, filename: "inline.txt" })
+    expect(copiedParts.find((p) => p.type === "reasoning")).toMatchObject({
+      metadata: { anthropic: { signature: "opaque-signature" } },
+    })
+    const sourceIDs = new Set(
+      (yield* sessions.messages({ sessionID: source.id })).flatMap((m) => [m.info.id, ...m.parts.map((p) => p.id)]),
+    )
+    expect(afterMessages.every((m) => !sourceIDs.has(m.info.id) && m.parts.every((p) => !sourceIDs.has(p.id)))).toBe(
+      true,
+    )
+    const preview = yield* SessionFork.preview(
+      sessions,
+      SessionFork.normalize({ sessionID: source.id, strategy: "context-seed" }),
+    )
+    expect(preview.omissions).toHaveLength(1)
+    expect(preview.text).toContain("turn-149:")
+    yield* sessions.remove(source.id)
+    expect(yield* sessions.messages({ sessionID: after.id })).toEqual(afterMessages)
+  }),
+)

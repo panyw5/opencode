@@ -174,6 +174,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   else if (method === "session/set_config_option") reply(id, { configOptions: [] })
   else if (method === "session/cancel") record({ cancelled: true })
   else if (method === "session/prompt") {
+    if (process.env.ACP_FIXTURE_PROMPT_EXIT === "1") process.exit(7)
     const prompt = params.prompt[0].text
     turn++
     if (prompt === "exit") process.exit(3)
