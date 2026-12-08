@@ -4,6 +4,8 @@
 `art_01M9AXW3G62QFRFAS62GG0TY56` v3, against baseline `3cc1449852`.
 This is implementation handoff, not a new independent review or workflow advance.
 No branch switch, push, publication, installed-app exit, or display-lease API.
+Implementation commit: `2a4db59632`; a formatting-only follow-up normalizes the
+generated snapshot JSON and records the final bundled-backend proof below.
 
 ## Finding Map
 
@@ -164,6 +166,9 @@ Final frozen-code results:
   `/tmp/fork-r3-electron-complete.png`. Backend, main and HTTP replica logs were
   read directly, including the current cold profile's backend log
   `data/opencode/log/2026-12-08T144551.log`.
+  That log explicitly records `count=60 mode=bundled`, `path=:memory:`, and the
+  created session's backend version `1.18.74-dev.202612081442`, confirming this
+  cold process used the rebuilt bundle rather than an installed backend.
 - Kettu `browser_navigate` returned HTTP 200 at 4479/API4199; actual two-node
   context-seed graph details showed pending first delivery at desktop and
   390x844. The phone graph was fitted and the corrected help rows visually
