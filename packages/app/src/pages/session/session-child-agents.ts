@@ -56,6 +56,9 @@ const sessionTitle = (
   agent: string | undefined,
 ): string => {
   const title = text(session?.title)
+  // External consultations store the advisor in the title; the menu already shows it in a badge.
+  const prefix = session?.external && `${session.external.advisor}: `
+  if (prefix && title?.startsWith(prefix)) return title.slice(prefix.length).trim()
   if (title) return title
   if (description) return description
   if (agent) return `@${agent}`
