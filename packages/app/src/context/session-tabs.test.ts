@@ -115,6 +115,8 @@ function harness(input?: {
   let route = input?.route ?? ({ directory: "/repo", session: true } satisfies SessionTabsRoute)
   let failPrepare = false
   const prepareQueue: Promise<void>[] = []
+  const yieldQueue: Promise<void>[] = []
+  let useYieldPaint = false
   const targets: SessionTabsTarget[] = []
   const navigationOptions: Array<{ replace?: boolean; source?: SessionTabsNavigationSource } | undefined> = []
   const cooled: string[][] = []
@@ -164,6 +166,13 @@ function harness(input?: {
       const next = prepareQueue.shift()
       if (next) await next
     },
+    get yieldPaint() {
+      if (!useYieldPaint) return undefined
+      return async () => {
+        const next = yieldQueue.shift()
+        if (next) await next
+      }
+    },
     navigate(target, options) {
       targets.push(target)
       navigationOptions.push(options)
@@ -208,6 +217,10 @@ function harness(input?: {
     },
     queuePrepare(value: Promise<void>) {
       prepareQueue.push(value)
+    },
+    queueYieldPaint(value: Promise<void>) {
+      useYieldPaint = true
+      yieldQueue.push(value)
     },
     dispose() {
       coordinator.dispose()
@@ -916,6 +929,81 @@ describe("session tabs coordinator", () => {
 
     h.coordinator.observeRoute({ directory: "/repo", id: promoted.id, session: true })
     expect(h.drafts()).toEqual([])
+    h.dispose()
+  })
+
+  test("pendingTarget tracks optimistic activation until the route commits", async () => {
+    const h = harness({
+      tabs: [tab("one"), tab("two")],
+      route: { directory: "/repo", id: "one", session: true },
+    })
+
+    const target: SessionTabsTarget = { type: "session", directory: "/repo", id: "two" }
+    const pending = h.coordinator.activate(target)
+    expect(h.coordinator.pendingTarget()).toEqual(target)
+
+    expect(await pending).toBe("navigated")
+    expect(h.coordinator.pendingTarget()).toEqual(target)
+
+    h.coordinator.observeRoute({ directory: "/repo", id: "two", session: true })
+    expect(h.coordinator.pendingTarget()).toBeUndefined()
+    h.dispose()
+  })
+
+  test("pendingTarget clears immediately when activating the already-active route", async () => {
+    const h = harness({
+      tabs: [tab("one")],
+      route: { directory: "/repo", id: "one", session: true },
+    })
+
+    const target: SessionTabsTarget = { type: "session", directory: "/repo", id: "one" }
+    expect(await h.coordinator.activate(target)).toBe("navigated")
+    expect(h.coordinator.pendingTarget()).toBeUndefined()
+    h.dispose()
+  })
+
+  test("rapid activation during yieldPaint supersedes the earlier navigation and updates pendingTarget", async () => {
+    const h = harness({
+      tabs: [tab("one"), tab("two"), tab("three")],
+      route: { directory: "/repo", id: "one", session: true },
+    })
+
+    let releaseFirst!: () => void
+    let releaseSecond!: () => void
+    h.queueYieldPaint(new Promise<void>((resolve) => (releaseFirst = resolve)))
+    h.queueYieldPaint(new Promise<void>((resolve) => (releaseSecond = resolve)))
+
+    const firstTarget: SessionTabsTarget = { type: "session", directory: "/repo", id: "two" }
+    const secondTarget: SessionTabsTarget = { type: "session", directory: "/repo", id: "three" }
+
+    const first = h.coordinator.activate(firstTarget)
+    expect(h.coordinator.pendingTarget()).toEqual(firstTarget)
+
+    const second = h.coordinator.activate(secondTarget)
+    expect(h.coordinator.pendingTarget()).toEqual(secondTarget)
+
+    releaseFirst()
+    expect(await first).toBe("superseded")
+    expect(h.targets).toEqual([])
+
+    releaseSecond()
+    expect(await second).toBe("navigated")
+    expect(h.targets).toEqual([secondTarget])
+
+    h.coordinator.observeRoute({ directory: "/repo", id: "three", session: true })
+    expect(h.coordinator.pendingTarget()).toBeUndefined()
+    h.dispose()
+  })
+
+  test("pendingTarget clears when prepare fails", async () => {
+    const h = harness({
+      tabs: [tab("one"), tab("two")],
+      route: { directory: "/repo", id: "one", session: true },
+    })
+    h.setFailPrepare(true)
+
+    expect(await h.coordinator.activate({ type: "session", directory: "/repo", id: "two" })).toBe("failed")
+    expect(h.coordinator.pendingTarget()).toBeUndefined()
     h.dispose()
   })
 })

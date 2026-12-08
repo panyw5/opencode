@@ -2554,6 +2554,38 @@ export default function Layout(props: ParentProps) {
       return child.session.find((item) => item.id === tab.id)?.parentID
     },
     prepare: prepareSessionTabsTarget,
+    // Let the browser paint the optimistic tab highlight before synchronous
+    // route/directory teardown and timeline mount take over the main thread.
+    yieldPaint() {
+      if (typeof requestAnimationFrame !== "function") return Promise.resolve()
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return Promise.resolve()
+      const started = performance.now()
+      return new Promise<void>((resolve) => {
+        let settled = false
+        let frame: number | undefined
+        const done = (source: "channel" | "timeout") => {
+          if (settled) return
+          settled = true
+          clearTimeout(fallback)
+          if (frame !== undefined) cancelAnimationFrame(frame)
+          console.debug(
+            `[session-tabs] yield-paint complete source=${source} ms=${(performance.now() - started).toFixed(1)}`,
+          )
+          resolve()
+        }
+        const fallback = setTimeout(() => done("timeout"), 32)
+        frame = requestAnimationFrame(() => {
+          frame = undefined
+          if (typeof MessageChannel === "function") {
+            const channel = new MessageChannel()
+            channel.port1.onmessage = () => done("channel")
+            channel.port2.postMessage(null)
+            return
+          }
+          setTimeout(() => done("timeout"), 0)
+        })
+      })
+    },
     navigate(target, options) {
       const href = sessionTabsTargetHref(target)
       if (options?.source && options.source !== "activate" && target.type !== "home" && layout.sidebar.opened()) {

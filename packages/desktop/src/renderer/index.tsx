@@ -231,7 +231,7 @@ const createPlatform = (refreshExtraAgents?: () => Promise<unknown> | unknown): 
     const cache = new Map<string, AsyncStorage>()
 
     const createStorage = (name: string) => {
-      const api: AsyncStorage = {
+      const api: AsyncStorage & { keys: () => Promise<string[]> } = {
         getItem: (key: string) => {
           const pending = pendingWrites.get(`${name}\u0000${key}`)
           return pending ? Promise.resolve(pending.value) : desktopApi.storeGet(name, key)
@@ -248,6 +248,14 @@ const createPlatform = (refreshExtraAgents?: () => Promise<unknown> | unknown): 
         key: async (index: number) => {
           flushAllWrites()
           return (await desktopApi.storeKeys(name))[index]
+        },
+        keys: async () => {
+          const stored = await desktopApi.storeKeys(name)
+          const pendingForStore: string[] = []
+          for (const entry of pendingWrites.values()) {
+            if (entry.name === name) pendingForStore.push(entry.key)
+          }
+          return pendingForStore.length === 0 ? stored : Array.from(new Set([...stored, ...pendingForStore]))
         },
         getLength: () => {
           flushAllWrites()

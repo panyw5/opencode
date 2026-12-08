@@ -18,14 +18,33 @@ export function createSessionContentGap(
 ) {
   const [gap, setGap] = createSignal<SessionContentGap>({ left: 0, right: 0, measured: false })
   let row: HTMLElement | undefined
+  let frame: number | undefined
 
-  const rowObserver = new ResizeObserver(() => measure())
-  const hostObserver = new ResizeObserver(() => measure())
-  const mutations = new MutationObserver(() => measure())
+  const scheduleMeasure = () => {
+    if (typeof requestAnimationFrame !== "function") {
+      measure()
+      return
+    }
+    if (frame !== undefined) return
+    frame = requestAnimationFrame(() => {
+      frame = undefined
+      measure()
+    })
+  }
+
+  const cancelScheduled = () => {
+    if (frame === undefined) return
+    cancelAnimationFrame(frame)
+    frame = undefined
+  }
+
+  const rowObserver = new ResizeObserver(() => scheduleMeasure())
+  const hostObserver = new ResizeObserver(() => scheduleMeasure())
+  const mutations = new MutationObserver(() => scheduleMeasure())
 
   function measure() {
     const el = host()
-    if (!el) return
+    if (!el || !el.isConnected) return
     if (row && (!row.isConnected || row.getBoundingClientRect().width === 0)) row = undefined
     // Virtualized scrolling constantly swaps which row is first in the DOM, so
     // re-pick the first *rendered* match whenever the tracked row goes away.
@@ -63,14 +82,16 @@ export function createSessionContentGap(
     if (!el) return
     hostObserver.observe(el)
     mutations.observe(el, { childList: true, subtree: true })
-    measure()
+    scheduleMeasure()
     onCleanup(() => {
+      cancelScheduled()
       hostObserver.unobserve(el)
       mutations.disconnect()
     })
   })
 
   onCleanup(() => {
+    cancelScheduled()
     hostObserver.disconnect()
     rowObserver.disconnect()
     mutations.disconnect()

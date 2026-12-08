@@ -1,4 +1,4 @@
-import { createRoot, getOwner, onCleanup, runWithOwner, type Owner } from "solid-js"
+import { createRoot, createSignal, getOwner, onCleanup, runWithOwner, type Owner } from "solid-js"
 import { createStore, reconcile, type SetStoreFunction, type Store } from "solid-js/store"
 import { Persist, persisted } from "@/utils/persist"
 import type { VcsInfo } from "@opencode-ai/sdk/v2/client"
@@ -222,9 +222,43 @@ export function createChildStoreManager(input: {
         createRoot((dispose) => {
           const initialMeta = meta[0].value
           const initialIcon = icon[0].value
-          const child = createStore<State>(
+          const [rawStore, rawSetStore] = createStore<State>(
             seed({ directory: logicalDirectory, meta: initialMeta, icon: initialIcon, vcs: vcsStore.value }),
           )
+          // Provider (~7MB) and config snapshots are immutable server payloads.
+          // Keeping them in plain signals mirrors GlobalSync's fatStore and
+          // prevents Solid's setStore/unwrap from deep-traversing ~100k objects
+          // synchronously on every cold directory switch.
+          const [provider, setProvider] = createSignal<State["provider"]>({ all: [], connected: [], default: {} })
+          const [config, setConfig] = createSignal<State["config"]>({})
+          const store = new Proxy(rawStore, {
+            get(target, prop) {
+              if (prop === "provider") return provider()
+              if (prop === "config") return config()
+              return Reflect.get(target, prop, target)
+            },
+          })
+          const setStore = ((...args: unknown[]) => {
+            if (args.length === 2 && (args[0] === "provider" || args[0] === "config")) {
+              const next = args[1]
+              if (args[0] === "provider") {
+                if (typeof next === "function") {
+                  setProvider((prev) => (next as (value: State["provider"]) => State["provider"])(prev))
+                } else {
+                  setProvider(() => next as State["provider"])
+                }
+                return
+              }
+              if (typeof next === "function") {
+                setConfig((prev) => (next as (value: State["config"]) => State["config"])(prev))
+              } else {
+                setConfig(() => next as State["config"])
+              }
+              return
+            }
+            return (rawSetStore as (...input: unknown[]) => unknown)(...args)
+          }) as SetStoreFunction<State>
+          const child: [Store<State>, SetStoreFunction<State>] = [store, setStore]
           children[directory] = child
           disposers.set(directory, dispose)
 

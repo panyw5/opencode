@@ -1,4 +1,4 @@
-import { createContext, useContext, type ParentProps } from "solid-js"
+import { createContext, createSignal, useContext, type ParentProps } from "solid-js"
 import type { SessionBarDraft, SessionBarTab } from "@/context/layout"
 import { sessionBarKey } from "@/context/layout"
 import { sameWorkspacePath, workspaceKey } from "@/pages/layout/helpers"
@@ -89,6 +89,7 @@ export type SessionTabsPorts = {
   route(): SessionTabsRoute
   parentID(tab: SessionBarTab): string | undefined
   prepare(target: SessionTabsTarget): Promise<void>
+  yieldPaint?(): Promise<void>
   navigate(target: SessionTabsTarget, options?: { replace?: boolean; source?: SessionTabsNavigationSource }): void
   cool(tabs: SessionBarTab[]): void
   markViewed(id: string): void
@@ -109,6 +110,7 @@ export type SessionTabsCoordinator = {
     source: "button" | "keybind" | "menu" | "slash" | "palette" | "deep-link" | "project-index",
   ): SessionBarDraft
   activate(target: SessionTabsTarget, options?: { replace?: boolean }): Promise<SessionTabsActivationResult>
+  pendingTarget(): SessionTabsTarget | undefined
   cancelNavigation(reason: string): void
   updateMeta(
     directory: string,
@@ -185,6 +187,12 @@ type NavigationIntent = {
 
 let navigationIntent: NavigationIntent | undefined
 let navigationSequence = 0
+const [pendingNavigationTarget, setPendingNavigationTarget] = createSignal<SessionTabsTarget | undefined>(undefined)
+
+const setNavigationIntent = (value: NavigationIntent | undefined) => {
+  navigationIntent = value
+  setPendingNavigationTarget(value?.target)
+}
 
 const routeKey = (route: SessionTabsRoute) => {
   if (!route.session) return "home"
@@ -257,7 +265,7 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
 
   const clearNavigation = (value: NavigationIntent, reason: string) => {
     if (navigationIntent?.token !== value.token) return
-    navigationIntent = undefined
+    setNavigationIntent(undefined)
     console.debug(
       `[session-tabs] navigation intent cleared token=${value.token} source=${value.source} target=${targetKey(value.target)} reason=${reason}`,
     )
@@ -282,7 +290,7 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
       origin: routeKey(ports.route()),
       closeToken: options?.closeToken,
     }
-    navigationIntent = value
+    setNavigationIntent(value)
     if (previous) {
       console.debug(
         `[session-tabs] navigation intent superseded token=${previous.token} source=${previous.source} target=${targetKey(previous.target)} by=${value.token}`,
@@ -450,7 +458,12 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
     async activate(target, options) {
       const intent = beginNavigation(target, "activate")
       try {
-        await ports.prepare(target)
+        const paint = !targetMatchesRoute(target, ports.route()) ? ports.yieldPaint?.() : undefined
+        if (paint) {
+          await Promise.all([ports.prepare(target), paint])
+        } else {
+          await ports.prepare(target)
+        }
         if (!ownsNavigation(intent)) {
           console.debug(`[session-tabs] activation superseded token=${intent.token} target=${targetKey(target)}`)
           return "superseded"
@@ -461,12 +474,18 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
         console.debug(
           `[session-tabs] navigation intent navigated token=${intent.token} source=${intent.source} target=${targetKey(target)} tab=${opened === undefined ? "n/a" : opened ? "open" : "blocked"}`,
         )
+        if (targetMatchesRoute(target, ports.route())) {
+          clearNavigation(intent, "route-already-active")
+        }
         return "navigated"
       } catch (error) {
         clearNavigation(intent, "activation-failed")
         console.debug(`[session-tabs] activation failed target=${target.type} error=${String(error)}`)
         return "failed"
       }
+    },
+    pendingTarget() {
+      return pendingNavigationTarget()
     },
     cancelNavigation(reason) {
       const intent = navigationIntent

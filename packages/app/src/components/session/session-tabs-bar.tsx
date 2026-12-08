@@ -215,17 +215,25 @@ export function SessionTabsBar() {
     if (!drafts().some((draft) => draft.id === pending.draftID)) return undefined
     return pending
   })
+  const pendingTarget = createMemo(() => sessionTabs.pendingTarget())
+  const isConfigActive = createMemo(() => onConfigRoute() && !pendingTarget())
   const activeTab = createMemo(() => {
+    const pending = pendingTarget()
+    if (pending) {
+      if (pending.type !== "session") return undefined
+      const key = sessionBarKey(pending)
+      return tabs().find((tab) => sessionBarKey(tab) === key)
+    }
     const id = params.id
     const directory = routeDir()
     if (!id || !directory) {
       // Draft promotion: the target session tab is active before params.id commits.
-      const pending = promoting()
-      if (!pending) return undefined
-      const promotedDirectory = decode64(pending.dir)
+      const promoted = promoting()
+      if (!promoted) return undefined
+      const promotedDirectory = decode64(promoted.dir)
       if (!promotedDirectory) return undefined
       return tabs().find(
-        (tab) => tab.id === pending.id && workspaceKey(tab.directory) === workspaceKey(promotedDirectory),
+        (tab) => tab.id === promoted.id && workspaceKey(tab.directory) === workspaceKey(promotedDirectory),
       )
     }
     const key = sessionBarKey({ directory, id })
@@ -247,6 +255,11 @@ export function SessionTabsBar() {
   }
   // An id-less route is a draft only after an explicit creation command stored it.
   const activeDraft = createMemo(() => {
+    const pending = pendingTarget()
+    if (pending) {
+      if (pending.type !== "draft") return undefined
+      return drafts().find((draft) => draft.id === pending.id && sameWorkspacePath(draft.directory, pending.directory))
+    }
     if (!onSessionRoute()) return undefined
     if (params.id || !params.draftID) return undefined
     const directory = routeDir()
@@ -262,8 +275,24 @@ export function SessionTabsBar() {
     return tabs().length > 0 || visibleDrafts().length > 0
   })
 
-  const isActive = (tab: SessionBarTab) =>
+  const isRouteActive = (tab: SessionBarTab) =>
     !!params.id && sessionBarKey(tab) === sessionBarKey({ directory: routeDir(), id: params.id })
+  const isActive = (tab: SessionBarTab) => {
+    const pending = pendingTarget()
+    if (pending) {
+      return pending.type === "session" && sessionBarKey(tab) === sessionBarKey(pending)
+    }
+    return isRouteActive(tab)
+  }
+  const isDraftActive = (draft: SessionBarDraft) => {
+    const pending = pendingTarget()
+    if (pending) {
+      return (
+        pending.type === "draft" && draft.id === pending.id && sameWorkspacePath(draft.directory, pending.directory)
+      )
+    }
+    return !params.id && draft.id === params.draftID && sameWorkspacePath(draft.directory, routeDir())
+  }
 
   // Only the directory behind the active route warms its full session list on
   // cold start. Background-tab directories stay cold: their titles come from
@@ -460,7 +489,7 @@ export function SessionTabsBar() {
   }
 
   const close = (tab: SessionBarTab) => {
-    if (isActive(tab)) {
+    if (isRouteActive(tab) || isActive(tab)) {
       console.debug(`[session-tabs] close active dialog session=${tab.id}`)
       dialog.closeOwnerBound()
     }
@@ -491,11 +520,11 @@ export function SessionTabsBar() {
     const draftRoots = visibleDrafts()
     const count = roots.length + draftRoots.length + (state.config ? 1 : 0)
     if (count === 0) return
-    const draftIndex = draftRoots.findIndex((draft) => !params.id && draft.id === params.draftID)
+    const draftIndex = draftRoots.findIndex((draft) => isDraftActive(draft))
     const sessionIndex = groups().findIndex(
       (group) => isActive(group.tab) || group.children.some((item) => isActive(item.tab)),
     )
-    const index = onConfigRoute() ? count - 1 : draftIndex >= 0 ? roots.length + draftIndex : sessionIndex
+    const index = isConfigActive() ? count - 1 : draftIndex >= 0 ? roots.length + draftIndex : sessionIndex
     const next = cycleSessionBarIndex(count, index, delta)
     if (next < 0) return
     if (state.config && next === count - 1) {
@@ -520,7 +549,7 @@ export function SessionTabsBar() {
   }
 
   const closeActive = () => {
-    if (onConfigRoute()) {
+    if (isConfigActive()) {
       void closeConfigTab()
       return
     }
@@ -581,7 +610,7 @@ export function SessionTabsBar() {
 
   const keys = createMemo(() => groups().map((group) => sessionBarKey(group.tab)))
   const scrollTarget = createMemo(() => {
-    if (onConfigRoute()) return `config:${state.config?.href}`
+    if (isConfigActive()) return `config:${state.config?.href}`
     const draft = activeDraft()
     if (draft) return `draft:${draft.id}:${tabs().length}:${visibleDrafts().length}`
     const active = tabs().find((tab) => isActive(tab))
@@ -728,7 +757,7 @@ export function SessionTabsBar() {
       </Show>
       <Show when={state.config}>
         <div class="flex min-w-0 max-w-40 items-center xl:hidden">
-          <ConfigTab active={onConfigRoute()} onOpen={openConfigTab} onClose={() => void closeConfigTab()} />
+          <ConfigTab active={isConfigActive()} onOpen={openConfigTab} onClose={() => void closeConfigTab()} />
         </div>
       </Show>
       <Show when={shown()}>
@@ -764,7 +793,7 @@ export function SessionTabsBar() {
                   {(draft) => (
                     <DraftTab
                       draft={draft}
-                      active={!params.id && draft.id === params.draftID}
+                      active={isDraftActive(draft)}
                       onOpen={() => void openDraft(draft)}
                       onClose={() => closeDraft(draft)}
                     />
@@ -772,7 +801,7 @@ export function SessionTabsBar() {
                 </For>
               </Show>
               <Show when={state.config}>
-                <ConfigTab active={onConfigRoute()} onOpen={openConfigTab} onClose={() => void closeConfigTab()} />
+                <ConfigTab active={isConfigActive()} onOpen={openConfigTab} onClose={() => void closeConfigTab()} />
               </Show>
             </div>
             <DragOverlay>

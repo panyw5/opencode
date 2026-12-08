@@ -2,8 +2,8 @@ import { Platform, usePlatform } from "@/context/platform"
 import { makePersisted, type AsyncStorage, type SyncStorage } from "@solid-primitives/storage"
 import { checksum } from "@opencode-ai/core/util/encode"
 import { Path, isWindowsDrivePath, isWindowsUNCPath, type PathContext } from "@opencode-ai/core/util/path"
-import { createResource, type Accessor } from "solid-js"
-import type { SetStoreFunction, Store } from "solid-js/store"
+import { createSignal, getOwner, onCleanup, type Accessor } from "solid-js"
+import { unwrap, type SetStoreFunction, type Store } from "solid-js/store"
 
 type InitType = Promise<string> | string | null
 type PersistedWithReady<T> = [
@@ -163,8 +163,37 @@ function write(storage: Storage, key: string, value: string) {
   return ok
 }
 
+type KeyedAsyncStorage = AsyncStorage & {
+  keys?: () => Promise<string[]>
+}
+
+const migrationStoreKeys = new Map<string, Promise<Set<string> | null>>()
+
+function loadMigrationStoreKeys(name: string, store: KeyedAsyncStorage): Promise<Set<string> | null> {
+  if (typeof store.keys !== "function") return Promise.resolve(null)
+  const cached = migrationStoreKeys.get(name)
+  if (cached) return cached
+  const pending = store
+    .keys()
+    .then((list) => new Set(list))
+    .catch(() => {
+      migrationStoreKeys.delete(name)
+      return null
+    })
+  migrationStoreKeys.set(name, pending)
+  return pending
+}
+
+function invalidateMigrationStoreKeys(name: string | undefined) {
+  migrationStoreKeys.delete(name ?? LEGACY_STORAGE)
+}
+
+function clearMigrationStoreKeys() {
+  migrationStoreKeys.clear()
+}
+
 function snapshot(value: unknown) {
-  return JSON.parse(JSON.stringify(value)) as unknown
+  return JSON.parse(JSON.stringify(unwrap(value))) as unknown
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -407,6 +436,7 @@ export const PersistTesting = {
   rawWorkspaceStorage,
   legacyWorkspaceStorages,
   mergeMigrated,
+  clearMigrationStoreKeys,
 }
 
 export const Persist = {
@@ -542,14 +572,25 @@ export function persisted<T>(
       return api
     }
 
-    const current = currentStorage as AsyncStorage
-    const legacyStore = legacyStorage as AsyncStorage | undefined
-    const migrationStores = [
-      ...(legacyStore ? [{ name: LEGACY_STORAGE, store: legacyStore }] : []),
+    const current = currentStorage as KeyedAsyncStorage
+    const legacyStore = legacyStorage as KeyedAsyncStorage | undefined
+    const legacyCandidates = legacy.filter((item) => item !== config.key)
+    const migrationStores: Array<{ name: string; store: KeyedAsyncStorage; includeCurrentKey: boolean }> = [
+      // Legacy default.dat only ever held the explicit legacy keys, never the
+      // new workspace:/session: keys. Skip it when no legacy keys are declared.
+      ...(resolvedStorage && legacyStore && legacy.length > 0
+        ? [{ name: LEGACY_STORAGE, store: legacyStore, includeCurrentKey: false }]
+        : []),
       ...legacyStorages
         .filter((name) => name !== LEGACY_STORAGE && name !== resolvedStorage)
-        .map((name) => ({ name, store: platform.storage?.(name) }))
-        .filter((item): item is { name: string; store: AsyncStorage } => !!item.store),
+        .map((name) => ({
+          name,
+          store: platform.storage?.(name) as KeyedAsyncStorage | undefined,
+          includeCurrentKey: true,
+        }))
+        .filter(
+          (item): item is { name: string; store: KeyedAsyncStorage; includeCurrentKey: boolean } => !!item.store,
+        ),
     ]
 
     const api: AsyncStorage = {
@@ -569,23 +610,33 @@ export function persisted<T>(
 
         // Legacy workspace files remain untouched so users can roll back for a
         // full release cycle. Only the new identity-keyed file is written.
-        const keys = [key, ...legacy.filter((item) => item !== key)]
-        const migrated: Array<{ name: string; legacyKey: string; value: unknown }> = []
-        for (const candidate of migrationStores) {
-          for (const legacyKey of keys) {
-            const legacyRaw = await candidate.store.getItem(legacyKey)
-            if (legacyRaw === null) continue
-
-            const next = normalize(defaults, legacyRaw, config.migrate)
-            if (next === undefined) continue
-            const value = parse(next)
-            if (value !== undefined) migrated.push({ name: candidate.name, legacyKey, value })
-          }
-        }
+        const results = await Promise.all(
+          migrationStores.map(async (candidate) => {
+            const candidateKeys = candidate.includeCurrentKey ? [key, ...legacyCandidates] : legacy
+            if (candidateKeys.length === 0) return []
+            const known = await loadMigrationStoreKeys(candidate.name, candidate.store)
+            const keysToProbe = known ? candidateKeys.filter((item) => known.has(item)) : candidateKeys
+            if (keysToProbe.length === 0) return []
+            const entries = await Promise.all(
+              keysToProbe.map(async (legacyKey) => {
+                const legacyRaw = await candidate.store.getItem(legacyKey)
+                if (legacyRaw === null) return undefined
+                const next = normalize(defaults, legacyRaw, config.migrate)
+                if (next === undefined) return undefined
+                const value = parse(next)
+                if (value === undefined) return undefined
+                return { name: candidate.name, legacyKey, value }
+              }),
+            )
+            return entries.filter((entry): entry is NonNullable<typeof entry> => entry !== undefined)
+          }),
+        )
+        const migrated = results.flat()
 
         const next = mergeMigrated(migrated.map((item) => item.value))
         if (next === undefined) return null
         const serialized = JSON.stringify(next)
+        invalidateMigrationStoreKeys(resolvedStorage)
         await current.setItem(key, serialized)
         persistDebug("legacy-migrated", {
           directory: config.directory,
@@ -597,9 +648,11 @@ export function persisted<T>(
         return serialized
       },
       setItem: async (key, value) => {
+        invalidateMigrationStoreKeys(resolvedStorage)
         await current.setItem(key, value)
       },
       removeItem: async (key) => {
+        invalidateMigrationStoreKeys(resolvedStorage)
         await current.removeItem(key)
       },
     }
@@ -610,21 +663,32 @@ export function persisted<T>(
   const [state, setState, init] = makePersisted(store, { name: config.key, storage })
 
   const isAsync = init instanceof Promise
-  const [ready] = createResource(
-    () => init,
-    async (initValue) => {
-      if (initValue instanceof Promise) await initValue
-      return true
-    },
-    { initialValue: !isAsync },
-  )
+  // Signal-based readiness: a createResource read inside JSX/memos (e.g.
+  // `<Show when={prompt.ready()}>` or `<Show when={terminal.ready()}>`)
+  // suspends @solidjs/router's startTransition until desktop IPC resolves,
+  // stalling both route commit and tab highlight on uncached sessions.
+  const [ready, setReady] = createSignal(!isAsync)
+  if (isAsync) {
+    let alive = true
+    if (getOwner()) onCleanup(() => (alive = false))
+    void init
+      .catch((error) => {
+        console.warn(
+          `[persist] init failed key=${config.key} error=${error instanceof Error ? error.message : String(error)}`,
+        )
+      })
+      .finally(() => {
+        if (!alive) return
+        setReady(true)
+      })
+  }
 
   return [
     state,
     setState,
     init,
-    Object.assign(() => ready() === true, {
-      promise: init instanceof Promise ? init : undefined,
+    Object.assign(() => ready(), {
+      promise: isAsync ? init : undefined,
     }),
   ]
 }
