@@ -227,6 +227,20 @@ export function createSessionGraphCache(options: {
         )
         return
       }
+      if (event.type === "project.updated") {
+        const project = event.properties as Record<string, unknown> | undefined
+        if (!project) return
+        const key = `${sequencePrefix}project:${String(project.id)}`
+        // Request admission touches project timestamps and emits this event.
+        // Invalidating on that touch makes every graph response cancel itself.
+        const { time: _, ...identity } = project
+        const stamp = JSON.stringify(identity)
+        if (metadata.get(key) === stamp) return
+        if (metadata.size > 10000) metadata.clear()
+        metadata.set(key, stamp)
+        invalidate(same)
+        return
+      }
       if (event.type === "session.updated") {
         const info = (event.properties as { info?: Record<string, unknown> } | undefined)?.info
         if (!info) return
@@ -271,7 +285,6 @@ export function createSessionGraphCache(options: {
         [
           "session.created",
           "session.deleted",
-          "project.updated",
           "workspace.updated",
           "session.next.prompted",
           "session.next.synthetic",

@@ -1,0 +1,321 @@
+.session-graph-dialog {
+  height: min(840px, calc(100dvh - 32px));
+  min-height: 0 !important;
+}
+.session-graph-dialog [data-slot="dialog-body"] {
+  min-height: 0;
+}
+.session-graph {
+  --graph-accent: var(--text-interactive-base, var(--text-strong));
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  color: var(--text-base);
+  font-size: 12px;
+}
+.session-graph-filters,
+.session-graph-toolbar,
+.session-graph-actions,
+.session-graph-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.session-graph-filters,
+.session-graph-toolbar {
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border-weak-base);
+}
+.session-graph label,
+.session-fork-form label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.session-graph select,
+.session-graph input[type="search"],
+.session-fork-form select {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--border-weak-base);
+  border-radius: 6px;
+  color: var(--text-strong);
+  background: var(--surface-base);
+  padding: 6px 8px;
+  font: inherit;
+}
+.session-graph-filters select {
+  max-width: 240px;
+}
+.session-graph-search {
+  flex: 1;
+  min-width: 180px;
+}
+.session-graph-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 288px;
+  min-height: 0;
+  flex: 1;
+}
+.session-graph-main {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.session-graph-canvas-wrap {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+.session-graph-canvas {
+  position: relative;
+  min-height: 220px;
+  flex: 1;
+  overflow: hidden;
+  touch-action: none;
+  cursor: grab;
+  background-color: var(--background-base);
+  background-image: radial-gradient(var(--border-weak-base) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+.session-graph-canvas:active {
+  cursor: grabbing;
+}
+.session-graph-plane {
+  position: absolute;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+.session-graph-tools {
+  padding: 6px 12px;
+}
+.session-graph-tools output {
+  min-width: 40px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.session-graph-edges {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  color: var(--text-weak);
+}
+.session-graph-edges > path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+.session-graph-edges > path:not([data-relation="fork"]) {
+  stroke-dasharray: 5 5;
+  opacity: 0.65;
+}
+.session-graph-edges > path[data-status="failed"] {
+  stroke: var(--text-critical-base);
+}
+.session-graph-node {
+  position: absolute;
+  pointer-events: auto;
+  border: 1px solid var(--border-strong-base);
+  border-radius: 9px;
+  background: var(--surface-raised-stronger-non-alpha, var(--surface-base));
+  box-shadow: 0 2px 6px #0000000a;
+  display: flex;
+  flex-direction: column;
+  cursor: default;
+  overflow: hidden;
+}
+.session-graph-node[data-current="true"] {
+  border-inline-start: 4px solid var(--graph-accent);
+}
+.session-graph-node[data-selected="true"] {
+  outline: 2px solid var(--graph-accent);
+  outline-offset: 3px;
+}
+.session-graph-node:not([data-access="live"]) {
+  border-style: dashed;
+}
+.session-graph-node button {
+  text-align: start;
+  padding: 7px 10px;
+  min-width: 0;
+  font: inherit;
+}
+.session-graph-node-title {
+  color: var(--text-strong);
+  font-weight: 600 !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-graph-node-title:not(:disabled):hover {
+  text-decoration: underline;
+}
+.session-graph-node-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--text-weak);
+  flex: 1;
+  padding-top: 0 !important;
+  font-size: 11px !important;
+}
+.session-graph-node-meta span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.session-graph-details {
+  border-inline-start: 1px solid var(--border-weak-base);
+  padding: 16px;
+  overflow: auto;
+  min-width: 0;
+}
+.session-graph-details h3 {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-strong);
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+.session-graph-details p,
+.session-graph-details code {
+  overflow-wrap: anywhere;
+  margin-bottom: 8px;
+}
+.session-graph-details section {
+  padding-block: 12px;
+  border-top: 1px solid var(--border-weak-base);
+}
+.session-graph-details section p {
+  margin-top: 6px;
+}
+.session-graph-detail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.session-graph-muted,
+.session-graph-help {
+  color: var(--text-weak);
+}
+.session-graph-help {
+  padding: 8px 16px;
+  font-size: 11px;
+}
+.session-graph-error {
+  color: var(--text-critical-base);
+  padding: 8px 16px;
+  overflow-wrap: anywhere;
+}
+.session-graph-results {
+  max-height: 120px;
+  overflow: auto;
+  border-bottom: 1px solid var(--border-weak-base);
+  padding: 4px 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.session-graph-mobile-switch {
+  display: none;
+}
+.session-fork-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 20px 20px;
+  font-size: 13px;
+  color: var(--text-base);
+}
+.session-fork-form fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.session-fork-form label:not(.session-graph-check) {
+  align-items: start;
+  flex-direction: column;
+}
+.session-fork-form select {
+  width: 100%;
+}
+.session-fork-preview {
+  padding: 12px;
+  border: 1px solid var(--border-weak-base);
+  border-radius: 8px;
+}
+.session-fork-preview pre {
+  white-space: pre-wrap;
+  max-height: 160px;
+  overflow: auto;
+  font-size: 11px;
+  margin-block: 8px;
+  overflow-wrap: anywhere;
+}
+.session-fork-preview ul {
+  list-style: disc;
+  padding-inline-start: 20px;
+  overflow-wrap: anywhere;
+}
+.session-graph-anchor-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  max-height: 300px;
+  font-size: 12px;
+  padding: 12px;
+  border: 1px solid var(--border-weak-base);
+  border-radius: 8px;
+}
+.session-graph button:focus-visible,
+.session-graph input:focus-visible,
+.session-graph select:focus-visible,
+.session-fork-form select:focus-visible {
+  outline: 2px solid var(--graph-accent, var(--text-strong));
+  outline-offset: 2px;
+}
+@media (max-width: 700px) {
+  .session-graph-dialog {
+    height: calc(100dvh - 24px);
+  }
+  .session-graph-body {
+    display: flex;
+    flex-direction: column;
+  }
+  .session-graph-mobile-switch {
+    display: flex;
+    gap: 8px;
+    padding: 4px 16px;
+  }
+  .session-graph[data-mobile="details"] .session-graph-main {
+    display: none;
+  }
+  .session-graph[data-mobile="graph"] .session-graph-details {
+    display: none;
+  }
+  .session-graph-main {
+    flex: 1;
+  }
+  .session-graph-details {
+    flex: 1;
+    border-inline-start: 0;
+  }
+  .session-graph-filters {
+    gap: 6px;
+    padding: 6px 12px;
+  }
+  .session-graph-filters select {
+    max-width: 160px;
+  }
+  .session-graph-tools {
+    gap: 4px;
+  }
+}

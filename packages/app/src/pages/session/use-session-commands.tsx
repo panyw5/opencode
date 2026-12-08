@@ -680,7 +680,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         description: language.t("command.session.compact.description"),
         keywords: kw("command.session.compact", "command.session.compact.description"),
         slash: "compact",
-        disabled: !!info()?.external || !params.id || userMessages().length === 0,
+        disabled: !params.id,
         onSelect: async () => {
           const sessionID = params.id
           if (!sessionID) return

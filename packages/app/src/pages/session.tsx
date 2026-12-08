@@ -1,5 +1,6 @@
 import type { Part, SnapshotFileDiff as FileDiff, Project, UserMessage } from "@opencode-ai/sdk/v2"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
+import { DialogFork } from "@/components/dialog-fork"
 import { useMutation } from "@tanstack/solid-query"
 import {
   batch,
@@ -3527,23 +3528,10 @@ export default function Page() {
   const restoring = createMemo(() => (restoreMutation.isPending ? restoreMutation.variables : undefined))
 
   const fork = (input: { sessionID: string; messageID: string }) => {
-    const value = draft(input.messageID)
-    const dir = base64Encode(sdk.directory)
-    return sdk.client.session
-      .fork(input)
-      .then((result) => {
-        const next = result.data
-        if (!next) {
-          showToast({
-            variant: "error",
-            title: language.t("common.requestFailed"),
-          })
-          return
-        }
-        prompt.set(value, undefined, { dir, id: next.id })
-        navigate(`/${dir}/session/${next.id}`)
-      })
-      .catch(fail)
+    dialog.showForOwner(() => (
+      <DialogFork anchor={{ kind: "message", store: "legacy", messageID: input.messageID, side: "before" }} />
+    ))
+    return Promise.resolve()
   }
 
   const revert = (input: { sessionID: string; messageID: string }) => {
@@ -3573,7 +3561,15 @@ export default function Page() {
       .map((item) => ({ id: item.id, text: line(item.id) }))
   })
 
-  const actions = { fork, revert }
+  const actions = {
+    fork,
+    revert,
+    forkAfter: (input: { sessionID: string; messageID: string }) => {
+      dialog.showForOwner(() => (
+        <DialogFork anchor={{ kind: "message", store: "legacy", messageID: input.messageID, side: "after" }} />
+      ))
+    },
+  }
 
   createEffect(() => {
     const sessionID = params.id

@@ -1,4 +1,4 @@
-import { createContext, createEffect, onCleanup, useContext, type ParentProps } from "solid-js"
+import { createContext, createEffect, onCleanup, untrack, useContext, type ParentProps } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { useGlobalSDK } from "./global-sdk"
 import { createSessionGraphCache, type GraphQuery, type GraphState } from "./session-graph-cache"
@@ -41,7 +41,9 @@ export function SessionGraphProvider(props: ParentProps) {
       const [state, setState] = createStore<GraphState>({ loading: false, stale: true })
       createEffect(() => {
         query = { ...input, server: serverKey(input.domain) }
-        const stop = cache.watch(query, (next) => setState(reconcile({ page: undefined, error: undefined, ...next })))
+        const stop = untrack(() =>
+          cache.watch(query, (next) => setState(reconcile({ page: undefined, error: undefined, ...next }))),
+        )
         onCleanup(stop)
       })
       return { state, refresh: () => cache.refresh(query), next: () => cache.next(query) }

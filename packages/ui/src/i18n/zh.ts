@@ -4,6 +4,7 @@ import { gptProErrorChinese } from "./gpt-pro-errors"
 type Keys = keyof typeof en
 
 export const dict = {
+  "ui.message.forkAfterResponse": "从此回复后创建分支",
   ...gptProErrorChinese,
   "ui.tool.gptPro.stopPending": "正在停止网页回复…",
   "ui.message.injection.gptProProgress": "GPT-Pro 后台进展（未完成）",

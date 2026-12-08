@@ -304,6 +304,7 @@ export type SessionAction = (input: { sessionID: string; messageID: string }) =>
 
 export type UserActions = {
   fork?: SessionAction
+  forkAfter?: SessionAction
   revert?: SessionAction
 }
 

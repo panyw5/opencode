@@ -1,0 +1,460 @@
+import { For, Show, createEffect, createMemo, on, onCleanup, onMount, untrack } from "solid-js"
+import { createStore, reconcile } from "solid-js/store"
+import type { Session, SessionFork, SessionForkCapabilities, SessionForkPreview } from "@opencode-ai/sdk/v2/client"
+import { Dialog } from "@opencode-ai/ui/dialog"
+import { Button } from "@opencode-ai/ui/button"
+import { useDialog } from "@opencode-ai/ui/context/dialog"
+import { useNavigate } from "@solidjs/router"
+import { base64Encode } from "@opencode-ai/core/util/encode"
+import { useGlobalSDK } from "@/context/global-sdk"
+import { useLayout } from "@/context/layout"
+import { useLanguage } from "@/context/language"
+import { domainFromDirectory } from "@/pages/layout/extra-agents"
+import { Persist, persisted } from "@/utils/persist"
+import {
+  canRetryFork,
+  forkFailure,
+  supportsAnchor,
+  isPreflightFailure,
+  type FrozenForkRequest,
+  type ForkAnchor,
+  type ForkStrategy,
+  type ForkTarget,
+} from "./fork-state"
+import "./session-graph.css"
+
+export type ForkMessage = { id: string; text: string; role: "user" | "assistant"; store: "legacy" | "v2" }
+export type ForkDialogProps = {
+  directory: string
+  sessionID: string
+  anchor?: ForkAnchor
+  messages?: ForkMessage[]
+  onCreated?: (session: Session, anchor: ForkAnchor) => void
+}
+
+export function DialogForkBranch(props: ForkDialogProps) {
+  const language = useLanguage()
+  const global = useGlobalSDK()
+  const layout = useLayout()
+  const dialog = useDialog()
+  const navigate = useNavigate()
+  const runtime = global.forDomain(domainFromDirectory(props.directory))
+  const client = runtime.createClient({ directory: props.directory, throwOnError: true })
+  const journalKey = JSON.stringify([runtime.url, domainFromDirectory(props.directory), props.sessionID])
+  const [journal, setJournal, , journalReady] = persisted(
+    Persist.global("session.fork.requests.v1"),
+    createStore({ entries: {} as Record<string, { request: FrozenForkRequest; forkID?: string }> }),
+  )
+  const [state, setState] = createStore({
+    source: undefined as Session | undefined,
+    capabilities: undefined as SessionForkCapabilities | undefined,
+    strategy: "" as ForkStrategy | "",
+    anchor: props.anchor ?? ({ kind: "end", basis: "local-snapshot" } as ForkAnchor),
+    backend: "native" as "native" | "acp",
+    advisor: "codex" as NonNullable<ForkTarget["advisor"]>,
+    preview: undefined as SessionForkPreview | undefined,
+    consent: false,
+    busy: false,
+    error: "",
+    operation: undefined as SessionFork | undefined,
+    cancelled: false,
+    request: undefined as FrozenForkRequest | undefined,
+  })
+  let disposed = false
+  let generation = 0
+  onCleanup(() => {
+    disposed = true
+    generation++
+  })
+  onMount(async () => {
+    try {
+      const [source, capabilities] = await Promise.all([
+        client.session.get({ sessionID: props.sessionID }),
+        client.session.forkCapabilities({ sessionID: props.sessionID }),
+      ])
+      if (!disposed) setState({ source: source.data, capabilities: capabilities.data })
+    } catch (error) {
+      if (!disposed) setState("error", forkFailure(error).message)
+    }
+  })
+  createEffect(
+    on(journalReady, (ready) => {
+      if (!ready) return
+      const pending = untrack(() => journal.entries[journalKey])
+      if (!pending) return
+      setState({
+        request: pending.request,
+        strategy: pending.request.strategy,
+        anchor: pending.request.anchor,
+        backend: pending.request.target.backend,
+      })
+      if (pending.forkID) void inspect(pending.forkID).catch(failure)
+    }),
+  )
+  const choices = createMemo(() => [
+    {
+      value: "end:local-snapshot",
+      anchor: { kind: "end", basis: "local-snapshot" } as ForkAnchor,
+      label: language.t("sessionGraph.anchor.local"),
+    },
+    {
+      value: "end:agent-tail",
+      anchor: { kind: "end", basis: "agent-tail" } as ForkAnchor,
+      label: language.t("sessionGraph.anchor.remote"),
+    },
+    ...(props.messages ?? []).map((message) => ({
+      value: `${message.store}:${message.id}:${message.role === "user" ? "before" : "after"}`,
+      anchor: {
+        kind: "message",
+        store: message.store,
+        messageID: message.id,
+        side: message.role === "user" ? "before" : "after",
+      } as ForkAnchor,
+      label: `${language.t(message.role === "user" ? "sessionGraph.anchor.before" : "sessionGraph.anchor.after")} · ${message.text || message.id}`,
+    })),
+    ...(props.anchor?.kind === "message" &&
+    !(props.messages ?? []).some((message) => message.id === (props.anchor as { messageID: string }).messageID)
+      ? [
+          {
+            value: "message:initial",
+            anchor: props.anchor,
+            label: `${language.t(props.anchor.side === "before" ? "sessionGraph.anchor.before" : "sessionGraph.anchor.after")} · ${props.anchor.messageID}`,
+          },
+        ]
+      : []),
+  ])
+  const anchorValue = () =>
+    choices().find((choice) => JSON.stringify(choice.anchor) === JSON.stringify(state.anchor))?.value
+  const capability = () => state.capabilities?.strategies.find((item) => item.strategy === state.strategy)
+  const allowed = () => {
+    const value = capability()
+    return !!value && supportsAnchor(value, state.anchor)
+  }
+  const locked = () => !journalReady() || state.busy || !!state.request
+  const target = (): ForkTarget =>
+    state.strategy === "acp-native"
+      ? {
+          backend: "acp",
+          advisor: state.source?.channel?.advisor,
+          model: state.source?.channel?.model,
+          mode: state.source?.channel?.mode,
+        }
+      : state.strategy === "context-seed" && state.backend === "acp"
+        ? { backend: "acp", advisor: state.advisor }
+        : { backend: "native" }
+  const resetPreview = () => {
+    generation++
+    setState({ preview: undefined, consent: false, error: "" })
+  }
+  const open = (session: Session, anchor: ForkAnchor) => {
+    dialog.close()
+    if (props.onCreated) {
+      props.onCreated(session, anchor)
+      return
+    }
+    layout.sessionBar.open(session.directory, session.id, session.title, session.parentID)
+    navigate(`/${base64Encode(session.directory)}/session/${session.id}`)
+  }
+  const forgetRequest = () => {
+    const stored = journal.entries[journalKey]
+    if (stored?.request.requestID !== state.request?.requestID) return
+    const { [journalKey]: _, ...entries } = journal.entries
+    setJournal("entries", reconcile(entries))
+  }
+  const inspect = async (forkID: string) => {
+    const result = await client.session.forkOperation({ forkID })
+    const pending = journal.entries[journalKey]
+    if (pending && pending.request.requestID === state.request?.requestID)
+      setJournal("entries", journalKey, "forkID", forkID)
+    if (!disposed && result.data) setState("operation", result.data)
+    return result.data
+  }
+  const failure = async (error: unknown) => {
+    const detail = forkFailure(error)
+    console.debug(
+      `[session-graph] fork failed source=${props.sessionID} code=${detail.code ?? "unknown"} request=${state.request?.requestID ?? "preview"}`,
+    )
+    if (disposed) return
+    setState("error", `${detail.code ? `${detail.code}: ` : ""}${detail.message}`)
+    if (!detail.forkID && isPreflightFailure(detail.code)) {
+      forgetRequest()
+      setState({ request: undefined, preview: undefined, consent: false })
+    }
+    if (detail.forkID) await inspect(detail.forkID).catch(() => undefined)
+  }
+  const preview = async () => {
+    if (!state.strategy || !allowed() || locked()) return
+    const token = ++generation
+    setState({ busy: true, error: "", preview: undefined, consent: false })
+    try {
+      const result = await client.session.forkPreview({
+        sessionID: props.sessionID,
+        requestID: crypto.randomUUID(),
+        strategy: state.strategy,
+        anchor: state.anchor,
+        target: target(),
+      })
+      if (!disposed && token === generation) setState("preview", result.data)
+    } catch (error) {
+      await failure(error)
+    } finally {
+      if (!disposed && token === generation) setState("busy", false)
+    }
+  }
+  const create = async () => {
+    if (
+      !journalReady() ||
+      state.busy ||
+      state.cancelled ||
+      state.operation ||
+      (!state.request && (!state.preview || !state.strategy || !allowed()))
+    )
+      return
+    if (!state.request) {
+      if (state.strategy === "context-seed" && (!state.consent || !state.preview?.previewHash)) return
+      setState("request", {
+        requestID: crypto.randomUUID(),
+        strategy: state.strategy as ForkStrategy,
+        anchor: state.anchor,
+        target: target(),
+        expectedSnapshot: state.preview!.snapshot,
+        seedConsent:
+          state.strategy === "context-seed"
+            ? { previewHash: state.preview!.previewHash!, acceptOmissions: state.consent }
+            : undefined,
+      })
+      setJournal("entries", journalKey, { request: { ...state.request! } })
+    }
+    console.debug(
+      `[session-graph] fork create source=${props.sessionID} strategy=${state.request!.strategy} request=${state.request!.requestID}`,
+    )
+    setState({ busy: true, error: "" })
+    try {
+      const result = await client.session.fork({ sessionID: props.sessionID, ...state.request! })
+      if (result.data) {
+        if (result.data.fork && result.data.fork.status !== "ready") await inspect(result.data.fork.id)
+        else {
+          forgetRequest()
+          if (!disposed) open(result.data, state.request!.anchor)
+        }
+      }
+    } catch (error) {
+      await failure(error)
+    } finally {
+      if (!disposed) setState("busy", false)
+    }
+  }
+  const operate = async (action: "inspect" | "retry" | "cancel") => {
+    const operation = state.operation
+    if (!operation || state.busy) return
+    setState({ busy: true, error: "" })
+    try {
+      if (action === "retry") await client.session.forkRetry({ forkID: operation.id })
+      if (action === "cancel") {
+        await client.session.forkCancel({ forkID: operation.id })
+        forgetRequest()
+        if (!disposed) setState("cancelled", true)
+      }
+      const next = await inspect(operation.id)
+      if (!disposed && next?.status === "ready") {
+        const result = await client.session.get({ sessionID: next.targetSessionID })
+        if (!disposed && result.data) {
+          forgetRequest()
+          open(result.data, next.requestedAnchor)
+        }
+      }
+    } catch (error) {
+      await failure(error)
+    } finally {
+      if (!disposed) setState("busy", false)
+    }
+  }
+  return (
+    <Dialog title={language.t("sessionGraph.create")} size="large">
+      <div class="session-fork-form">
+        <p class="session-graph-muted">{state.source?.title ?? props.sessionID}</p>
+        <p>{language.t("sessionGraph.diskWarning")}</p>
+        <Show when={state.source?.external}>
+          <p>{language.t("sessionGraph.readonlyWarning")}</p>
+        </Show>
+        <fieldset disabled={locked()}>
+          <label>
+            {language.t("sessionGraph.anchor.title")}
+            <select
+              value={anchorValue()}
+              onChange={(event) => {
+                resetPreview()
+                setState("anchor", choices().find((choice) => choice.value === event.currentTarget.value)!.anchor)
+              }}
+            >
+              <For each={choices()}>{(choice) => <option value={choice.value}>{choice.label}</option>}</For>
+            </select>
+          </label>
+          <label>
+            {language.t("sessionGraph.strategy.title")}
+            <select
+              value={state.strategy}
+              onChange={(event) => {
+                resetPreview()
+                setState("strategy", event.currentTarget.value as ForkStrategy)
+              }}
+            >
+              <option value="">{language.t("sessionGraph.strategy.choose")}</option>
+              <For each={state.capabilities?.strategies}>
+                {(item) => (
+                  <option value={item.strategy} disabled={item.availability === "unavailable"}>
+                    {language.t(`sessionGraph.strategy.${item.strategy}`)}
+                  </option>
+                )}
+              </For>
+            </select>
+          </label>
+          <Show when={capability()}>
+            {(item) => (
+              <p class="session-graph-muted">
+                {language.t(`sessionGraph.availability.${item().availability}`)} · {item().reason}
+                <Show when={!allowed()}> · {language.t("sessionGraph.anchor.unsupported")}</Show>
+              </p>
+            )}
+          </Show>
+          <Show when={state.strategy === "acp-native"}>
+            <p>{language.t("sessionGraph.acpWarning")}</p>
+          </Show>
+          <Show when={state.strategy === "context-seed"}>
+            <p>{language.t("sessionGraph.seedWarning")}</p>
+            <label>
+              {language.t("sessionGraph.target")}
+              <select
+                value={state.backend}
+                onChange={(event) => {
+                  resetPreview()
+                  setState("backend", event.currentTarget.value as "native" | "acp")
+                }}
+              >
+                <option value="native">OpenCode</option>
+                <option value="acp">ACP</option>
+              </select>
+            </label>
+            <Show when={state.backend === "acp"}>
+              <label>
+                {language.t("sessionGraph.advisor")}
+                <select
+                  value={state.advisor}
+                  onChange={(event) => {
+                    resetPreview()
+                    setState("advisor", event.currentTarget.value as typeof state.advisor)
+                  }}
+                >
+                  <For
+                    each={[
+                      "codex",
+                      "claude",
+                      "grok",
+                      "dsh",
+                      "pi",
+                      "cline",
+                      "droid",
+                      "qoder",
+                      "antigravity",
+                      "devin",
+                      "kiro",
+                    ]}
+                  >
+                    {(advisor) => <option value={advisor}>{advisor}</option>}
+                  </For>
+                </select>
+              </label>
+              <p class="session-graph-muted">{language.t("sessionGraph.targetCheck")}</p>
+            </Show>
+          </Show>
+        </fieldset>
+        <Show when={state.preview}>
+          {(preview) => (
+            <div class="session-fork-preview">
+              <p>{language.t("sessionGraph.previewReady")}</p>
+              <Show when={preview().text}>
+                <pre>{preview().text}</pre>
+              </Show>
+              <Show when={preview().omissions.length}>
+                <p>{language.t("sessionGraph.omissions")}</p>
+                <ul>
+                  <For each={preview().omissions}>{(item) => <li>{item}</li>}</For>
+                </ul>
+              </Show>
+              <Show when={state.strategy === "context-seed"}>
+                <label class="session-graph-check">
+                  <input
+                    type="checkbox"
+                    checked={state.consent}
+                    disabled={locked()}
+                    onChange={(event) => setState("consent", event.currentTarget.checked)}
+                  />
+                  {language.t("sessionGraph.consent")}
+                </label>
+              </Show>
+            </div>
+          )}
+        </Show>
+        <Show when={state.request}>
+          <p class="session-graph-muted">
+            {language.t("sessionGraph.requestLocked")} <code>{state.request?.requestID}</code>
+          </p>
+        </Show>
+        <Show when={state.operation}>
+          {(operation) => (
+            <section aria-live="polite">
+              <p>
+                {language.t(`sessionGraph.fork.${operation().status}`)} · {operation().phase}
+              </p>
+              <p>{operation().error?.message}</p>
+              <Show when={operation().remoteOutcome === "unknown"}>
+                <p>{language.t("sessionGraph.unknownOutcome")}</p>
+              </Show>
+              <div class="session-graph-actions">
+                <Button disabled={state.busy} onClick={() => void operate("inspect")}>
+                  {language.t("sessionGraph.checkOperation")}
+                </Button>
+                <Button
+                  disabled={state.busy || !canRetryFork(operation()) || state.cancelled}
+                  onClick={() => void operate("retry")}
+                >
+                  {language.t("sessionGraph.retryOperation")}
+                </Button>
+                <Button
+                  disabled={state.busy || operation().status === "ready" || state.cancelled}
+                  onClick={() => void operate("cancel")}
+                >
+                  {language.t("common.cancel")}
+                </Button>
+              </div>
+            </section>
+          )}
+        </Show>
+        <Show when={state.error}>
+          <p role="alert" class="session-graph-error">
+            {state.error}
+          </p>
+        </Show>
+        <div class="session-graph-actions">
+          <Button disabled={!allowed() || locked()} onClick={() => void preview()}>
+            {language.t("sessionGraph.preview")}
+          </Button>
+          <Button
+            variant="primary"
+            disabled={
+              state.busy ||
+              !!state.operation ||
+              state.cancelled ||
+              (!state.request && (!state.preview || (state.strategy === "context-seed" && !state.consent)))
+            }
+            onClick={() => void create()}
+          >
+            {state.busy
+              ? language.t("common.loading")
+              : language.t(state.request ? "sessionGraph.retryRequest" : "sessionGraph.create")}
+          </Button>
+        </div>
+      </div>
+    </Dialog>
+  )
+}

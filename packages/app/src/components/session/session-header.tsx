@@ -28,6 +28,8 @@ import { StatusPopover } from "@/components/status-popover"
 import { OPEN_APPS, apps, getOpenPlan, type OpenApp, type OS } from "./open-app"
 import { useComponentMountProfile } from "@/utils/component-mount-profile"
 import { SessionPanelMenu } from "./session-panel-menu"
+import { useDialog } from "@opencode-ai/ui/context/dialog"
+import { DialogSessionGraph } from "@/components/session-graph/dialog"
 
 const detectOS = (platform: ReturnType<typeof usePlatform>): OS => {
   if (platform.platform === "desktop" && platform.os) return platform.os
@@ -48,6 +50,7 @@ const showRequestError = (language: ReturnType<typeof useLanguage>, err: unknown
 }
 
 export function SessionHeader() {
+  const dialog = useDialog()
   const layout = useLayout()
   const command = useCommand()
   const server = useServer()
@@ -226,6 +229,22 @@ export function SessionHeader() {
         {(mount) => (
           <Portal mount={mount()}>
             <div class="flex items-center gap-2">
+              <Show when={params.id}>
+                <Tooltip value={language.t("sessionGraph.family")} placement="bottom">
+                  <Button
+                    variant="ghost"
+                    class="titlebar-icon h-8 px-2 gap-1"
+                    icon="fork"
+                    aria-label={language.t("sessionGraph.family")}
+                    data-action="session-graph-family"
+                    onClick={() =>
+                      dialog.show(() => <DialogSessionGraph directory={projectDirectory()} focus={params.id} />)
+                    }
+                  >
+                    <span class="hidden sm:inline">{language.t("sessionGraph.title")}</span>
+                  </Button>
+                </Tooltip>
+              </Show>
               <Show when={projectDirectory()}>
                 <div class="hidden xl:flex items-center">
                   <Show

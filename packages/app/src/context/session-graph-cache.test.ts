@@ -30,6 +30,34 @@ const tick = async () => {
   await Promise.resolve()
 }
 
+test("request admission project timestamp touches cannot self-invalidate the graph forever", async () => {
+  let calls = 0
+  const cache = createSessionGraphCache({
+    fetch: async () => {
+      calls++
+      return page("a")
+    },
+  })
+  const stop = cache.watch(query, () => {})
+  await tick()
+  for (let updated = 1; updated < 8; updated++) {
+    cache.event(query.server, query.domain, {
+      type: "project.updated",
+      properties: { id: "p", worktree: "/repo", sandboxes: [], time: { updated } },
+    })
+    await tick()
+  }
+  expect(calls).toBe(2)
+  cache.event(query.server, query.domain, {
+    type: "project.updated",
+    properties: { id: "p", worktree: "/new", sandboxes: [], time: { updated: 9 } },
+  })
+  await tick()
+  expect(calls).toBe(3)
+  stop()
+  cache.dispose()
+})
+
 test("unseen session token accounting does not repeatedly invalidate graphs; v2 history creation does", async () => {
   let calls = 0
   const cache = createSessionGraphCache({

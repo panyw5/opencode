@@ -98,6 +98,7 @@ import { themeOptionCurrent, themeOptionIDs, themeOptionName, themeOptionTarget 
 import { DialogSwitchProject } from "@/components/dialog-switch-project"
 import { DialogTransferSession } from "@/components/dialog-transfer-session"
 import { DialogRecentSessions } from "@/components/dialog-recent-sessions"
+import { DialogSessionGraph } from "@/components/session-graph/dialog"
 import { DebugBar } from "@/components/debug-bar"
 import { QuickAssistant } from "@/components/quick-assistant"
 import { resolveDropComposer } from "@/components/prompt-input/composer-boundary"
@@ -1837,6 +1838,20 @@ export default function Layout(props: ParentProps) {
         },
       },
       {
+        id: "session.graph",
+        title: language.t("sessionGraph.title"),
+        category: language.t("command.category.session"),
+        disabled: !routeDir() && !layout.sidebar.project() && !layout.projects.list().length,
+        onSelect: () =>
+          dialog.show(() => (
+            <DialogSessionGraph
+              directory={routeDir() || layout.sidebar.project() || layout.projects.list()[0]?.worktree || ""}
+              focus={params.id}
+              global
+            />
+          )),
+      },
+      {
         id: "session.recent",
         title: language.t("command.session.recent"),
         description: language.t("command.session.recent.description"),
@@ -1851,6 +1866,15 @@ export default function Layout(props: ParentProps) {
                 load={loadRecentSessions}
                 currentSessionID={() => params.id}
                 onSelect={navigateToSession}
+                onGraph={() =>
+                  dialog.show(() => (
+                    <DialogSessionGraph
+                      directory={routeDir() || layout.sidebar.project() || layout.projects.list()[0]?.worktree || ""}
+                      focus={params.id}
+                      global
+                    />
+                  ))
+                }
               />
             ),
             undefined,

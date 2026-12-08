@@ -2,6 +2,7 @@ import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { List } from "@opencode-ai/ui/list"
 import { Icon } from "@opencode-ai/ui/icon"
+import { Button } from "@opencode-ai/ui/button"
 import { DateTime } from "luxon"
 import { createMemo, Show, type Accessor } from "solid-js"
 import type { GlobalSession } from "@opencode-ai/sdk/v2/client"
@@ -12,6 +13,7 @@ export function DialogRecentSessions(props: {
   load: () => Promise<GlobalSession[]>
   currentSessionID?: Accessor<string | undefined>
   onSelect: (session: GlobalSession) => void
+  onGraph?: () => void
 }) {
   const dialog = useDialog()
   const language = useLanguage()
@@ -27,7 +29,19 @@ export function DialogRecentSessions(props: {
   }
 
   return (
-    <Dialog size="large" class="!min-h-[520px] !max-h-[600px]" transition title={language.t("command.session.recent")}>
+    <Dialog
+      size="large"
+      class="!min-h-[520px] !max-h-[600px]"
+      transition
+      title={language.t("command.session.recent")}
+      titleAction={
+        <Show when={props.onGraph}>
+          <Button variant="ghost" icon="fork" onClick={props.onGraph}>
+            {language.t("sessionGraph.title")}
+          </Button>
+        </Show>
+      }
+    >
       <List<GlobalSession>
         search={{ placeholder: language.t("session.recent.placeholder"), autofocus: true }}
         emptyMessage={language.t("session.recent.empty")}

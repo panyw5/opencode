@@ -1,4 +1,7 @@
+import { en as sessionGraph } from "./session-graph"
+
 export const dict = {
+  ...sessionGraph,
   "agentSettings.dsh.summary": "Launch defaults; help and YAML overrides are available below.",
   "agentSettings.dsh.common": "Launch defaults",
   "agentSettings.dsh.permissions": "Permissions & approvals",

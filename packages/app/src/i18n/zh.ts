@@ -1,8 +1,10 @@
 import { dict as en } from "./en"
+import { zh as sessionGraph } from "./session-graph"
 
 type Keys = keyof typeof en
 
 export const dict = {
+  ...sessionGraph,
   "agentSettings.dsh.summary": "启动参数与权限设置，详细说明按需展开。",
   "agentSettings.dsh.common": "常用启动设置",
   "agentSettings.dsh.permissions": "权限与审批",
