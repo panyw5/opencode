@@ -10,6 +10,10 @@ import { SessionTable, MessageTable, PartTable } from "./session.sql"
 import { WorkspaceTable } from "@/control-plane/workspace.sql"
 import { Log } from "@opencode-ai/core/util/log"
 import nextProjectors from "./projectors-next"
+import lineageProjectors from "./lineage-projectors"
+import { SessionLineage } from "./lineage"
+import { SessionForkTable } from "./lineage.sql"
+import { or } from "drizzle-orm"
 import { SessionContentSearch } from "./content-search"
 import { clearStreamingText } from "./streaming-text"
 
@@ -111,8 +115,10 @@ export function toPartialRow(info: DeepPartial<Session.Info>) {
 
 export default [
   SyncEvent.project(Session.Event.Created, (db, data) => {
+    if (SessionLineage.isDeleted(db, data.sessionID)) return
     db.insert(SessionTable)
       .values(Session.toRow(data.info as Session.Info))
+      .onConflictDoNothing()
       .run()
 
     if (data.info.workspaceID) {
@@ -121,6 +127,7 @@ export default [
   }),
 
   SyncEvent.project(Session.Event.Updated, (db, data) => {
+    if (SessionLineage.isDeleted(db, data.sessionID)) return
     const info = data.info
     const patch = toPartialRow(info as Session.Patch)
     const metadata = patch.metadata
@@ -141,7 +148,26 @@ export default [
     if (!row) throw new NotFoundError({ message: `Session not found: ${data.sessionID}` })
   }),
 
-  SyncEvent.project(Session.Event.Deleted, (db, data) => {
+  SyncEvent.project(Session.Event.Deleted, (db, data, _, context) => {
+    // Replicas replay the independently sequenced fork tombstones themselves;
+    // replaying session deletion must not mint competing fork aggregate events.
+    if (!context.replay)
+      for (const fork of db
+        .select()
+        .from(SessionForkTable)
+        .where(
+          or(
+            eq(SessionForkTable.source_session_id, data.sessionID),
+            eq(SessionForkTable.target_session_id, data.sessionID),
+          ),
+        )
+        .all()) {
+        SyncEvent.appendDurable(db, SessionLineage.Event.EndpointDeleted, {
+          forkID: fork.id,
+          sessionID: data.sessionID,
+          time: Date.now(),
+        })
+      }
     SessionContentSearch.clearSession(db, data.sessionID)
     db.delete(SessionTable).where(eq(SessionTable.id, data.sessionID)).run()
     clearStreamingText(data)
@@ -232,4 +258,5 @@ export default [
   }),
 
   ...nextProjectors,
+  ...lineageProjectors,
 ]

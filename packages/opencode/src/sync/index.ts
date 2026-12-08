@@ -32,6 +32,7 @@ export type Definition<
   type: Type
   version: number
   aggregate: string
+  durable?: boolean
   schema: Schema
   // Bus event payload schema. Defaults to `schema` unless `busSchema` was
   // passed at definition time (see `session.updated`, whose projector
@@ -50,7 +51,7 @@ export type Properties<Def extends Definition = Definition> = EffectSchema.Schem
 
 export type SerializedEvent<Def extends Definition = Definition> = Event<Def> & { type: string }
 
-type ProjectorFunc = (db: Database.TxOrDb, data: unknown, event: Event) => void
+type ProjectorFunc = (db: Database.TxOrDb, data: unknown, event: Event, context: { replay: boolean }) => void
 type ConvertEvent = (type: string, data: Event["data"]) => unknown | Promise<unknown>
 
 // `run` queues same-tick events into one immediate transaction instead of
@@ -180,6 +181,8 @@ export const layer = Layer.effect(Service)(
       if (!def) {
         throw new Error(`Unknown event type: ${event.type}`)
       }
+      if ((event.data as Record<string, unknown>)[def.aggregate] !== event.aggregateID)
+        throw new Error("Event aggregate identity does not match its payload")
 
       const row = Database.use((db) =>
         db
@@ -214,6 +217,7 @@ export const layer = Layer.effect(Service)(
         publish,
         ownerID: options?.ownerID,
         experimentalWorkspaces: flags.experimentalWorkspaces,
+        replay: true,
       })
     })
 
@@ -367,6 +371,7 @@ export function define<
   aggregate: Agg
   schema: Schema
   busSchema?: BusSchema
+  durable?: boolean
 }): Definition<Type, Schema, BusSchema> {
   if (frozen) {
     throw new Error("Error defining sync event: sync system has been frozen")
@@ -376,6 +381,7 @@ export function define<
     type: input.type,
     version: input.version,
     aggregate: input.aggregate,
+    durable: input.durable,
     schema: input.schema,
     properties: (input.busSchema ?? input.schema) as BusSchema,
   }
@@ -387,7 +393,7 @@ export function define<
 
 export function project<Def extends Definition>(
   def: Def,
-  func: (db: Database.TxOrDb, data: Event<Def>["data"], event: Event<Def>) => void,
+  func: (db: Database.TxOrDb, data: Event<Def>["data"], event: Event<Def>, context: { replay: boolean }) => void,
 ): [Definition, ProjectorFunc] {
   return [def, func as ProjectorFunc]
 }
@@ -407,6 +413,7 @@ function process<Def extends Definition>(
     pending?: Promise<void>[]
     ownerID?: string
     experimentalWorkspaces: boolean
+    replay?: boolean
   },
 ) {
   if (projectors == null) {
@@ -420,9 +427,9 @@ function process<Def extends Definition>(
   }
 
   Database.transaction((tx) => {
-    projector(tx, event.data, event)
+    projector(tx, event.data, event, { replay: !!options.replay })
 
-    if (options.experimentalWorkspaces) {
+    if (options.experimentalWorkspaces || def.durable) {
       tx.insert(EventSequenceTable)
         .values({
           aggregate_id: event.aggregateID,
@@ -487,6 +494,31 @@ function process<Def extends Definition>(
       }
     })
   })
+}
+
+// For projector-owned outbox events. Caller must already hold the transaction;
+// projection and its independent durable log are committed (or rolled back) together.
+export function appendDurable<Def extends Definition>(db: Database.TxOrDb, def: Def, data: Event<Def>["data"]) {
+  if (!def.durable) throw new Error("Transactional append requires a durable definition")
+  const aggregateID = (data as Record<string, string>)[def.aggregate]
+  const latest = db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, aggregateID)).get()
+  const event = { id: EventID.ascending(), seq: (latest?.seq ?? -1) + 1, aggregateID, data }
+  const projector = projectors?.get(versionedType(def.type, def.version))
+  if (!projector) throw new Error(`Projector not found: ${def.type}`)
+  projector(db, data, event, { replay: false })
+  db.insert(EventSequenceTable)
+    .values({ aggregate_id: aggregateID, seq: event.seq })
+    .onConflictDoUpdate({ target: EventSequenceTable.aggregate_id, set: { seq: event.seq } })
+    .run()
+  db.insert(EventTable)
+    .values({
+      id: event.id,
+      aggregate_id: aggregateID,
+      seq: event.seq,
+      type: versionedType(def.type, def.version),
+      data: data as Record<string, unknown>,
+    })
+    .run()
 }
 
 export function effectPayloads() {

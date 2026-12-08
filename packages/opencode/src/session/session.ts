@@ -32,8 +32,11 @@ import { ProjectTable } from "../project/project.sql"
 import { Storage } from "@/storage/storage"
 import * as Log from "@opencode-ai/core/util/log"
 import { MessageV2 } from "./message-v2"
-import { CodeModeState } from "./code-mode-state"
-import { SessionInstructionState } from "./instruction-state"
+import { SessionFork } from "./fork"
+import { SessionHistory } from "./history"
+import { SessionStatus } from "./status"
+import { SessionLineage } from "./lineage"
+import { LegacyInput } from "./fork-schema"
 import { appendStreamingText, hasStreamingText, withStreamingText } from "./streaming-text"
 import type { InstanceContext } from "../project/instance-context"
 import { InstanceState } from "@/effect/instance-state"
@@ -204,16 +207,6 @@ export function toRow(info: Info) {
   }
 }
 
-function getForkedTitle(title: string): string {
-  const match = title.match(/^(.+) \(fork #(\d+)\)$/)
-  if (match) {
-    const base = match[1]
-    const num = parseInt(match[2], 10)
-    return `${base} (fork #${num + 1})`
-  }
-  return `${title} (fork #1)`
-}
-
 function sessionPath(worktree: string, cwd: string) {
   return path.relative(path.resolve(worktree), cwd).replaceAll("\\", "/")
 }
@@ -333,10 +326,8 @@ export const CreateInput = Schema.optional(
 )
 export type CreateInput = Types.DeepMutable<Schema.Schema.Type<typeof CreateInput>>
 
-export const ForkInput = Schema.Struct({
-  sessionID: SessionID,
-  messageID: Schema.optional(MessageID),
-})
+export const ForkInput = LegacyInput
+export type ForkInput = typeof ForkInput.Type
 export const GetInput = SessionID
 export const ChildrenInput = SessionID
 export const RemoveInput = SessionID
@@ -609,7 +600,7 @@ export interface Interface {
     workspaceID?: WorkspaceID | null
     archived?: boolean
   }) => Effect.Effect<Info>
-  readonly fork: (input: { sessionID: SessionID; messageID?: MessageID }) => Effect.Effect<Info, NotFound>
+  readonly fork: (input: ForkInput) => Effect.Effect<Info, NotFound>
   /** Rebind an existing session to the currently provided Instance context. */
   readonly relocate: (sessionID: SessionID, options?: { preserveProject?: boolean }) => Effect.Effect<Info, NotFound>
   readonly touch: (sessionID: SessionID) => Effect.Effect<void>
@@ -676,7 +667,14 @@ const db = <T>(fn: (d: Parameters<typeof Database.use>[0] extends (trx: infer D)
 export const layer: Layer.Layer<
   Service,
   never,
-  BackgroundJob.Service | Bus.Service | Storage.Service | SyncEvent.Service | RuntimeFlags.Service
+  | BackgroundJob.Service
+  | Bus.Service
+  | Storage.Service
+  | SyncEvent.Service
+  | RuntimeFlags.Service
+  | SessionHistory.Service
+  | SessionStatus.Service
+  | SessionLineage.Service
 > = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -685,6 +683,9 @@ export const layer: Layer.Layer<
     const storage = yield* Storage.Service
     const sync = yield* SyncEvent.Service
     const flags = yield* RuntimeFlags.Service
+    const history = yield* SessionHistory.Service
+    const status = yield* SessionStatus.Service
+    const lineage = yield* SessionLineage.Service
 
     const createNext = Effect.fn("Session.createNext")(function* (input: {
       id?: SessionID
@@ -804,7 +805,7 @@ export const layer: Layer.Layer<
       return rows.map(fromRow)
     })
 
-    const remove: Interface["remove"] = Effect.fnUntraced(function* (sessionID: SessionID) {
+    const removeUnlocked: Interface["remove"] = Effect.fnUntraced(function* (sessionID: SessionID) {
       const session = yield* get(sessionID)
       try {
         // `remove` needs to work in all cases, such as broken sessions that
@@ -827,6 +828,8 @@ export const layer: Layer.Layer<
         log.error(e)
       }
     })
+
+    const remove: Interface["remove"] = (sessionID) => history.withLock(sessionID, removeUnlocked(sessionID))
 
     const updateMessage = <T extends MessageV2.Info>(msg: T): Effect.Effect<T> =>
       Effect.gen(function* () {
@@ -980,72 +983,13 @@ export const layer: Layer.Layer<
       })
     })
 
-    const fork = Effect.fn("Session.fork")(function* (input: { sessionID: SessionID; messageID?: MessageID }) {
-      const startedAt = Date.now()
-      const ctx = yield* InstanceState.context
-      log.info("fork started", {
-        sourceSessionID: input.sessionID,
-        messageID: input.messageID,
-      })
-      const original = yield* get(input.sessionID)
-      const title = getForkedTitle(original.title)
-      const session = yield* createNext({
-        directory: ctx.directory,
-        path: sessionPath(ctx.worktree, ctx.directory),
-        workspaceID: original.workspaceID,
-        title,
-      })
-      const msgs = yield* messages({ sessionID: input.sessionID })
-      log.info("fork history loaded", {
-        sourceSessionID: input.sessionID,
-        targetSessionID: session.id,
-        messages: msgs.length,
-        parts: msgs.reduce((total, msg) => total + msg.parts.length, 0),
-        duration: Date.now() - startedAt,
-      })
-      const idMap = new Map<string, MessageID>()
-      let messageCount = 0
-      let partCount = 0
-
-      for (const msg of msgs) {
-        if (input.messageID && msg.info.id >= input.messageID) break
-        const newID = MessageID.ascending()
-        idMap.set(msg.info.id, newID)
-
-        const parentID = msg.info.role === "assistant" && msg.info.parentID ? idMap.get(msg.info.parentID) : undefined
-        const cloned = yield* updateMessage({
-          ...msg.info,
-          sessionID: session.id,
-          id: newID,
-          ...(parentID && { parentID }),
-        })
-        messageCount++
-
-        for (const part of msg.parts) {
-          const p: MessageV2.Part = {
-            ...part,
-            id: PartID.ascending(),
-            messageID: cloned.id,
-            sessionID: session.id,
-          }
-          if (p.type === "compaction" && p.tail_start_id) {
-            p.tail_start_id = idMap.get(p.tail_start_id)
-          }
-          yield* updatePart(p)
-          partCount++
-        }
-      }
-      CodeModeState.copy(input.sessionID, session.id, idMap)
-      SessionInstructionState.copy(input.sessionID, session.id, idMap)
-      log.info("fork completed", {
-        sourceSessionID: input.sessionID,
-        targetSessionID: session.id,
-        messages: messageCount,
-        parts: partCount,
-        duration: Date.now() - startedAt,
-      })
-      return session
-    })
+    const fork: Interface["fork"] = (input) =>
+      SessionFork.execute({ get, messages, updateMessage, updatePart, setTitle, setChannel }, input).pipe(
+        Effect.provideService(SessionHistory.Service, history),
+        Effect.provideService(SessionStatus.Service, status),
+        Effect.provideService(SessionLineage.Service, lineage),
+        Effect.provideService(SyncEvent.Service, sync),
+      )
 
     const patch = (sessionID: SessionID, info: Patch, options?: { awaitPublish?: boolean }) =>
       sync.run(Event.Updated, { sessionID, info }, options)
@@ -1437,6 +1381,9 @@ export const layer: Layer.Layer<
 )
 
 export const defaultLayer = layer.pipe(
+  Layer.provide(SessionHistory.defaultLayer),
+  Layer.provide(SessionStatus.defaultLayer),
+  Layer.provide(SessionLineage.defaultLayer),
   Layer.provide(BackgroundJob.defaultLayer),
   Layer.provide(Bus.layer),
   Layer.provide(Storage.defaultLayer),

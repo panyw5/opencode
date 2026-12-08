@@ -31,7 +31,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       protocolVersion: process.env.ACP_FIXTURE_VERSION ? 999 : 1,
       agentCapabilities: {
         loadSession: process.env.ACP_FIXTURE_LOAD_SESSION === "1",
-        ...(process.env.ACP_FIXTURE_LIST_SESSIONS === "1" ? { sessionCapabilities: { list: {} } } : {}),
+        sessionCapabilities: {
+          ...(process.env.ACP_FIXTURE_LIST_SESSIONS === "1" ? { list: {} } : {}),
+          ...(process.env.ACP_FIXTURE_FORK ? { fork: process.env.ACP_FIXTURE_FORK === "null" ? null : {} } : {}),
+        },
       },
       agentInfo: { name: "fixture", version: "1" },
       ...(process.env.ACP_FIXTURE_AUTH
@@ -49,6 +52,19 @@ for await (const line of createInterface({ input: process.stdin })) {
           }
         : {}),
     })
+  } else if (method === "session/fork") {
+    if (process.env.ACP_FIXTURE_FORK === "disconnect") process.exit(4)
+    if (process.env.ACP_FIXTURE_FORK === "method-missing") {
+      send({ id, error: { code: -32601, message: "Method not found" } })
+      continue
+    }
+    const next =
+      process.env.ACP_FIXTURE_FORK === "same"
+        ? params.sessionId
+        : process.env.ACP_FIXTURE_FORK === "empty"
+          ? ""
+          : `forked-${params.sessionId}`
+    reply(id, { sessionId: next })
   } else if (method === "session/list") {
     reply(id, {
       nextCursor: null,
@@ -196,7 +212,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (prompt === "permission" || prompt.endsWith("\n\npermission")) {
       pendingPermission = id
       if (process.env.ACP_FIXTURE_SPARSE_PERMISSION) {
-        update({ sessionUpdate: "tool_call", toolCallId: "read-1", title: "Read fixture", kind: "read", status: "pending" })
+        update({
+          sessionUpdate: "tool_call",
+          toolCallId: "read-1",
+          title: "Read fixture",
+          kind: "read",
+          status: "pending",
+        })
         update({
           sessionUpdate: "tool_call_update",
           toolCallId: "read-1",
@@ -209,12 +231,14 @@ for await (const line of createInterface({ input: process.stdin })) {
         method: "session/request_permission",
         params: {
           sessionId,
-          toolCall: process.env.ACP_FIXTURE_SPARSE_PERMISSION ? { toolCallId: "read-1" } : {
-            toolCallId: "read-1",
-            title: "Read fixture",
-            kind: "read",
-            locations: process.env.ACP_FIXTURE_EMPTY_LOCATIONS ? [] : [{ path: process.cwd() }],
-          },
+          toolCall: process.env.ACP_FIXTURE_SPARSE_PERMISSION
+            ? { toolCallId: "read-1" }
+            : {
+                toolCallId: "read-1",
+                title: "Read fixture",
+                kind: "read",
+                locations: process.env.ACP_FIXTURE_EMPTY_LOCATIONS ? [] : [{ path: process.cwd() }],
+              },
           options: [
             { optionId: "allow", name: "Allow", kind: "allow_once" },
             { optionId: "reject", name: "Reject", kind: "reject_once" },

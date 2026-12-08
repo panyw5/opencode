@@ -7,6 +7,8 @@ import { PermissionID } from "@/permission/schema"
 import { Plugin } from "@/plugin"
 import { SessionShare } from "@/share/session"
 import { Session } from "@/session/session"
+import { ForkError } from "@/session/fork-schema"
+import { SessionForkError as ApiForkError, type ApiNotFoundError } from "../errors"
 import { SessionCompaction } from "@/session/compaction"
 import { MessageV2 } from "@/session/message-v2"
 import { SessionPrompt } from "@/session/prompt"
@@ -1138,9 +1140,22 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload?: typeof ForkPayload.Type
     }) {
-      yield* requireRegularSession(ctx.params.sessionID)
+      yield* requireSession(ctx.params.sessionID)
       return yield* SessionError.mapStorageNotFound(
-        session.fork({ sessionID: ctx.params.sessionID, messageID: ctx.payload?.messageID }),
+        session.fork({ ...ctx.payload, sessionID: ctx.params.sessionID }),
+      ).pipe(
+        Effect.catchCause((cause): Effect.Effect<never, ApiForkError | ApiNotFoundError> => {
+          const error = Cause.squash(cause)
+          if (error instanceof ForkError)
+            return Effect.fail(
+              new ApiForkError({
+                code: error.code,
+                message: error.message,
+                ...(error.forkID ? { forkID: error.forkID } : {}),
+              }),
+            )
+          return Effect.failCause(cause)
+        }),
       )
     })
 

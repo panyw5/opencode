@@ -17,6 +17,7 @@ import * as HttpSessionError from "../../src/server/routes/instance/httpapi/hand
 import { SessionPaths } from "../../src/server/routes/instance/httpapi/groups/session"
 import { Session } from "@/session/session"
 import { SessionStatus } from "@/session/status"
+import { SessionLineage } from "@/session/lineage"
 import { isQueuedPrompt } from "@/session/queued-message"
 import { MessageID, PartID, SessionID, type SessionID as SessionIDType } from "../../src/session/schema"
 import { MessageV2 } from "../../src/session/message-v2"
@@ -264,6 +265,32 @@ afterEach(async () => {
 })
 
 describe("session HttpApi", () => {
+  it.instance("fork payload preserves stable request IDs and returns declared strategy conflicts", () =>
+    Effect.gen(function* () {
+      const { directory } = yield* TestInstance
+      const source = yield* createSession({ title: "HTTP fork" })
+      const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+      const url = pathFor(SessionPaths.fork, { sessionID: source.id })
+      const input = {
+        requestID: "http-idempotent-fork",
+        strategy: "native-copy",
+        anchor: { kind: "end", basis: "local-snapshot" },
+        target: { backend: "native" },
+      }
+      const first = yield* requestJson<Session.Info>(url, { headers, method: "POST", body: JSON.stringify(input) })
+      const again = yield* requestJson<Session.Info>(url, { headers, method: "POST", body: JSON.stringify(input) })
+      expect(again.id).toBe(first.id)
+      expect(first.parentID).toBeUndefined()
+      const conflict = yield* request(url, {
+        headers,
+        method: "POST",
+        body: JSON.stringify({ ...input, strategy: "context-seed" }),
+      })
+      expect(conflict.status).toBe(409)
+      expect(yield* responseJson(conflict)).toMatchObject({ _tag: "SessionForkError", code: "IDEMPOTENCY_CONFLICT" })
+    }),
+  )
+
   it.instance("copies conversation into a registered non-git project without transferring runtime settings", () =>
     Effect.gen(function* () {
       const { directory } = yield* TestInstance
@@ -271,6 +298,21 @@ describe("session HttpApi", () => {
       const { project, location } = yield* Project.use.fromDirectory(target, { visibility: "user" })
       const source = yield* createSession({ title: "Transfer copy", agent: "build" })
       const original = yield* createTextMessage(source.id, "Keep this conversation")
+      yield* Session.use.updateMessage({
+        id: MessageID.ascending(),
+        sessionID: source.id,
+        role: "assistant",
+        parentID: original.info.id,
+        agent: "build",
+        mode: "build",
+        modelID: ModelID.make("test"),
+        providerID: ProviderID.make("test"),
+        path: { cwd: directory, root: directory },
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        time: { created: original.info.time.created + 1, completed: original.info.time.created + 1 },
+        finish: "stop",
+      })
       yield* Session.use.setPermission({
         sessionID: source.id,
         permission: [{ permission: "edit", pattern: "*", action: "allow" }],
@@ -289,6 +331,12 @@ describe("session HttpApi", () => {
       expect(copy.id).not.toBe(source.id)
       expect(copy.permission).toBeUndefined()
       expect(copy.agent).toBeUndefined()
+      expect(SessionLineage.byTarget(copy.id)).toMatchObject({
+        sourceSessionID: source.id,
+        strategy: "native-copy",
+        origin: "transfer-copy",
+        status: "ready",
+      })
       expect((yield* Session.use.get(source.id)).directory).toBe(directory)
       const [message] = yield* Session.use.messages({ sessionID: copy.id })
       expect(message.info.id).not.toBe(original.info.id)
@@ -302,7 +350,12 @@ describe("session HttpApi", () => {
       const copiedLegacy = Database.use((db) =>
         db.select().from(SessionMessageTable).where(eq(SessionMessageTable.session_id, copy.id)).all(),
       )
-      expect(copiedLegacy).toMatchObject([{ type: "assistant", seq: 0 }])
+      // The copied legacy prefix is authoritative. Do not guess a mapping to
+      // the unrelated v2 fixture assistant by its timestamp or text.
+      expect(copiedLegacy).toMatchObject([
+        { type: "user", seq: 0, data: { text: "Keep this conversation" } },
+        { type: "assistant", seq: 1 },
+      ])
     }),
   )
 
@@ -313,6 +366,7 @@ describe("session HttpApi", () => {
       const { project, location } = yield* Project.use.fromDirectory(target, { visibility: "user" })
       const source = yield* createSession({ title: "Transfer move" })
       const { info, part } = yield* createTextMessage(source.id, "Do not cascade-delete me")
+      const branch = yield* Session.use.fork({ sessionID: source.id, messageID: info.id })
       const patch = yield* Session.use.updatePart({
         id: PartID.ascending(),
         messageID: info.id,
@@ -349,6 +403,10 @@ describe("session HttpApi", () => {
         path: "",
       })
       expect(moved.revert).toBeUndefined()
+      expect(SessionLineage.byTarget(branch.id)).toMatchObject({
+        source: { directory: target, locationID: location.id },
+      })
+      expect(SessionLineage.byTarget(branch.id)?.sourceDeleted).toBeUndefined()
       const [message] = yield* Session.use.messages({ sessionID: moved.id })
       expect(message.info.id).toBe(info.id)
       expect(message.parts).toEqual([part, { ...patch, historical: true }])

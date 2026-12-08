@@ -126,7 +126,9 @@ export class AcpAgentClient {
                 log.warn(`timeout session=${this.sessionID ?? "initializing"} kind=${timeoutKind} ms=${timeout}`)
                 void this.cancel().finally(() => this.stop())
                 reject(
-                  new Error(`ACP operation timed out after ${timeout}ms${timeoutKind === "idle" ? " without activity" : ""}`),
+                  new Error(
+                    `ACP operation timed out after ${timeout}ms${timeoutKind === "idle" ? " without activity" : ""}`,
+                  ),
                 )
               }, timeout)
             }
@@ -153,6 +155,7 @@ export class AcpAgentClient {
       /** Stop right after session/load — used by history previews that must not
          select models or fall back to session/new. */
       loadOnly?: boolean
+      strictResume?: boolean
     } = {},
   ) {
     if (signal.aborted) throw new Error("ACP startup aborted")
@@ -277,7 +280,8 @@ export class AcpAgentClient {
               : (this.options.mcpServers ?? [])
           const resumable = Boolean(options.resumeSessionID && init.agentCapabilities?.loadSession)
           if (options.resumeSessionID && !resumable) {
-            if (options.loadOnly) throw new Error("The agent does not support loading existing sessions")
+            if (options.loadOnly || options.strictResume)
+              throw new Error("The agent does not support loading existing sessions")
             log.warn(`agent does not support loadSession; starting a new session requested=${options.resumeSessionID}`)
           }
           const loadSession = () =>
@@ -425,6 +429,40 @@ export class AcpAgentClient {
 
   get canListSessions() {
     return Boolean(this.capabilities?.sessionCapabilities?.list)
+  }
+
+  get canForkSession() {
+    return (
+      this.capabilities?.sessionCapabilities?.fork != null &&
+      typeof this.connection?.unstable_forkSession === "function"
+    )
+  }
+
+  /** Only SDK 0.21's remote tail; there is deliberately no historical anchor. */
+  async forkSession(sourceSessionID: string, signal: AbortSignal) {
+    const connection = this.connection
+    if (!connection || !this.canForkSession) throw new Error("ACP agent does not advertise session/fork")
+    if (!this.capabilities?.loadSession) throw new Error("ACP fork requires restart-safe session/load")
+    const mcpServers =
+      typeof this.options.mcpServers === "function"
+        ? this.options.mcpServers(this.capabilities)
+        : (this.options.mcpServers ?? [])
+    return this.bounded(
+      () => connection.unstable_forkSession({ sessionId: sourceSessionID, cwd: this.options.cwd, mcpServers }),
+      signal,
+      30000,
+    )
+  }
+
+  async createSession(signal: AbortSignal) {
+    const connection = this.connection
+    if (!connection) throw new Error("ACP client is not initialized")
+    if (!this.capabilities?.loadSession) throw new Error("ACP seed target requires restart-safe session/load")
+    const mcpServers =
+      typeof this.options.mcpServers === "function"
+        ? this.options.mcpServers(this.capabilities)
+        : (this.options.mcpServers ?? [])
+    return this.bounded(() => connection.newSession({ cwd: this.options.cwd, mcpServers }), signal, 30000)
   }
 
   /** Lists the agent's own sessions. Call after start({ initializeOnly: true }); no session is required. */

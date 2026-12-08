@@ -33,6 +33,13 @@ import { MessageID, PartID, SessionID } from "./schema"
 import { Session } from "./session"
 import { SessionStatus } from "./status"
 import { SessionSummary } from "./summary"
+import { SessionFork } from "./fork"
+import { SessionLineage } from "./lineage"
+import { clone } from "./fork-history"
+import { mirror } from "./fork-mirror"
+import { CodeModeState } from "./code-mode-state"
+import { SessionInstructionState } from "./instruction-state"
+import type { MessageV2 } from "./message-v2"
 import {
   MessageTable,
   PartTable,
@@ -87,6 +94,22 @@ function sourceRow(db: TxOrDb, id: SessionID, source: InstanceContext) {
 
 function restriction(db: TxOrDb, row: typeof SessionTable.$inferSelect, mode: Input["mode"]) {
   const id = row.id
+  SessionLineage.assertNoPendingSeed(id)
+  if (mode === "copy") {
+    const messages = db
+      .select()
+      .from(MessageTable)
+      .where(eq(MessageTable.session_id, id))
+      .orderBy(asc(MessageTable.time_created), asc(MessageTable.id))
+      .all()
+    if (!messages.length && db.select().from(SessionMessageTable).where(eq(SessionMessageTable.session_id, id)).get())
+      return "V2-only history requires an explicit context-seed fork before copying."
+    if (
+      messages.at(-1)?.data.role === "user" ||
+      messages.some((m) => m.data.role === "assistant" && !m.data.time.completed)
+    )
+      return "Finish the current turn before copying this session."
+  }
   if (
     row.workspace_id ||
     db
@@ -129,60 +152,35 @@ function restriction(db: TxOrDb, row: typeof SessionTable.$inferSelect, mode: In
   return undefined
 }
 
-function copyHistory(db: TxOrDb, source: SessionID, target: SessionID) {
+function copyHistory(db: TxOrDb, source: SessionID, target: SessionID, info: Session.Info) {
   const messages = db
     .select()
     .from(MessageTable)
     .where(eq(MessageTable.session_id, source))
     .orderBy(asc(MessageTable.time_created), asc(MessageTable.id))
     .all()
-  const ids = new Map(messages.map((msg) => [msg.id, MessageID.ascending()]))
-  for (const message of messages) {
-    const id = ids.get(message.id)
-    if (!id) throw new Error(`Missing transfer ID for ${message.id}`)
-    const data = message.data
-    db.insert(MessageTable)
-      .values({
-        ...message,
-        id,
-        session_id: target,
-        data: data.role === "assistant" ? { ...data, parentID: ids.get(data.parentID) ?? data.parentID } : data,
-      })
-      .run()
-  }
-  for (const part of db
-    .select()
-    .from(PartTable)
-    .where(eq(PartTable.session_id, source))
-    .orderBy(asc(PartTable.id))
-    .all()) {
-    const messageID = ids.get(part.message_id)
-    if (!messageID) throw new Error(`Missing transfer message for ${part.id}`)
-    const id = PartID.ascending()
-    const data =
-      part.data.type === "compaction" && "tail_start_id" in part.data && typeof part.data.tail_start_id === "string"
-        ? { ...part.data, tail_start_id: ids.get(MessageID.make(part.data.tail_start_id)) }
-        : part.data.type === "patch"
-          ? { ...part.data, historical: true }
-          : part.data
-    db.insert(PartTable)
-      .values({ ...part, id, session_id: target, message_id: messageID, data })
-      .run()
-    if (data.type === "text" && "text" in data && typeof data.text === "string") {
-      SessionContentSearch.insertNew(db, { ...data, type: "text", text: data.text, id, sessionID: target, messageID })
+  const parts = db.select().from(PartTable).where(eq(PartTable.session_id, source)).orderBy(asc(PartTable.id)).all()
+  const history: MessageV2.WithParts[] = messages.map((m) => ({
+    info: { ...m.data, id: m.id, sessionID: source },
+    parts: parts
+      .filter((p) => p.message_id === m.id)
+      .map((p) => ({ ...p.data, id: p.id, sessionID: source, messageID: m.id }) as MessageV2.Part),
+  }))
+  const frozen = SessionFork.resolve(history, { kind: "end", basis: "local-snapshot" }, info)
+  const copied = clone(frozen, target)
+  for (const message of copied.messages) {
+    const { id, sessionID, ...data } = message.info
+    db.insert(MessageTable).values({ id, session_id: sessionID, time_created: data.time.created, data }).run()
+    for (const part of message.parts) {
+      const { id, messageID, sessionID, ...data } = part
+      db.insert(PartTable).values({ id, session_id: sessionID, message_id: messageID, data }).run()
+      if (part.type === "text") SessionContentSearch.insertNew(db, part)
     }
   }
-  for (const message of db
-    .select()
-    .from(SessionMessageTable)
-    .where(eq(SessionMessageTable.session_id, source))
-    .orderBy(asc(SessionMessageTable.time_created), asc(SessionMessageTable.id))
-    .all()) {
-    const data = message.type === "synthetic" ? { ...message.data, sessionID: target } : message.data
-    db.insert(SessionMessageTable)
-      .values({ ...message, id: SessionMessage.ID.create(), session_id: target, data })
-      .run()
-  }
+  mirror(target, copied.messages)
+  CodeModeState.copy(source, target, copied.ids)
+  SessionInstructionState.copy(source, target, copied.ids)
+  return frozen
 }
 
 export const layer = Layer.effect(
@@ -299,6 +297,11 @@ export const layer = Layer.effect(
                     db.delete(InstructionSnapshotTable).where(eq(InstructionSnapshotTable.session_id, id)).run()
                     db.delete(CodeModeInstructionTable).where(eq(CodeModeInstructionTable.session_id, id)).run()
                     db.delete(SessionContextEpochTable).where(eq(SessionContextEpochTable.session_id, id)).run()
+                    SessionLineage.relocate(db, id, {
+                      projectID: project.id,
+                      locationID: location.id,
+                      directory: target.directory,
+                    })
                     return { before: Session.fromRow(row), info: Session.fromRow({ ...row, ...binding }), target }
                   }
                   const copy = {
@@ -307,9 +310,17 @@ export const layer = Layer.effect(
                     id: SessionID.descending(),
                     slug: Slug.create(),
                     time_favorited: null,
+                    cost: 0,
+                    tokens_input: 0,
+                    tokens_output: 0,
+                    tokens_reasoning: 0,
+                    tokens_cache_read: 0,
+                    tokens_cache_write: 0,
+                    time_archived: null,
                   }
                   db.insert(SessionTable).values(copy).run()
-                  copyHistory(db, id, copy.id)
+                  const messages = copyHistory(db, id, copy.id, Session.fromRow(row))
+                  SessionFork.recordTransferCopy(db, Session.fromRow(row), Session.fromRow(copy), messages)
                   return { info: Session.fromRow(copy), target }
                 },
                 { behavior: "immediate", operation: "session transfer" },

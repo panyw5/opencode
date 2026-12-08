@@ -31,6 +31,7 @@ import {
   InvalidRequestError,
   PermissionNotFoundError,
   SessionBusyError,
+  SessionForkError,
 } from "../errors"
 import { described } from "./metadata"
 import { QueryBoolean } from "./query"
@@ -565,7 +566,7 @@ export const SessionApi = HttpApi.make("session")
           query: WorkspaceRoutingQuery,
           payload: Schema.optional(ForkPayload),
           success: described(Session.Info, "200"),
-          error: [HttpApiError.BadRequest, ApiNotFoundError],
+          error: [HttpApiError.BadRequest, ApiNotFoundError, SessionForkError],
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "session.fork",

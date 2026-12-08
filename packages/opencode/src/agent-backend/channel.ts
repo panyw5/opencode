@@ -18,6 +18,8 @@ import { MessageV2 } from "@/session/message-v2"
 import { MessageID, PartID, SessionID } from "@/session/schema"
 import { Session } from "@/session/session"
 import { SessionStatus } from "@/session/status"
+import { SessionLineage } from "@/session/lineage"
+import { SessionHistory } from "@/session/history"
 import { makeTranscriptProjector } from "@/session/transcript-projector"
 import { buildConsultMentionGuidance } from "@/tool/consult-mention"
 import * as ExternalAttachment from "@/tool/external-attachment"
@@ -105,6 +107,7 @@ export const layer = Layer.effect(
     const plugin = yield* Plugin.Service
     const registry = yield* ToolRegistry.Service
     const config = yield* Config.Service
+    const history = yield* SessionHistory.Service
 
     const state = yield* InstanceState.make<State>(
       Effect.fn("SessionChannel.state")(function* () {
@@ -209,6 +212,9 @@ export const layer = Layer.effect(
       info: Config.Info,
       signal: AbortSignal,
     ) {
+      const fork = SessionLineage.byTarget(session.id)
+      if (fork && (!channel.acpSessionID || channel.acpSessionID !== fork.remoteSessionID))
+        throw new Error("Fork channel has no verified independent ACP identity")
       const selection = info.agent_backends?.[channel.advisor]
       if (!selection || selection.type !== "acp")
         throw new Error(
@@ -347,7 +353,10 @@ export const layer = Layer.effect(
       const started = Date.now()
       const result = yield* Effect.exit(
         Effect.promise((interrupted) =>
-          client.start(AbortSignal.any([interrupted, signal]), { resumeSessionID: channel.acpSessionID }),
+          client.start(AbortSignal.any([interrupted, signal]), {
+            resumeSessionID: channel.acpSessionID,
+            strictResume: !!SessionLineage.byTarget(session.id),
+          }),
         ),
       )
       if (Exit.isFailure(result)) {
@@ -458,15 +467,17 @@ export const layer = Layer.effect(
         log.info(
           `turn start hook session=${session.id} advisor=${channel.advisor} provider=${providerID} model=${modelID}`,
         )
-        yield* options.onTurnStart({ session, providerID, modelID }).pipe(
-          Effect.catchCause((cause) =>
-            Effect.sync(() =>
-              log.warn(
-                `turn start hook failed session=${session.id} advisor=${channel.advisor} cause=${Cause.pretty(cause)}`,
+        yield* options
+          .onTurnStart({ session, providerID, modelID })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.sync(() =>
+                log.warn(
+                  `turn start hook failed session=${session.id} advisor=${channel.advisor} cause=${Cause.pretty(cause)}`,
+                ),
               ),
             ),
-          ),
-        )
+          )
       }
 
       const names = input.parts.flatMap((part) => (part.type === "agent" ? [part.name] : []))
@@ -515,7 +526,10 @@ export const layer = Layer.effect(
       const questionGuidance = entry.consultTools.has("question")
         ? "When you need the user to choose between options, use the question tool from the opencode-tools MCP server instead of your native ask_question tool or a numbered list in chat. Continue based on the tool result."
         : undefined
-      const prompt = [text || "Continue.", consultGuidance, questionGuidance, context].filter(Boolean).join("\n\n")
+      const seed = SessionLineage.admitSeed(session.id, userID, "unknown")
+      const prompt = [seed, text || "Continue.", consultGuidance, questionGuidance, context]
+        .filter(Boolean)
+        .join("\n\n")
       const supportsImage = Boolean(entry.client.capabilities?.promptCapabilities?.image)
       const blocks = yield* promptBlocks(input.parts, prompt, supportsImage)
       const timeout = info.agent_channels?.timeout_ms
@@ -523,6 +537,7 @@ export const layer = Layer.effect(
         `prompt session=${session.id} advisor=${channel.advisor} chars=${prompt.length} blocks=${blocks.length} consultGuidance=${Boolean(consultGuidance)} model=${modelID} timeoutMs=${timeout ?? "none"}`,
       )
       const outcome = yield* Effect.exit(Effect.promise(() => entry.client.prompt(blocks, abort.signal, timeout)))
+      if (Exit.isSuccess(outcome)) SessionLineage.settleSeed(session.id)
 
       if (entry.timer) {
         clearTimeout(entry.timer)
@@ -560,12 +575,26 @@ export const layer = Layer.effect(
     // lease. Without a session-run lease, LocationLifecycle idle disposal
     // tears down the instance and SIGKILLs the ACP subprocess mid-turn.
     const prompt = Effect.fn("SessionChannel.prompt")(function* (input: PromptInput, options?: PromptOptions) {
+      SessionLineage.assertReady(input.sessionID)
+      SessionLineage.seedText(input.sessionID)
       const ctx = yield* InstanceState.context
       return yield* LocationLifecycle.lease(
         { directory: ctx.directory, purpose: "session-run" },
         Effect.gen(function* () {
           log.info(`lease acquired session=${input.sessionID} directory=${ctx.directory}`)
           const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
+          if (session.directory !== ctx.directory) throw new Error("Channel input belongs to another session location")
+          const admitted = SessionLineage.byTarget(session.id)?.seed
+          if (input.messageID && admitted?.messageID === input.messageID && admitted.delivery === "admitted") {
+            const replay = yield* sessions
+              .findMessage(
+                session.id,
+                (m) =>
+                  m.info.id === input.messageID || (m.info.role === "assistant" && m.info.parentID === input.messageID),
+              )
+              .pipe(Effect.orDie)
+            if (Option.isSome(replay)) return replay.value
+          }
           const channel = session.channel
           if (!channel) throw new Error("Session is not bound to an external channel")
           if (session.external) throw new Error("External CLI sessions cannot use a channel")
@@ -573,27 +602,48 @@ export const layer = Layer.effect(
           const info = yield* config.get()
           const current = yield* InstanceState.get(state)
           yield* reap(current, info)
-          const entry = yield* ensure(current, session, channel, info)
+          const entry = yield* history.withLock(
+            session.id,
+            Effect.gen(function* () {
+              SessionLineage.assertReady(session.id)
+              yield* status.set(session.id, { type: "busy" })
+              return yield* ensure(current, session, channel, info).pipe(
+                Effect.onExit((exit) =>
+                  Exit.isFailure(exit) ? status.set(session.id, { type: "idle" }) : Effect.void,
+                ),
+              )
+            }),
+          )
           return yield* entry.semaphore.withPermit(
-            runTurn(entry, session, info, input, options).pipe(
-              Effect.ensuring(
+            history
+              .withLock(
+                session.id,
                 Effect.gen(function* () {
-                  entry.busy = false
-                  entry.abort = undefined
-                  entry.bridge = undefined
-                  entry.live = undefined
-                  entry.projector = undefined
-                  AgentToolHost.unregisterSink(session.id, entry.sink)
-                  entry.sink = undefined
-                  entry.lastUsed = Date.now()
-                  if (entry.timer) {
-                    clearTimeout(entry.timer)
-                    entry.timer = undefined
-                  }
-                  yield* status.set(session.id, { type: "idle" })
+                  SessionLineage.assertReady(session.id)
+                  SessionLineage.seedText(session.id)
+                  yield* status.set(session.id, { type: "busy" })
                 }),
+              )
+              .pipe(
+                Effect.andThen(runTurn(entry, session, info, input, options)),
+                Effect.ensuring(
+                  Effect.gen(function* () {
+                    entry.busy = false
+                    entry.abort = undefined
+                    entry.bridge = undefined
+                    entry.live = undefined
+                    entry.projector = undefined
+                    AgentToolHost.unregisterSink(session.id, entry.sink)
+                    entry.sink = undefined
+                    entry.lastUsed = Date.now()
+                    if (entry.timer) {
+                      clearTimeout(entry.timer)
+                      entry.timer = undefined
+                    }
+                    yield* status.set(session.id, { type: "idle" })
+                  }),
+                ),
               ),
-            ),
           )
         }).pipe(
           Effect.ensuring(
@@ -676,6 +726,7 @@ export const layer = Layer.effect(
 )
 
 export const defaultLayer = layer.pipe(
+  Layer.provide(SessionHistory.defaultLayer),
   Layer.provide(Session.defaultLayer),
   Layer.provide(SessionStatus.defaultLayer),
   Layer.provide(BackgroundShell.defaultLayer),
@@ -749,33 +800,28 @@ function promptBlocks(parts: PromptInput["parts"], text: string, supportsImage: 
   if (!supportsImage)
     return Effect.forEach(images, (item) =>
       ExternalAttachment.resolveImagePath(item.part).pipe(
-        Effect.map(
-          (file): ContentBlock | undefined =>
-            file
-              ? {
-                  type: "resource_link",
-                  uri: file.includes("://") ? file : pathToFileURL(file).toString(),
-                  name: item.part.filename ?? file,
-                  mimeType: item.mime,
-                }
-              : undefined,
+        Effect.map((file): ContentBlock | undefined =>
+          file
+            ? {
+                type: "resource_link",
+                uri: file.includes("://") ? file : pathToFileURL(file).toString(),
+                name: item.part.filename ?? file,
+                mimeType: item.mime,
+              }
+            : undefined,
         ),
         Effect.catch(() => Effect.succeed(undefined)),
       ),
     ).pipe(
       Effect.map((items) => [{ type: "text" as const, text }, ...items.filter((item) => item !== undefined)]),
       Effect.tap((blocks) =>
-        Effect.sync(() =>
-          log.info(`attachments images=${images.length} sent=${blocks.length - 1} mode=resource_link`),
-        ),
+        Effect.sync(() => log.info(`attachments images=${images.length} sent=${blocks.length - 1} mode=resource_link`)),
       ),
     )
   return Effect.forEach(images, (item) => imageBlock(item.part, item.mime)).pipe(
     Effect.map((items) => [{ type: "text" as const, text }, ...items.filter((item) => item !== undefined)]),
     Effect.tap((blocks) =>
-      Effect.sync(() =>
-        log.info(`attachments images=${images.length} sent=${blocks.length - 1}`),
-      ),
+      Effect.sync(() => log.info(`attachments images=${images.length} sent=${blocks.length - 1}`)),
     ),
   )
 }

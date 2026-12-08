@@ -10,6 +10,7 @@ import {
 } from "./session.sql"
 import { SessionID } from "./schema"
 import { SessionTable } from "./session.sql"
+import { SessionLineage } from "./lineage"
 import { directorySqlEq } from "@/util/directory-sql"
 
 const log = EffectLogger.create({ service: "session.input" })
@@ -152,6 +153,7 @@ export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const admit = Effect.fn("SessionInput.admit")(function* (input: AdmitInput) {
+      SessionLineage.assertNoPendingSeed(input.sessionID)
       const source = input.source.trim()
       if (!source) yield* Effect.die(new Error("SessionInput.admit requires a non-empty source"))
       const delivery = input.delivery ?? "deferred"

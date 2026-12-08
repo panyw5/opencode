@@ -1,5 +1,11 @@
 import { Schema } from "effect"
 
+export class SessionForkError extends Schema.TaggedErrorClass<SessionForkError>()(
+  "SessionForkError",
+  { code: Schema.String, message: Schema.String, forkID: Schema.optional(Schema.String) },
+  { httpApiStatus: 409 },
+) {}
+
 export class InvalidRequestError extends Schema.TaggedErrorClass<InvalidRequestError>()(
   "InvalidRequestError",
   {

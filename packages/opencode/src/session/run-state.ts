@@ -8,6 +8,7 @@ import { MessageV2 } from "./message-v2"
 import { SessionID } from "./schema"
 import { SessionStatus } from "./status"
 import { SessionHistory } from "./history"
+import { SessionLineage } from "./lineage"
 import * as EffectLogger from "@opencode-ai/core/effect/logger"
 
 const elog = EffectLogger.create({ service: "session.run-state" })
@@ -41,10 +42,7 @@ export interface Interface {
   readonly assertNotBusy: (sessionID: SessionID) => Effect.Effect<void, Session.BusyError>
   readonly isBusy: (sessionID: SessionID) => Effect.Effect<boolean>
   readonly invalidate: (sessionID: SessionID) => Effect.Effect<void, Session.BusyError>
-  readonly cancel: (
-    sessionID: SessionID,
-    cleanupOrOptions?: Effect.Effect<void> | CancelOptions,
-  ) => Effect.Effect<void>
+  readonly cancel: (sessionID: SessionID, cleanupOrOptions?: Effect.Effect<void> | CancelOptions) => Effect.Effect<void>
   readonly dispose: (sessionID: SessionID) => Effect.Effect<void>
   readonly revision: (sessionID: SessionID, onInterrupt: Effect.Effect<MessageV2.WithParts>) => Effect.Effect<number>
   readonly ensureRunning: (
@@ -244,7 +242,11 @@ export const layer = Layer.effect(
         drainRequested: false,
       }
       const next = Runner.make<MessageV2.WithParts>(data.scope, {
-        admit: (work) => history.withLock(sessionID, work),
+        admit: (work) =>
+          history.withLock(
+            sessionID,
+            Effect.sync(() => SessionLineage.assertReady(sessionID)).pipe(Effect.andThen(work)),
+          ),
         onBusy: Effect.gen(function* () {
           entry.stopping = false
           entry.retry = undefined
@@ -609,11 +611,13 @@ export const layer = Layer.effect(
         entry.retry = undefined
         entry.stopAfterStep = undefined
       }
-      yield* status.set(sessionID, { type: "idle" }).pipe(
-        Effect.catchCause((cause) =>
-          elog.error("standalone processor idle status update failed", { sessionID, reason: cause }),
-        ),
-      )
+      yield* status
+        .set(sessionID, { type: "idle" })
+        .pipe(
+          Effect.catchCause((cause) =>
+            elog.error("standalone processor idle status update failed", { sessionID, reason: cause }),
+          ),
+        )
     })
 
     const setDrainPolicy = Effect.fn("SessionRunState.setDrainPolicy")(function* (
