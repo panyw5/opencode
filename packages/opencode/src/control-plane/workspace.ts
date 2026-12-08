@@ -190,6 +190,43 @@ export const layer = Layer.effect(
     const fs = yield* AppFileSystem.Service
     const instances = yield* InstanceStore.Service
     const connections = new Map<WorkspaceID, ConnectionStatus>()
+    let checkpointGeneration = 0
+    const checkpoints = new Map<WorkspaceID, { generation: number }>()
+    const checkpointState = (id: WorkspaceID) => {
+      const current = checkpoints.get(id)
+      if (current) return current
+      const state = { generation: 0 }
+      checkpoints.set(id, state)
+      return state
+    }
+    const revokeCheckpoint = (space: Info, state: { generation: number }) => {
+      const registered = Database.use((db) =>
+        db
+          .select({ projectID: WorkspaceTable.project_id })
+          .from(WorkspaceTable)
+          .where(eq(WorkspaceTable.id, space.id))
+          .get(),
+      )
+      if (checkpoints.get(space.id) !== state || registered?.projectID !== space.projectID) {
+        log.info("obsolete workspace denial discarded", { workspaceID: space.id })
+        return
+      }
+      // Denial fences every response that started under the previous grant.
+      state.generation = ++checkpointGeneration
+      SyncCheckpoint.apply(
+        { projectID: space.projectID, workspaceID: space.id },
+        {
+          version: 1,
+          projectID: space.projectID,
+          workspaceID: space.id,
+          manifest: {},
+          sessions: [],
+          forks: [],
+          boundaries: [],
+        },
+      )
+      log.info("workspace checkpoint grant withdrawn", { workspaceID: space.id })
+    }
     const syncFibers = yield* FiberMap.make<WorkspaceID, void, SyncLoopError>()
 
     const setStatus = (id: WorkspaceID, status: ConnectionStatus["status"]) => {
@@ -212,7 +249,7 @@ export const layer = Layer.effect(
       url: URL | string,
       headers: HeadersInit | undefined,
     ) {
-      const response = yield* http.execute(
+      const response = yield* HttpClient.withScope(http).execute(
         HttpClientRequest.get(route(url, "/global/event"), {
           headers: new Headers(headers),
           accept: "text/event-stream",
@@ -336,52 +373,80 @@ export const layer = Layer.effect(
         )
       })
 
-    const syncHistory = Effect.fn("Workspace.syncHistory")(function* (
-      space: Info,
-      url: URL | string,
-      headers: HeadersInit | undefined,
-    ) {
-      const syncScope = { projectID: space.projectID, workspaceID: space.id }
-      const state = SyncCheckpoint.known(space.id)
+    const syncHistory = Effect.fn("Workspace.syncHistory")(
+      function* (space: Info, url: URL | string, headers: HeadersInit | undefined) {
+        const checkpoint = checkpointState(space.id)
+        const generation = (checkpoint.generation = ++checkpointGeneration)
+        const syncScope = { projectID: space.projectID, workspaceID: space.id }
+        const state = SyncCheckpoint.known(space.id)
 
-      log.info("syncing workspace history", {
-        workspaceID: space.id,
-        aggregates: Object.keys(state).length,
-        known: Object.keys(state).length,
-      })
-
-      const endpoint = route(url, "/sync/checkpoint")
-      endpoint.searchParams.set("workspace", space.id)
-      const response = yield* http.execute(
-        HttpClientRequest.post(endpoint, {
-          headers: new Headers(headers),
-          body: HttpBody.jsonUnsafe(state),
-        }),
-      )
-
-      if (response.status < 200 || response.status >= 300) {
-        const body = yield* response.text
-        if (response.status === 401 || response.status === 403)
-          SyncCheckpoint.apply(syncScope, {
-            version: 1,
-            projectID: space.projectID,
-            workspaceID: space.id,
-            manifest: {},
-            sessions: [],
-            forks: [],
-            boundaries: [],
-          })
-        return yield* new SyncHttpError({
-          message: `Workspace history HTTP failure: ${response.status} ${body}`,
-          status: response.status,
-          body,
+        log.info("syncing workspace history", {
+          workspaceID: space.id,
+          aggregates: Object.keys(state).length,
+          known: Object.keys(state).length,
         })
-      }
 
-      const packet = yield* response.json
+        const endpoint = route(url, "/sync/checkpoint")
+        endpoint.searchParams.set("workspace", space.id)
+        const response = yield* HttpClient.withScope(http).execute(
+          HttpClientRequest.post(endpoint, {
+            headers: new Headers(headers),
+            body: HttpBody.jsonUnsafe(state),
+          }),
+        )
 
-      SyncCheckpoint.apply(syncScope, packet)
-    }, Effect.timeout("10 seconds"))
+        if (response.status < 200 || response.status >= 300) {
+          if (response.status === 401 || response.status === 403) {
+            revokeCheckpoint(space, checkpoint)
+            return yield* new SyncHttpError({
+              message: `Workspace authorization denied: HTTP ${response.status}`,
+              status: response.status,
+              body: "Workspace authorization denied.",
+            })
+          }
+          const body = yield* response.text
+          return yield* new SyncHttpError({
+            message: `Workspace history HTTP failure: ${response.status} ${body}`,
+            status: response.status,
+            body,
+          })
+        }
+
+        const packet = yield* response.json
+
+        const registered = yield* db((db) =>
+          db
+            .select({ projectID: WorkspaceTable.project_id })
+            .from(WorkspaceTable)
+            .where(eq(WorkspaceTable.id, space.id))
+            .get(),
+        )
+        if (
+          checkpoints.get(space.id) !== checkpoint ||
+          checkpoint.generation !== generation ||
+          registered?.projectID !== space.projectID
+        ) {
+          log.info("superseded workspace checkpoint discarded", { workspaceID: space.id, generation })
+          return yield* new SyncHttpError({
+            message: "Workspace checkpoint was superseded",
+            status: 409,
+            body: "Retry the current workspace grant.",
+          })
+        }
+
+        yield* Effect.try({
+          try: () => SyncCheckpoint.apply(syncScope, packet),
+          catch: () =>
+            new SyncHttpError({
+              message: "The workspace returned an invalid checkpoint",
+              status: 502,
+              body: "Checkpoint validation failed; no projection was changed.",
+            }),
+        })
+      },
+      Effect.scoped,
+      Effect.timeout("10 seconds"),
+    )
 
     const syncWorkspaceLoop = Effect.fn("Workspace.syncWorkspaceLoop")(function* (space: Info) {
       const target = yield* WorkspaceAdapterRuntime.target(space)
@@ -390,7 +455,8 @@ export const layer = Layer.effect(
 
       let attempt = 0
 
-      while (true) {
+      const connect = Effect.fnUntraced(function* () {
+        const checkpoint = checkpointState(space.id)
         log.info("connecting to global sync", { workspace: space.name })
         setStatus(space.id, "connecting")
 
@@ -399,18 +465,7 @@ export const layer = Layer.effect(
           Effect.catch((err) =>
             Effect.sync(() => {
               if (err instanceof SyncHttpError && (err.status === 401 || err.status === 403))
-                SyncCheckpoint.apply(
-                  { projectID: space.projectID, workspaceID: space.id },
-                  {
-                    version: 1,
-                    projectID: space.projectID,
-                    workspaceID: space.id,
-                    manifest: {},
-                    sessions: [],
-                    forks: [],
-                    boundaries: [],
-                  },
-                )
+                revokeCheckpoint(space, checkpoint)
               setStatus(space.id, "error")
               log.info("failed to connect to global sync", {
                 workspace: space.name,
@@ -511,7 +566,10 @@ export const layer = Layer.effect(
               }
 
               if (payload.type !== "sync" && !SyncCheckpoint.admitsMetadata(space.id, payload)) {
-                log.debug("workspace metadata outside current manifest", { workspaceID: space.id, type: payload.type })
+                log.debug("workspace metadata outside current manifest", {
+                  workspaceID: space.id,
+                  type: payload.type,
+                })
                 return
               }
 
@@ -535,7 +593,10 @@ export const layer = Layer.effect(
           log.info("disconnected from global sync: " + space.id)
           setStatus(space.id, "disconnected")
         }
+      })
 
+      while (true) {
+        yield* connect().pipe(Effect.scoped)
         // Back off reconnect attempts up to 2 minutes while the workspace
         // stays unavailable.
         yield* Effect.sleep(`${Math.min(120_000, 1_000 * 2 ** attempt)} millis`)
@@ -590,6 +651,7 @@ export const layer = Layer.effect(
     })
 
     const stopSync = Effect.fn("Workspace.stopSync")(function* (id: WorkspaceID) {
+      checkpoints.delete(id)
       yield* FiberMap.remove(syncFibers, id)
       connections.delete(id)
     })

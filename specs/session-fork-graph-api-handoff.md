@@ -6,6 +6,9 @@
 `session-fork-repair-handoff.md` 优先于本文第一轮的运行状态、全库时钟和未验证清单；
 当前图游标已由上一步改为 scoped fingerprint，本轮补齐实际双后端同步验证与修复。
 
+第三轮最新接口交接为 `specs/session-fork-graph-api-round3.md`：保留 checkpoint v1，
+补上并发拉取/撤权代次、防迟到恢复、拒绝响应头即时撤权与连接请求生命周期。
+
 ## 实际文件
 
 - `packages/opencode/src/session/graph{,-schema,-scope,.sql}.ts`：轻量 DTO、授权范围、图遍历、祖先路径、签名游标、能力提示、图时钟 schema。

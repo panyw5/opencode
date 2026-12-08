@@ -4,7 +4,7 @@ import fs from "node:fs/promises"
 import Http from "node:http"
 import path from "node:path"
 import { NodeHttpServer } from "@effect/platform-node"
-import { Effect, Exit, Fiber, Layer, Schema } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer, Schema } from "effect"
 import { FetchHttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { eq } from "drizzle-orm"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
@@ -1096,6 +1096,268 @@ describe("workspace CRUD", () => {
 })
 
 describe("workspace sync state", () => {
+  for (const status of [401, 403])
+    it.live(`checkpoint ${status} headers revoke the grant without waiting for an unfinished body`, () =>
+      Effect.gen(function* () {
+        const native = Http.createServer()
+        const serverContext = yield* Layer.build(
+          Layer.fresh(NodeHttpServer.layer(() => native, { host: "127.0.0.1", port: 0 })),
+        )
+        yield* HttpServer.serveEffect()(
+          Effect.gen(function* () {
+            const request = yield* HttpServerRequest.HttpServerRequest
+            const url = new URL(request.url, "http://localhost")
+            if (url.pathname === "/denial-headers/global/event")
+              return HttpServerResponse.fromWeb(eventStreamResponse())
+            if (url.pathname === "/denial-headers/sync/checkpoint")
+              return HttpServerResponse.fromWeb(
+                new Response(
+                  new ReadableStream({
+                    start(controller) {
+                      controller.enqueue(new TextEncoder().encode("denied\n"))
+                    },
+                  }),
+                  { status, headers: { "content-type": "text/plain" } },
+                ),
+              )
+            return HttpServerResponse.empty({ status: 404 })
+          }),
+        ).pipe(Effect.provide(serverContext))
+        yield* Effect.addFinalizer(() => Effect.sync(() => native.closeAllConnections()))
+        const url = yield* serverUrl().pipe(Effect.provide(serverContext))
+        yield* provideTmpdirInstance(
+          () =>
+            Effect.gen(function* () {
+              const workspace = yield* Workspace.Service
+              const sessions = yield* SessionNs.Service
+              const sync = yield* SyncEvent.Service
+              const instance = yield* requireInstance
+              const type = unique("denial-headers")
+              const info = workspaceInfo(instance.project.id, type)
+              insertWorkspace(info)
+              registerAdapter(instance.project.id, type, remoteAdapter(`${url}/denial-headers`).adapter)
+              yield* Effect.addFinalizer(() => workspace.remove(info.id).pipe(Effect.ignore))
+              const source = yield* sessions.create({ title: "Previously granted private projection" })
+              const local = yield* sessions.create({ title: "Independent local projection" })
+              yield* sync.run(SessionNs.Event.Updated, { sessionID: source.id, info: { workspaceID: info.id } })
+              yield* sync.claim(source.id, info.id)
+              const scope = { projectID: instance.project.id, workspaceID: info.id }
+              SyncCheckpoint.apply(scope, SyncCheckpoint.produce(scope, {}))
+              yield* workspace.startWorkspaceSyncing(instance.project.id)
+              yield* eventuallyEffect(
+                Effect.gen(function* () {
+                  expect(SyncCheckpoint.contains(info.id, source.id)).toBe(false)
+                  expect((yield* Effect.exit(sessions.get(source.id)))._tag).toBe("Failure")
+                  expect((yield* workspace.status()).find((item) => item.workspaceID === info.id)?.status).toBe("error")
+                }),
+                3000,
+              )
+              expect((yield* sessions.get(local.id)).id).toBe(local.id)
+              yield* workspace.remove(info.id)
+            }),
+          { git: true },
+        )
+      }),
+    )
+  it.live("invalid checkpoint peers fail visibly, retain the last grant and abort their scoped SSE request", () =>
+    Effect.gen(function* () {
+      const native = Http.createServer()
+      const serverContext = yield* Layer.build(
+        Layer.fresh(NodeHttpServer.layer(() => native, { host: "127.0.0.1", port: 0 })),
+      )
+      let invalid = true
+      let aborted = 0
+      const trackedFetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input))
+        if (url.pathname === "/invalid-checkpoint/global/event")
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              aborted++
+            },
+            { once: true },
+          )
+        return globalThis.fetch(input, init)
+      }) as typeof globalThis.fetch
+      const paths: string[] = []
+      yield* HttpServer.serveEffect()(
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest
+          const url = new URL(request.url, "http://localhost")
+          paths.push(url.pathname)
+          if (url.pathname === "/invalid-checkpoint/global/event")
+            return HttpServerResponse.fromWeb(
+              new Response(
+                new ReadableStream({
+                  start(controller) {
+                    controller.enqueue(new TextEncoder().encode(":\n\n"))
+                  },
+                }),
+                { headers: { "content-type": "text/event-stream" } },
+              ),
+            )
+          if (url.pathname === "/invalid-checkpoint/sync/checkpoint") {
+            const packet = fixtureCheckpoint(url)
+            return yield* HttpServerResponse.json(invalid ? { ...packet, version: 2 } : packet)
+          }
+          return HttpServerResponse.empty({ status: 404 })
+        }),
+      ).pipe(Effect.provide(serverContext))
+      yield* Effect.addFinalizer(() => Effect.sync(() => native.closeAllConnections()))
+      const url = yield* serverUrl().pipe(Effect.provide(serverContext))
+      yield* provideTmpdirInstance(
+        () =>
+          Effect.gen(function* () {
+            const workspace = yield* Workspace.Service
+            const sessions = yield* SessionNs.Service
+            const sync = yield* SyncEvent.Service
+            const instance = yield* requireInstance
+            const type = unique("invalid-checkpoint")
+            const info = workspaceInfo(instance.project.id, type)
+            insertWorkspace(info)
+            registerAdapter(instance.project.id, type, remoteAdapter(`${url}/invalid-checkpoint`).adapter)
+            yield* Effect.addFinalizer(() => workspace.remove(info.id).pipe(Effect.ignore))
+            const source = yield* sessions.create({ title: "Retained offline projection" })
+            yield* sync.run(SessionNs.Event.Updated, { sessionID: source.id, info: { workspaceID: info.id } })
+            yield* sync.claim(source.id, info.id)
+            const scope = { projectID: instance.project.id, workspaceID: info.id }
+            SyncCheckpoint.apply(scope, SyncCheckpoint.produce(scope, {}))
+            yield* workspace.startWorkspaceSyncing(instance.project.id)
+            yield* eventuallyEffect(
+              Effect.gen(function* () {
+                expect((yield* workspace.status()).find((item) => item.workspaceID === info.id)?.status).toBe("error")
+                expect(aborted).toBeGreaterThan(0)
+              }),
+              3000,
+            )
+            expect((yield* sessions.get(source.id)).title).toBe("Retained offline projection")
+            expect(SyncCheckpoint.contains(info.id, source.id)).toBe(true)
+            expect(paths.some((path) => path.endsWith("/history"))).toBe(false)
+            invalid = false
+            yield* eventuallyEffect(
+              Effect.gen(function* () {
+                expect((yield* workspace.status()).find((item) => item.workspaceID === info.id)?.status).toBe(
+                  "connected",
+                )
+              }),
+              3000,
+            )
+            expect((yield* sessions.get(source.id)).id).toBe(source.id)
+            yield* workspace.remove(info.id)
+          }).pipe(Effect.provideService(FetchHttpClient.Fetch, trackedFetch)),
+        { git: true },
+      )
+    }),
+  )
+  it.live("a late authorized checkpoint cannot restore a grant revoked by a newer concurrent pull", () =>
+    Effect.gen(function* () {
+      const held = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const denied = yield* Deferred.make<void>()
+      let requests = 0
+      let stream: ReadableStreamDefaultController<Uint8Array> | undefined
+      yield* Effect.addFinalizer(() =>
+        Deferred.succeed(release, undefined).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              try {
+                stream?.close()
+              } catch {}
+            }),
+          ),
+        ),
+      )
+      const native = Http.createServer()
+      const serverContext = yield* Layer.build(
+        Layer.fresh(NodeHttpServer.layer(() => native, { host: "127.0.0.1", port: 0 })),
+      )
+      yield* HttpServer.serveEffect()(
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest
+          const url = new URL(request.url, "http://localhost")
+          if (url.pathname === "/checkpoint-race/global/event")
+            return HttpServerResponse.fromWeb(
+              new Response(
+                new ReadableStream({
+                  start(controller) {
+                    stream = controller
+                    controller.enqueue(new TextEncoder().encode(":\n\n"))
+                  },
+                }),
+                { headers: { "content-type": "text/event-stream" } },
+              ),
+            )
+          if (url.pathname !== "/checkpoint-race/sync/checkpoint") return HttpServerResponse.empty({ status: 404 })
+          if (++requests === 1) {
+            const packet = fixtureCheckpoint(url)
+            yield* Deferred.succeed(held, undefined)
+            yield* Deferred.await(release)
+            return yield* HttpServerResponse.json(packet)
+          }
+          yield* Deferred.succeed(denied, undefined)
+          return HttpServerResponse.text("revoked", { status: 403 })
+        }),
+      ).pipe(Effect.provide(serverContext))
+      yield* Effect.addFinalizer(() => Effect.sync(() => native.closeAllConnections()))
+      const url = yield* serverUrl().pipe(Effect.provide(serverContext))
+      yield* provideTmpdirInstance(
+        () =>
+          Effect.gen(function* () {
+            const workspace = yield* Workspace.Service
+            const sessions = yield* SessionNs.Service
+            const sync = yield* SyncEvent.Service
+            const instance = yield* requireInstance
+            const type = unique("checkpoint-race")
+            const info = workspaceInfo(instance.project.id, type)
+            insertWorkspace(info)
+            registerAdapter(instance.project.id, type, remoteAdapter(`${url}/checkpoint-race`).adapter)
+            yield* Effect.addFinalizer(() => workspace.remove(info.id).pipe(Effect.ignore))
+            const source = yield* sessions.create({ title: "Revoked concurrent private projection" })
+            const local = yield* sessions.create({ title: "Unrelated independent local session" })
+            yield* sync.run(SessionNs.Event.Updated, { sessionID: source.id, info: { workspaceID: info.id } })
+            yield* sync.claim(source.id, info.id)
+            yield* workspace.startWorkspaceSyncing(instance.project.id)
+            yield* Deferred.await(held).pipe(Effect.timeout("3 seconds"))
+            console.info("CHECKPOINT_RACE older_success_held")
+            // The explicit source fence in warp overlaps the background reconnect.
+            // Hold its older success until the later authenticated denial is applied.
+            const warp = yield* workspace
+              .sessionWarp({ sessionID: source.id, workspaceID: null })
+              .pipe(Effect.exit, Effect.forkChild)
+            yield* Deferred.await(denied).pipe(Effect.timeout("3 seconds"))
+            yield* eventuallyEffect(
+              Effect.gen(function* () {
+                expect((yield* Effect.exit(sessions.get(source.id)))._tag).toBe("Failure")
+              }),
+            )
+            console.info("CHECKPOINT_RACE newer_denial_applied")
+            yield* Deferred.succeed(release, undefined)
+            yield* Fiber.join(warp)
+            yield* eventuallyEffect(
+              Effect.gen(function* () {
+                expect(["connected", "error"]).toContain(
+                  (yield* workspace.status()).find((item) => item.workspaceID === info.id)?.status,
+                )
+              }),
+            )
+            console.info("CHECKPOINT_RACE older_success_released")
+            try {
+              stream?.close()
+            } catch {}
+            const result = yield* Effect.exit(sessions.get(source.id))
+            const contained = SyncCheckpoint.contains(info.id, source.id)
+            const independent = (yield* sessions.get(local.id)).id
+            console.info(`CHECKPOINT_RACE final_source=${result._tag} contained=${contained}`)
+            yield* workspace.remove(info.id)
+            console.info("CHECKPOINT_RACE cleaned")
+            expect(result._tag).toBe("Failure")
+            expect(contained).toBe(false)
+            expect(independent).toBe(local.id)
+          }),
+        { git: true },
+      )
+    }),
+  )
   it.live("authenticated reconnect denial revokes remote projections but leaves independent local forks", () => {
     let denied = false
     let controller: ReadableStreamDefaultController<Uint8Array> | undefined
