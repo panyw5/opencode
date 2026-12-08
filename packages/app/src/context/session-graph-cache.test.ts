@@ -68,6 +68,50 @@ test("status, title, archive and fork revisions rebuild the expanded window with
   cache.dispose()
 })
 
+test("failed expanded-window rebuild retains the safe snapshot and retries all loaded pages coherently", async () => {
+  let version = 1
+  let fail = false
+  const q = { ...query, limit: 1 }
+  const calls: string[] = []
+  const cache = createSessionGraphCache({
+    fetch: async (_, cursor) => {
+      calls.push(`v${version}:${cursor ?? "first"}`)
+      if (cursor && fail) throw new Error("second page offline")
+      return { ...page(cursor ? "b" : "a", `v${version}`), nextCursor: cursor ? undefined : `next-${version}` }
+    },
+  })
+  const stop = cache.watch(q, () => {})
+  try {
+    await cache.refresh(q)
+    await cache.next(q)
+    version = 2
+    fail = true
+    cache.event(q.server, q.domain, {
+      type: "session.status",
+      properties: { sessionID: "a", status: { type: "busy" } },
+    })
+    await tick()
+    await tick()
+    expect(cache.read(q).page?.nodes.map((node) => node.id)).toEqual(["a", "b"])
+    expect(cache.read(q).page?.snapshotVersion).toBe("v1")
+    expect(cache.read(q).stale).toBe(true)
+    expect(cache.read(q).error).toBeInstanceOf(Error)
+    const failedCalls = calls.length
+    await tick()
+    expect(calls).toHaveLength(failedCalls)
+    version = 3
+    fail = false
+    await cache.refresh(q)
+    expect(cache.read(q).page?.nodes.map((node) => node.id)).toEqual(["a", "b"])
+    expect(cache.read(q).page?.snapshotVersion).toBe("v3")
+    expect(cache.read(q).error).toBeUndefined()
+    expect(calls.slice(-2)).toEqual(["v3:first", "v3:next-3"])
+  } finally {
+    stop()
+    cache.dispose()
+  }
+})
+
 test("unlogged legacy seq=0 duplicates and scoped foreign sequence gaps cannot blank a loaded graph", async () => {
   let calls = 0
   const scoped = { ...query, projectID: "project-a", scope: "project" as const }

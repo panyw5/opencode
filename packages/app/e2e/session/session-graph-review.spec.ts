@@ -213,6 +213,7 @@ test("selected details follow passive revisions and distinguish remote identity 
         await sdk.session.forkOperation({ forkID: family.edges.find((edge) => edge.target === branch.id)!.id })
       ).data!
       let revision = 0
+      const status = () => (revision === 4 ? "failed" : revision ? "ready" : "preparing")
       let operationReads = 0
       let release!: () => void
       const old = new Promise<void>((resolve) => {
@@ -228,8 +229,8 @@ test("selected details follow passive revisions and distinguish remote identity 
                 ...node,
                 fork: {
                   ...node.fork,
-                  status: revision ? "ready" : "preparing",
-                  phase: revision ? "fixture-ready" : "fixture-preparing",
+                  status: status(),
+                  phase: `fixture-${status()}`,
                 },
               }
             : node,
@@ -244,8 +245,9 @@ test("selected details follow passive revisions and distinguish remote identity 
           json: {
             ...original,
             revision: at,
-            status: at ? "ready" : "preparing",
-            phase: at ? "fixture-ready" : "fixture-preparing",
+            status: at === 4 ? "failed" : at ? "ready" : "preparing",
+            phase: `fixture-${at === 4 ? "failed" : at ? "ready" : "preparing"}`,
+            error: at === 4 ? { code: "FIXTURE_FAILURE", message: "passive failure", retryable: true } : undefined,
             remoteOutcome: "known",
             seed: { ...original.seed, delivery: at < 2 ? "pending" : at === 2 ? "admitted" : "unknown" },
           },
@@ -270,6 +272,14 @@ test("selected details follow passive revisions and distinguish remote identity 
       await advance("unknown")
       await expect(graph.getByText(/first-input delivery unknown/)).toBeVisible()
       await expect(graph.getByText(/Remote outcome unknown/)).toHaveCount(0)
+      await advance("unknown")
+      await expect(graph.getByText(/fixture-failed/)).toBeVisible()
+      await expect(graph.getByText("FIXTURE_FAILURE: passive failure", { exact: true })).toBeVisible()
+      await expect(graph.getByRole("button", { name: "Retry recoverable operation", exact: true })).toBeEnabled()
+      await advance("unknown")
+      await expect(graph.getByText(/fixture-ready/)).toBeVisible()
+      await expect(graph.getByText(/FIXTURE_FAILURE/)).toHaveCount(0)
+      await expect(graph.getByRole("button", { name: "Retry recoverable operation", exact: true })).toHaveCount(0)
       await page.setViewportSize({ width: 390, height: 844 })
       await graph.getByRole("button", { name: "Show graph", exact: true }).click()
       const help = graph.locator(".session-graph-help")
