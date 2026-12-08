@@ -498,9 +498,15 @@ export function savepoint<T>(callback: (tx: TxOrDb) => T): T {
     throw new Error("Database.savepoint must be called inside a transaction")
   }
   let result!: T
-  ;(current.tx as Transaction).transaction((nested) => {
-    result = ctx.provide({ tx: nested, effects: current.effects, inTx: true }, () => callback(nested))
-  })
+  const pending = current.effects.length
+  try {
+    ;(current.tx as Transaction).transaction((nested) => {
+      result = ctx.provide({ tx: nested, effects: current.effects, inTx: true }, () => callback(nested))
+    })
+  } catch (error) {
+    current.effects.length = pending
+    throw error
+  }
   return result
 }
 

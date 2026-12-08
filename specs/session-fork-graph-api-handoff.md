@@ -2,6 +2,10 @@
 
 日期：2026-12-08。工作流第 3 步；只交接口、同步和独立缓存，不代表关系图 UI、真实 advisor 或开发 Electron 验收完成。
 
+第二轮更新见 `specs/session-fork-graph-api-round2.md`。该文与上一步
+`session-fork-repair-handoff.md` 优先于本文第一轮的运行状态、全库时钟和未验证清单；
+当前图游标已由上一步改为 scoped fingerprint，本轮补齐实际双后端同步验证与修复。
+
 ## 实际文件
 
 - `packages/opencode/src/session/graph{,-schema,-scope,.sql}.ts`：轻量 DTO、授权范围、图遍历、祖先路径、签名游标、能力提示、图时钟 schema。

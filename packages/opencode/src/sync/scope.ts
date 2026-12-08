@@ -1,12 +1,69 @@
-import { Schema } from "effect"
-import { and, asc, eq, inArray, sql } from "drizzle-orm"
+import { and, asc, eq, inArray, or, sql } from "drizzle-orm"
 import { Database } from "@/storage/db"
 import { SessionTable } from "@/session/session.sql"
 import { SessionForkTable } from "@/session/lineage.sql"
 import { forkScope, sessionScope, type Scope } from "@/session/graph-scope"
 import type { Info as ForkInfo } from "@/session/fork-schema"
+import type { SessionID } from "@/session/schema"
 import { SyncEvent } from "."
 import { EventSequenceTable, EventTable } from "./event.sql"
+import { isRecord } from "@/util/record"
+
+// The global stream contains metadata as well as durable sync events. Reject
+// foreign envelopes before either forwarding metadata or reconciling logs.
+export function allowsEvent(scope: Scope, event: unknown) {
+  if (!isRecord(event) || !isRecord(event.payload) || typeof event.payload.type !== "string") return false
+  if (event.payload.type === "server.connected" || event.payload.type === "server.heartbeat") return true
+  if (event.project !== scope.projectID || event.workspace !== scope.workspaceID) return false
+  if (scope.directory && event.directory !== scope.directory) return false
+  const sync = isRecord(event.payload.syncEvent) ? event.payload.syncEvent : undefined
+  const data = sync?.data ?? event.payload.properties
+  const type = sync && typeof sync.type === "string" ? sync.type : event.payload.type
+  if (!type.startsWith("session.fork.") && type !== "session.deleted" && isRecord(data)) {
+    const info = isRecord(data.info) ? data.info : undefined
+    const part = isRecord(data.part) ? data.part : undefined
+    const id =
+      data.sessionID ?? info?.sessionID ?? part?.sessionID ?? (type.startsWith("session.") ? info?.id : undefined)
+    if (typeof id === "string" && deletedSession(id)) return false
+  }
+  const properties = event.payload.properties
+  if (!isRecord(properties)) return true
+  if (isRecord(properties.endpoint) && !endpointAllowed(scope, properties.endpoint)) return false
+  if (!isRecord(properties.info)) return true
+  const info = properties.info
+  if (isRecord(info.source) || isRecord(info.target))
+    return (
+      isRecord(info.source) &&
+      isRecord(info.target) &&
+      endpointAllowed(scope, info.source) &&
+      endpointAllowed(scope, info.target)
+    )
+  if ("projectID" in info && info.projectID !== scope.projectID) return false
+  if ("workspaceID" in info && info.workspaceID !== scope.workspaceID) return false
+  return true
+}
+
+function deletedSession(id: string) {
+  return !!Database.use((db) =>
+    db
+      .select({ id: SessionForkTable.id })
+      .from(SessionForkTable)
+      .where(
+        or(
+          and(
+            eq(SessionForkTable.source_session_id, id as SessionID),
+            sql`json_extract(${SessionForkTable.data}, '$.sourceDeleted') IS NOT NULL`,
+          ),
+          and(
+            eq(SessionForkTable.target_session_id, id as SessionID),
+            sql`json_extract(${SessionForkTable.data}, '$.targetDeleted') IS NOT NULL`,
+          ),
+        ),
+      )
+      .limit(1)
+      .get(),
+  )
+}
 
 // Raw fork events include both endpoints. Never export a partially authorized
 // fork aggregate; the graph API separately provides redacted boundary nodes.
@@ -50,7 +107,15 @@ export function history(scope: Scope, known: Record<string, number>) {
       .where(inArray(EventTable.aggregate_id, ids))
       .orderBy(asc(EventTable.aggregate_id), asc(EventTable.seq))
       .all()
-      .filter((row) => row.seq > (known[row.aggregate_id] ?? -1)),
+      .filter((row) => row.seq > (known[row.aggregate_id] ?? -1))
+      .map((row) =>
+        row.type.startsWith("session.next.")
+          ? {
+              ...row,
+              data: SyncEvent.encodeData(SyncEvent.registry.get(row.type)!, SyncEvent.decodeData(row.type, row.data)),
+            }
+          : row,
+      ),
   )
 }
 
@@ -91,10 +156,7 @@ export function authorizeReplay(
     const definition = SyncEvent.registry.get(event.type)
     if (!definition || (definition.aggregate !== "sessionID" && definition.aggregate !== "forkID"))
       throw new Error("Unsupported sync aggregate")
-    const data = Schema.decodeUnknownSync(definition.schema as Schema.Decoder<unknown, never>)(event.data) as Record<
-      string,
-      any
-    >
+    const data = SyncEvent.decodeData(event.type, event.data) as Record<string, any>
     if (data[definition.aggregate] !== event.aggregateID) throw new Error("Sync aggregate identity mismatch")
     if (definition.aggregate === "forkID") {
       if (options?.workspaceImport) throw new Error("Cross-server lineage import is not supported")
@@ -142,6 +204,8 @@ export function authorizeReplay(
     if (!sessions.has(event.aggregateID)) throw new Error("Session aggregate is outside the authorized scope")
     if (info) {
       for (const [key, value] of Object.entries(info)) {
+        if (definition.type === "session.updated" && key === "id" && value !== event.aggregateID)
+          throw new Error("Session identity is immutable")
         if (key === "projectID" && value !== scope.projectID) throw new Error("Cross-project sync update")
         if (key === "workspaceID" && !options?.workspaceImport && (value ?? undefined) !== scope.workspaceID)
           throw new Error("Cross-workspace sync update")

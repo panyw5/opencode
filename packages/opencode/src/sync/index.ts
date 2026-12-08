@@ -16,6 +16,7 @@ import { serviceUse } from "@/effect/service-use"
 import { InstanceState } from "@/effect/instance-state"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { EffectBridge } from "@/effect/bridge"
+import * as DateTime from "effect/DateTime"
 import * as Log from "@opencode-ai/core/util/log"
 
 const log = Log.create({ service: "sync" })
@@ -181,6 +182,7 @@ export const layer = Layer.effect(Service)(
       if (!def) {
         throw new Error(`Unknown event type: ${event.type}`)
       }
+      event = { ...event, data: decodeData(event.type, event.data) }
       if ((event.data as Record<string, unknown>)[def.aggregate] !== event.aggregateID)
         throw new Error("Event aggregate identity does not match its payload")
 
@@ -403,6 +405,35 @@ function register(def: Definition) {
   registry.set(versionedType(def.type, def.version), def)
 }
 
+export function decodeData(type: string, data: unknown): Record<string, unknown> {
+  const def = registry.get(type)
+  if (!def) throw new Error(`Unknown event type: ${type}`)
+  const codec = def.schema as EffectSchema.Codec<unknown>
+  const isDecoded: (value: unknown) => boolean = EffectSchema.is(codec)
+  if (isDecoded(data)) return data as Record<string, unknown>
+  let input = data
+  // Prior V2 journal writes used DateTime.toJSON (canonical ISO), bypassing
+  // the declared milliseconds codec. Adapt only this known legacy field.
+  if (def.type.startsWith("session.next.") && data && typeof data === "object" && "timestamp" in data) {
+    if (DateTime.isDateTime(data.timestamp)) input = { ...data, timestamp: DateTime.toEpochMillis(data.timestamp) }
+    else if (typeof data.timestamp === "string") {
+      const time = Date.parse(data.timestamp)
+      if (Number.isFinite(time) && new Date(time).toISOString() === data.timestamp) input = { ...data, timestamp: time }
+    }
+  }
+  return EffectSchema.decodeUnknownSync(codec)(input) as Record<string, unknown>
+}
+
+export function encodeData(def: Definition, data: unknown): Record<string, unknown> {
+  // Preserve legacy journal representations (including fractional historical
+  // timestamps). Only bridged V2 payloads have the DateTime/Class codec mismatch.
+  if (!def.type.startsWith("session.next.")) return data as Record<string, unknown>
+  // The migration bridge also accepts structurally typed Prompt objects. Decode
+  // through the codec to materialize nested Schema.Class values before encoding.
+  const value = decodeData(versionedType(def.type, def.version), data)
+  return EffectSchema.encodeSync(def.schema as EffectSchema.Codec<unknown>)(value) as Record<string, unknown>
+}
+
 function process<Def extends Definition>(
   def: Def,
   event: Event<Def>,
@@ -427,6 +458,7 @@ function process<Def extends Definition>(
   }
 
   Database.transaction((tx) => {
+    const encoded = encodeData(def, event.data)
     projector(tx, event.data, event, { replay: !!options.replay })
 
     if (options.experimentalWorkspaces || def.durable) {
@@ -447,7 +479,7 @@ function process<Def extends Definition>(
           seq: event.seq,
           aggregate_id: event.aggregateID,
           type: versionedType(def.type, def.version),
-          data: event.data as Record<string, unknown>,
+          data: encoded,
         })
         .run()
     }
@@ -460,7 +492,6 @@ function process<Def extends Definition>(
       // publish and the GlobalBus emit therefore share the same lookup state.
       const effect = (data: unknown) =>
         Effect.gen(function* () {
-          yield* options.bus.publish(def, data as Properties<Def>, { id: event.id })
           const instance = yield* InstanceState.context
           const workspace = yield* InstanceState.workspaceID
           GlobalBus.emit("event", {
@@ -472,8 +503,15 @@ function process<Def extends Definition>(
               syncEvent: {
                 type: versionedType(def.type, def.version),
                 ...event,
+                data: encoded,
               },
             },
+          })
+          // Workspace relays apply this durable delta before forwarding the
+          // metadata notification that prompts clients to read their projection.
+          yield* options.bus.publish(def, data as Properties<Def>, {
+            id: event.id,
+            ...(def.type.startsWith("session.next.") ? { globalProperties: encoded } : {}),
           })
         })
       const publish = (data: unknown) => {
@@ -503,6 +541,7 @@ export function appendDurable<Def extends Definition>(db: Database.TxOrDb, def: 
   const aggregateID = (data as Record<string, string>)[def.aggregate]
   const latest = db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, aggregateID)).get()
   const event = { id: EventID.ascending(), seq: (latest?.seq ?? -1) + 1, aggregateID, data }
+  const encoded = encodeData(def, data)
   const projector = projectors?.get(versionedType(def.type, def.version))
   if (!projector) throw new Error(`Projector not found: ${def.type}`)
   projector(db, data, event, { replay: false })
@@ -516,9 +555,10 @@ export function appendDurable<Def extends Definition>(db: Database.TxOrDb, def: 
       aggregate_id: aggregateID,
       seq: event.seq,
       type: versionedType(def.type, def.version),
-      data: data as Record<string, unknown>,
+      data: encoded,
     })
     .run()
+  return { ...event, data: encoded }
 }
 
 export function effectPayloads() {

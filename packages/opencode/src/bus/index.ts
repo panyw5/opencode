@@ -37,7 +37,7 @@ export interface Interface {
   readonly publish: <D extends BusEvent.Definition>(
     def: D,
     properties: BusProperties<D>,
-    options?: { id?: string },
+    options?: { id?: string; globalProperties?: unknown },
   ) => Effect.Effect<void>
   // subscribe / subscribeAll are eager: the underlying PubSub subscription is
   // acquired in the caller's Scope at `yield*` time. Any publish after the
@@ -98,7 +98,11 @@ export const layer = Layer.effect(
       })
     }
 
-    function publish<D extends BusEvent.Definition>(def: D, properties: BusProperties<D>, options?: { id?: string }) {
+    function publish<D extends BusEvent.Definition>(
+      def: D,
+      properties: BusProperties<D>,
+      options?: { id?: string; globalProperties?: unknown },
+    ) {
       return Effect.gen(function* () {
         if (
           [
@@ -141,7 +145,8 @@ export const layer = Layer.effect(
           directory: dir,
           project: context.project.id,
           workspace,
-          payload,
+          payload:
+            options && "globalProperties" in options ? { ...payload, properties: options.globalProperties } : payload,
         })
       })
     }

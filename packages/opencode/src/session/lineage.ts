@@ -7,6 +7,10 @@ import { ForkID, Info, ForkError, Endpoint } from "./fork-schema"
 import { SessionID, MessageID, PartID } from "./schema"
 import { EventSequenceTable } from "@/sync/event.sql"
 import { Flag } from "@opencode-ai/core/flag/flag"
+import { GlobalBus } from "@/bus/global"
+import * as Log from "@opencode-ai/core/util/log"
+
+const log = Log.create({ service: "session.lineage.outbox" })
 
 export const Event = {
   Prepared: SyncEvent.define({
@@ -37,6 +41,33 @@ export const Event = {
     durable: true,
     schema: Schema.Struct({ forkID: ForkID, sessionID: SessionID, endpoint: Endpoint, time: Schema.Number }),
   }),
+}
+
+export function append<Def extends SyncEvent.Definition>(db: TxOrDb, def: Def, data: SyncEvent.Event<Def>["data"]) {
+  if (def.aggregate !== "forkID") throw new Error("Lineage outbox requires a fork aggregate")
+  const event = SyncEvent.appendDurable(db, def, data)
+  const ids = data as { forkID: ForkID; sessionID?: SessionID }
+  const info = db.select().from(SessionForkTable).where(eq(SessionForkTable.id, ids.forkID)).get()!.data
+  const endpoint = ids.sessionID === info.sourceSessionID ? info.source : info.target
+  const envelope = { directory: endpoint.directory, project: endpoint.projectID, workspace: endpoint.workspaceID }
+  const properties = structuredClone(data)
+  const syncEvent = { ...structuredClone(event), type: SyncEvent.versionedType(def.type, def.version) }
+  // Projector/seed/transfer writes are synchronous outbox writes, not Service.run
+  // calls. Relay them only after commit, including when no later fork event occurs.
+  Database.effect(() => {
+    for (const payload of [
+      { type: "sync", syncEvent },
+      { id: event.id, type: def.type, properties },
+    ]) {
+      try {
+        GlobalBus.emit("event", { ...envelope, payload })
+      } catch (error) {
+        log.error("post-commit relay failed", { forkID: ids.forkID, type: def.type, error })
+      }
+    }
+    log.debug("published committed lineage", { forkID: ids.forkID, type: def.type, seq: event.seq })
+  })
+  return event
 }
 
 export const byTarget = (id: SessionID) =>
@@ -79,7 +110,7 @@ export function relocate(db: TxOrDb, id: SessionID, endpoint: Info["source"]) {
     .all()) {
     const info = row.data
     if (!ownsAggregate(db, info.id)) continue
-    SyncEvent.appendDurable(db, Event.EndpointLocated, { forkID: info.id, sessionID: id, endpoint, time: Date.now() })
+    append(db, Event.EndpointLocated, { forkID: info.id, sessionID: id, endpoint, time: Date.now() })
   }
 }
 
@@ -155,7 +186,7 @@ export function admitSeed(id: SessionID, messageID: MessageID, delivery: "admitt
         })
         .onConflictDoNothing()
         .run()
-      SyncEvent.appendDurable(db, Event.Changed, {
+      append(db, Event.Changed, {
         forkID: info.id,
         previousRevision: info.revision,
         info: {
@@ -175,7 +206,7 @@ export function settleSeed(id: SessionID) {
   Database.transaction((db) => {
     const info = byTarget(id)
     if (info?.seed?.delivery !== "unknown") return
-    SyncEvent.appendDurable(db, Event.Changed, {
+    append(db, Event.Changed, {
       forkID: info.id,
       previousRevision: info.revision,
       info: {

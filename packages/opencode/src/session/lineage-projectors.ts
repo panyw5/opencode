@@ -7,6 +7,12 @@ import { SessionForkTable } from "./lineage.sql"
 import { SessionLineage } from "./lineage"
 import { ForkError } from "./fork-schema"
 import { ProjectLocationTable } from "@/project/location.sql"
+import { EventTable, EventSequenceTable } from "@/sync/event.sql"
+import { SessionContentSearch } from "./content-search"
+import { clearStreamingText } from "./streaming-text"
+import * as Log from "@opencode-ai/core/util/log"
+
+const log = Log.create({ service: "session.lineage.projector" })
 
 export default [
   SyncEvent.project(SessionLineage.Event.Prepared, (db, data) => {
@@ -130,8 +136,15 @@ export default [
       ...(existing.targetSessionID === data.sessionID ? { targetDeleted: data.time } : {}),
     }
     db.update(SessionForkTable).set(SessionLineage.row(info)).where(eq(SessionForkTable.id, data.forkID)).run()
-    if (existing.targetSessionID === data.sessionID)
-      db.delete(SessionTable).where(eq(SessionTable.id, data.sessionID)).run()
+    // session.deleted is removed with its session aggregate. A disconnected
+    // replica must therefore apply the durable tombstone to either endpoint,
+    // including its old content/log, without touching independent fork targets.
+    SessionContentSearch.clearSession(db, data.sessionID)
+    db.delete(SessionTable).where(eq(SessionTable.id, data.sessionID)).run()
+    db.delete(EventTable).where(eq(EventTable.aggregate_id, data.sessionID)).run()
+    db.delete(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, data.sessionID)).run()
+    clearStreamingText({ sessionID: data.sessionID })
+    log.debug("deleted endpoint projection reconciled", { forkID: data.forkID, sessionID: data.sessionID })
   }),
   SyncEvent.project(SessionLineage.Event.EndpointLocated, (db, data) => {
     const existing = db.select().from(SessionForkTable).where(eq(SessionForkTable.id, data.forkID)).get()?.data

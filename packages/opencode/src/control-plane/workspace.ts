@@ -1,4 +1,4 @@
-import { Context, Effect, FiberMap, Iterable, Layer, Schema, Stream } from "effect"
+import { Cause, Context, Effect, FiberMap, Iterable, Layer, Schema, Stream } from "effect"
 import { serviceUse } from "@/effect/service-use"
 import { FetchHttpClient, HttpBody, HttpClient, HttpClientError, HttpClientRequest } from "effect/unstable/http"
 import { Database } from "@/storage/db"
@@ -28,7 +28,7 @@ import { SessionPrompt } from "@/session/prompt"
 import { SessionTable } from "@/session/session.sql"
 import { SessionID } from "@/session/schema"
 import { NotFoundError } from "@/storage/storage"
-import { errorData } from "@/util/error"
+import { errorData, errorMessage } from "@/util/error"
 import { waitEvent } from "./util"
 import { WorkspaceRef } from "@/effect/instance-ref"
 import { Vcs } from "@/project/vcs"
@@ -417,6 +417,10 @@ export const layer = Layer.effect(
               if (!evt || typeof evt !== "object" || !("payload" in evt)) return
               const payload = evt.payload as { type?: string; syncEvent?: SyncEvent.SerializedEvent }
               if (payload.type === "server.heartbeat") return
+              if (!SyncScope.allowsEvent({ projectID: space.projectID, workspaceID: space.id }, evt)) {
+                log.debug("workspace event outside authorized scope", { workspaceID: space.id, type: payload.type })
+                return
+              }
 
               if (payload.type === "sync" && payload.syncEvent) {
                 const remoteEvent = payload.syncEvent
@@ -431,7 +435,9 @@ export const layer = Layer.effect(
                     Effect.sync(() => {
                       log.info("failed to replay global event", {
                         workspaceID: space.id,
-                        error,
+                        aggregateID: remoteEvent.aggregateID,
+                        type: remoteEvent.type,
+                        reason: errorMessage(Cause.squash(error)).slice(0, 512),
                       })
                       return true
                     }),
@@ -443,7 +449,10 @@ export const layer = Layer.effect(
                   yield* syncHistory(space, target.url, target.headers).pipe(
                     Effect.catchCause((error) =>
                       Effect.sync(() => {
-                        log.warn("workspace gap reconciliation failed", { workspaceID: space.id, error })
+                        log.warn("workspace gap reconciliation failed", {
+                          workspaceID: space.id,
+                          reason: errorMessage(Cause.squash(error)).slice(0, 512),
+                        })
                       }),
                     ),
                   )

@@ -172,7 +172,7 @@ export default [
         )
         .all()) {
         if (!SessionLineage.ownsAggregate(db, fork.id)) continue
-        SyncEvent.appendDurable(db, SessionLineage.Event.EndpointDeleted, {
+        SessionLineage.append(db, SessionLineage.Event.EndpointDeleted, {
           forkID: fork.id,
           sessionID: data.sessionID,
           time: Date.now(),

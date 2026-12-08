@@ -627,12 +627,12 @@ export function recordTransferCopy(
     timeCreated: now,
     timeUpdated: now,
   }
-  SyncEvent.appendDurable(db, SessionLineage.Event.Prepared, {
+  SessionLineage.append(db, SessionLineage.Event.Prepared, {
     forkID: info.id,
     info,
     target: { ...target, title: "Fork session" },
   })
-  SyncEvent.appendDurable(db, SessionLineage.Event.Changed, {
+  SessionLineage.append(db, SessionLineage.Event.Changed, {
     forkID: info.id,
     previousRevision: 0,
     info: { ...info, status: "ready", phase: "ready", revision: 1 },
@@ -724,7 +724,7 @@ export const retry = (sessions: Ports, id: ForkID) =>
         }
         Database.transaction(
           (db) => {
-            SyncEvent.appendDurable(db, SessionLineage.Event.Changed, {
+            SessionLineage.append(db, SessionLineage.Event.Changed, {
               forkID: id,
               previousRevision: current.revision,
               info: next,
