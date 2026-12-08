@@ -556,7 +556,7 @@ export function apply(scope: Scope & { workspaceID: NonNullable<Scope["workspace
         .values({ aggregate_id: id, seq: stamp.seq, owner_id: scope.workspaceID })
         .onConflictDoUpdate({
           target: EventSequenceTable.aggregate_id,
-          set: { seq: stamp.seq, owner_id: scope.workspaceID },
+          set: { seq: stamp.seq, owner_id: scope.workspaceID, verified_import: null },
         })
         .run()
     }

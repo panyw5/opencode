@@ -14003,6 +14003,7 @@ export type SyncCapabilitiesResponses = {
     projectID: string
     workspaceID?: string
     workspaceImport: "verified-prefix-v1"
+    workspaceHandoff: "checked-head-v1"
   }
 }
 
@@ -14153,6 +14154,10 @@ export type SyncReplayResponses = {
     sessionID: string
     verified?: true
     workspaceID?: string
+    head?: {
+      seq: number
+      id: string
+    }
   }
 }
 
@@ -14162,6 +14167,10 @@ export type SyncStealData = {
   body?: {
     sessionID: string
     expectedWorkspace?: string
+    head?: {
+      seq: number
+      id: string
+    }
   }
   path?: never
   query?: {

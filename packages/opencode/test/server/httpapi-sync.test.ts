@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, spyOn } from "bun:test"
-import { Context, Effect, Schema } from "effect"
+import { Context, Effect, Layer, Schema } from "effect"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { Server } from "../../src/server/server"
 import { SyncPaths } from "../../src/server/routes/instance/httpapi/groups/sync"
@@ -20,7 +20,7 @@ void Log.init({ print: false })
 
 const originalWorkspaces = Flag.OPENCODE_EXPERIMENTAL_WORKSPACES
 const context = Context.empty() as Context.Context<unknown>
-const it = testEffect(Session.defaultLayer)
+const it = testEffect(Layer.mergeAll(Session.defaultLayer, SyncEvent.defaultLayer))
 
 function app() {
   return Server.Default().app
@@ -34,6 +34,182 @@ afterEach(async () => {
 })
 
 describe("sync HttpApi", () => {
+  for (const mode of [
+    "owner",
+    "head",
+    "newer-import",
+    "witness-scope",
+    "missing-head",
+    "unverified",
+    "checkpoint",
+  ] as const)
+    it.instance(
+      `late steal rejects ${mode} conflicts without writing or acknowledging ownership`,
+      () =>
+        Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const sync = yield* SyncEvent.Service
+          const tmp = yield* TestInstance
+          const workspace = WorkspaceID.ascending()
+          const chat = yield* sessions.create({ title: "authority", workspaceID: workspace })
+          Database.use((db) =>
+            db
+              .insert(WorkspaceTable)
+              .values({
+                id: workspace,
+                project_id: chat.projectID,
+                type: "worktree",
+                name: "scope",
+                directory: tmp.directory,
+              })
+              .run(),
+          )
+          const row = Database.use(
+            (db) => db.select().from(EventTable).where(eq(EventTable.aggregate_id, chat.id)).get()!,
+          )
+          const event = { id: row.id!, aggregateID: chat.id, seq: row.seq, type: row.type, data: row.data }
+          const departure = {
+            id: `evt_late_${mode}`,
+            aggregateID: chat.id,
+            seq: row.seq + 1,
+            type: "session.updated.1",
+            data: { sessionID: chat.id, info: { title: "imported" } },
+          }
+          const headers = { "x-opencode-directory": tmp.directory, "content-type": "application/json" }
+          const response = yield* Effect.promise(() =>
+            Promise.resolve(
+              app().request(`/sync/replay?workspace=${workspace}`, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  directory: tmp.directory,
+                  workspaceImport: true,
+                  expectedWorkspace: workspace,
+                  events: [event, departure],
+                }),
+              }),
+            ),
+          )
+          expect(response.status).toBe(200)
+          const ack = yield* Effect.promise(() => response.json())
+          expect(ack).toMatchObject({ verified: true, head: { seq: departure.seq, id: departure.id } })
+          if (mode === "newer-import") {
+            const newer = {
+              ...departure,
+              id: "evt_newer_import",
+              seq: departure.seq + 1,
+              data: { sessionID: chat.id, info: { title: "newer verified history" } },
+            }
+            const replayed = yield* Effect.promise(() =>
+              Promise.resolve(
+                app().request(`/sync/replay?workspace=${workspace}`, {
+                  method: "POST",
+                  headers,
+                  body: JSON.stringify({
+                    directory: tmp.directory,
+                    workspaceImport: true,
+                    expectedWorkspace: workspace,
+                    events: [event, departure, newer],
+                  }),
+                }),
+              ),
+            )
+            expect(replayed.status).toBe(200)
+          }
+          if (mode === "owner") {
+            expect(yield* sync.claimChecked(chat.id, chat.projectID, () => true)).toBe(true)
+            expect(
+              Database.use(
+                (db) =>
+                  db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, chat.id)).get()
+                    ?.verified_import,
+              ),
+            ).toBeNull()
+            // Even a retained pre-claim witness from an old peer must not override
+            // the current owner. The real checked-claim race is tested separately.
+            Database.use((db) =>
+              db
+                .update(EventSequenceTable)
+                .set({ verified_import: { projectID: chat.projectID, workspaceID: workspace, ...ack.head } })
+                .where(eq(EventSequenceTable.aggregate_id, chat.id))
+                .run(),
+            )
+          }
+          if (mode === "head") yield* sessions.setTitle({ sessionID: chat.id, title: "new local history" })
+          if (mode === "checkpoint") {
+            const scope = { projectID: chat.projectID, workspaceID: workspace }
+            SyncCheckpoint.apply(scope, SyncCheckpoint.produce(scope, {}))
+          }
+          if (mode === "unverified")
+            Database.use((db) =>
+              db
+                .update(EventSequenceTable)
+                .set({ verified_import: null })
+                .where(eq(EventSequenceTable.aggregate_id, chat.id))
+                .run(),
+            )
+          if (mode === "witness-scope")
+            Database.use((db) =>
+              db
+                .update(EventSequenceTable)
+                .set({ verified_import: { projectID: chat.projectID, workspaceID: "wrk_other", ...ack.head } })
+                .where(eq(EventSequenceTable.aggregate_id, chat.id))
+                .run(),
+            )
+          const before = Database.use((db) => ({
+            owner: db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, chat.id)).get(),
+            events: db.select().from(EventTable).where(eq(EventTable.aggregate_id, chat.id)).all(),
+          }))
+          const stolen = yield* Effect.promise(() =>
+            Promise.resolve(
+              app().request(`/sync/steal?workspace=${workspace}`, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({
+                  sessionID: chat.id,
+                  expectedWorkspace: workspace,
+                  ...(mode !== "missing-head" ? { head: ack.head } : {}),
+                }),
+              }),
+            ),
+          )
+          expect(stolen.status).toBe(409)
+          expect(yield* Effect.promise(() => stolen.json())).toMatchObject({
+            code: "SYNC_REPLAY_CONFLICT",
+            aggregateID: chat.id,
+          })
+          expect(
+            Database.use((db) => ({
+              owner: db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, chat.id)).get(),
+              events: db.select().from(EventTable).where(eq(EventTable.aggregate_id, chat.id)).all(),
+            })),
+          ).toEqual(before)
+          expect((yield* sessions.get(chat.id)).workspaceID).toBe(workspace)
+          if (mode === "unverified") {
+            const suffix = { ...departure, id: "evt_unproven_suffix", seq: departure.seq + 1 }
+            const refused = yield* Effect.promise(() =>
+              Promise.resolve(
+                app().request(`/sync/replay?workspace=${workspace}`, {
+                  method: "POST",
+                  headers,
+                  body: JSON.stringify({
+                    directory: tmp.directory,
+                    workspaceImport: true,
+                    expectedWorkspace: workspace,
+                    events: [suffix],
+                  }),
+                }),
+              ),
+            )
+            expect(refused.status).toBe(409)
+            expect(
+              Database.use((db) => db.select().from(EventTable).where(eq(EventTable.aggregate_id, chat.id)).all()),
+            ).toEqual(before.events)
+          }
+        }),
+      { git: true, config: { formatter: false, lsp: false } },
+    )
+
   it.instance(
     "workspace imports declare prefix conflicts and retain verified retry/steal behavior",
     () =>
@@ -114,10 +290,12 @@ describe("sync HttpApi", () => {
         }
         const verified = yield* replay([event, departure])
         expect(verified.status).toBe(200)
-        expect(yield* Effect.promise(() => verified.json())).toEqual({
+        const acknowledgement = yield* Effect.promise(() => verified.json())
+        expect(acknowledgement).toEqual({
           sessionID: source.id,
           verified: true,
           workspaceID: workspace,
+          head: { seq: departure.seq, id: departure.id },
         })
         expect((yield* replay([event, departure])).status).toBe(200)
         expect(
@@ -127,12 +305,18 @@ describe("sync HttpApi", () => {
                 ?.owner_id,
           ),
         ).toBe(workspace)
+        const witness = Database.use(
+          (db) =>
+            db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, source.id)).get()
+              ?.verified_import,
+        )
+        expect(witness).toEqual({ projectID: source.projectID, workspaceID: workspace, ...acknowledgement.head })
         const stolen = yield* Effect.promise(() =>
           Promise.resolve(
             app().request(`${SyncPaths.steal}?workspace=${workspace}`, {
               method: "POST",
               headers,
-              body: JSON.stringify({ sessionID: source.id }),
+              body: JSON.stringify({ sessionID: source.id, head: acknowledgement.head }),
             }),
           ),
         )
@@ -174,6 +358,7 @@ describe("sync HttpApi", () => {
           version: 1,
           projectID: session.projectID,
           workspaceImport: "verified-prefix-v1",
+          workspaceHandoff: "checked-head-v1",
         })
 
         const started = yield* Effect.promise(() =>

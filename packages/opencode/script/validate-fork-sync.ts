@@ -23,7 +23,8 @@ if (process.argv[2] === "server") {
   })
   assert.equal(response.status, 200)
   const project = (await response.json()) as { id: string }
-  if (process.env.FORK_SYNC_REMOTE) {
+  const remote = process.env.FORK_SYNC_REMOTE ?? process.env.FORK_SYNC_SELF_REMOTE
+  if (remote) {
     const { registerAdapter } = await import("../src/control-plane/adapters")
     const { Database } = await import("../src/storage/db")
     const { WorkspaceTable } = await import("../src/control-plane/workspace.sql")
@@ -35,7 +36,7 @@ if (process.argv[2] === "server") {
       configure: (info) => info,
       create: async () => {},
       remove: async () => {},
-      target: () => ({ type: "remote", url: process.env.FORK_SYNC_REMOTE! }),
+      target: () => ({ type: "remote", url: remote }),
     })
     Database.use((db) =>
       db

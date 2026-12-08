@@ -73,6 +73,7 @@ type PendingEvent = {
   publish?: boolean
   pending?: Promise<void>[]
   bridge?: EffectBridge.Shape
+  check?: (db: Database.TxOrDb) => void
   settled?: boolean
   resolve: () => void
   reject: (err: unknown) => void
@@ -82,15 +83,21 @@ export interface Interface {
   readonly run: <Def extends Definition>(
     def: Def,
     data: Event<Def>["data"],
-    options?: { publish?: boolean; awaitPublish?: boolean },
+    options?: { publish?: boolean; awaitPublish?: boolean; check?: (db: Database.TxOrDb) => void },
   ) => Effect.Effect<void>
   readonly replay: (
     event: SerializedEvent,
-    options?: { publish: boolean; ownerID?: string; verifyPrefix?: boolean },
+    options?: { publish: boolean; ownerID?: string; verifyPrefix?: boolean; check?: (db: Database.TxOrDb) => void },
   ) => Effect.Effect<void>
   readonly replayAll: (
     events: SerializedEvent[],
-    options?: { publish: boolean; ownerID?: string; verifyPrefix?: boolean },
+    options?: {
+      publish: boolean
+      ownerID?: string
+      verifyPrefix?: boolean
+      check?: (db: Database.TxOrDb) => void
+      verified?: (db: Database.TxOrDb) => void
+    },
   ) => Effect.Effect<string | undefined>
   readonly remove: (aggregateID: string) => Effect.Effect<void>
   readonly claim: (aggregateID: string, ownerID: string) => Effect.Effect<void>
@@ -120,7 +127,8 @@ export const layer = Layer.effect(Service)(
             for (const item of batch) {
               if (item.marker) continue
               try {
-                Database.savepoint(() => {
+                Database.savepoint((tx) => {
+                  item.check?.(tx)
                   const row = Database.use((db) =>
                     db
                       .select({ seq: EventSequenceTable.seq })
@@ -190,8 +198,12 @@ export const layer = Layer.effect(Service)(
     // removal, ownership claims) wait on this before touching the tables.
     const drain = () => (queue.length ? enqueue({ marker: true }) : Promise.resolve())
 
-    const replay: Interface["replay"] = Effect.fn("SyncEvent.replay")(function* (event, options) {
-      yield* Effect.promise(() => drain())
+    const replayOne = (
+      tx: Database.TxOrDb,
+      event: SerializedEvent,
+      options: Parameters<Interface["replay"]>[1],
+      bridge: EffectBridge.Shape,
+    ) => {
       const def = registry.get(event.type)
       if (!def) {
         throw new Error(`Unknown event type: ${event.type}`)
@@ -199,6 +211,8 @@ export const layer = Layer.effect(Service)(
       event = { ...event, data: decodeData(event.type, event.data) }
       if ((event.data as Record<string, unknown>)[def.aggregate] !== event.aggregateID)
         throw new Error("Event aggregate identity does not match its payload")
+
+      options?.check?.(tx)
 
       const row = Database.use((db) =>
         db
@@ -248,7 +262,6 @@ export const layer = Layer.effect(Service)(
       // Bridge captures handler-fiber refs (InstanceRef/WorkspaceRef) and the
       // full Effect context, so the forked publish + GlobalBus emit run with
       // the right state without a per-call attachWith.
-      const bridge = yield* EffectBridge.make()
       process(def, event, {
         bus,
         bridge,
@@ -257,6 +270,17 @@ export const layer = Layer.effect(Service)(
         experimentalWorkspaces: flags.experimentalWorkspaces,
         replay: true,
       })
+    }
+
+    const replay: Interface["replay"] = Effect.fn("SyncEvent.replay")(function* (event, options) {
+      yield* Effect.promise(() => drain())
+      const bridge = yield* EffectBridge.make()
+      yield* Effect.sync(() =>
+        Database.transaction((tx) => replayOne(tx, event, options, bridge), {
+          behavior: "immediate",
+          operation: "checked sync replay",
+        }),
+      )
     })
 
     const replayAll: Interface["replayAll"] = Effect.fn("SyncEvent.replayAll")(function* (events, options) {
@@ -272,9 +296,19 @@ export const layer = Layer.effect(Service)(
           throw new Error(`Replay sequence mismatch at index ${i}: expected ${seq}, got ${item.seq}`)
         }
       }
-      for (const item of events) {
-        yield* replay(item, options)
-      }
+      yield* Effect.promise(() => drain())
+      const bridge = yield* EffectBridge.make()
+      // The verified watermark and the complete batch share the write lock:
+      // no checkpoint/claim may replace an earlier prefix before certification.
+      yield* Effect.sync(() =>
+        Database.transaction(
+          (tx) => {
+            for (const item of events) replayOne(tx, item, options, bridge)
+            options?.verified?.(tx)
+          },
+          { behavior: "immediate", operation: "verified sync import" },
+        ),
+      )
       return source
     })
 
@@ -297,7 +331,7 @@ export const layer = Layer.effect(Service)(
       // Queued into the same-tick batch; resolves once this event is committed
       // inside the shared immediate transaction (per-event SAVEPOINT keeps the
       // old failure semantics). See the flush() comment above.
-      yield* Effect.promise(() => enqueue({ def, agg, data, publish, pending, bridge }))
+      yield* Effect.promise(() => enqueue({ def, agg, data, publish, pending, bridge, check: options?.check }))
       if (pending?.length) {
         yield* Effect.promise(() =>
           Promise.allSettled(pending).then((results) => {
@@ -329,7 +363,7 @@ export const layer = Layer.effect(Service)(
             Database.use((db) =>
               db
                 .update(EventSequenceTable)
-                .set({ owner_id: ownerID })
+                .set({ owner_id: ownerID, verified_import: null })
                 .where(eq(EventSequenceTable.aggregate_id, aggregateID))
                 .run(),
             ),
@@ -345,7 +379,7 @@ export const layer = Layer.effect(Service)(
             Database.transaction((db) => {
               if (!guard(db)) return false
               db.update(EventSequenceTable)
-                .set({ owner_id: ownerID })
+                .set({ owner_id: ownerID, verified_import: null })
                 .where(eq(EventSequenceTable.aggregate_id, aggregateID))
                 .run()
               return true
@@ -541,6 +575,7 @@ function process<Def extends Definition>(
           target: EventSequenceTable.aggregate_id,
           set: {
             seq: event.seq,
+            ...(!options.replay ? { verified_import: null } : {}),
             ...(options.replay && options.ownerID !== undefined ? { owner_id: options.ownerID } : {}),
           },
         })

@@ -5,6 +5,7 @@ import { migrate } from "drizzle-orm/bun-sqlite/migrator"
 import { readFileSync, readdirSync } from "node:fs"
 import path from "node:path"
 import * as UpstreamMigration from "@/storage/upstream-migration"
+import { tmpdir } from "../fixture/fixture"
 
 const folder = path.join(import.meta.dir, "../../migration")
 const entries = readdirSync(folder, { withFileTypes: true })
@@ -17,6 +18,29 @@ const entries = readdirSync(folder, { withFileTypes: true })
   .sort((a, b) => a.timestamp - b.timestamp)
 const start = entries.findIndex((x) => x.name.includes("_session_fork"))
 const current = entries.slice(start)
+
+test("verified import head survives file-backed database reopen", async () => {
+  await using tmp = await tmpdir()
+  const file = path.join(tmp.path, "import.db")
+  const sqlite = new Database(file)
+  const witness = { projectID: "p", workspaceID: "w", seq: 9, id: "evt_nine" }
+  try {
+    migrate(drizzle({ client: sqlite }), entries)
+    sqlite.run("INSERT INTO event_sequence (aggregate_id,seq,owner_id,verified_import) VALUES ('s',9,'w',?)", [
+      JSON.stringify(witness),
+    ])
+  } finally {
+    sqlite.close()
+  }
+  const reopened = new Database(file)
+  try {
+    expect(
+      reopened.query("SELECT seq,owner_id,verified_import FROM event_sequence WHERE aggregate_id='s'").get(),
+    ).toEqual({ seq: 9, owner_id: "w", verified_import: JSON.stringify(witness) })
+  } finally {
+    reopened.close()
+  }
+})
 
 for (const old of [false, true])
   test(`session fork migration preserves ${old ? "legacy sessions" : "empty database"} without title inference`, () => {
@@ -31,11 +55,16 @@ for (const old of [false, true])
         sqlite.run(
           "INSERT INTO session (id,project_id,slug,directory,title,version,time_created,time_updated) VALUES ('s','p','s','/tmp/p','Old (fork #1)','test',1,1)",
         )
+        sqlite.run("INSERT INTO event_sequence (aggregate_id,seq,owner_id) VALUES ('s',7,'p')")
       }
       migrate(db, current)
       // Runtime follows the fork SQL journal with upstream additive migrations
       // (including session.metadata); exercise that same supported sequence.
       UpstreamMigration.apply(db, ":memory:")
+      if (old)
+        expect(
+          sqlite.query("SELECT seq,owner_id,verified_import FROM event_sequence WHERE aggregate_id='s'").get(),
+        ).toEqual({ seq: 7, owner_id: "p", verified_import: null })
       expect(sqlite.query("SELECT * FROM session_fork").all()).toHaveLength(0)
       expect(sqlite.query("SELECT * FROM sync_replica").all()).toHaveLength(0)
       sqlite.run(

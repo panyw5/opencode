@@ -38,6 +38,8 @@ import { SessionPrompt } from "@/session/prompt"
 import { Project } from "@/project/project"
 import { Vcs } from "@/project/vcs"
 import { RuntimeFlags } from "@/effect/runtime-flags"
+import { Server } from "@/server/server"
+import { Flag } from "@opencode-ai/core/flag/flag"
 
 void Log.init({ print: false })
 
@@ -1033,7 +1035,12 @@ describe("workspace CRUD", () => {
           }
           calls.push(call)
           if (call.url.pathname === "/warp-target/sync/capabilities")
-            return yield* HttpServerResponse.json({ version: 1, ...peer, workspaceImport: "verified-prefix-v1" })
+            return yield* HttpServerResponse.json({
+              version: 1,
+              ...peer,
+              workspaceImport: "verified-prefix-v1",
+              workspaceHandoff: "checked-head-v1",
+            })
           if (call.url.pathname === "/warp-source/sync/checkpoint")
             return yield* HttpServerResponse.json(fixtureCheckpoint(call.url, "from source history"))
           if (call.url.pathname === "/warp-source/vcs/diff/raw") return HttpServerResponse.text("remote patch")
@@ -1042,6 +1049,7 @@ describe("workspace CRUD", () => {
               sessionID: call.json.events[0].aggregateID,
               workspaceID: peer.workspaceID,
               verified: true,
+              head: { seq: call.json.events.at(-1).seq, id: call.json.events.at(-1).id },
             })
           if (call.url.pathname === "/warp-target/sync/steal")
             return yield* HttpServerResponse.json({ sessionID: call.json.sessionID, workspaceID: peer.workspaceID })
@@ -1097,7 +1105,11 @@ describe("workspace CRUD", () => {
                 },
               ],
             })
-            expect(calls[5].json).toEqual({ sessionID: session.id, expectedWorkspace: target.id })
+            expect(calls[5].json).toEqual({
+              sessionID: session.id,
+              expectedWorkspace: target.id,
+              head: { seq: calls[4].json.events.at(-1).seq, id: calls[4].json.events.at(-1).id },
+            })
             expect((yield* sessionSvc.get(session.id)).title).toBe("from source history")
             expect(sessionSequenceOwner(session.id)).toBe(target.id)
           }),
@@ -1108,7 +1120,121 @@ describe("workspace CRUD", () => {
 })
 
 describe("checkpoint handoff admission", () => {
-  for (const mode of ["old-peer", "wrong-scope", "missing-ack"])
+  it.live(
+    "verified replay then checked detach with blocked patch rejects a late HTTP steal and preserves history",
+    () =>
+      Effect.gen(function* () {
+        const held = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined))
+        let packet: ReturnType<typeof SyncCheckpoint.produce>
+        yield* HttpServer.serveEffect()(
+          Effect.gen(function* () {
+            const req = yield* HttpServerRequest.HttpServerRequest
+            if (new URL(req.url, "http://localhost").pathname === "/sync/checkpoint")
+              return yield* HttpServerResponse.json(packet)
+            if (req.url.startsWith("/vcs/diff/raw")) {
+              yield* Deferred.succeed(held, undefined)
+              yield* Deferred.await(release)
+              return HttpServerResponse.text("")
+            }
+            return HttpServerResponse.empty({ status: 404 })
+          }),
+        )
+        const url = yield* serverUrl()
+        yield* provideTmpdirInstance(
+          () =>
+            Effect.gen(function* () {
+              const ctx = yield* requireInstance
+              const sessions = yield* SessionNs.Service
+              const workspaces = yield* Workspace.Service
+              const previous = workspaceInfo(ctx.project.id, unique("late-steal-source"), { directory: ctx.directory })
+              insertWorkspace(previous)
+              registerAdapter(ctx.project.id, previous.type, remoteAdapter(url).adapter)
+              const chat = yield* sessions.create({ title: "source journal", workspaceID: previous.id })
+              const first = Database.use(
+                (db) => db.select().from(EventTable).where(eq(EventTable.aggregate_id, chat.id)).get()!,
+              )
+              const incoming = [
+                { id: first.id!, aggregateID: chat.id, seq: first.seq, type: first.type, data: first.data },
+                {
+                  id: "evt_checked_detach",
+                  aggregateID: chat.id,
+                  seq: first.seq + 1,
+                  type: sessionUpdatedType(),
+                  data: { sessionID: chat.id, info: { title: "verified source prefix" } },
+                },
+              ]
+              const headers = { "x-opencode-directory": ctx.directory, "content-type": "application/json" }
+              // Exercise the authority route locally while the workspace service
+              // uses its remote adapter. No network or owner mutation is mocked.
+              const authority = (route: string, body: unknown) =>
+                Effect.acquireUseRelease(
+                  Effect.sync(() => {
+                    const old = Flag.OPENCODE_WORKSPACE_ID
+                    Flag.OPENCODE_WORKSPACE_ID = previous.id
+                    return old
+                  }),
+                  () =>
+                    Effect.promise(() =>
+                      Promise.resolve(
+                        Server.Default().app.request(`${route}?workspace=${previous.id}`, {
+                          method: "POST",
+                          headers,
+                          body: JSON.stringify(body),
+                        }),
+                      ),
+                    ),
+                  (old) =>
+                    Effect.sync(() => {
+                      Flag.OPENCODE_WORKSPACE_ID = old
+                    }),
+                )
+              const replay = yield* authority("/sync/replay", {
+                directory: ctx.directory,
+                events: incoming,
+                workspaceImport: true,
+                expectedWorkspace: previous.id,
+              })
+              expect(replay.status).toBe(200)
+              const ack = yield* Effect.promise(() => replay.json())
+              expect(ack.verified).toBe(true)
+              packet = SyncCheckpoint.produce({ projectID: ctx.project.id, workspaceID: previous.id }, {})
+              const senderJournal = structuredClone(incoming)
+              const detach = yield* workspaces
+                .sessionWarp({ sessionID: chat.id, workspaceID: null, copyChanges: true })
+                .pipe(Effect.forkChild)
+              yield* Deferred.await(held).pipe(Effect.timeout("5 seconds"))
+              expect(sessionSequenceOwner(chat.id)).toBe(ctx.project.id)
+              expect((yield* sessions.get(chat.id)).workspaceID).toBe(previous.id)
+              const journal = Database.use((db) =>
+                db.select().from(EventTable).where(eq(EventTable.aggregate_id, chat.id)).all(),
+              )
+              const stolen = yield* authority("/sync/steal", {
+                sessionID: chat.id,
+                expectedWorkspace: previous.id,
+                head: ack.head,
+              })
+              expect(stolen.status).toBe(409)
+              expect((yield* Effect.promise(() => stolen.json())).code).toBe("SYNC_REPLAY_CONFLICT")
+              expect(sessionSequenceOwner(chat.id)).toBe(ctx.project.id)
+              expect(
+                Database.use((db) => db.select().from(EventTable).where(eq(EventTable.aggregate_id, chat.id)).all()),
+              ).toEqual(journal)
+              expect(incoming).toEqual(senderJournal)
+              yield* Deferred.succeed(release, undefined)
+              yield* Fiber.join(detach)
+              expect((yield* sessions.get(chat.id)).workspaceID).toBeUndefined()
+              expect(sessionSequenceOwner(chat.id)).toBe(ctx.project.id)
+              expect(SyncCheckpoint.isExcluded(previous.id, chat.id)).toBe(true)
+              expect((yield* sessions.get(chat.id)).title).toBe("verified source prefix")
+            }),
+          { git: true, config: { formatter: false, lsp: false } },
+        )
+      }),
+  )
+
+  for (const mode of ["old-peer", "old-handoff", "wrong-scope", "missing-ack", "steal-conflict"])
     it.live(`unverified destination cannot steal or resume ownership: ${mode}`, () => {
       let peer: { projectID: string; workspaceID: string }
       const calls: string[] = []
@@ -1125,9 +1251,29 @@ describe("checkpoint handoff admission", () => {
                 ...peer,
                 workspaceID: mode === "wrong-scope" ? "wrk_other" : peer.workspaceID,
                 workspaceImport: "verified-prefix-v1",
+                ...(mode === "old-handoff" ? {} : { workspaceHandoff: "checked-head-v1" }),
               })
             }
-            if (path === "/sync/replay") return yield* HttpServerResponse.json({ sessionID: "legacy-ok" })
+            if (path === "/sync/replay") {
+              const body = yield* req.json as Effect.Effect<{
+                events: { aggregateID: string; seq: number; id: string }[]
+              }>
+              return yield* HttpServerResponse.json(
+                mode === "steal-conflict"
+                  ? {
+                      sessionID: body.events[0].aggregateID,
+                      workspaceID: peer.workspaceID,
+                      verified: true,
+                      head: { seq: body.events.at(-1)!.seq, id: body.events.at(-1)!.id },
+                    }
+                  : { sessionID: "legacy-ok" },
+              )
+            }
+            if (path === "/sync/steal" && mode === "steal-conflict")
+              return yield* HttpServerResponse.json(
+                { code: "SYNC_REPLAY_CONFLICT", message: "owner changed" },
+                { status: 409 },
+              )
             return HttpServerResponse.empty({ status: 500 })
           }),
         )
@@ -1143,14 +1289,36 @@ describe("checkpoint handoff admission", () => {
               insertWorkspace(target)
               registerAdapter(instance.project.id, target.type, remoteAdapter(url).adapter)
               const a = yield* sessions.create({ title: "remain local" })
+              if (mode === "steal-conflict") {
+                yield* (yield* SyncEvent.Service).claim(a.id, instance.project.id)
+                Database.use((db) =>
+                  db
+                    .insert(SyncReplicaTable)
+                    .values({
+                      owner_id: target.id,
+                      project_id: instance.project.id,
+                      workspace_id: target.id,
+                      aggregates: [],
+                      excluded: [a.id],
+                      hashes: {},
+                      boundaries: [],
+                    })
+                    .run(),
+                )
+              }
               const owner = sessionSequenceOwner(a.id)
               expect(
                 (yield* Effect.exit(workspace.sessionWarp({ sessionID: a.id, workspaceID: target.id })))._tag,
               ).toBe("Failure")
               expect((yield* sessions.get(a.id)).workspaceID).toBeUndefined()
               expect(sessionSequenceOwner(a.id)).toBe(owner)
+              if (mode === "steal-conflict") expect(SyncCheckpoint.isExcluded(target.id, a.id)).toBe(true)
               expect(calls).toEqual(
-                mode === "missing-ack" ? ["/sync/capabilities", "/sync/replay"] : ["/sync/capabilities"],
+                mode === "steal-conflict"
+                  ? ["/sync/capabilities", "/sync/replay", "/sync/steal"]
+                  : mode === "missing-ack"
+                    ? ["/sync/capabilities", "/sync/replay"]
+                    : ["/sync/capabilities"],
               )
             }),
           { git: true },
@@ -1167,10 +1335,17 @@ describe("checkpoint handoff admission", () => {
           const req = yield* HttpServerRequest.HttpServerRequest
           const url = new URL(req.url, "http://localhost")
           if (url.pathname === "/target/sync/capabilities")
-            return yield* HttpServerResponse.json({ version: 1, ...peer, workspaceImport: "verified-prefix-v1" })
+            return yield* HttpServerResponse.json({
+              version: 1,
+              ...peer,
+              workspaceImport: "verified-prefix-v1",
+              workspaceHandoff: "checked-head-v1",
+            })
           if (url.pathname === "/source/sync/checkpoint") return yield* HttpServerResponse.json(packet)
           if (url.pathname === "/target/sync/replay") {
-            const body = yield* req.json as Effect.Effect<{ events: { aggregateID: string }[] }>
+            const body = yield* req.json as Effect.Effect<{
+              events: { aggregateID: string; seq: number; id: string }[]
+            }>
             attempts++
             return attempts === 1
               ? HttpServerResponse.text("retry", { status: 502 })
@@ -1178,6 +1353,7 @@ describe("checkpoint handoff admission", () => {
                   sessionID: body.events[0].aggregateID,
                   workspaceID: peer.workspaceID,
                   verified: true,
+                  head: { seq: body.events.at(-1)!.seq, id: body.events.at(-1)!.id },
                 })
           }
           if (url.pathname === "/target/sync/steal") {

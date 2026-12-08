@@ -64,6 +64,54 @@ describe("SyncEvent", () => {
   })
 
   it.live(
+    "verified batch certification failure rolls back its entire journal and owner",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const { Created } = setup()
+        const sync = yield* SyncEvent.Service
+        yield* sync.run(Created, { id: "atomic-import", name: "before" })
+        const before = Database.use((db) => ({
+          sequence: db
+            .select()
+            .from(EventSequenceTable)
+            .where(eq(EventSequenceTable.aggregate_id, "atomic-import"))
+            .get(),
+          events: db.select().from(EventTable).where(eq(EventTable.aggregate_id, "atomic-import")).all(),
+        }))
+        const original = before.events[0]
+        const event = { ...original, id: original.id!, aggregateID: original.aggregate_id }
+        yield* expectDefect(
+          sync.replayAll(
+            [
+              event,
+              { ...event, id: "evt_atomic_suffix", seq: event.seq + 1, data: { id: "atomic-import", name: "after" } },
+            ],
+            {
+              publish: false,
+              ownerID: "workspace",
+              verifyPrefix: true,
+              verified: () => {
+                throw new Error("certification rejected")
+              },
+            },
+          ),
+          /certification rejected/,
+        )
+        expect(
+          Database.use((db) => ({
+            sequence: db
+              .select()
+              .from(EventSequenceTable)
+              .where(eq(EventSequenceTable.aggregate_id, "atomic-import"))
+              .get(),
+            events: db.select().from(EventTable).where(eq(EventTable.aggregate_id, "atomic-import")).all(),
+          })),
+        ).toEqual(before)
+      }),
+    ),
+  )
+
+  it.live(
     "verified imports reject a divergent event at an acknowledged sequence without changing the journal",
     provideTmpdirInstance(() =>
       Effect.gen(function* () {

@@ -8314,7 +8314,7 @@ export class Sync extends HeyApiClient {
   /**
    * Steal session into workspace
    *
-   * Update a session to belong to the current workspace through the sync event system.
+   * Atomically finalize verified workspace import using the replay head. Missing, stale or conflicting ownership/history is rejected without writing an event.
    */
   public steal<ThrowOnError extends boolean = false>(
     parameters?: {
@@ -8322,6 +8322,10 @@ export class Sync extends HeyApiClient {
       workspace?: string
       sessionID?: string
       expectedWorkspace?: string
+      head?: {
+        seq: number
+        id: string
+      }
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -8334,6 +8338,7 @@ export class Sync extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "body", key: "sessionID" },
             { in: "body", key: "expectedWorkspace" },
+            { in: "body", key: "head" },
           ],
         },
       ],

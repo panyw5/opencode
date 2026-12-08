@@ -4,6 +4,12 @@ export const EventSequenceTable = sqliteTable("event_sequence", {
   aggregate_id: text().notNull().primaryKey(),
   seq: integer().notNull(),
   owner_id: text(),
+  verified_import: text({ mode: "json" }).$type<{
+    projectID: string
+    workspaceID: string
+    seq: number
+    id: string
+  }>(),
 })
 
 export const EventTable = sqliteTable("event", {

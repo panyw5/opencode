@@ -8,6 +8,7 @@ import { InstanceContextMiddleware } from "../middleware/instance-context"
 import { WorkspaceRoutingMiddleware, WorkspaceRoutingQuery } from "../middleware/workspace-routing"
 import { described } from "./metadata"
 import { SyncCheckpoint } from "@/sync/checkpoint"
+import { SyncHandoff } from "@/sync/handoff"
 
 export class SyncCheckpointRequired extends Schema.ErrorClass<SyncCheckpointRequired>("SyncCheckpointRequired")(
   {
@@ -45,16 +46,19 @@ export const ReplayResponse = Schema.Struct({
   sessionID: Schema.String,
   verified: Schema.optional(Schema.Literal(true)),
   workspaceID: Schema.optional(WorkspaceID),
+  head: Schema.optional(SyncHandoff.Head),
 })
 export const SessionPayload = Schema.Struct({
   sessionID: SessionID,
   expectedWorkspace: Schema.optional(WorkspaceID),
+  head: Schema.optional(SyncHandoff.Head),
 })
 export const Capabilities = Schema.Struct({
   version: Schema.Literal(1),
   projectID: Schema.String,
   workspaceID: Schema.optional(WorkspaceID),
   workspaceImport: Schema.Literal("verified-prefix-v1"),
+  workspaceHandoff: Schema.Literal("checked-head-v1"),
 })
 export const StealResponse = Schema.Struct({ sessionID: SessionID, workspaceID: WorkspaceID })
 export const HistoryPayload = Schema.Record(Schema.String, NonNegativeInt)
@@ -134,7 +138,8 @@ export const SyncApi = HttpApi.make("sync")
           OpenApi.annotations({
             identifier: "sync.steal",
             summary: "Steal session into workspace",
-            description: "Update a session to belong to the current workspace through the sync event system.",
+            description:
+              "Atomically finalize verified workspace import using the replay head. Missing, stale or conflicting ownership/history is rejected without writing an event.",
           }),
         ),
         HttpApiEndpoint.post("history", SyncPaths.history, {

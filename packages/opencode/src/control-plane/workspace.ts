@@ -857,6 +857,7 @@ export const layer = Layer.effect(
                   projectID: Schema.Literal(destination.projectID),
                   workspaceID: Schema.Literal(destination.id),
                   workspaceImport: Schema.Literal("verified-prefix-v1"),
+                  workspaceHandoff: Schema.Literal("checked-head-v1"),
                 }),
               )(body)
             }).pipe(
@@ -1098,6 +1099,10 @@ export const layer = Layer.effect(
                     sessionID: Schema.Literal(input.sessionID),
                     verified: Schema.Literal(true),
                     workspaceID: Schema.Literal(space.id),
+                    head: Schema.Struct({
+                      seq: Schema.Literal(events.at(-1)!.seq),
+                      id: Schema.Literal(events.at(-1)!.id!),
+                    }),
                   }),
                 )(acknowledgement)
               )
@@ -1123,7 +1128,11 @@ export const layer = Layer.effect(
         const response = yield* http.execute(
           HttpClientRequest.post(route(target.url, "/sync/steal"), {
             headers: new Headers(target.headers),
-            body: HttpBody.jsonUnsafe({ sessionID: input.sessionID, expectedWorkspace: space.id }),
+            body: HttpBody.jsonUnsafe({
+              sessionID: input.sessionID,
+              expectedWorkspace: space.id,
+              head: { seq: rows.at(-1)!.seq, id: rows.at(-1)!.id },
+            }),
           }),
         )
         if (response.status < 200 || response.status >= 300) {
