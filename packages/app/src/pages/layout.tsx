@@ -78,6 +78,7 @@ import { requestConfigPageRefresh } from "@/utils/config-reload"
 import { prefetchConfigPage } from "@/utils/prefetch-config"
 import { ComponentMountProfile } from "@/utils/component-mount-profile"
 import { createMediaQuery } from "@solid-primitives/media"
+import { BrowserDock } from "@/pages/layout/browser-dock"
 
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { takeArchiveDrop } from "@/extensions/install-local"
@@ -5207,6 +5208,11 @@ export default function Layout(props: ParentProps) {
                     </Show>
                   </Show>
                 </main>
+                <Show when={!platform.remoteMode}>
+                  <BrowserDock
+                    opened={onSessionRoute() && layout.rightPanel.active() === "browser" && sessionDockVisible()}
+                  />
+                </Show>
               </div>
             </div>
           </div>

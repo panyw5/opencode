@@ -9,7 +9,6 @@ import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
 import { useLayout } from "@/context/layout"
 import { useCommand } from "@/context/command"
-import { useSessionLayout } from "@/pages/session/session-layout"
 import { GPT_PRO_PARTITION } from "@opencode-ai/util/gpt-pro"
 import { OPEN_TAB_EVENT, type BrowserTab } from "@/browser/tabs"
 import { createBrowserDisplay } from "@/browser/display"
@@ -26,19 +25,18 @@ export function openInBrowserTab(url: string) {
   window.dispatchEvent(new CustomEvent(OPEN_TAB_EVENT, { detail: url }))
 }
 
-export function BrowserPanel(props: { class?: string }) {
+export function BrowserPanel(props: { class?: string; opened: boolean }) {
   const language = useLanguage()
   const platform = usePlatform()
   const layout = useLayout()
   const dialog = useDialog()
   const command = useCommand()
-  const { view } = useSessionLayout()
   const service = layout.browserTabs
   const api = service.api
   const { active, address, setAddress, activeAgent, activeUserTab, go, addUserTab } = service
   const setActive = service.activate
   const tabs = createMemo(service.tabs)
-  const opened = createMemo(() => view().browser.opened())
+  const opened = createMemo(() => props.opened)
   const loading = createMemo(() => service.loading())
   const showGptProLogin = () => {
     const tab = tabs().find((candidate) => candidate.pageID === active())
@@ -327,7 +325,7 @@ export function BrowserPanel(props: { class?: string }) {
       <IconButton
         icon="close-small"
         variant="ghost"
-        onClick={() => (props.floating ? restore() : view().browser.close())}
+        onClick={() => (props.floating ? restore() : layout.rightPanel.select("none"))}
         aria-label={language.t("common.close")}
       />
       <Show when={loading()}>

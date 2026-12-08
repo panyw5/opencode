@@ -33,7 +33,6 @@ import { FileTabContent } from "@/pages/session/file-tabs"
 import { createFileTabKeepAlive } from "@/pages/session/file-tab-keepalive"
 import { ExtensionPanelContent, ExtensionPanelVisual } from "@/extensions/panel-content"
 import { isExtensionPanelTab } from "@/extensions/panel-tab"
-import { BrowserPanel } from "@/pages/session/browser-panel"
 import { PanelCollapseButton } from "@/pages/session/panel-collapse-button"
 import { SessionGitPanel } from "@/pages/session/session-git-panel"
 import type { ChangeTreeEntry } from "@/pages/session/change-tree-model"
@@ -482,14 +481,13 @@ export function SessionSidePanel(props: {
                 </DragOverlay>
               </DragDropProvider>
             </div>
-            {/* Browser shares the wide dock with review/file preview. It stays
-                mounted while hidden so its IPC listeners keep tracking
-                agent-driven tabs and can auto-reveal the panel. */}
-            <div class="size-full min-w-0 h-full bg-background-base" classList={{ hidden: !browserOpen() }}>
-              <Show when={!platform.remoteMode}>
-                <BrowserPanel />
-              </Show>
-            </div>
+            {/* The window-scoped browser follows this slot without being
+                destroyed with the directory/session provider tree. */}
+            <div
+              data-browser-dock-anchor
+              class="size-full min-w-0 h-full bg-background-base"
+              classList={{ hidden: !browserOpen() }}
+            />
           </div>
 
           <div
