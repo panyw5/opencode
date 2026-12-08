@@ -10,9 +10,10 @@ const kind = process.argv[2] ?? "native"
 const seed = process.argv[3] === "context-seed"
 const nativeTarget = kind === "native" || process.argv.includes("--native-target")
 const suffix = `${kind}${seed ? "-seed" : ""}${nativeTarget && kind !== "native" ? "-native-target" : ""}`
-const report = process.env.FORK_TEST_ROOT
-  ? `${root}/live-${suffix}.json`
-  : `/tmp/opencode-fork-validation-live-${suffix}.json`
+const report =
+  process.env.FORK_TEST_REPORT ??
+  (process.env.FORK_TEST_ROOT ? `${root}/live-${suffix}.json` : `/tmp/opencode-fork-validation-live-${suffix}.json`)
+assert.ok(report.startsWith("/private/tmp/") || report.startsWith("/tmp/"), "Keep reports in the isolated temporary area")
 const events: unknown[] = []
 async function request(route: string, body?: unknown, method = body === undefined ? "GET" : "POST") {
   const response = await fetch(`${base}${route}`, {
@@ -124,6 +125,29 @@ try {
 } catch (error) {
   events.push({ error: error instanceof Error ? error.message : String(error) })
   console.error(events.at(-1))
+  const target = events.find((event: any) => event.branch) as { branch: string } | undefined
+  if (target) {
+    try {
+      const session = await request(`/session/${target.branch}`)
+      const operation = session.fork ? await request(`/session/fork/${session.fork.id}`) : undefined
+      const diagnostic = {
+        failedTarget: target.branch,
+        channel: session.channel,
+        fork: session.fork,
+        operation: operation && {
+          id: operation.id,
+          status: operation.status,
+          phase: operation.phase,
+          remoteSessionID: operation.remoteSessionID,
+          remoteOutcome: operation.remoteOutcome,
+        },
+      }
+      events.push(diagnostic)
+      console.error(JSON.stringify(diagnostic))
+    } catch (diagnosticError) {
+      console.error(`Failure diagnostics unavailable: ${String(diagnosticError)}`)
+    }
+  }
   process.exitCode = 1
 } finally {
   await writeFile(report, JSON.stringify({ kind, base, directory, events }, null, 2))

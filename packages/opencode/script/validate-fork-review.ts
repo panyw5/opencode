@@ -65,7 +65,7 @@ if (mode === "stack") {
     path.resolve(cwd, "../app"),
     { VITE_OPENCODE_SERVER_HOST: "127.0.0.1", VITE_OPENCODE_SERVER_PORT: "4199" },
   )
-  start("desktop", ["run", import.meta.path, "desktop"], cwd)
+  if (process.env.FORK_REVIEW_NO_DESKTOP !== "1") start("desktop", ["run", import.meta.path, "desktop"], cwd)
   console.log(`REVIEW_STACK_READY root=${root}`)
   await new Promise(() => {})
 } else if (mode === "desktop") {
