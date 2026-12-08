@@ -1308,6 +1308,7 @@ export type PermissionConfig =
       list?: PermissionRuleConfig
       bash?: PermissionRuleConfig
       task?: PermissionRuleConfig
+      session_launch?: PermissionRuleConfig
       external_directory?: PermissionRuleConfig
       todowrite?: PermissionActionConfig
       project_task_create?: PermissionActionConfig
@@ -2267,6 +2268,27 @@ export type ChannelOptions = {
   }>
   commands: Array<ChannelCommand>
   sessionImport?: boolean
+}
+
+export type AgentQuotaWindow = {
+  id: string
+  label: string
+  remainingPercent: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  usedPercent: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  resetAt?: string
+  detail?: string
+}
+
+export type AgentQuota = {
+  advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
+  available: boolean
+  status: "ok" | "warning" | "critical" | "unknown"
+  remainingPercent?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  plan?: string
+  summary?: string
+  windows: Array<AgentQuotaWindow>
+  checkedAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  reason?: string
 }
 
 export type AgentSession = {
@@ -7206,6 +7228,49 @@ export type AgentBackendChannelOptionsResponses = {
 
 export type AgentBackendChannelOptionsResponse =
   AgentBackendChannelOptionsResponses[keyof AgentBackendChannelOptionsResponses]
+
+export type AgentBackendQuotaData = {
+  body?: {
+    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
+    force?: boolean
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/agent-backend/quota"
+}
+
+export type AgentBackendQuotaErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * ForbiddenError
+   */
+  403: ForbiddenError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+  /**
+   * UpstreamError
+   */
+  502: UpstreamError
+}
+
+export type AgentBackendQuotaError = AgentBackendQuotaErrors[keyof AgentBackendQuotaErrors]
+
+export type AgentBackendQuotaResponses = {
+  /**
+   * AgentQuota
+   */
+  200: AgentQuota
+}
+
+export type AgentBackendQuotaResponse = AgentBackendQuotaResponses[keyof AgentBackendQuotaResponses]
 
 export type AgentBackendAgentSessionsData = {
   body?: {

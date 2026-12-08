@@ -5,10 +5,11 @@ import { InstanceState } from "@/effect/instance-state"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { AgentInstallError, managedAgents } from "@/agent-backend/install"
 import { probeAdapter, probeAgentSessionPreview, probeAgentSessions, probeChannelOptions } from "@/agent-backend/probe"
+import { probeAgentQuota } from "@/agent-backend/quota"
 import { recommendAcpCommand } from "@/agent-backend/recommend"
 import { AgentToolHost } from "@/agent-backend/tool-host"
 import { SessionID } from "@/session/schema"
-import type { AgentSessionList, AgentSessionPreview, ChannelOptions } from "@/session/channel-schema"
+import type { AgentQuota, AgentSessionList, AgentSessionPreview, ChannelOptions } from "@/session/channel-schema"
 import { InstanceHttpApi } from "../api"
 import { InvalidRequestError, ConflictError, UpstreamError, ForbiddenError } from "../errors"
 
@@ -18,6 +19,10 @@ const AGENT_SESSIONS_TTL_MS = 60 * 1000
 const agentSessionsCache = new Map<string, { at: number; value: AgentSessionList }>()
 const AGENT_PREVIEW_TTL_MS = 5 * 60 * 1000
 const agentPreviewCache = new Map<string, { at: number; value: AgentSessionPreview }>()
+const AGENT_QUOTA_TTL_MS = 2 * 60 * 1000
+const AGENT_QUOTA_UNAVAILABLE_TTL_MS = 30 * 1000
+const agentQuotaCache = new Map<string, { at: number; value: AgentQuota }>()
+const agentQuotaInFlight = new Map<string, Promise<AgentQuota>>()
 
 const mapped = (error: unknown) =>
   error instanceof AgentInstallError
@@ -78,6 +83,37 @@ export const agentBackendHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent
           )
           channelOptionsCache.set(key, { at: Date.now(), value })
           return value
+        }),
+      )
+      .handle("quota", (ctx) =>
+        Effect.gen(function* () {
+          const info = yield* config.get()
+          const key = ctx.payload.advisor
+          if (!ctx.payload.force) {
+            const cached = agentQuotaCache.get(key)
+            if (cached) {
+              const ttl = cached.value.available ? AGENT_QUOTA_TTL_MS : AGENT_QUOTA_UNAVAILABLE_TTL_MS
+              if (Date.now() - cached.at < ttl) return cached.value
+            }
+          }
+          const pending = !ctx.payload.force ? agentQuotaInFlight.get(key) : undefined
+          if (pending) return yield* Effect.tryPromise({ try: () => pending, catch: mapped })
+          return yield* run(async (signal) => {
+            const work = probeAgentQuota({
+              advisor: ctx.payload.advisor,
+              config: info,
+              signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+            }).then((value) => {
+              agentQuotaCache.set(key, { at: Date.now(), value })
+              return value
+            })
+            agentQuotaInFlight.set(key, work)
+            try {
+              return await work
+            } finally {
+              if (agentQuotaInFlight.get(key) === work) agentQuotaInFlight.delete(key)
+            }
+          })
         }),
       )
       .handle("agentSessions", (ctx) =>

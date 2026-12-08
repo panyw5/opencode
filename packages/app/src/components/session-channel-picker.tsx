@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onMount } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { JSX } from "solid-js"
 import { Popover as Kobalte } from "@kobalte/core/popover"
@@ -10,10 +10,12 @@ import { Dialog } from "@opencode-ai/ui/dialog"
 import { Select } from "@opencode-ai/ui/select"
 import { Tag } from "@opencode-ai/ui/tag"
 import { TextShimmer } from "@opencode-ai/ui/text-shimmer"
+import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { handoffCreatedSession } from "@/context/session-draft-handoff"
 import { useNavigate } from "@solidjs/router"
 import type { AgentSession, Session } from "@opencode-ai/sdk/v2/client"
+import { ChannelQuotaRing, ChannelQuotaTooltipContent, useChannelQuotas } from "@/components/channel-quota"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { useSessionTabs } from "@/context/session-tabs"
@@ -120,54 +122,107 @@ export function ChannelToggles(props: {
 }) {
   const language = useLanguage()
   const choices = createMemo(() => [{ id: "opencode", label: language.t("prompt.channel.native") }, ...props.options])
+  const quotas = useChannelQuotas(() => props.options.map((item) => item.id))
   return (
     <Show when={choices().length > 0}>
       <div data-slot="prompt-channels" class="flex flex-wrap items-center justify-center gap-2">
-        {choices().map((item) => {
-          const active = item.id === (props.current ?? "opencode")
-          return (
-            <Button
-              type="button"
-              size="large"
-              variant="ghost"
-              class="rounded-full border transition-colors"
-              style={{
-                height: "40px",
-                "padding-inline": "16px",
-                "font-size": "15px",
-                gap: "8px",
-                "border-radius": "9999px",
-              }}
-              classList={{
-                "border-border-weak-base bg-surface-base-active text-text-strong": active,
-                "border-transparent text-text-weak hover:bg-surface-base-hover hover:text-text-strong": !active,
-              }}
-              aria-pressed={active}
-              title={language.t("prompt.channel.label")}
-              onClick={() => props.onSelect(item.id === "opencode" || active ? undefined : item.id)}
-            >
-              <ChannelIcon id={item.id} />
-              <span>{item.label}</span>
-            </Button>
-          )
-        })}
+        <For each={choices()}>
+          {(item) => {
+            const active = () => item.id === (props.current ?? "opencode")
+            const quota = () => (item.id === "opencode" ? undefined : quotas.quota(item.id))
+            const loading = () => (item.id === "opencode" ? false : quotas.loading(item.id))
+            const hasQuota = () => Boolean(quota()?.available)
+            return (
+              <Tooltip
+                placement="top"
+                openDelay={180}
+                inactive={!hasQuota()}
+                contentClass="channel-quota-tooltip-content"
+                value={
+                  <Show when={quota()}>
+                    {(q) => <ChannelQuotaTooltipContent label={item.label} quota={q()} loading={loading()} />}
+                  </Show>
+                }
+              >
+                <Button
+                  type="button"
+                  size="large"
+                  variant="ghost"
+                  class="rounded-full border transition-colors"
+                  style={{
+                    height: "40px",
+                    "padding-inline": "16px",
+                    "font-size": "15px",
+                    gap: "8px",
+                    "border-radius": "9999px",
+                  }}
+                  classList={{
+                    "border-border-weak-base bg-surface-base-active text-text-strong": active(),
+                    "border-transparent text-text-weak hover:bg-surface-base-hover hover:text-text-strong": !active(),
+                  }}
+                  aria-pressed={active()}
+                  title={hasQuota() ? undefined : language.t("prompt.channel.label")}
+                  onClick={() => props.onSelect(item.id === "opencode" || active() ? undefined : item.id)}
+                >
+                  <ChannelIcon id={item.id} />
+                  <span>{item.label}</span>
+                  <ChannelQuotaRing quota={quota()} loading={loading()} size={15} />
+                </Button>
+              </Tooltip>
+            )
+          }}
+        </For>
       </div>
     </Show>
   )
 }
 
 /** Read-only channel type hint for a session whose channel can no longer change. */
-export function ChannelBadge(props: { id: string }) {
+export function ChannelBadge(props: { id: string; working?: boolean }) {
   const language = useLanguage()
+  const quotas = useChannelQuotas(() => [props.id])
+  let wasWorking = false
+  createEffect(() => {
+    const busy = Boolean(props.working)
+    if (wasWorking && !busy) {
+      const advisor = props.id
+      const timer = window.setTimeout(() => void quotas.refresh(advisor), 1500)
+      onCleanup(() => window.clearTimeout(timer))
+    }
+    wasWorking = busy
+  })
+  const quota = () => quotas.quota(props.id)
+  const loading = () => quotas.loading(props.id)
+  const hasQuota = () => Boolean(quota()?.available)
+  const label = () => CHANNEL_LABELS[props.id] ?? props.id
   return (
-    <div
-      data-slot="prompt-channel-badge"
-      class="flex h-9 shrink-0 select-none items-center gap-2 rounded-full border border-border-weak-base px-3.5 text-13-medium text-text-weak"
-      title={language.t("prompt.channel.locked")}
+    <Tooltip
+      placement="top"
+      openDelay={160}
+      inactive={!hasQuota()}
+      contentClass="channel-quota-tooltip-content"
+      value={
+        <Show when={quota()}>
+          {(q) => <ChannelQuotaTooltipContent label={label()} quota={q()} loading={loading()} locked />}
+        </Show>
+      }
     >
-      <ChannelIcon id={props.id} class="size-5 shrink-0" />
-      <span class="whitespace-nowrap">{CHANNEL_LABELS[props.id] ?? props.id}</span>
-    </div>
+      <div
+        data-slot="prompt-channel-badge"
+        class="flex h-9 shrink-0 select-none items-center gap-2 rounded-full border border-border-weak-base px-3.5 text-13-medium text-text-weak transition-colors"
+        classList={{
+          "cursor-pointer hover:border-border-base hover:text-text-base": hasQuota(),
+        }}
+        title={hasQuota() ? undefined : language.t("prompt.channel.locked")}
+        onClick={() => {
+          if (hasQuota()) void quotas.refresh(props.id)
+        }}
+      >
+        <ChannelIcon id={props.id} class="size-5 shrink-0" />
+        <span class="whitespace-nowrap">{label()}</span>
+        <ChannelQuotaRing quota={quota()} loading={loading()} size={14} />
+      </div>
+    </Tooltip>
   )
 }
 

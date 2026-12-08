@@ -3512,7 +3512,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
             </div>
             <div data-slot="prompt-send-actions" class="flex items-center gap-2.5 shrink-0">
               <Show when={controls().channelBadge && currentChannel()}>
-                {(channel) => <ChannelBadge id={channel()} />}
+                {(channel) => <ChannelBadge id={channel()} working={working()} />}
               </Show>
               <Show when={working() && prompt.dirty() && (props.canIntervene?.() ?? true)}>
                 <Tooltip {...hover} placement="top" value={language.t("prompt.action.intervene")}>

@@ -19,6 +19,8 @@ import type {
   AgentBackendPrepareResponses,
   AgentBackendProbeErrors,
   AgentBackendProbeResponses,
+  AgentBackendQuotaErrors,
+  AgentBackendQuotaResponses,
   AgentBackendRecommendCommandErrors,
   AgentBackendRecommendCommandResponses,
   AgentBackendStatusErrors,
@@ -1593,6 +1595,54 @@ export class AgentBackend extends HeyApiClient {
       ThrowOnError
     >({
       url: "/agent-backend/channel-options",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Inspect account quota or balance status for an external ACP agent
+   */
+  public quota<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      advisor?:
+        | "codex"
+        | "claude"
+        | "grok"
+        | "dsh"
+        | "pi"
+        | "cline"
+        | "droid"
+        | "qoder"
+        | "antigravity"
+        | "devin"
+        | "kiro"
+      force?: boolean
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "advisor" },
+            { in: "body", key: "force" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<AgentBackendQuotaResponses, AgentBackendQuotaErrors, ThrowOnError>({
+      url: "/agent-backend/quota",
       ...options,
       ...params,
       headers: {

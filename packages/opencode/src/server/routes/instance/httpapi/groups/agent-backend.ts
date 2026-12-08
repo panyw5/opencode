@@ -3,7 +3,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/unstable
 import { InstallStatus, PrepareInput, PreparedInstall, ProbeInput, ProbeResult } from "@/agent-backend/install-schema"
 import { TOOL_GROUPS } from "@/agent-backend/tool-exposure"
 import { Advisor } from "@/session/external-schema"
-import { AgentSessionList, AgentSessionPreview, ChannelOptions } from "@/session/channel-schema"
+import { AgentQuota, AgentSessionList, AgentSessionPreview, ChannelOptions } from "@/session/channel-schema"
 import { Authorization } from "../middleware/authorization"
 import { InstanceContextMiddleware } from "../middleware/instance-context"
 import { WorkspaceRoutingMiddleware, WorkspaceRoutingQuery } from "../middleware/workspace-routing"
@@ -94,6 +94,20 @@ export const AgentBackendApi = HttpApi.make("agent-backend").add(
         OpenApi.annotations({
           identifier: "agentBackend.channelOptions",
           summary: "List a channel's ACP models and modes before its session exists",
+        }),
+      ),
+      HttpApiEndpoint.post("quota", "/agent-backend/quota", {
+        query: WorkspaceRoutingQuery,
+        payload: Schema.Struct({
+          advisor: Advisor,
+          force: Schema.optional(Schema.Boolean),
+        }),
+        success: AgentQuota,
+        error: errors,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "agentBackend.quota",
+          summary: "Inspect account quota or balance status for an external ACP agent",
         }),
       ),
       HttpApiEndpoint.post("agentSessions", "/agent-backend/agent-sessions", {
