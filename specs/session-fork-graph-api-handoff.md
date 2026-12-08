@@ -8,7 +8,7 @@
 - `packages/opencode/migration/20261208053000_session_graph_clock/{migration.sql,snapshot.json}`：Drizzle 生成的表与 snapshot；SQL 补充同事务触发器。只在图元数据、fork、首末消息改变存储类型时推进时钟，不随 token/cost/time.updated 更新推进。`src/storage/db.ts` 在兼容修复重建 session_message 后恢复派生触发器。
 - `packages/opencode/src/server/routes/instance/httpapi/groups/{session,sync}.ts`、`handlers/{session,sync}.ts`：HTTP 契约和边界错误映射。`middleware/instance-context.ts` 与 `server/shared/workspace-routing.ts`：图/能力/操作只读请求走轻量上下文；不把 graph/forkID 当 sessionID，也不从能力/预览的请求源 ID 自动扩大目录范围。
 - `packages/opencode/src/sync/scope.ts`、`src/control-plane/workspace.ts`：授权 aggregate 枚举与水位、分组排序、重放校验、断线/序号缺口对账、显式 workspace 导入。
-- `packages/opencode/src/session/{lineage,projectors,session}.ts`：位置/工作区更新同步端点；locationID 进入正式 Updated 契约，不再投影后另写；副本不为远端拥有的 fork aggregate 追加位置/删除事件。原有 fork、parentID 和删除政策未合并。
+- `packages/opencode/src/session/{lineage,lineage-projectors,projectors,session}.ts`：位置/工作区更新同步端点；locationID 进入正式 Updated 契约，不再投影后另写；副本不为远端拥有的 fork aggregate 追加位置/删除事件。远端 locationID 保留在来源端点，不强行写入不存在的本地位置外键；双端已删除且仅剩 fork 日志时也能重放。原有 fork、parentID 和删除政策未合并。
 - `packages/sdk/js/src/v2/gen/{sdk,types}.gen.ts`：运行生成器得到的 SDK，不是手改生成文件。
 - `packages/app/src/context/session-graph{,-cache}.ts*`、`src/app.tsx`：独立图缓存及已挂载的 Solid Provider，不依赖侧栏分页或聊天缓存。本步没有关系图入口或画布。
 - 测试：`test/session/graph.test.ts`、`test/sync/graph-scope.test.ts`、`test/server/httpapi-session-graph.test.ts`（后端），`src/context/session-graph-cache.test.ts`（前端）；扩展已有 `test/storage/session-fork-migration.test.ts`。
@@ -59,7 +59,7 @@ workspace 对账带独立 fork 水位，按 aggregate 分组、seq 排序重放�
 bun test test/session/graph.test.ts test/sync/graph-scope.test.ts test/storage/session-fork-migration.test.ts test/server/httpapi-session-graph.test.ts test/server/httpapi-sync.test.ts test/server/workspace-routing.test.ts test/session/fork.test.ts test/session/fork-acp.test.ts test/session/lineage.test.ts test/session/code-mode-state.test.ts test/session/instruction-state.test.ts test/session/messages-pagination.test.ts test/session/input.test.ts test/sync/index.test.ts test/v2/session-message-updater.test.ts
 ```
 
-最终完整命令重跑退出 0，163 pass / 1 skip / 0 fail，619 assertions（已有 structured-validation 测试原本 skip）。日志 `/tmp/opencode-graph-final-backend.log`。另有后端图/API/sync 聚焦命令退出 0（13 pass / 107 assertions，`/tmp/opencode-graph-final-api.log`）。包含最终图 DTO 的 resolvedAnchor 和范围校验版本；重复元数据事件降噪由最终缓存单测覆盖。
+最终完整命令重跑退出 0，164 pass / 1 skip / 0 fail，621 assertions（已有 structured-validation 测试原本 skip）。日志 `/tmp/opencode-graph-final-backend.log`。另有后端图/API/sync 聚焦命令退出 0（13 pass / 107 assertions，`/tmp/opencode-graph-final-api.log`）。包含最终图 DTO 的 resolvedAnchor、范围校验和远端未知 location/tombstone 重放修复；重复元数据事件降噪由最终缓存单测覆盖。
 
 覆盖空/旧库与兼容表重建、40 层深链/32 上限、1000 宽节点、分页边/祖先/计数、过期/伪造/异查询游标、全部来源类型、存储类型切换、源删除、改名归档、项目/目录别名/location/workspace 隔离、外部只读 seed preview、独立 aggregate 分组/重复/缺口重放、远端所有权与显式 import。
 
@@ -83,7 +83,7 @@ git diff --check
 - 三个既有 HTTP 文件的首次合跑退出 1（30 pass/13 fail）：11 项因测试端口受限，允许后上面的 workspace 18 项全过；其余为上一步已记录的 missing abort/revert boundary 两项断言。日志 `/tmp/opencode-graph-regression.log`。
 - 旧 `test/control-plane/workspace-sync.test.ts` 无法加载已经不存在的 `src/control-plane/adaptors`，组合命令退出 1；未把此文件算作通过。新 `test/sync/graph-scope.test.ts` 覆盖本步实际实现的同步路径，但不是双真实后端长时压力测试。
 
-100/500/1000 节点本机重复基线约 0.39–0.48 秒，最终一轮为 458.4/477.0/462.8 ms，见 graph 测试输出；这是实测元数据基线，不承诺更大数据库或高频变动下的性能。查询 SQL 工作量仍随可达元数据增长，尚无 10k+ 或跨机器延迟基线。全库图时钟使无关范围变动也可能使游标过期，是安全但保守的首版取舍。
+100/500/1000 节点本机重复基线约 0.39–0.48 秒，完整日志有各轮具体数字；这是实测元数据基线，不承诺更大数据库或高频变动下的性能。查询 SQL 工作量仍随可达元数据增长，尚无 10k+ 或跨机器延迟基线。全库图时钟使无关范围变动也可能使游标过期，是安全但保守的首版取舍。
 
 ## 实际开发验证与剩余风险
 

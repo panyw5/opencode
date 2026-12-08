@@ -1,6 +1,7 @@
 import { expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { WorkspaceID } from "@/control-plane/schema"
+import { LocationID } from "@/project/schema"
 import { WorkspaceRef } from "@/effect/instance-ref"
 import { Session } from "@/session/session"
 import { SessionID } from "@/session/schema"
@@ -15,6 +16,38 @@ import { EventTable, EventSequenceTable } from "@/sync/event.sql"
 import { testEffect } from "../lib/effect"
 
 const it = testEffect(Layer.mergeAll(Session.defaultLayer, SyncEvent.defaultLayer))
+
+it.instance("retained remote tombstones replay without a local location registry or session history", () =>
+  Effect.gen(function* () {
+    const session = yield* Session.Service
+    const sync = yield* SyncEvent.Service
+    const a = yield* session.create({})
+    const b = yield* session.fork({ sessionID: a.id })
+    const fork = SessionLineage.byTarget(b.id)!
+    yield* session.remove(a.id)
+    yield* session.remove(b.id)
+    const scope = yield* SessionGraph.currentScope()
+    const remote = LocationID.make("location_remote_namespace")
+    const events = SyncScope.history(scope, {})
+      .filter((row) => row.aggregate_id === fork.id)
+      .map((row) => {
+        const data = JSON.parse(JSON.stringify(row.data))
+        if (data.info) data.info.target.locationID = remote
+        if (data.target) data.target.locationID = remote
+        return { ...row, aggregateID: row.aggregate_id, data }
+      })
+    Database.transaction((db) => {
+      db.delete(SessionForkTable).where(eq(SessionForkTable.id, fork.id)).run()
+      db.delete(EventTable).where(eq(EventTable.aggregate_id, fork.id)).run()
+      db.delete(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, fork.id)).run()
+    })
+    SyncScope.authorizeReplay(scope, events)
+    yield* sync.replayAll(events)
+    expect(SessionLineage.get(fork.id)?.target.locationID).toBe(remote)
+    const graph = SessionGraph.query({ focus: b.id }, scope)
+    expect(graph.nodes.map((node) => node.access)).toEqual(["deleted", "deleted"])
+  }),
+)
 
 it.instance("replica endpoint updates/deletes do not mint events for a remote-owned fork aggregate", () =>
   Effect.gen(function* () {

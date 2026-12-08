@@ -6,6 +6,7 @@ import { SessionTable } from "./session.sql"
 import { SessionForkTable } from "./lineage.sql"
 import { SessionLineage } from "./lineage"
 import { ForkError } from "./fork-schema"
+import { ProjectLocationTable } from "@/project/location.sql"
 
 export default [
   SyncEvent.project(SessionLineage.Event.Prepared, (db, data) => {
@@ -22,9 +23,23 @@ export default [
     if (target.id !== info.targetSessionID || target.parentID || target.external || target.channel?.acpSessionID)
       throw new Error("Invalid independent fork target")
     db.insert(SessionForkTable).values(SessionLineage.row(info)).run()
+    const location =
+      info.target.locationID &&
+      db
+        .select({ id: ProjectLocationTable.id })
+        .from(ProjectLocationTable)
+        .where(
+          and(
+            eq(ProjectLocationTable.id, info.target.locationID),
+            eq(ProjectLocationTable.project_id, info.target.projectID),
+          ),
+        )
+        .get()
     if (!SessionLineage.isDeleted(db, target.id))
       db.insert(SessionTable)
-        .values({ ...Session.toRow(target), location_id: info.target.locationID })
+        // A remote location belongs to its server namespace, not this SQLite
+        // location registry. Retain it on the endpoint without inventing a FK.
+        .values({ ...Session.toRow(target), location_id: location ? info.target.locationID : undefined })
         .onConflictDoNothing()
         .run()
   }),
