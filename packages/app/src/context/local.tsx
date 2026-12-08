@@ -145,7 +145,15 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
 
     createEffect(() => {
       const session = id()
-      if (!session) return
+      if (!session) {
+        if (!params.draftID) return
+        const key = handoffKey(sdk.directory, params.draftID)
+        const next = handoff.get(key)
+        if (!next) return
+        handoff.delete(key)
+        setStore({ draft: clone(next), promoting: undefined })
+        return
+      }
 
       const key = handoffKey(sdk.directory, session)
       const next = handoff.get(key)
@@ -403,11 +411,22 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         },
       },
       session: {
+        snapshot,
+        recoverDraft(directory: string, draftID: string, selection: State, provisional?: { directory: string; id: string }) {
+          if (provisional) {
+            handoff.delete(handoffKey(provisional.directory, provisional.id))
+            if (provisional.directory === sdk.directory) {
+              setSaved("session", provisional.id, undefined)
+              setStore("restored", provisional.id, undefined)
+            }
+          }
+          handoff.set(handoffKey(directory, draftID), clone(selection)!)
+        },
         reset() {
           setStore({ draft: undefined, promoting: undefined })
         },
-        promote(dir: string, session: string) {
-          const next = clone(snapshot())
+        promote(dir: string, session: string, selection: State, consumeDraft: boolean) {
+          const next = clone(selection)
           if (!next) return
           const key = handoffKey(dir, session)
           handoff.set(key, next)
@@ -416,8 +435,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             setSaved("session", session, next)
           }
 
-          setStore("promoting", next)
-          setStore("draft", undefined)
+          if (consumeDraft) setStore({ promoting: next, draft: undefined })
         },
         restore(msg: { sessionID: string; agent: string; model: ModelKey; variant?: string }) {
           const session = id()

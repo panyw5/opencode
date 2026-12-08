@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test"
+import { Worktree } from "@/utils/worktree"
+import { pendingProjectTaskMount, setPendingProjectTaskMount } from "@/components/session/pending-project-task-mount"
 import type { ContextItem, Prompt } from "@/context/prompt"
 import { pendingSessionKey, pendingSessionSubmissions } from "./pending-session"
 
@@ -69,25 +71,34 @@ let sessionInfo:
 let sessionCreateGate: { promise: Promise<void>; resolve: () => void } | undefined
 let sessionCreateError: Error | undefined
 let sessionCreateCalls = 0
+const worktreeCreations: string[] = []
+const taskMounts: string[] = []
 const sentMessageIDs: string[] = []
 const sentPartIDs: string[][] = []
 let promptGate: Promise<void> | undefined
 let abortGate: Promise<void> | undefined
 let onPrompt: (() => void) | undefined
 let onAbort: (() => void) | undefined
+let onNavigate: (() => void) | undefined
+let discardProvisional: (id: string, directory: string) => boolean = () => false
 
 const promptValue: Prompt = [{ type: "text", content: "ls", start: 0, end: 2 }]
 
 const clientFor = (directory: string, track = true) => {
   if (track) createdClients.push(directory)
   return {
+    projectTask: {
+      mount: async (input: { projectTaskMountInput: { taskID: string } }) => {
+        taskMounts.push(input.projectTaskMountInput.taskID)
+      },
+    },
     session: {
       create: async (_parameters?: unknown, options?: { body?: SessionCreateBody }) => {
         sessionCreateCalls++
         await sessionCreateGate?.promise
+        sessionCreateOptions.push({ directory, body: options?.body })
         if (sessionCreateError) throw sessionCreateError
         createdSessions.push(directory)
-        sessionCreateOptions.push({ directory, body: options?.body })
         return {
           data: {
             // The server honors a client-provided session id (the early-seed
@@ -127,14 +138,20 @@ const clientFor = (directory: string, track = true) => {
       },
     },
     worktree: {
-      create: async () => ({ data: { directory: `${directory}/new` } }),
+      create: async () => {
+        worktreeCreations.push(directory)
+        return { data: { directory: `${directory}/new` } }
+      },
     },
   }
 }
 
 beforeAll(async () => {
   mock.module("@solidjs/router", () => ({
-    useNavigate: () => (href: string) => sessionTabEvents.push(`navigate:${href}`),
+    useNavigate: () => (href: string) => {
+      sessionTabEvents.push(`navigate:${href}`)
+      onNavigate?.()
+    },
     useParams: () => params,
   }))
 
@@ -177,6 +194,8 @@ beforeAll(async () => {
       },
       channel: { current: () => channel },
       session: {
+        snapshot: () => ({ agent: localAgent?.name }),
+        recoverDraft: () => undefined,
         promote(directory: string, sessionID: string) {
           promoted.push({ directory, sessionID })
         },
@@ -231,6 +250,9 @@ beforeAll(async () => {
     useSessionTabs: () => ({
       ensureOpen: (tab: { directory: string; id: string }) => {
         sessionTabEvents.push(`ensure:${tab.directory}:${tab.id}`)
+      },
+      remove: (tab: { directory: string; id: string }, reason: string, options?: { navigate?: boolean }) => {
+        sessionTabEvents.push(`remove:${tab.directory}:${tab.id}:${reason}:${options?.navigate}`)
       },
       promoteDraft: (tab: { directory: string; id: string }, draft: { id: string; directory: string }) => {
         sessionTabEvents.push(`promote:${tab.directory}:${tab.id}:${draft.id}:${draft.directory}`)
@@ -300,6 +322,7 @@ beforeAll(async () => {
           remove: () => undefined,
         },
         evict: () => undefined,
+        discardProvisional: (id: string, directory: string) => discardProvisional(id, directory),
       },
       set: () => undefined,
     }),
@@ -400,6 +423,10 @@ beforeEach(() => {
   variant = undefined
   integration = undefined
   channel = undefined
+  worktreeCreations.length = 0
+  taskMounts.length = 0
+  onNavigate = undefined
+  discardProvisional = () => false
   localModel = { id: "model", provider: { id: "provider" } }
   localAgent = { name: "agent" }
   sessionInfo = undefined
@@ -536,7 +563,37 @@ describe("prompt submit worktree selection", () => {
     expect(sentPrompts).toEqual([{ directory: current, sessionID: sessionCreateOptions[0]!.body!.id! }])
   })
 
+  test("keeps the selected ACP channel when early navigation clears the draft scope", async () => {
+    channel = { advisor: "antigravity", model: "gemini-4-neon", mode: "plan" }
+    onNavigate = () => {
+      channel = undefined
+    }
+    await newPromptSubmit().handleSubmit({ preventDefault() {} } as Event)
+    await Bun.sleep(0)
+    expect(channel).toBeUndefined()
+    expect(sessionCreateOptions[0]?.body?.channel).toEqual({
+      kind: "acp",
+      advisor: "antigravity",
+      model: "gemini-4-neon",
+      mode: "plan",
+    })
+    expect(sentPrompts).toEqual([{ directory: current, sessionID: sessionCreateOptions[0]!.body!.id! }])
+  })
+
+  test("mounts only the project task captured before leaving the submitted draft", async () => {
+    setPendingProjectTaskMount(current, { taskID: "original" })
+    onNavigate = () => setPendingProjectTaskMount(current, { taskID: "next-draft" })
+    try {
+      await newPromptSubmit().handleSubmit({ preventDefault() {} } as Event)
+      expect(taskMounts).toEqual(["original"])
+      expect(pendingProjectTaskMount(current).taskID).toBe("next-draft")
+    } finally {
+      setPendingProjectTaskMount(current, null)
+    }
+  })
+
   test("keeps a failed first message and retries once with the original message ID", async () => {
+    channel = { advisor: "antigravity", model: "gemini-4-neon", mode: "plan" }
     sessionCreateError = new Error("create unavailable")
     const submit = newPromptSubmit()
     await submit.handleSubmit({ preventDefault() {} } as Event)
@@ -546,14 +603,40 @@ describe("prompt submit worktree selection", () => {
     expect(entry.phase).toBe("failed")
     expect(entry.error).toBe("create unavailable")
     expect(sentPrompts).toHaveLength(0)
+    params = { dir: current, draftID: "draft-2" }
+    channel = { advisor: "claude" }
+    selected = root
     sessionCreateError = undefined
     entry.retry()
     entry.retry()
     await Bun.sleep(0)
     expect(sessionCreateCalls).toBe(2)
+    expect(sessionCreateOptions[1]).toEqual(sessionCreateOptions[0])
+    expect(sessionCreateOptions[1]?.body?.channel?.advisor).toBe("antigravity")
     expect(createdSessions).toHaveLength(1)
     expect(sentMessageIDs).toEqual([messageID])
     expect(optimistic).toHaveLength(1)
+  })
+
+  test("retries session creation in the already resolved new worktree", async () => {
+    selected = "create"
+    channel = { advisor: "antigravity" }
+    sessionCreateError = new Error("create unavailable")
+    await newPromptSubmit().handleSubmit({ preventDefault() {} } as Event)
+    const key = pendingSessionKey("http://localhost:4096", current, "draft-1")
+    const entry = pendingSessionSubmissions.entries[key]!
+    const directory = `${root}/new`
+    expect(entry.resolvedTarget).toEqual({ directory })
+    expect(entry.phase).toBe("failed")
+    selected = current
+    channel = undefined
+    sessionCreateError = undefined
+    Worktree.ready(directory)
+    entry.retry()
+    await Bun.sleep(0)
+    expect(worktreeCreations).toEqual([root])
+    expect(sessionCreateOptions[1]).toEqual(sessionCreateOptions[0])
+    expect(sentPrompts).toEqual([{ directory, sessionID: entry.message.sessionID }])
   })
 
   test("early new-session submit consumes chips before creation and the pending edit restores them", async () => {
@@ -566,7 +649,12 @@ describe("prompt submit worktree selection", () => {
     expect(entry.phase).toBe("failed")
     expect(contextItems).toEqual([])
     expect(promptResetScopes).toEqual([{ dir: current, id: "draft-1" }])
+    expect(pendingSessionSubmissions.provisional("http://localhost:4096", current, entry.message.sessionID)).toBe(true)
+    expect(pendingSessionSubmissions.provisional("http://localhost:4097", current, entry.message.sessionID)).toBe(false)
+    discardProvisional = (id, directory) => id === entry.message.sessionID && directory === current
     entry.edit()
+    expect(sessionTabEvents).toContain(`remove:${current}:${entry.message.sessionID}:deleted:false`)
+    expect(pendingSessionSubmissions.provisional("http://localhost:4096", current, entry.message.sessionID)).toBe(false)
     expect(contextItems).toEqual([file])
     expect(restoredContextScopes).toEqual([{ dir: current, id: "draft-restored" }])
     expect(promptSets.at(-1)).toMatchObject({ prompt: promptValue, scope: { dir: current, id: "draft-restored" } })
@@ -606,8 +694,10 @@ describe("prompt submit worktree selection", () => {
     const entry = pendingSessionSubmissions.entries[key]!
     expect(entry.phase).toBe("failed")
     expect(createdSessions).toHaveLength(1)
+    expect(pendingSessionSubmissions.provisional("http://localhost:4096", current, entry.message.sessionID)).toBe(false)
     onPrompt = undefined
     entry.retry()
+    expect(entry.phase).toBe("sending")
     entry.retry()
     await Bun.sleep(0)
     expect(sessionCreateCalls).toBe(1)

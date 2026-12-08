@@ -176,6 +176,15 @@ for await (const line of createInterface({ input: process.stdin })) {
       continue
     }
     const scenario = prompt.split("\n\n").at(-1)
+    if (["fixture-acp-reauth", "fixture-acp-forbidden", "fixture-acp-unknown"].includes(scenario)) {
+      const details = {
+        "fixture-acp-reauth": "Cline requires re-authentication",
+        "fixture-acp-forbidden": "Upstream HTTP 403 Forbidden",
+        "fixture-acp-unknown": "Unexpected upstream failure",
+      }[scenario]
+      send({ id, error: { code: -32603, message: "Internal error", data: { details: `${details}; token=fixture-private` } } })
+      continue
+    }
     if (["slow-progress", "slow-foreign", "slow-metadata"].includes(scenario)) {
       for (const event of [
         { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Thinking" } },

@@ -5,6 +5,7 @@ import { writeFile } from "node:fs/promises"
 import { McpServers } from "@/agent-backend/mcp-servers"
 import type { Config } from "@/config/config"
 import { Server } from "@/server/server"
+import { Advisor } from "@/session/external-schema"
 import { MessageID, PartID } from "../../src/session/schema"
 import { TestInstance } from "../fixture/fixture"
 import { pollWithTimeout, testEffect } from "../lib/effect"
@@ -82,6 +83,91 @@ const messages = (instance: { directory: string }, sessionID: string) =>
   call(instance, `/session/${sessionID}/message`).pipe(Effect.map((result) => result.body as any[]))
 
 describe("session-level external channel", () => {
+  it.instance(
+    "reports authentication required before the ACP session starts",
+    () =>
+      Effect.gen(function* () {
+        const instance = yield* TestInstance
+        const created = yield* create(instance)
+        expect(created.status).toBe(200)
+        const failed = yield* prompt(instance, created.body.id, [textPart("hello")])
+        expect(failed.status).toBe(400)
+        expect(failed.body.message).toContain("Authentication is required for codex")
+      }),
+    {
+      config: {
+        ...config,
+        agent_backends: {
+          codex: { ...config.agent_backends.codex, env: { ACP_FIXTURE_AUTH: "1" } },
+        },
+      },
+    },
+  )
+
+  it.instance(
+    "publishes actionable ACP errors without persisting or returning vendor details",
+    () =>
+      Effect.gen(function* () {
+        const instance = yield* TestInstance
+        const created = yield* create(instance)
+        expect(created.status).toBe(200)
+        for (const [scenario, hint] of [
+          ["fixture-acp-reauth", "Authentication is required for codex"],
+          ["fixture-acp-forbidden", "codex denied access"],
+          ["fixture-acp-unknown", "codex ACP failed while processing the message"],
+        ]) {
+          const failed = yield* prompt(instance, created.body.id, [textPart(scenario)])
+          expect(failed.status).toBe(400)
+          expect(failed.body.message).toContain(hint)
+          expect(failed.text).not.toContain("fixture-private")
+          const history = JSON.stringify(yield* messages(instance, created.body.id))
+          expect(history).toContain(hint)
+          expect(history).not.toContain("fixture-private")
+        }
+      }),
+    { config },
+  )
+  for (const advisor of Advisor.literals) {
+    it.instance(
+      `creates and sends the first message through the shared ACP channel (${advisor})`,
+      () =>
+        Effect.gen(function* () {
+          const instance = yield* TestInstance
+          const channel = { kind: "acp", advisor }
+          const created = yield* call(instance, "/session", { method: "POST", body: { channel } })
+          expect(created.status).toBe(200)
+          expect(created.body.channel).toEqual(channel)
+          const sessionID = created.body.id
+          const sent = yield* call(instance, `/session/${sessionID}/prompt_async`, {
+            method: "POST",
+            body: { agent: advisor, messageID: MessageID.ascending(), parts: [textPart("hello")] },
+          })
+          expect(sent.status).toBe(204)
+          yield* pollWithTimeout(
+            Effect.gen(function* () {
+              const list = yield* messages(instance, sessionID)
+              return list.some(
+                (message) =>
+                  message.info.role === "assistant" &&
+                  message.info.agent === advisor &&
+                  textOf(message) === "ACP_REPLY_1: complete",
+              ) ? true : undefined
+            }),
+            `first ACP reply for ${advisor}`,
+          )
+          const persisted = yield* call(instance, `/session/${sessionID}`)
+          expect(persisted.body.channel).toMatchObject({ ...channel, acpSessionID: expect.any(String) })
+        }),
+      {
+        config: {
+          external_agents: { [advisor]: { enabled: true } },
+          agent_backends: { [advisor]: { type: "acp", command: [process.execPath, fixture], tools: [] } },
+          agent_channels: { mcp: [] },
+        },
+      },
+    )
+  }
+
   it.instance(
     "runs prompts through the selected ACP channel and exposes configured MCP servers",
     () =>

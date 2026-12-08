@@ -21,6 +21,7 @@ export function createSessionDiffService(deps: SessionControllerDeps) {
   const load = (directory: string, sessionID: string, force = false) => {
     const child = deps.child(directory)
     const existing = child[0].session_diff[sessionID]
+    if (deps.provisional?.(directory, sessionID)) return Promise.resolve(existing)
     if (existing !== undefined && !force) return Promise.resolve(existing)
     const key = keyFor(directory, sessionID)
     const pending = inflight.get(key)

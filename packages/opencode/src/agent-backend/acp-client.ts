@@ -337,6 +337,7 @@ export class AcpAgentClient {
       await this.stop()
       if (error instanceof AcpSessionNotFound || error instanceof AcpSessionBusy) throw error
       if (error instanceof RequestError && error.code === -32000) throw new AcpAuthenticationRequired(this.authMethods)
+      if (error instanceof RequestError) throw error
       throw new Error(`ACP startup failed: ${String(error)}${this.stderr ? `; stderr: ${this.stderr}` : ""}`)
     }
   }

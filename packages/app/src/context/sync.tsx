@@ -15,7 +15,7 @@ import { useSDK } from "./sdk"
 import type { Message, Part, Session } from "@opencode-ai/sdk/v2/client"
 import type { SessionHistoryMeta } from "./global-sync/types"
 import { SESSION_CACHE_LIMIT, dropSessionCaches, pickSessionCacheEvictions } from "./global-sync/session-cache"
-import { sessionCreating } from "@/components/prompt-input/pending-session"
+import { pendingSessionSubmissions } from "@/components/prompt-input/pending-session"
 import { createSessionUserMessageIndex } from "./global-sync/session-user-message-index"
 import { createFreshRequestQueue } from "@/utils/fresh-request-queue"
 
@@ -491,7 +491,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
               if (
                 !(cached && !opts?.force) &&
                 limit === initialMessagePageSize &&
-                !sessionCreating.has(directory, sessionID)
+                !pendingSessionSubmissions.provisional(sdk.url, directory, sessionID)
               ) {
                 void globalSync.session.overview.load(directory, sessionID, { fresh: !!opts?.force }).catch(() => {})
               }
@@ -647,6 +647,17 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
           const [, setStore] = globalSync.child(directory)
           seenFor(directory).delete(sessionID)
           evict(directory, setStore, [sessionID])
+        },
+        discardProvisional(sessionID: string, directory: string) {
+          const [store, setStore] = target(directory)
+          const match = Binary.search(store.session, sessionID, (session) => session.id)
+          if (!match.found || store.session[match.index].version !== "") return false
+          batch(() => {
+            seenFor(directory).delete(sessionID)
+            evict(directory, setStore, [sessionID])
+            setStore("session", (sessions) => sessions.filter((session) => session.id !== sessionID))
+          })
+          return true
         },
         fetch: async (count = 10) => {
           const directory = sdk.directory

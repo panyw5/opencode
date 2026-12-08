@@ -129,7 +129,7 @@ export type SessionTabsCoordinator = {
     epoch: number
     entries: SessionTabsReconcileEntry[]
   }): Promise<boolean>
-  remove(tab: SessionBarTab, reason: "archived" | "deleted" | "workspace-removed"): Promise<void>
+  remove(tab: SessionBarTab, reason: "archived" | "deleted" | "workspace-removed", options?: { navigate?: boolean }): Promise<void>
   removeDirectory(directory: string, options?: { navigate?: boolean }): Promise<void>
   dispose(): void
 }
@@ -681,7 +681,7 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
       console.debug(`[session-tabs] reconcile committed directory=${input.directory} key=${key} epoch=${input.epoch}`)
       return true
     },
-    async remove(tab, reason) {
+    async remove(tab, reason, options) {
       const key = sessionBarKey(tab)
       const existing = lifecycleTombstones.get(key)
       if (existing) {
@@ -716,7 +716,7 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
       })
       if (plan) invalidateTabNavigation(plan.closing, `target-${reason}`)
       if (!plan) {
-        if (!routeMatches(route, tab)) return
+        if (options?.navigate === false || !routeMatches(route, tab)) return
         const fallback = ports.store.all().at(-1)
         const target: SessionTabsTarget = fallback
           ? { type: "session", directory: fallback.directory, id: fallback.id }
@@ -743,7 +743,7 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
       ports.store.closeAll(plan.closing)
       ports.cool(plan.closing)
       console.debug(`[session-tabs] lifecycle remove reason=${reason} id=${tab.id} active=${plan.active}`)
-      if (!plan.active || !plan.target) return
+      if (options?.navigate === false || !plan.active || !plan.target) return
       const intent = beginNavigation(plan.target, "lifecycle")
       try {
         await ports.prepare(plan.target)

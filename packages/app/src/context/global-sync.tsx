@@ -15,6 +15,7 @@ import { Persist, persisted } from "@/utils/persist"
 import type { InitError } from "../pages/error"
 import { GlobalSyncProvider as GlobalSyncContextProvider, useGlobalSync } from "./global-sync-context"
 import { useGlobalSDK } from "./global-sdk"
+import { pendingSessionSubmissions } from "@/components/prompt-input/pending-session"
 import { bootstrapDirectory, bootstrapGlobal, isMissingDirectoryError } from "./global-sync/bootstrap"
 import { createChildStoreManager } from "./global-sync/child-store"
 import { applyDirectoryEvent, applyGlobalEvent, cleanupDroppedSessionCaches } from "./global-sync/event-reducer"
@@ -476,6 +477,10 @@ function createGlobalSync() {
   const sessionService = createSessionService({
     key: storeKey,
     isolated,
+    provisional: (directory, id) => untrack(() => {
+      const url = server.currentFor(domainFromDirectory(directory))?.http.url
+      return !!url && pendingSessionSubmissions.provisional(url, directory, id)
+    }),
     sdk: sdkFor,
     child: (directory) => children.peek(directory, { bootstrap: false }) as SessionChildStore,
     current: (directory, child, revision) =>

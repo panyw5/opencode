@@ -1,10 +1,20 @@
 import type { Part, UserMessage } from "@opencode-ai/sdk/v2"
+import { untrack } from "solid-js"
 import { createStore } from "solid-js/store"
+
+export type SessionCreationTarget = { directory: string; cwd?: string }
+export type SessionCreationInput = Readonly<{
+  channel?: Readonly<{ kind: "acp"; advisor: string; model?: string; mode?: string }>
+  projectTask?: Readonly<{ taskID: string; inject: boolean }>
+  target: Readonly<SessionCreationTarget> | Readonly<{ newWorktreeAt: string }>
+}>
 
 export type PendingSessionSubmission = {
   key: string
   directory: string
   draftID?: string
+  creation: SessionCreationInput
+  resolvedTarget?: SessionCreationTarget
   message: UserMessage
   parts: Part[]
   phase: "preparing" | "sending" | "failed"
@@ -25,30 +35,29 @@ const [entries, setEntries] = createStore<Record<string, PendingSessionSubmissio
 export const pendingSessionKey = (server: string, directory: string, draftID?: string) =>
   JSON.stringify([server, directory, draftID])
 
-// Sessions minted client-side but not yet created on the server. Loaders check
-// this so a premature GET (404 on a not-yet-created session) neither retries
-// nor evicts the provisional record.
-const creating = new Set<string>()
-const creatingKey = (directory: string, sessionID: string) => `${directory}\n${sessionID}`
-export const sessionCreating = {
-  mark(directory: string, sessionID: string) {
-    creating.add(creatingKey(directory, sessionID))
-  },
-  unmark(directory: string, sessionID: string) {
-    creating.delete(creatingKey(directory, sessionID))
-  },
-  has(directory: string, sessionID: string) {
-    return creating.has(creatingKey(directory, sessionID))
-  },
-}
-
 export const pendingSessionSubmissions = {
   entries,
+  provisional(server: string, directory: string, sessionID: string) {
+    return untrack(() => {
+      for (const key in entries) {
+        const entry = entries[key]
+        if (
+          entry?.sessionID === sessionID &&
+          entry.sessionDirectory === directory &&
+          !entry.created &&
+          key === pendingSessionKey(server, entry.directory, entry.draftID)
+        ) {
+          return true
+        }
+      }
+      return false
+    })
+  },
   get(server: string, directory: string, route: { id?: string; draftID?: string }) {
+    if (!route.id) return entries[pendingSessionKey(server, directory, route.draftID)]
     return Object.values(entries).find((entry) => {
       if (!entry || entry.key !== pendingSessionKey(server, entry.directory, entry.draftID)) return false
-      if (route.id) return entry.sessionID === route.id && entry.sessionDirectory === directory
-      return entry.directory === directory && entry.draftID === route.draftID
+      return entry.sessionID === route.id && entry.sessionDirectory === directory
     })
   },
   begin(entry: PendingSessionSubmission) {
@@ -60,8 +69,13 @@ export const pendingSessionSubmissions = {
   retry(key: string) {
     if (entries[key]?.phase !== "failed") return false
     console.debug(`[new-session-submit] retry key=${key}`)
-    setEntries(key, { phase: "preparing", error: undefined })
+    setEntries(key, { phase: entries[key]?.created ? "sending" : "preparing", error: undefined })
     return true
+  },
+  resolveTarget(key: string, target: SessionCreationTarget) {
+    if (!entries[key]) return
+    console.debug(`[new-session-submit] target resolved key=${key} directory=${target.directory}`)
+    setEntries(key, "resolvedTarget", target)
   },
   send(key: string) {
     if (!entries[key]) return

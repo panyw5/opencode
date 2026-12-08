@@ -11,7 +11,7 @@ import { Select } from "@opencode-ai/ui/select"
 import { Tag } from "@opencode-ai/ui/tag"
 import { TextShimmer } from "@opencode-ai/ui/text-shimmer"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
-import { base64Encode } from "@opencode-ai/core/util/encode"
+import { handoffCreatedSession } from "@/context/session-draft-handoff"
 import { useNavigate } from "@solidjs/router"
 import type { AgentSession, Session } from "@opencode-ai/sdk/v2/client"
 import { useLanguage } from "@/context/language"
@@ -601,6 +601,9 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
     setState({ busy: item.id, failed: false })
     try {
       const directory = sdk.directory
+      const draftID = params.draftID
+      const draft = layout.sessionBar.drafts().find((item) => item.id === draftID)
+      const client = sdk.client
       const createSession = sdk.client.session.create.bind(sdk.client.session) as (
         parameters?: undefined,
         options?: {
@@ -628,19 +631,18 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
       )
       sync.session.created({ directory, info: session })
       // Warm the channel process so `session/load` replays the agent history into messages.
-      void sdk.client.session
+      void client.session
         .channel({ sessionID: session.id })
         .catch((error) => console.warn(`[channel] warm failed session=${session.id} error=${String(error)}`))
-      const draft = layout.sessionBar.drafts().find((item) => item.id === params.draftID)
-      if (draft) {
-        const active = !params.id && params.draftID === draft.id
-        if (active) layout.handoff.setTabs(base64Encode(directory), session.id, draft.id, base64Encode(directory))
-        sessionTabs.promoteDraft({ directory, id: session.id }, draft)
-      } else {
-        sessionTabs.ensureOpen({ directory, id: session.id })
-      }
+      handoffCreatedSession({
+        tab: { directory, id: session.id },
+        draft,
+        active: !params.id && params.draftID === draftID && sdk.directory === directory,
+        tabs: sessionTabs,
+        handoff: layout.handoff,
+        navigate,
+      })
       dialog.close()
-      navigate(`/${base64Encode(directory)}/session/${session.id}`)
     } catch (error) {
       console.warn(`[channel] load agent session failed advisor=${props.advisor} error=${String(error)}`)
       setState({ busy: undefined, failed: true })

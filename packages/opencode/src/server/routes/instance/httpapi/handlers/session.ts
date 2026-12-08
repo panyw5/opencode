@@ -11,6 +11,7 @@ import { SessionCompaction } from "@/session/compaction"
 import { MessageV2 } from "@/session/message-v2"
 import { SessionPrompt } from "@/session/prompt"
 import { SessionChannel } from "@/agent-backend/channel"
+import { AcpChannelError } from "@/agent-backend/channel-error"
 import { ChannelUpdateInput } from "@/session/channel-schema"
 import { setContextLocale } from "@/session/context-locale"
 import { parseUILocale, UI_LOCALE_HEADER } from "@opencode-ai/core/locale"
@@ -1309,6 +1310,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         .pipe(
           Effect.catchCause((cause) => {
             const error = Cause.squash(cause)
+            if (error instanceof AcpChannelError) return Effect.fail(new InvalidRequestError({ message: error.message }))
             if (!Provider.ModelNotFoundError.isInstance(error)) {
               // Preserve the original failure; only the known model-selection defect is client-actionable.
               return Effect.failCause(cause as unknown as Cause.Cause<InvalidRequestError>)
@@ -1348,9 +1350,12 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
             yield* Effect.logError("prompt_async failed").pipe(
               Effect.annotateLogs({ sessionID: ctx.params.sessionID, cause, error }),
             )
+            const failure = Cause.squash(cause)
             yield* bus.publish(Session.Event.Error, {
               sessionID: ctx.params.sessionID,
-              error: new NamedError.Unknown({ message: Cause.pretty(cause) }).toObject(),
+              error: new NamedError.Unknown({
+                message: failure instanceof AcpChannelError ? failure.message : Cause.pretty(cause),
+              }).toObject(),
             })
           }),
         ),

@@ -24,7 +24,8 @@ import * as ExternalAttachment from "@/tool/external-attachment"
 import { pickModel, resolveAdvisorConfig } from "@/tool/external-cli"
 import { ToolRegistry } from "@/tool/registry"
 import type { PromptInput } from "@/session/prompt"
-import { AcpAgentClient, AcpAuthenticationRequired } from "./acp-client"
+import { AcpAgentClient } from "./acp-client"
+import { AcpChannelError } from "./channel-error"
 import { AcpPermission } from "./acp-permission"
 import { AcpTranscript } from "./acp-transcript"
 import { applyAdapterLease, managedAgents } from "./install"
@@ -352,12 +353,9 @@ export const layer = Layer.effect(
       )
       if (Exit.isFailure(result)) {
         yield* stopEntry(entry)
-        const error = Cause.squash(result.cause)
-        if (error instanceof AcpAuthenticationRequired)
-          throw new Error(
-            `Authentication is required for ${channel.advisor}. Complete it on the backend machine, then retry.`,
-          )
-        throw error instanceof Error ? error : new Error(String(error))
+        const error = AcpChannelError.from(channel.advisor, "start", Cause.squash(result.cause))
+        log.warn(`ACP failed session=${session.id} advisor=${error.advisor} stage=${error.stage} reason=${error.reason} rpcCode=${error.rpcCode ?? "none"}`)
+        throw error
       }
       log.info(
         `ready session=${session.id} advisor=${channel.advisor} acpSession=${client.sessionID ?? "none"} ms=${Date.now() - started}`,
@@ -531,10 +529,11 @@ export const layer = Layer.effect(
       yield* Effect.promise(() => entry.publishing)
 
       let failure: string | undefined
+      let channelError: AcpChannelError | undefined
       if (Exit.isFailure(outcome) && !abort.signal.aborted) {
-        const error = Cause.squash(outcome.cause)
-        failure = error instanceof Error ? error.message : String(error)
-        log.warn(`turn failed session=${session.id} advisor=${channel.advisor} error=${failure}`)
+        channelError = AcpChannelError.from(channel.advisor, "prompt", Cause.squash(outcome.cause))
+        failure = channelError.message
+        log.warn(`ACP failed session=${session.id} advisor=${channelError.advisor} stage=${channelError.stage} reason=${channelError.reason} rpcCode=${channelError.rpcCode ?? "none"}`)
       } else if (Exit.isSuccess(outcome)) {
         const reason = outcome.value.stopReason
         if (reason !== "end_turn" && reason !== "cancelled") failure = `ACP turn stopped: ${reason}`
@@ -546,6 +545,7 @@ export const layer = Layer.effect(
       }
 
       yield* projector.apply(live.transcript, true, failure)
+      if (channelError) throw channelError
       if (failure) throw new Error(failure)
 
       const found = yield* sessions

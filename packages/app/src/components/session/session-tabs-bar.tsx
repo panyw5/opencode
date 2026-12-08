@@ -42,7 +42,7 @@ import { usePermission } from "@/context/permission"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useSettings } from "@/context/settings"
 import { useSessionTabs } from "@/context/session-tabs"
-import { sessionCreating } from "@/components/prompt-input/pending-session"
+import { pendingSessionSubmissions } from "@/components/prompt-input/pending-session"
 import { ChannelIcon } from "@/components/session-channel-picker"
 import {
   configTabReturnTarget,
@@ -318,15 +318,14 @@ export function SessionTabsBar() {
       `[session-tabs] persisted reconcile requested directory=${directory} marker=${marker} epoch=${epoch} tabs=${snapshot.length}`,
     )
     try {
-      const client = globalSDK
-        .forDomain(domainFromDirectory(directory))
-        .createClient({ directory, throwOnError: false })
+      const runtime = globalSDK.forDomain(domainFromDirectory(directory))
+      const client = runtime.createClient({ directory, throwOnError: false })
       console.debug(`[session-tabs] persisted reconcile client ready directory=${directory} epoch=${epoch}`)
       const entries = await Promise.all(
         snapshot.map(async (tab) => {
           // A client-minted session whose create request is still in flight
           // legitimately 404s; probing it as "deleted" would evict the tab.
-          if (sessionCreating.has(tab.directory, tab.id)) {
+          if (pendingSessionSubmissions.provisional(runtime.url, tab.directory, tab.id)) {
             console.debug(
               `[session-tabs] persisted reconcile probe directory=${tab.directory} id=${tab.id} epoch=${epoch} status=pending-create`,
             )

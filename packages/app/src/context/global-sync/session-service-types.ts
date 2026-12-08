@@ -9,6 +9,7 @@ export type SessionControllerDeps = {
   /** Stable identity used only for keyed state and comparisons. */
   key(directory: string): string
   isolated(directory: string): boolean
+  provisional?(directory: string, sessionID: string): boolean
   /** SDK clients must be created from a logical directory, never an identity key. */
   sdk(directory: string): OpencodeClient
   child(directory: string): SessionChildStore

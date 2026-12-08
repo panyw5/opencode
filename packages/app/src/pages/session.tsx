@@ -368,6 +368,7 @@ export default function Page() {
   }
 
   const info = createMemo(() => (params.id ? sync.session.get(params.id) : undefined))
+  const isProvisional = () => info()?.version === ""
 
   // Track visited opencode sessions in a global history list so the
   // extra-agent (GenericAgent / Hermes / OpenClaw) prompt-input picker can
@@ -377,7 +378,7 @@ export default function Page() {
     const id = params.id
     if (!id) return
     const directory = info()?.directory
-    if (!directory) return
+    if (!directory || isProvisional()) return
     if (isExtraAgentDirectory(directory)) return
     const title = info()?.title ?? ""
     sessionHistory.record({ id, title, directory })
@@ -423,10 +424,10 @@ export default function Page() {
   const [apiChildSessions, setApiChildSessions] = createSignal<Session[]>([])
   createEffect(
     on(
-      () => params.id,
-      (id) => {
+      [() => params.id, isProvisional] as const,
+      ([id, provisional], previous) => {
         setApiChildSessions([])
-        if (!id) return
+        if (!id || provisional || (previous?.[0] === id && previous[1] && !info())) return
 
         let cancelled = false
         const timer = window.setTimeout(() => {
@@ -892,7 +893,7 @@ export default function Page() {
   const scheduleUserMessageIndex = () => {
     const state = sessionRenderState()
     const id = state.sessionID
-    if (!id || !sessionContentVisible(state) || document.visibilityState === "hidden") return
+    if (!id || isProvisional() || !sessionContentVisible(state) || document.visibilityState === "hidden") return
     if (userMessageIndexScheduledFor === id) return
     cancelUserMessageIndex()
     userMessageIndexScheduledFor = id
@@ -1391,13 +1392,13 @@ export default function Page() {
   }
 
   createEffect(
-    on([() => sdk.directory, () => params.id] as const, ([directory, id]) => {
+    on([() => sdk.directory, () => params.id, isProvisional] as const, ([directory, id, provisional], previous) => {
       const run = ++refreshRun
       if (refreshFrame !== undefined) cancelAnimationFrame(refreshFrame)
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
       refreshFrame = undefined
       refreshTimer = undefined
-      if (!id) return
+      if (!id || provisional || (previous?.[0] === directory && previous[1] === id && previous[2] && !info())) return
 
       const cached = untrack(() => sync.data.message[id] !== undefined)
       const sharedHistory = untrack(() => globalSync.child(directory, { bootstrap: false })[0].session_history?.[id])
@@ -2494,7 +2495,7 @@ export default function Page() {
     const id = params.id
     if (!id) return
 
-    if (!wantsReview()) return
+    if (!info() || isProvisional() || !wantsReview()) return
     if (globalSync.session.diff.get(sdk.directory, id) !== undefined) return
     if (sync.status === "loading") return
 
