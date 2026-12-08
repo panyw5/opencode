@@ -18,6 +18,7 @@ export const ReplayEvent = Schema.Struct({
 export const ReplayPayload = Schema.Struct({
   directory: Schema.String,
   events: Schema.NonEmptyArray(ReplayEvent),
+  workspaceImport: Schema.optional(Schema.Boolean),
 })
 export const ReplayResponse = Schema.Struct({
   sessionID: Schema.String,

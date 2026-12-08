@@ -8,6 +8,11 @@ import { Plugin } from "@/plugin"
 import { SessionShare } from "@/share/session"
 import { Session } from "@/session/session"
 import { ForkError } from "@/session/fork-schema"
+import { SessionGraph } from "@/session/graph"
+import { SessionLineage } from "@/session/lineage"
+import { forkScope } from "@/session/graph-scope"
+import { SessionForkTable } from "@/session/lineage.sql"
+import type { ForkID, Request as ForkRequest } from "@/session/fork-schema"
 import { SessionForkError as ApiForkError, type ApiNotFoundError } from "../errors"
 import { SessionCompaction } from "@/session/compaction"
 import { MessageV2 } from "@/session/message-v2"
@@ -71,6 +76,7 @@ import {
   AdvisorInterventionPayload,
   DiffQuery,
   ForkPayload,
+  GraphQuery,
   HookControlPayload,
   InitPayload,
   ListQuery,
@@ -191,6 +197,50 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const bus = yield* Bus.Service
     const scope = yield* Scope.Scope
 
+    const mapFork = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(
+        Effect.catchDefect((error) =>
+          error instanceof ForkError
+            ? Effect.fail(
+                new ApiForkError({
+                  code: error.code,
+                  message: error.message,
+                  ...(error.forkID ? { forkID: error.forkID } : {}),
+                }),
+              )
+            : Effect.die(error),
+        ),
+      )
+    const graph = (ctx: { query: typeof GraphQuery.Type }) => mapFork(SessionGraph.read(ctx.query, statusSvc))
+    const forkCapabilities = (ctx: { params: { sessionID: SessionID } }) =>
+      mapFork(SessionGraph.nodeCapabilities(ctx.params.sessionID))
+    const forkPreview = (ctx: { params: { sessionID: SessionID }; payload: Omit<ForkRequest, "sourceSessionID"> }) =>
+      mapFork(
+        SessionError.mapStorageNotFound(session.previewFork({ ...ctx.payload, sourceSessionID: ctx.params.sessionID })),
+      )
+    const requireFork = (id: ForkID) =>
+      Effect.gen(function* () {
+        const scope = yield* SessionGraph.currentScope()
+        const row = Database.use((db) =>
+          db
+            .select()
+            .from(SessionForkTable)
+            .where(and(eq(SessionForkTable.id, id), forkScope(scope)))
+            .get(),
+        )
+        if (!row) throw new ForkError({ code: "FORK_NOT_FOUND", message: "Fork operation is outside this scope" })
+        return row.data
+      })
+    const forkOperation = (ctx: { params: { forkID: ForkID } }) => mapFork(requireFork(ctx.params.forkID))
+    const forkRetry = (ctx: { params: { forkID: ForkID } }) =>
+      mapFork(
+        requireFork(ctx.params.forkID).pipe(
+          Effect.andThen(() => SessionError.mapStorageNotFound(session.retryFork(ctx.params.forkID))),
+        ),
+      )
+    const forkCancel = (ctx: { params: { forkID: ForkID } }) =>
+      mapFork(requireFork(ctx.params.forkID).pipe(Effect.andThen(() => session.cancelFork(ctx.params.forkID))))
+
     const list = Effect.fn("SessionHttpApi.list")(function* (ctx: { query: typeof ListQuery.Type }) {
       const result = yield* session.list({
         directory: ctx.query.scope === "project" ? undefined : ctx.query.directory,
@@ -310,7 +360,9 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     })
 
     const get = Effect.fn("SessionHttpApi.get")(function* (ctx: { params: { sessionID: SessionID } }) {
-      return yield* requireSession(ctx.params.sessionID)
+      const current = yield* requireSession(ctx.params.sessionID)
+      const fork = SessionLineage.byTarget(current.id)
+      return { ...current, ...(fork ? { fork: { id: fork.id, status: fork.status, phase: fork.phase } } : {}) }
     })
 
     const children = Effect.fn("SessionHttpApi.children")(function* (ctx: { params: { sessionID: SessionID } }) {
@@ -1592,6 +1644,12 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
 
     return handlers
       .handle("list", list)
+      .handle("graph", graph)
+      .handle("forkCapabilities", forkCapabilities)
+      .handle("forkPreview", forkPreview)
+      .handle("forkOperation", forkOperation)
+      .handle("forkRetry", forkRetry)
+      .handle("forkCancel", forkCancel)
       .handle("status", status)
       .handle("get", get)
       .handle("children", children)

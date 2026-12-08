@@ -73,6 +73,7 @@ export function toPartialRow(info: DeepPartial<Session.Info>) {
   const obj = {
     id: grab(info, "id"),
     project_id: grab(info, "projectID"),
+    location_id: grab(info, "locationID"),
     workspace_id: grab(info, "workspaceID"),
     parent_id: grab(info, "parentID"),
     slug: grab(info, "slug"),
@@ -126,7 +127,7 @@ export default [
     }
   }),
 
-  SyncEvent.project(Session.Event.Updated, (db, data) => {
+  SyncEvent.project(Session.Event.Updated, (db, data, _, context) => {
     if (SessionLineage.isDeleted(db, data.sessionID)) return
     const info = data.info
     const patch = toPartialRow(info as Session.Patch)
@@ -146,6 +147,14 @@ export default [
       .returning()
       .get()
     if (!row) throw new NotFoundError({ message: `Session not found: ${data.sessionID}` })
+    if (!context.replay && ["project_id", "location_id", "directory", "workspace_id"].some((key) => key in patch)) {
+      SessionLineage.relocate(db, data.sessionID, {
+        projectID: row.project_id,
+        locationID: row.location_id ?? undefined,
+        workspaceID: row.workspace_id ?? undefined,
+        directory: row.directory,
+      })
+    }
   }),
 
   SyncEvent.project(Session.Event.Deleted, (db, data, _, context) => {
@@ -162,6 +171,7 @@ export default [
           ),
         )
         .all()) {
+        if (!SessionLineage.ownsAggregate(db, fork.id)) continue
         SyncEvent.appendDurable(db, SessionLineage.Event.EndpointDeleted, {
           forkID: fork.id,
           sessionID: data.sessionID,

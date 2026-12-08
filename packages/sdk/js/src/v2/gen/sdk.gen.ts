@@ -346,12 +346,24 @@ import type {
   SessionExternalSessionResponses,
   SessionFlushErrors,
   SessionFlushResponses,
+  SessionForkCancelErrors,
+  SessionForkCancelResponses,
+  SessionForkCapabilitiesErrors,
+  SessionForkCapabilitiesResponses,
   SessionForkErrors,
+  SessionForkOperationErrors,
+  SessionForkOperationResponses,
+  SessionForkPreviewErrors,
+  SessionForkPreviewResponses,
   SessionForkResponses,
+  SessionForkRetryErrors,
+  SessionForkRetryResponses,
   SessionGenerateTitleErrors,
   SessionGenerateTitleResponses,
   SessionGetErrors,
   SessionGetResponses,
+  SessionGraphErrors,
+  SessionGraphResponses,
   SessionHookControlErrors,
   SessionHookControlResponses,
   SessionHooksErrors,
@@ -5327,6 +5339,260 @@ export class Provider extends HeyApiClient {
 
 export class Session2 extends HeyApiClient {
   /**
+   * Query session relationship graph
+   *
+   * Metadata-only scoped graph. Comma-separated relationTypes: fork,subagent,consultation. Defaults depth=2/limit=100; maxima 32/1000. Ancestor paths take priority. A stale cursor requires reconciliation from page one.
+   */
+  public graph<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      focus?: string
+      scope?: "directory" | "location" | "project"
+      projectID?: string
+      locationID?: string
+      direction?: "ancestors" | "descendants" | "both"
+      relationTypes?: string
+      depth?: string
+      limit?: string
+      cursor?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "focus" },
+            { in: "query", key: "scope" },
+            { in: "query", key: "projectID" },
+            { in: "query", key: "locationID" },
+            { in: "query", key: "direction" },
+            { in: "query", key: "relationTypes" },
+            { in: "query", key: "depth" },
+            { in: "query", key: "limit" },
+            { in: "query", key: "cursor" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<SessionGraphResponses, SessionGraphErrors, ThrowOnError>({
+      url: "/session/graph",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Inspect fork strategies
+   *
+   * Conservative capabilities without launching adapters or loading history. check-required is not negotiated support; preview/create must validate history and ACP initialize/load/fork.
+   */
+  public forkCapabilities<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      SessionForkCapabilitiesResponses,
+      SessionForkCapabilitiesErrors,
+      ThrowOnError
+    >({
+      url: "/session/{sessionID}/fork-capabilities",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Preview fork context and omissions
+   */
+  public forkPreview<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      requestID?: string
+      anchor?:
+        | {
+            kind: "message"
+            store: "legacy" | "v2"
+            messageID: string
+            side: "before" | "after"
+          }
+        | {
+            kind: "end"
+            basis: "local-snapshot" | "agent-tail"
+          }
+      strategy?: "native-copy" | "acp-native" | "context-seed"
+      target?: {
+        backend: "native" | "acp"
+        advisor?:
+          | "codex"
+          | "claude"
+          | "grok"
+          | "dsh"
+          | "pi"
+          | "cline"
+          | "droid"
+          | "qoder"
+          | "antigravity"
+          | "devin"
+          | "kiro"
+        model?: string
+        mode?: string
+      }
+      expectedSnapshot?: string
+      seedConsent?: {
+        previewHash: string
+        acceptOmissions: boolean
+      }
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "requestID" },
+            { in: "body", key: "anchor" },
+            { in: "body", key: "strategy" },
+            { in: "body", key: "target" },
+            { in: "body", key: "expectedSnapshot" },
+            { in: "body", key: "seedConsent" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<SessionForkPreviewResponses, SessionForkPreviewErrors, ThrowOnError>({
+      url: "/session/{sessionID}/fork-preview",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Read a scoped fork operation
+   */
+  public forkOperation<ThrowOnError extends boolean = false>(
+    parameters: {
+      forkID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "forkID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      SessionForkOperationResponses,
+      SessionForkOperationErrors,
+      ThrowOnError
+    >({
+      url: "/session/fork/{forkID}",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Explicitly retry a recoverable fork
+   */
+  public forkRetry<ThrowOnError extends boolean = false>(
+    parameters: {
+      forkID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "forkID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<SessionForkRetryResponses, SessionForkRetryErrors, ThrowOnError>({
+      url: "/session/fork/{forkID}/retry",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Cancel a preparing or failed fork
+   */
+  public forkCancel<ThrowOnError extends boolean = false>(
+    parameters: {
+      forkID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "forkID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<SessionForkCancelResponses, SessionForkCancelErrors, ThrowOnError>({
+      url: "/session/fork/{forkID}/cancel",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
    * List sessions
    *
    * Get a list of all OpenCode sessions, sorted by most recently updated.
@@ -6276,6 +6542,41 @@ export class Session2 extends HeyApiClient {
       directory?: string
       workspace?: string
       messageID?: string
+      requestID?: string
+      anchor?:
+        | {
+            kind: "message"
+            store: "legacy" | "v2"
+            messageID: string
+            side: "before" | "after"
+          }
+        | {
+            kind: "end"
+            basis: "local-snapshot" | "agent-tail"
+          }
+      strategy?: "native-copy" | "acp-native" | "context-seed"
+      target?: {
+        backend: "native" | "acp"
+        advisor?:
+          | "codex"
+          | "claude"
+          | "grok"
+          | "dsh"
+          | "pi"
+          | "cline"
+          | "droid"
+          | "qoder"
+          | "antigravity"
+          | "devin"
+          | "kiro"
+        model?: string
+        mode?: string
+      }
+      expectedSnapshot?: string
+      seedConsent?: {
+        previewHash: string
+        acceptOmissions: boolean
+      }
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -6288,6 +6589,12 @@ export class Session2 extends HeyApiClient {
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
             { in: "body", key: "messageID" },
+            { in: "body", key: "requestID" },
+            { in: "body", key: "anchor" },
+            { in: "body", key: "strategy" },
+            { in: "body", key: "target" },
+            { in: "body", key: "expectedSnapshot" },
+            { in: "body", key: "seedConsent" },
           ],
         },
       ],
@@ -7891,6 +8198,7 @@ export class Sync extends HeyApiClient {
           [key: string]: unknown
         }
       }>
+      workspaceImport?: boolean
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -7911,6 +8219,7 @@ export class Sync extends HeyApiClient {
               map: "directory",
             },
             { in: "body", key: "events" },
+            { in: "body", key: "workspaceImport" },
           ],
         },
       ],

@@ -5,12 +5,15 @@ import { Database } from "@/storage/db"
 import { asc } from "drizzle-orm"
 import { eq } from "drizzle-orm"
 import { inArray } from "drizzle-orm"
+import { or } from "drizzle-orm"
 import { Project } from "@/project/project"
 import { BusEvent } from "@/bus/bus-event"
 import { GlobalBus } from "@/bus/global"
 import { Auth } from "@/auth"
 import { SyncEvent } from "@/sync"
 import { EventSequenceTable, EventTable } from "@/sync/event.sql"
+import { SyncScope } from "@/sync/scope"
+import { SessionForkTable } from "@/session/lineage.sql"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import * as Log from "@opencode-ai/core/util/log"
 import { RuntimeFlags } from "@/effect/runtime-flags"
@@ -337,25 +340,12 @@ export const layer = Layer.effect(
       url: URL | string,
       headers: HeadersInit | undefined,
     ) {
-      const sessionIDs = yield* db((db) =>
-        db
-          .select({ id: SessionTable.id })
-          .from(SessionTable)
-          .where(eq(SessionTable.workspace_id, space.id))
-          .all()
-          .map((row) => row.id),
-      )
-      const state = sessionIDs.length
-        ? Object.fromEntries(
-            (yield* db((db) =>
-              db.select().from(EventSequenceTable).where(inArray(EventSequenceTable.aggregate_id, sessionIDs)).all(),
-            )).map((row) => [row.aggregate_id, row.seq]),
-          )
-        : {}
+      const syncScope = { projectID: space.projectID, workspaceID: space.id }
+      const state = SyncScope.watermarks(syncScope)
 
       log.info("syncing workspace history", {
         workspaceID: space.id,
-        sessions: sessionIDs.length,
+        aggregates: Object.keys(state).length,
         known: Object.keys(state).length,
       })
 
@@ -382,23 +372,13 @@ export const layer = Layer.effect(
         events: events.length,
       })
 
-      yield* Effect.forEach(
-        events,
-        (event) =>
-          sync
-            .replay(
-              {
-                id: event.id,
-                aggregateID: event.aggregate_id,
-                seq: event.seq,
-                type: event.type,
-                data: event.data,
-              },
-              { publish: true },
-            )
-            .pipe(Effect.provideService(WorkspaceRef, space.id)),
-        { discard: true },
-      )
+      const groups = SyncScope.grouped(events.map((event) => ({ ...event, aggregateID: event.aggregate_id })))
+      for (const group of groups) {
+        SyncScope.authorizeReplay(syncScope, group, { workspaceImport: !group[0].aggregateID.startsWith("fork_") })
+        yield* sync
+          .replayAll(group, { publish: true, ownerID: space.id })
+          .pipe(Effect.provideService(WorkspaceRef, space.id))
+      }
     })
 
     const syncWorkspaceLoop = Effect.fn("Workspace.syncWorkspaceLoop")(function* (space: Info) {
@@ -439,7 +419,13 @@ export const layer = Layer.effect(
               if (payload.type === "server.heartbeat") return
 
               if (payload.type === "sync" && payload.syncEvent) {
-                const failed = yield* sync.replay(payload.syncEvent).pipe(
+                const remoteEvent = payload.syncEvent
+                const failed = yield* Effect.sync(() =>
+                  SyncScope.authorizeReplay({ projectID: space.projectID, workspaceID: space.id }, [remoteEvent], {
+                    workspaceImport: !remoteEvent.aggregateID.startsWith("fork_"),
+                  }),
+                ).pipe(
+                  Effect.andThen(() => sync.replay(remoteEvent, { publish: false, ownerID: space.id })),
                   Effect.as(false),
                   Effect.catchCause((error) =>
                     Effect.sync(() => {
@@ -451,7 +437,18 @@ export const layer = Layer.effect(
                     }),
                   ),
                 )
-                if (failed) return
+                if (failed) {
+                  // A gap may be a missed or out-of-order event, not lost data.
+                  // Reconcile grouped durable logs before accepting more deltas.
+                  yield* syncHistory(space, target.url, target.headers).pipe(
+                    Effect.catchCause((error) =>
+                      Effect.sync(() => {
+                        log.warn("workspace gap reconciliation failed", { workspaceID: space.id, error })
+                      }),
+                    ),
+                  )
+                  return
+                }
               }
 
               try {
@@ -660,6 +657,34 @@ export const layer = Layer.effect(
           })
         }
 
+        if (input.workspaceID) {
+          const destination = yield* get(input.workspaceID)
+          if (destination && (yield* WorkspaceAdapterRuntime.target(destination)).type === "remote") {
+            const fork = yield* db((db) =>
+              db
+                .select({ id: SessionForkTable.id })
+                .from(SessionForkTable)
+                .where(
+                  or(
+                    eq(SessionForkTable.source_session_id, input.sessionID),
+                    eq(SessionForkTable.target_session_id, input.sessionID),
+                  ),
+                )
+                .limit(1)
+                .get(),
+            )
+            if (fork)
+              return yield* new SessionWarpHttpError({
+                message:
+                  "Cross-server warp of a session with fork lineage is not supported; local transfer remains available.",
+                sessionID: input.sessionID,
+                workspaceID: input.workspaceID,
+                status: 409,
+                body: "Cross-server lineage transfer is not supported.",
+              })
+          }
+        }
+
         if (current?.workspaceID) {
           const previous = yield* get(current.workspaceID)
           if (previous) {
@@ -802,6 +827,7 @@ export const layer = Layer.effect(
                   body: HttpBody.jsonUnsafe({
                     directory: space.directory ?? "",
                     events,
+                    workspaceImport: true,
                   }),
                 }),
               )
@@ -858,6 +884,8 @@ export const layer = Layer.effect(
             body,
           })
         }
+
+        yield* sync.claim(input.sessionID, workspaceID)
 
         log.info("session warp complete", {
           workspaceID: input.workspaceID,

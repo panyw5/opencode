@@ -5,6 +5,8 @@ import { SessionForkTable, SessionForkSnapshotTable } from "./lineage.sql"
 import { PartTable } from "./session.sql"
 import { ForkID, Info, ForkError, Endpoint } from "./fork-schema"
 import { SessionID, MessageID, PartID } from "./schema"
+import { EventSequenceTable } from "@/sync/event.sql"
+import { Flag } from "@opencode-ai/core/flag/flag"
 
 export const Event = {
   Prepared: SyncEvent.define({
@@ -64,6 +66,11 @@ export function isDeleted(db: TxOrDb, id: SessionID) {
     )
 }
 
+export function ownsAggregate(db: TxOrDb, id: ForkID) {
+  const owner = db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, id)).get()?.owner_id
+  return !owner || owner === Flag.OPENCODE_WORKSPACE_ID
+}
+
 export function relocate(db: TxOrDb, id: SessionID, endpoint: Info["source"]) {
   for (const row of db
     .select()
@@ -71,6 +78,7 @@ export function relocate(db: TxOrDb, id: SessionID, endpoint: Info["source"]) {
     .where(or(eq(SessionForkTable.source_session_id, id), eq(SessionForkTable.target_session_id, id)))
     .all()) {
     const info = row.data
+    if (!ownsAggregate(db, info.id)) continue
     SyncEvent.appendDurable(db, Event.EndpointLocated, { forkID: info.id, sessionID: id, endpoint, time: Date.now() })
   }
 }

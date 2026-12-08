@@ -35,6 +35,7 @@ import { CommandProvider } from "@/context/command"
 import { CommentsProvider } from "@/context/comments"
 import { FileProvider } from "@/context/file"
 import { GlobalSDKProvider } from "@/context/global-sdk"
+import { SessionGraphProvider } from "@/context/session-graph"
 import { GlobalSyncProvider } from "@/context/global-sync"
 import { ExtensionHostProvider } from "@/extensions/host"
 import { notifyExtensionPageError } from "@/extensions/safe-mode"
@@ -671,26 +672,28 @@ function ServerScopedApp(
     <Show when={server.current}>
       <ConnectionGate disableHealthCheck={props.disableHealthCheck}>
         <GlobalSDKProvider>
-          <GlobalSyncProvider>
-            <Dynamic
-              component={props.router ?? Router}
-              root={(routerProps) => <RouterRoot appChildren={props.children}>{routerProps.children}</RouterRoot>}
-            >
-              <Route path="/" component={HomeRoute} />
-              <Route path="/scheduled" component={Scheduled} />
-              <Route path="/project-tasks" component={ProjectTasks} />
-              <Route path="/config" component={GlobalConfigRoute} />
-              <Route path="/:dir" component={DirectoryLayout}>
-                <Route path="/" component={ProjectIndexRoute} />
-                <Route path="/session" component={ProjectIndexRoute} />
-                <Route path="/session/new/:draftID" component={SessionRoute} />
-                <Route path="/session/:id" component={SessionRoute} />
+          <SessionGraphProvider>
+            <GlobalSyncProvider>
+              <Dynamic
+                component={props.router ?? Router}
+                root={(routerProps) => <RouterRoot appChildren={props.children}>{routerProps.children}</RouterRoot>}
+              >
+                <Route path="/" component={HomeRoute} />
                 <Route path="/scheduled" component={Scheduled} />
                 <Route path="/project-tasks" component={ProjectTasks} />
-                <Route path="/config" component={ConfigRoute} />
-              </Route>
-            </Dynamic>
-          </GlobalSyncProvider>
+                <Route path="/config" component={GlobalConfigRoute} />
+                <Route path="/:dir" component={DirectoryLayout}>
+                  <Route path="/" component={ProjectIndexRoute} />
+                  <Route path="/session" component={ProjectIndexRoute} />
+                  <Route path="/session/new/:draftID" component={SessionRoute} />
+                  <Route path="/session/:id" component={SessionRoute} />
+                  <Route path="/scheduled" component={Scheduled} />
+                  <Route path="/project-tasks" component={ProjectTasks} />
+                  <Route path="/config" component={ConfigRoute} />
+                </Route>
+              </Dynamic>
+            </GlobalSyncProvider>
+          </SessionGraphProvider>
         </GlobalSDKProvider>
       </ConnectionGate>
     </Show>

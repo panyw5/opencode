@@ -1,0 +1,157 @@
+import { afterEach, expect } from "bun:test"
+import { Effect } from "effect"
+import { Server } from "@/server/server"
+import { Session } from "@/session/session"
+import { SessionLineage } from "@/session/lineage"
+import { MessageID, PartID } from "@/session/schema"
+import { TestInstance, disposeAllInstances, tmpdirScoped } from "../fixture/fixture"
+import { resetDatabase } from "../fixture/db"
+import { testEffect } from "../lib/effect"
+
+const it = testEffect(Session.defaultLayer)
+const request = (directory: string, url: string, body?: unknown) =>
+  Effect.promise(() =>
+    Promise.resolve(
+      Server.Default().app.request(url, {
+        method: body === undefined ? "GET" : "POST",
+        headers: { "x-opencode-directory": directory, "content-type": "application/json" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+    ),
+  )
+const json = (response: Response) => Effect.promise(() => response.json())
+afterEach(async () => {
+  await disposeAllInstances()
+  await resetDatabase()
+})
+
+it.instance(
+  "graph HTTP pages, declared cursor errors, capabilities, preview and operation are SDK-visible",
+  () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const ctx = yield* TestInstance
+      const a = yield* session.create({ title: "API source" })
+      const payload = {
+        requestID: "http-graph-fork",
+        strategy: "native-copy",
+        anchor: { kind: "end", basis: "local-snapshot" },
+        target: { backend: "native" },
+      }
+      const preview = yield* request(ctx.directory, `/session/${a.id}/fork-preview`, payload)
+      expect(preview.status).toBe(200)
+      expect((yield* json(preview)).snapshot).toBeString()
+      const capabilities = yield* request(ctx.directory, `/session/${a.id}/fork-capabilities`)
+      expect(capabilities.status).toBe(200)
+      expect((yield* json(capabilities)).strategies.find((s: any) => s.strategy === "acp-native").availability).toBe(
+        "unavailable",
+      )
+      const created = yield* request(ctx.directory, `/session/${a.id}/fork`, payload)
+      expect(created.status).toBe(200)
+      const b = yield* json(created)
+      const operation = SessionLineage.byTarget(b.id)!
+      const polled = yield* request(ctx.directory, `/session/fork/${operation.id}`)
+      expect(polled.status).toBe(200)
+      expect((yield* json(polled)).status).toBe("ready")
+      expect((yield* json(yield* request(ctx.directory, `/session/${b.id}`))).fork.id).toBe(operation.id)
+      for (const suffix of ["retry", "cancel"]) {
+        const response = yield* request(ctx.directory, `/session/fork/${operation.id}/${suffix}`, {})
+        expect(response.status).toBe(409)
+        expect((yield* json(response)).code).toBeString()
+      }
+      const first = yield* request(ctx.directory, `/session/graph?focus=${b.id}&limit=1&depth=0`)
+      expect(first.status).toBe(200)
+      const page = yield* json(first)
+      expect(page.nodes).toHaveLength(1)
+      expect(page.nextCursor).toBeString()
+      expect((yield* request(ctx.directory.replace(/^\/private\//, "/"), `/session/graph?focus=${b.id}`)).status).toBe(
+        200,
+      )
+      yield* session.setArchived({ sessionID: a.id, time: 123 })
+      const stale = yield* request(
+        ctx.directory,
+        `/session/graph?focus=${b.id}&limit=1&depth=0&cursor=${page.nextCursor}`,
+      )
+      expect(stale.status).toBe(409)
+      expect((yield* json(stale)).code).toBe("GRAPH_SNAPSHOT_EXPIRED")
+      expect((yield* request(ctx.directory, "/session/graph?depth=33")).status).toBe(400)
+      expect((yield* request(ctx.directory, "/session/graph?limit=1001")).status).toBe(400)
+    }),
+  { git: true, config: { formatter: false, lsp: false } },
+)
+
+it.instance(
+  "scope checks do not derive authorization from requested source IDs or caller watermarks",
+  () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const ctx = yield* TestInstance
+      const other = yield* tmpdirScoped({ git: true, config: { formatter: false, lsp: false } })
+      const a = yield* session.create({ title: "PRIVATE GRAPH SOURCE" })
+      const b = yield* session.fork({ sessionID: a.id })
+      const fork = SessionLineage.byTarget(b.id)!
+      for (const url of [
+        `/session/graph?focus=${a.id}`,
+        `/session/${a.id}/fork-capabilities`,
+        `/session/fork/${fork.id}`,
+      ]) {
+        const response = yield* request(other, url)
+        expect(response.status).toBe(409)
+        expect(JSON.stringify(yield* json(response))).not.toContain("PRIVATE GRAPH SOURCE")
+      }
+      expect((yield* request(ctx.directory, "/session/graph?projectID=other")).status).toBe(409)
+      expect((yield* request(ctx.directory, "/session/graph?locationID=loc_missing")).status).toBe(409)
+      const ownHistory = yield* json(yield* request(ctx.directory, "/sync/history", {}))
+      const forkEvents = ownHistory.filter((event: any) => event.aggregate_id === fork.id)
+      expect(forkEvents.length).toBeGreaterThan(0)
+      const hidden = yield* json(yield* request(other, "/sync/history", { [a.id]: 0, [fork.id]: 0 }))
+      expect(hidden).toEqual([])
+      const replay = yield* request(other, "/sync/replay", {
+        directory: other,
+        events: forkEvents.map((event: any) => ({ ...event, aggregateID: event.aggregate_id })),
+      })
+      expect(replay.status).toBe(400)
+      expect((yield* session.get(b.id)).id).toBe(b.id)
+    }),
+  { git: true, config: { formatter: false, lsp: false } },
+)
+
+it.instance(
+  "consultation seed preview is explicit and never modifies the source projection",
+  () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const ctx = yield* TestInstance
+      const parent = yield* session.create({})
+      const source = yield* session.create({
+        parentID: parent.id,
+        external: {
+          advisor: "codex",
+          sourceMessageID: MessageID.ascending(),
+          sourcePartID: PartID.ascending(),
+          callID: "original-call",
+          historical: true,
+        },
+      })
+      const payload = {
+        requestID: "http-seed-preview",
+        strategy: "context-seed",
+        anchor: { kind: "end", basis: "local-snapshot" },
+        target: { backend: "native" },
+      }
+      const previewResponse = yield* request(ctx.directory, `/session/${source.id}/fork-preview`, payload)
+      expect(previewResponse.status).toBe(200)
+      const preview = yield* json(previewResponse)
+      expect(preview.previewHash).toBeString()
+      const response = yield* request(ctx.directory, `/session/${source.id}/fork`, {
+        ...payload,
+        seedConsent: { previewHash: preview.previewHash, acceptOmissions: true },
+      })
+      expect(response.status).toBe(200)
+      const target = yield* json(response)
+      expect(target.parentID).toBeUndefined()
+      expect(target.external).toBeUndefined()
+      expect((yield* session.get(source.id)).external?.callID).toBe("original-call")
+    }),
+  { git: true, config: { formatter: false, lsp: false } },
+)

@@ -278,6 +278,20 @@ function repairSessionMessageSchema(db: Client) {
   }
 }
 
+function ensureSessionGraphStorageTriggers(db: Client) {
+  if (!hasTable(db, "session_graph_clock") || !hasTable(db, "session_message")) return
+  // The compatibility repair above may rebuild session_message and drop its
+  // triggers after the SQL journal has run. Reassert only these derived clocks.
+  db.run(`CREATE TRIGGER IF NOT EXISTS session_graph_v2_first AFTER INSERT ON session_message
+    WHEN NOT EXISTS (SELECT 1 FROM message WHERE session_id=NEW.session_id)
+      AND NOT EXISTS (SELECT 1 FROM session_message WHERE session_id=NEW.session_id AND id<>NEW.id)
+    BEGIN UPDATE session_graph_clock SET revision=revision+1 WHERE id=1; END`)
+  db.run(`CREATE TRIGGER IF NOT EXISTS session_graph_v2_last AFTER DELETE ON session_message
+    WHEN NOT EXISTS (SELECT 1 FROM message WHERE session_id=OLD.session_id)
+      AND NOT EXISTS (SELECT 1 FROM session_message WHERE session_id=OLD.session_id)
+    BEGIN UPDATE session_graph_clock SET revision=revision+1 WHERE id=1; END`)
+}
+
 /**
  * Convert accidental upstream row-level permission (action/resource) back to
  * the fork JSON-blob model (project_id + data). Ledger ids amazing_prowler /
@@ -410,6 +424,7 @@ export const Client = Object.assign(
       }
       UpstreamMigration.apply(db, dbPath, { pathContext: UpstreamMigration.localPathContext(process.platform) })
       repairSessionMessageSchema(db)
+      ensureSessionGraphStorageTriggers(db)
       repairPermissionSchema(db)
     } catch (error) {
       log.error("database initialization failed", {

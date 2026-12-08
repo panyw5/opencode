@@ -3,13 +3,12 @@ import * as InstanceState from "@/effect/instance-state"
 import { Session } from "@/session/session"
 import { Database } from "@/storage/db"
 import { SyncEvent } from "@/sync"
-import { EventTable } from "@/sync/event.sql"
-import { asc } from "drizzle-orm"
+import { SyncScope } from "@/sync/scope"
+import { SessionGraph } from "@/session/graph"
+import { EventSequenceTable } from "@/sync/event.sql"
+import { SessionTable } from "@/session/session.sql"
 import { and } from "drizzle-orm"
 import { eq } from "drizzle-orm"
-import { lte } from "drizzle-orm"
-import { not } from "drizzle-orm"
-import { or } from "drizzle-orm"
 import { Effect, Scope } from "effect"
 import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
@@ -40,6 +39,12 @@ export const syncHandlers = HttpApiBuilder.group(InstanceHttpApi, "sync", (handl
         data: { ...event.data },
       }))
       const source = events[0].aggregateID
+      const currentScope = yield* SessionGraph.currentScope({ scope: "project" })
+      if (ctx.payload.workspaceImport && !currentScope.workspaceID) return yield* new HttpApiError.BadRequest({})
+      yield* Effect.try({
+        try: () => SyncScope.authorizeReplay(currentScope, events, { workspaceImport: ctx.payload.workspaceImport }),
+        catch: () => new HttpApiError.BadRequest({}),
+      })
       log.info("sync replay requested", {
         sessionID: source,
         events: events.length,
@@ -47,7 +52,12 @@ export const syncHandlers = HttpApiBuilder.group(InstanceHttpApi, "sync", (handl
         last: events.at(-1)?.seq,
         directory: ctx.payload.directory,
       })
-      yield* sync.replayAll(events)
+      yield* sync
+        .replayAll(events, {
+          publish: false,
+          ...(ctx.payload.workspaceImport ? { ownerID: currentScope.workspaceID } : {}),
+        })
+        .pipe(Effect.catchCause(() => Effect.fail(new HttpApiError.BadRequest({}))))
       log.info("sync replay complete", {
         sessionID: source,
         events: events.length,
@@ -60,6 +70,23 @@ export const syncHandlers = HttpApiBuilder.group(InstanceHttpApi, "sync", (handl
     const steal = Effect.fn("SyncHttpApi.steal")(function* (ctx: { payload: typeof SessionPayload.Type }) {
       const workspaceID = yield* InstanceState.workspaceID
       if (!workspaceID) return yield* new HttpApiError.BadRequest({})
+      const currentScope = yield* SessionGraph.currentScope({ scope: "project" })
+      const imported = Database.use((db) =>
+        db
+          .select({ id: SessionTable.id })
+          .from(SessionTable)
+          .innerJoin(EventSequenceTable, eq(EventSequenceTable.aggregate_id, SessionTable.id))
+          .where(
+            and(
+              eq(SessionTable.id, ctx.payload.sessionID),
+              eq(SessionTable.project_id, currentScope.projectID),
+              eq(EventSequenceTable.owner_id, workspaceID),
+            ),
+          )
+          .get(),
+      )
+      if (!imported && !SyncScope.aggregates(currentScope).includes(ctx.payload.sessionID))
+        return yield* new HttpApiError.BadRequest({})
 
       yield* sync.run(Session.Event.Updated, {
         sessionID: ctx.payload.sessionID,
@@ -77,19 +104,7 @@ export const syncHandlers = HttpApiBuilder.group(InstanceHttpApi, "sync", (handl
     })
 
     const history = Effect.fn("SyncHttpApi.history")(function* (ctx: { payload: typeof HistoryPayload.Type }) {
-      const exclude = Object.entries(ctx.payload)
-      return Database.use((db) =>
-        db
-          .select()
-          .from(EventTable)
-          .where(
-            exclude.length > 0
-              ? not(or(...exclude.map(([id, seq]) => and(eq(EventTable.aggregate_id, id), lte(EventTable.seq, seq))))!)
-              : undefined,
-          )
-          .orderBy(asc(EventTable.seq))
-          .all(),
-      )
+      return SyncScope.history(yield* SessionGraph.currentScope({ scope: "project" }), { ...ctx.payload })
     })
 
     return handlers.handle("start", start).handle("replay", replay).handle("steal", steal).handle("history", history)

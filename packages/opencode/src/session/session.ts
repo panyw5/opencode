@@ -33,6 +33,8 @@ import { Storage } from "@/storage/storage"
 import * as Log from "@opencode-ai/core/util/log"
 import { MessageV2 } from "./message-v2"
 import { SessionFork } from "./fork"
+import type { ForkID, Request as ForkRequest } from "./fork-schema"
+import type { Preview as ForkPreview } from "./graph-schema"
 import { SessionHistory } from "./history"
 import { SessionStatus } from "./status"
 import { SessionLineage } from "./lineage"
@@ -265,6 +267,13 @@ const Model = Schema.Struct({
 })
 
 export const Info = Schema.Struct({
+  fork: Schema.optional(
+    Schema.Struct({
+      id: Schema.String,
+      status: Schema.Literals(["preparing", "ready", "failed"]),
+      phase: Schema.String,
+    }),
+  ),
   id: SessionID,
   slug: Schema.String,
   projectID: ProjectID,
@@ -389,6 +398,7 @@ const UpdatedInfo = Schema.Struct({
   id: Schema.optional(Schema.NullOr(SessionID)),
   slug: Schema.optional(Schema.NullOr(Schema.String)),
   projectID: Schema.optional(Schema.NullOr(ProjectID)),
+  locationID: Schema.optional(Schema.NullOr(LocationID)),
   workspaceID: Schema.optional(Schema.NullOr(WorkspaceID)),
   directory: Schema.optional(Schema.NullOr(Schema.String)),
   path: Schema.optional(Schema.NullOr(Schema.String)),
@@ -601,6 +611,9 @@ export interface Interface {
     archived?: boolean
   }) => Effect.Effect<Info>
   readonly fork: (input: ForkInput) => Effect.Effect<Info, NotFound>
+  readonly previewFork: (input: ForkRequest) => Effect.Effect<typeof ForkPreview.Type, NotFound>
+  readonly retryFork: (id: ForkID) => Effect.Effect<Info, NotFound>
+  readonly cancelFork: (id: ForkID) => Effect.Effect<import("./fork-schema").Info>
   /** Rebind an existing session to the currently provided Instance context. */
   readonly relocate: (sessionID: SessionID, options?: { preserveProject?: boolean }) => Effect.Effect<Info, NotFound>
   readonly touch: (sessionID: SessionID) => Effect.Effect<void>
@@ -991,6 +1004,24 @@ export const layer: Layer.Layer<
         Effect.provideService(SyncEvent.Service, sync),
       )
 
+    const forkPorts = () => ({ get, messages, updateMessage, updatePart, setTitle, setChannel })
+    const forkContext = <A, E>(
+      effect: Effect.Effect<
+        A,
+        E,
+        SessionHistory.Service | SessionStatus.Service | SessionLineage.Service | SyncEvent.Service
+      >,
+    ) =>
+      effect.pipe(
+        Effect.provideService(SessionHistory.Service, history),
+        Effect.provideService(SessionStatus.Service, status),
+        Effect.provideService(SessionLineage.Service, lineage),
+        Effect.provideService(SyncEvent.Service, sync),
+      )
+    const previewFork: Interface["previewFork"] = (input) => forkContext(SessionFork.preview(forkPorts(), input))
+    const retryFork: Interface["retryFork"] = (id) => forkContext(SessionFork.retry(forkPorts(), id))
+    const cancelFork: Interface["cancelFork"] = (id) => forkContext(SessionFork.cancel(id))
+
     const patch = (sessionID: SessionID, info: Patch, options?: { awaitPublish?: boolean }) =>
       sync.run(Event.Updated, { sessionID, info }, options)
 
@@ -1012,19 +1043,10 @@ export const layer: Layer.Layer<
         preserveProject,
       })
       yield* patch(sessionID, {
-        ...(preserveProject ? {} : { projectID: ctx.project.id }),
+        ...(preserveProject ? {} : { projectID: ctx.project.id, locationID: ctx.location.id }),
         directory: ctx.directory,
         ...(preserveProject ? {} : { path: sessionPath(ctx.worktree, ctx.directory), workspaceID: workspace ?? null }),
       })
-      if (!preserveProject) {
-        yield* db((database) =>
-          database
-            .update(SessionTable)
-            .set({ location_id: ctx.location.id, time_updated: SessionTable.time_updated })
-            .where(eq(SessionTable.id, sessionID))
-            .run(),
-        )
-      }
       log.info("session relocate complete", {
         sessionID,
         directory: ctx.directory,
@@ -1350,6 +1372,9 @@ export const layer: Layer.Layer<
       list,
       create,
       fork,
+      previewFork,
+      retryFork,
+      cancelFork,
       relocate,
       touch,
       get,
