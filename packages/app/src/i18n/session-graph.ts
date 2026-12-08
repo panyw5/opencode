@@ -89,6 +89,9 @@ export const en = {
   "sessionGraph.agentModel": "Agent / model",
   "sessionGraph.targetCheck":
     "Configured adapters and negotiated capabilities are checked at creation. Unavailable targets fail explicitly.",
+  "sessionGraph.restoreFailed":
+    "Advertising load/fork does not prove that a new empty ACP session survives restart. No probe prompt was sent. The failed operation keeps its remote ID; a native alternative is a new request requiring preview and consent.",
+  "sessionGraph.nativeSeedAlternative": "Choose native OpenCode reference context",
   "sessionGraph.diskWarning":
     "Branches isolate conversation context, not disk files. No worktree or file isolation is created.",
   "sessionGraph.readonlyWarning":
@@ -199,6 +202,9 @@ export const zh: Record<Keys, string> = {
   "sessionGraph.advisor": "目标 ACP 智能体",
   "sessionGraph.agentModel": "智能体 / 模型",
   "sessionGraph.targetCheck": "创建时检查已配置适配器及实际协商能力；不可用目标将明确失败。",
+  "sessionGraph.restoreFailed":
+    "声明 load/fork 不代表新建的空 ACP 会话可跨进程恢复。没有发送探测问题；失败记录保留远端 ID。改用原生参考上下文是新请求，必须重新预览并确认。",
+  "sessionGraph.nativeSeedAlternative": "显式改用原生 OpenCode 参考上下文",
   "sessionGraph.diskWarning": "分支仅隔离会话上下文，不隔离磁盘文件，也不会自动创建 worktree。",
   "sessionGraph.readonlyWarning": "原咨询保持只读；新分支不能继续或控制原工具调用。",
   "sessionGraph.acpWarning": "需实际协商 fork + load 能力并创建新远端身份；绝不复用来源 ID，也不静默降级为参考上下文。",
@@ -300,6 +306,9 @@ export const zht: Record<Keys, string> = {
   "sessionGraph.advisor": "目標 ACP 代理",
   "sessionGraph.agentModel": "代理 / 模型",
   "sessionGraph.targetCheck": "建立時檢查已設定的配接器及實際協商能力；不可用目標將明確失敗。",
+  "sessionGraph.restoreFailed":
+    "宣告 load/fork 不代表新建的空 ACP 會話可跨處理程序恢復。未傳送探測問題；失敗記錄保留遠端 ID。改用原生參考上下文是新請求，必須重新預覽並確認。",
+  "sessionGraph.nativeSeedAlternative": "明確改用原生 OpenCode 參考上下文",
   "sessionGraph.create": "建立獨立分支",
   "sessionGraph.open": "開啟會話",
   "sessionGraph.search": "依標題或 ID 定位已載入會話",

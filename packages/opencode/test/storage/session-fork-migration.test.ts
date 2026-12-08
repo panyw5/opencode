@@ -38,7 +38,7 @@ for (const old of [false, true])
       UpstreamMigration.apply(db, ":memory:")
       expect(sqlite.query("SELECT * FROM session_fork").all()).toHaveLength(0)
       expect(sqlite.query("PRAGMA foreign_key_list(session_fork)").all()).toHaveLength(0)
-      expect(sqlite.query("PRAGMA index_list(session_fork)").all()).toHaveLength(8)
+      expect(sqlite.query("PRAGMA index_list(session_fork)").all()).toHaveLength(10)
       if (old) expect(sqlite.query("SELECT title FROM session WHERE id='s'").get()).toEqual({ title: "Old (fork #1)" })
       const clock = () =>
         (sqlite.query("SELECT revision FROM session_graph_clock WHERE id=1").get() as { revision: number }).revision

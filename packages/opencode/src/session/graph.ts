@@ -11,7 +11,6 @@ import type { ProjectID, LocationID } from "@/project/schema"
 import { SessionID } from "./schema"
 import { SessionTable } from "./session.sql"
 import { SessionForkTable } from "./lineage.sql"
-import { SessionGraphClockTable } from "./graph.sql"
 import { ForkError } from "./fork-schema"
 import { SessionStatus } from "./status"
 import { endpointScope, sessionScope, type Scope } from "./graph-scope"
@@ -136,7 +135,7 @@ function cte(scope: Scope, relations: Graph.Relation[]) {
     sql`, `,
   )
   return sql`WITH RECURSIVE
-    allowed(id) AS (
+    allowed(id) AS MATERIALIZED (
       SELECT ${SessionTable.id} FROM ${SessionTable} WHERE ${sessionScope(scope)}
       UNION SELECT ${SessionForkTable.source_session_id} FROM ${SessionForkTable}
         WHERE ${endpointScope(scope, "source")} AND NOT EXISTS
@@ -153,7 +152,7 @@ function cte(scope: Scope, relations: Graph.Relation[]) {
         CASE WHEN json_extract(${SessionTable.metadata}, '$.external') IS NOT NULL THEN 'consultation' ELSE 'subagent' END
         FROM ${SessionTable} WHERE ${SessionTable.parent_id} IS NOT NULL
     ),
-    edges AS (SELECT * FROM relations WHERE type IN (${types}) AND
+    edges AS MATERIALIZED (SELECT * FROM relations WHERE type IN (${types}) AND
       (source IN (SELECT id FROM allowed) OR target IN (SELECT id FROM allowed)))`
 }
 
@@ -202,35 +201,51 @@ export function query(input: Query, scope: Scope, statuses = new Map<SessionID, 
     .update(JSON.stringify([scope, input.focus, direction, relations, depth, limit]))
     .digest("hex")
   return Database.transaction((db) => {
-    const clock = db.select().from(SessionGraphClockTable).get()?.revision ?? 0
+    const started = performance.now()
+    const base = cte(scope, relations)
+    // The old database-wide clock made an unrelated project's writer expire
+    // every cursor. Fingerprint only scoped metadata and incident boundaries,
+    // including access changes but never selecting restricted titles/content.
+    const scopedNodes = db.select(light).from(SessionTable).where(sessionScope(scope)).orderBy(SessionTable.id).all()
+    const nodeRead = performance.now()
+    const scopedForks = db.all(sql`${base} SELECT id, revision FROM session_fork
+      WHERE source_session_id IN (SELECT id FROM allowed) OR target_session_id IN (SELECT id FROM allowed) ORDER BY id`)
+    const scopedEdges = db.all(sql`${base} SELECT * FROM edges ORDER BY id`)
+    const access =
+      db.all(sql`${base} SELECT ${SessionTable.id}, CASE WHEN ${sessionScope(scope)} THEN 1 ELSE 0 END AS allowed
+      FROM ${SessionTable} WHERE ${SessionTable.id} IN (SELECT source FROM edges UNION SELECT target FROM edges) ORDER BY ${SessionTable.id}`)
+    const snapshotRead = performance.now()
+    const idsInScope = new Set(scopedNodes.map((node) => node.id))
     const snapshotVersion = createHmac("sha256", secret)
-      .update(`${clock}:${JSON.stringify([...statuses].sort())}`)
+      .update(
+        JSON.stringify([
+          scopedNodes,
+          scopedForks,
+          scopedEdges,
+          access,
+          scope.directory ? [...statuses].filter(([id]) => idsInScope.has(id)).sort() : [],
+        ]),
+      )
       .digest("hex")
     const cursor = input.cursor ? readCursor(input.cursor) : undefined
     if (cursor && cursor.query !== queryID)
       throw new ForkError({ code: "GRAPH_CURSOR_SCOPE", message: "Cursor belongs to another graph query or scope" })
     if (cursor && cursor.version !== snapshotVersion)
       throw new ForkError({ code: "GRAPH_SNAPSHOT_EXPIRED", message: "Graph changed; reconcile from the first page" })
-    const base = cte(scope, relations)
     if (input.focus && !db.all(sql`${base} SELECT id FROM allowed WHERE id = ${input.focus}`).length)
       throw new ForkError({ code: "GRAPH_NOT_FOUND", message: "Focus is not available in this scope" })
-    const step =
-      direction === "ancestors"
-        ? sql`e.target = walk.id`
-        : direction === "descendants"
-          ? sql`e.source = walk.id`
-          : sql`(e.source = walk.id OR e.target = walk.id)`
-    const other =
-      direction === "ancestors"
-        ? sql`e.source`
-        : direction === "descendants"
-          ? sql`e.target`
-          : sql`CASE WHEN e.source = walk.id THEN e.target ELSE e.source END`
+    const incoming = sql`SELECT e.source, walk.depth + 1 FROM walk JOIN edges e ON e.target = walk.id
+      WHERE walk.depth < ${depth} AND walk.id IN (SELECT id FROM allowed)`
+    const outgoing = sql`SELECT e.target, walk.depth + 1 FROM walk JOIN edges e ON e.source = walk.id
+      WHERE walk.depth < ${depth} AND walk.id IN (SELECT id FROM allowed)`
+    // Separate equality joins let SQLite index each direction; an OR join
+    // scans every edge for every visited node in a wide family.
+    const expand =
+      direction === "ancestors" ? incoming : direction === "descendants" ? outgoing : sql`${incoming} UNION ${outgoing}`
     const walk = input.focus
       ? sql`${base}, walk(id, depth) AS (
           SELECT ${input.focus}, 0 UNION
-          SELECT ${other}, walk.depth + 1 FROM walk JOIN edges e ON ${step}
-            WHERE walk.depth < ${depth} AND walk.id IN (SELECT id FROM allowed)
+          ${expand}
         ), ancestors(id, depth) AS (
           SELECT ${input.focus}, 0 UNION
           SELECT e.source, ancestors.depth + 1 FROM ancestors JOIN edges e ON e.target = ancestors.id
@@ -242,6 +257,7 @@ export function query(input: Query, scope: Scope, statuses = new Map<SessionID, 
       : sql`${base}, candidates AS (SELECT id, 0 AS distance, 0 AS priority FROM allowed)`
     const selected = db.all<{ id: SessionID; distance: number; priority: number }>(sql`${walk}
       SELECT * FROM candidates ORDER BY priority, distance, id LIMIT ${limit + 1} OFFSET ${cursor?.offset ?? 0}`)
+    const traversalRead = performance.now()
     const more = selected.length > limit
     const page = selected.slice(0, limit)
     const ids = page.map((item) => item.id)
@@ -365,7 +381,16 @@ export function query(input: Query, scope: Scope, statuses = new Map<SessionID, 
     // path can be fetched via pagination, or refocused at the boundary node.
     const ancestorSet = new Set(ancestors)
     const ancestorEdges = rawEdges.filter((edge) => ancestorSet.has(edge.source) && ancestorSet.has(edge.target))
-    log.debug("query", { nodes: nodes.length, edges: rawEdges.length, depth, more })
+    log.debug("query", {
+      nodes: nodes.length,
+      edges: rawEdges.length,
+      depth,
+      more,
+      nodeReadMs: nodeRead - started,
+      snapshotReadMs: snapshotRead - nodeRead,
+      traversalMs: traversalRead - snapshotRead,
+      remainingMs: performance.now() - traversalRead,
+    })
     return {
       nodes,
       edges: edgeDTO(db, rawEdges, allowed),

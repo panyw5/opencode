@@ -13,7 +13,7 @@ import {
   type GraphModel,
   type GraphNode,
 } from "./model"
-import { supportsAnchor, forkFailure, canRetryFork } from "./fork-state"
+import { supportsAnchor, forkFailure, canRetryFork, nativeSeedAlternative } from "./fork-state"
 import type { SessionFork } from "@opencode-ai/sdk/v2/client"
 import { en, zh, zht } from "@/i18n/session-graph"
 
@@ -27,6 +27,30 @@ const node = (id: string): GraphNode => ({
   openable: true,
   unexpanded: { incoming: 0, outgoing: 0 },
   capabilities: { strategies: [], warnings: [], revalidateOnCreate: true },
+})
+
+test("an ACP restoration failure offers only an explicit new native seed, never an unknown-outcome downgrade", () => {
+  expect(
+    forkFailure(
+      new Error("restore failed", {
+        cause: {
+          body: { code: "ACP_EMPTY_SESSION_UNRESTORABLE", message: "restore failed", forkID: "fork_sdk" },
+          status: 409,
+        },
+      }),
+    ),
+  ).toEqual({ code: "ACP_EMPTY_SESSION_UNRESTORABLE", message: "restore failed", forkID: "fork_sdk" })
+  const operation = {
+    status: "failed",
+    targetBackend: { backend: "acp" },
+    error: { code: "ACP_EMPTY_SESSION_UNRESTORABLE" },
+  } as SessionFork
+  expect(nativeSeedAlternative(operation)).toBe(true)
+  expect(nativeSeedAlternative({ ...operation, error: { ...operation.error!, code: "ACP_RESTORE_FAILED" } })).toBe(true)
+  expect(nativeSeedAlternative({ ...operation, error: { ...operation.error!, code: "REMOTE_OUTCOME_UNKNOWN" } })).toBe(
+    false,
+  )
+  expect(nativeSeedAlternative({ ...operation, status: "ready" })).toBe(false)
 })
 const graph = (count = 4): GraphModel => ({
   nodes: Array.from({ length: count }, (_, i) => node(String(i))),

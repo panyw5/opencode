@@ -14,6 +14,9 @@ import { Database, asc, eq } from "@/storage/db"
 import { EventTable, EventSequenceTable } from "@/sync/event.sql"
 import { SessionForkTable } from "@/session/lineage.sql"
 import { SessionTable } from "@/session/session.sql"
+import { TestInstance } from "../fixture/fixture"
+import path from "node:path"
+import { readFile } from "node:fs/promises"
 
 const it = testEffect(
   Layer.mergeAll(
@@ -34,6 +37,73 @@ const config = (fork: string, load = "1") => ({
     },
   },
 })
+
+it.instance(
+  "unrestorable empty ACP seed has an actionable error; retry never creates or probes another session",
+  () =>
+    Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const ctx = yield* TestInstance
+      // Fixture log lives in the isolated instance; no real adapters/credentials.
+      const log = path.join(ctx.directory, "acp-empty.log")
+      const source = yield* sessions.create({
+        channel: { kind: "acp", advisor: "codex", acpSessionID: "remote-source" },
+      })
+      const request = {
+        sessionID: source.id,
+        requestID: RequestID.make("empty-unrestorable"),
+        strategy: "context-seed" as const,
+        target: { backend: "acp" as const, advisor: "codex" as const },
+      }
+      const preview = yield* SessionFork.preview(sessions, SessionFork.normalize(request))
+      const result = yield* Effect.exit(
+        sessions.fork({ ...request, seedConsent: { previewHash: preview.previewHash!, acceptOmissions: true } }),
+      )
+      expect(Exit.isFailure(result)).toBe(true)
+      const operation = SessionLineage.byRequest(yield* SessionFork.scope, request.requestID)!
+      expect(operation.error?.code).toBe("ACP_EMPTY_SESSION_UNRESTORABLE")
+      expect(operation.error?.message).toContain("No prompt was sent")
+      expect(operation.remoteSessionID).toStartWith("acp-fixture-")
+      yield* sessions.retryFork(operation.id).pipe(Effect.exit)
+      expect(SessionLineage.get(operation.id)?.targetSessionID).toBe(operation.targetSessionID)
+      expect(SessionLineage.get(operation.id)?.remoteSessionID).toBe(operation.remoteSessionID)
+      const records = (yield* Effect.promise(() => readFile(log, "utf8")))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as { method?: string })
+      expect(records.filter((r) => r.method === "session/new")).toHaveLength(1)
+      expect(records.filter((r) => r.method === "session/prompt")).toHaveLength(0)
+      const native = {
+        sessionID: source.id,
+        requestID: RequestID.make("explicit-native-alternative"),
+        strategy: "context-seed" as const,
+        target: { backend: "native" as const },
+      }
+      const next = yield* SessionFork.preview(sessions, SessionFork.normalize(native))
+      const branch = yield* sessions.fork({
+        ...native,
+        seedConsent: { previewHash: next.previewHash!, acceptOmissions: true },
+      })
+      expect(branch.id).not.toBe(operation.targetSessionID)
+      expect(branch.channel).toBeUndefined()
+      expect(SessionLineage.get(operation.id)?.status).toBe("failed")
+    }),
+  {
+    config: {
+      agent_backends: {
+        codex: {
+          ...config("1").agent_backends.codex,
+          env: {
+            ACP_FIXTURE_LOAD_SESSION: "1",
+            ACP_FIXTURE_FORK: "1",
+            ACP_FIXTURE_EMPTY_UNRESTORABLE: "1",
+            ACP_FIXTURE_LOG: "acp-empty.log",
+          },
+        },
+      },
+    },
+  },
+)
 
 it.instance(
   "ACP native fork persists a different remote identity, verifies restart load and independently continues",

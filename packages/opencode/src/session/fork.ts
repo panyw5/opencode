@@ -550,6 +550,11 @@ function finish(
     const cause = Cause.squash(result.cause)
     const unknown = info.phase === "remote-requested" && !info.remoteSessionID
     const code = unknown ? "REMOTE_OUTCOME_UNKNOWN" : cause instanceof ForkError ? cause.code : "FORK_FAILED"
+    const message = unknown
+      ? "Remote creation outcome is unknown; automatic retry is disabled"
+      : cause instanceof ForkError
+        ? cause.message
+        : "Fork preparation failed; inspect backend logs"
     log.warn("failed", { forkID: info.id, phase: info.phase, code, cause: String(cause) })
     const latest = SessionLineage.get(info.id)
     if (latest?.status === "preparing" && !latest.targetDeleted)
@@ -558,14 +563,12 @@ function finish(
         phase: "failed",
         error: {
           code,
-          message: unknown
-            ? "Remote creation outcome is unknown; automatic retry is disabled"
-            : "Fork preparation failed; inspect backend logs",
+          message,
           retryable: !unknown && (info.targetBackend.backend === "native" || !!info.remoteSessionID),
         },
         ...(unknown ? { remoteOutcome: "unknown" as const } : {}),
       })
-    fail(code, "Fork preparation failed", info.id)
+    fail(code, message, info.id)
   }).pipe(Effect.uninterruptible)
 }
 

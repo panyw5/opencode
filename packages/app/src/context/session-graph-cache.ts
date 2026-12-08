@@ -20,11 +20,37 @@ export type GraphState = {
   stale: boolean
   error?: unknown
 }
-export type GraphEvent = { type: string; properties?: unknown; syncEvent?: { aggregateID: string; seq: number } }
+export type GraphEvent = {
+  type: string
+  directory?: string
+  properties?: unknown
+  syncEvent?: { aggregateID: string; seq: number; data?: unknown }
+}
+type Endpoint = { projectID?: string; locationID?: string; workspaceID?: string | null; directory?: string }
+type Change = {
+  sourceDeleted?: number
+  targetDeleted?: number
+  id?: string
+  sessionID?: string
+  forkID?: string
+  sourceSessionID?: string
+  targetSessionID?: string
+  source?: Endpoint
+  target?: Endpoint
+  endpoint?: Endpoint
+  info?: Change & Endpoint
+}
+const directoryKey = (directory: string) =>
+  directory
+    .replaceAll("\\", "/")
+    .replace(/^\/private\/(tmp|var|etc)(?=\/)/, "/$1")
+    .replace(/\/$/, "")
 type Entry = {
   query: GraphQuery
   state: GraphState
   generation: number
+  dirty: number
+  scheduled?: boolean
   listeners: Set<(state: GraphState) => void>
   request?: Promise<void>
   abort?: AbortController
@@ -49,11 +75,14 @@ export function graphKey(query: GraphQuery) {
   ])
 }
 
-function errorCode(error: unknown): string | undefined {
+function errorCode(error: unknown, depth = 0): string | undefined {
+  if (depth > 8) return
   if (!error || typeof error !== "object") return
   if ("code" in error && typeof error.code === "string") return error.code
-  if ("data" in error) return errorCode(error.data)
-  if ("error" in error) return errorCode(error.error)
+  if ("cause" in error && error.cause && typeof error.cause === "object" && "body" in error.cause)
+    return errorCode(error.cause.body, depth + 1)
+  if ("data" in error) return errorCode(error.data, depth + 1)
+  if ("error" in error) return errorCode(error.error, depth + 1)
 }
 
 function merge(previous: SessionGraphPage, page: SessionGraphPage): SessionGraphPage {
@@ -92,7 +121,10 @@ export function createSessionGraphCache(options: {
   const entries = new Map<string, Entry>()
   const sequences = new Map<string, number>()
   const metadata = new Map<string, string>()
+  const forks = new Map<string, Change>()
+  const sessions = new Map<string, Endpoint>()
   let disposed = false
+  let reason = "manual"
   const notify = (entry: Entry, state: GraphState) => {
     entry.state = state
     for (const listener of entry.listeners) listener(state)
@@ -117,6 +149,7 @@ export function createSessionGraphCache(options: {
       query: { ...query },
       state: { loading: false, stale: true },
       generation: 0,
+      dirty: 0,
       listeners: new Set(),
     }
     entries.set(key, entry)
@@ -131,6 +164,7 @@ export function createSessionGraphCache(options: {
       return Promise.resolve()
     }
     const generation = entry.generation
+    const dirty = entry.dirty
     const abort = new AbortController()
     entry.abort = abort
     notify(entry, { ...entry.state, loading: true, error: undefined })
@@ -141,7 +175,7 @@ export function createSessionGraphCache(options: {
         const page = await options.fetch(entry.query, cursor, abort.signal)
         if (!current()) return
         const result = cursor && entry.state.page ? merge(entry.state.page, page) : page
-        notify(entry, { page: result, loading: false, stale: false })
+        notify(entry, { page: result, loading: false, stale: dirty !== entry.dirty })
       } catch (error) {
         if (!current()) return
         if (
@@ -153,7 +187,7 @@ export function createSessionGraphCache(options: {
           notify(entry, { loading: true, stale: true })
           try {
             const page = await options.fetch(entry.query, undefined, abort.signal)
-            if (current()) notify(entry, { page, loading: false, stale: false })
+            if (current()) notify(entry, { page, loading: false, stale: dirty !== entry.dirty })
           } catch (error) {
             if (current()) notify(entry, { loading: false, stale: true, error })
           }
@@ -163,19 +197,38 @@ export function createSessionGraphCache(options: {
       } finally {
         if (entry.request === request) entry.request = undefined
         if (entry.abort === abort) entry.abort = undefined
+        if (current() && entry.state.stale && !entry.state.error) schedule(entry)
       }
     })
     entry.request = request
     return request
   }
-  const invalidate = (predicate: (query: GraphQuery, state: GraphState) => boolean) => {
+  const schedule = (entry: Entry) => {
+    if (entry.scheduled || disposed) return
+    entry.scheduled = true
+    queueMicrotask(() => {
+      entry.scheduled = false
+      if (!disposed && entry.listeners.size && entry.state.stale && !entry.state.error && !entry.request)
+        void load(entry)
+    })
+  }
+  const invalidate = (predicate: (query: GraphQuery, state: GraphState) => boolean, hard = true) => {
     for (const entry of entries.values()) {
       if (!predicate(entry.query, entry.state)) continue
-      entry.generation++
-      entry.abort?.abort()
-      entry.request = undefined
-      notify(entry, { loading: false, stale: true })
-      if (entry.listeners.size) void load(entry)
+      if (!entry.scheduled)
+        console.debug(
+          `[session-graph] invalidate reason=${reason} mode=${hard ? "redact" : "reconcile"} nodes=${entry.state.page?.nodes.length ?? 0} inFlight=${!!entry.request}`,
+        )
+      entry.dirty++
+      if (hard) {
+        entry.generation++
+        entry.abort?.abort()
+        entry.request = undefined
+        notify(entry, { loading: false, stale: true })
+      } else notify(entry, { ...entry.state, stale: true })
+      // Ordinary graph changes never cancel a read. Publish its complete
+      // snapshot, then reconcile once; a sustained writer cannot starve readers.
+      schedule(entry)
     }
   }
   return {
@@ -183,6 +236,7 @@ export function createSessionGraphCache(options: {
       return ensure(query).state
     },
     refresh(query: GraphQuery) {
+      reason = "manual"
       const entry = ensure(query)
       invalidate((candidate) => graphKey(candidate) === graphKey(query))
       return load(entry)
@@ -200,8 +254,81 @@ export function createSessionGraphCache(options: {
       }
     },
     event(server: string, domain: string, event: GraphEvent) {
+      reason = event.type === "sync" ? `sync:${event.syncEvent?.aggregateID}:${event.syncEvent?.seq}` : event.type
       const same = (query: GraphQuery) => query.server === server && query.domain === domain
       const sequencePrefix = `${JSON.stringify([server, domain])}:`
+      const value = (event.properties ?? event.syncEvent?.data) as Change | undefined
+      const change = value?.info
+        ? { ...value.info, forkID: value.forkID, sessionID: value.sessionID ?? value.info.id }
+        : value
+      const sessionID = change?.sessionID ?? change?.id
+      const previousSession = sessionID ? sessions.get(`${sequencePrefix}${sessionID}`) : undefined
+      if (sessionID && change && "projectID" in change && "directory" in change) {
+        if (sessions.size > 10000) sessions.clear()
+        sessions.set(`${sequencePrefix}${sessionID}`, change as Endpoint)
+      }
+      const previousFork = change?.forkID ? forks.get(`${sequencePrefix}${change.forkID}`) : undefined
+      if (change?.source && change.target && change.forkID) {
+        if (forks.size > 10000) forks.clear()
+        forks.set(`${sequencePrefix}${change.forkID}`, change)
+      }
+      if (previousFork && change?.endpoint && change.sessionID && change.forkID)
+        forks.set(`${sequencePrefix}${change.forkID}`, {
+          ...previousFork,
+          ...(change.sessionID === previousFork.sourceSessionID ? { source: change.endpoint } : {}),
+          ...(change.sessionID === previousFork.targetSessionID ? { target: change.endpoint } : {}),
+        })
+      const relevant = (query: GraphQuery, state: GraphState) => {
+        if (!same(query)) return false
+        if (
+          event.type === "workspace.updated" &&
+          (change as { id?: string } | undefined)?.id &&
+          query.workspace !== (change as { id: string }).id
+        )
+          return false
+        const id = change?.sessionID ?? (change as { id?: string } | undefined)?.id
+        if (
+          state.page?.nodes.some((node) => [id, change?.sourceSessionID, change?.targetSessionID].includes(node.id)) ||
+          state.page?.edges.some((edge) => edge.id === change?.forkID)
+        )
+          return true
+        const match = (endpoint: Endpoint, complete = false) => {
+          const projectID = query.projectID ?? state.page?.nodes.find((node) => node.access === "live")?.projectID
+          if (projectID && endpoint.projectID && projectID !== endpoint.projectID) return false
+          if ((complete || "workspaceID" in endpoint) && (endpoint.workspaceID ?? undefined) !== query.workspace)
+            return false
+          if (query.scope === "project") return true
+          if (query.scope === "location") {
+            const location = query.locationID ?? state.page?.nodes.find((node) => node.access === "live")?.locationID
+            return !location || !endpoint.locationID || endpoint.locationID === location
+          }
+          // Until a page resolves the directory identity, a symlink alias is
+          // not evidence that a deletion belongs to a different scope.
+          if (!state.page) return true
+          const directory = state.page?.nodes.find((node) => node.access === "live")?.directory ?? query.directory
+          return !endpoint.directory || directoryKey(endpoint.directory) === directoryKey(directory)
+        }
+        const endpoints = [
+          change?.source,
+          change?.target,
+          previousFork?.source,
+          previousFork?.target,
+          change?.endpoint,
+          previousSession,
+        ].filter((endpoint): endpoint is Endpoint => !!endpoint)
+        if (endpoints.length) return endpoints.some((endpoint) => match(endpoint, true))
+        if (change && ("projectID" in change || "directory" in change || "workspaceID" in change))
+          return match(
+            change as Endpoint,
+            event.type === "session.created" || ("projectID" in change && "directory" in change),
+          )
+        if (event.directory?.startsWith("/") && state.page && (!query.scope || query.scope === "directory"))
+          return (
+            directoryKey(event.directory) ===
+            directoryKey(state.page.nodes.find((node) => node.access === "live")?.directory ?? query.directory)
+          )
+        return true // Missing routing information is not proof of exclusion.
+      }
       if (
         event.type === "server.connected" ||
         event.type === "global.disposed" ||
@@ -209,13 +336,19 @@ export function createSessionGraphCache(options: {
       ) {
         for (const key of sequences.keys()) if (key.startsWith(sequencePrefix)) sequences.delete(key)
         for (const key of metadata.keys()) if (key.startsWith(sequencePrefix)) metadata.delete(key)
+        for (const key of forks.keys()) if (key.startsWith(sequencePrefix)) forks.delete(key)
+        for (const key of sessions.keys()) if (key.startsWith(sequencePrefix)) sessions.delete(key)
         invalidate(same)
         return
       }
       if (event.type === "sync" && event.syncEvent) {
         const key = `${sequencePrefix}${event.syncEvent.aggregateID}`
         const previous = sequences.get(key)
-        if (previous !== undefined && event.syncEvent.seq !== previous + 1) invalidate(same)
+        // Non-persisted legacy aggregates repeat seq=0 (or the last persisted
+        // watermark). Equal sequence numbers are not gaps. Metadata events
+        // still reconcile; genuinely missing/reordered events stay guarded.
+        if (event.syncEvent.seq === previous) return
+        if (previous !== undefined && event.syncEvent.seq !== previous + 1) invalidate(relevant)
         if (sequences.size > 10000) sequences.clear()
         sequences.set(key, Math.max(previous ?? -1, event.syncEvent.seq))
         return
@@ -223,7 +356,9 @@ export function createSessionGraphCache(options: {
       if (event.type === "session.status") {
         const id = (event.properties as { sessionID?: string } | undefined)?.sessionID
         invalidate(
-          (query, state) => same(query) && (state.loading || !!state.page?.nodes.some((node) => node.id === id)),
+          (query, state) =>
+            relevant(query, state) && (!state.page || !!state.page.nodes.some((node) => node.id === id)),
+          false,
         )
         return
       }
@@ -238,7 +373,14 @@ export function createSessionGraphCache(options: {
         if (metadata.get(key) === stamp) return
         if (metadata.size > 10000) metadata.clear()
         metadata.set(key, stamp)
-        invalidate(same)
+        invalidate(
+          (query, state) =>
+            same(query) &&
+            (!query.projectID || !project.id || query.projectID === project.id) &&
+            (!state.page?.nodes.some((node) => node.projectID) ||
+              state.page.nodes.some((node) => node.projectID === project.id)),
+          false,
+        )
         return
       }
       if (event.type === "session.updated") {
@@ -260,25 +402,36 @@ export function createSessionGraphCache(options: {
         if (metadata.size > 10000) metadata.clear()
         metadata.set(stampKey, stamp)
         if (unchanged) return
-        invalidate((query, state) => {
-          if (!same(query)) return false
-          const node = state.page?.nodes.find((node) => node.id === info.id)
-          if (!node)
-            return (
-              ["title", "parentID", "external", "channel", "directory", "locationID", "projectID", "workspaceID"].some(
-                (key) => key in info,
-              ) || !!(info.time && typeof info.time === "object" && "archived" in info.time)
+        invalidate(
+          (query, state) => {
+            if (!relevant(query, state)) return false
+            const node = state.page?.nodes.find((node) => node.id === info.id)
+            if (!node)
+              return (
+                [
+                  "title",
+                  "parentID",
+                  "external",
+                  "channel",
+                  "directory",
+                  "locationID",
+                  "projectID",
+                  "workspaceID",
+                ].some((key) => key in info) ||
+                !!(info.time && typeof info.time === "object" && "archived" in info.time)
+              )
+            if (["external", "channel", "parentID"].some((key) => key in info)) {
+              const kind = info.external ? "consultation" : info.channel ? "acp" : info.parentID ? "subagent" : "native"
+              if (kind !== node.kind) return true
+            }
+            const time = info.time as { archived?: number | null } | undefined
+            if (time && "archived" in time && !!time.archived !== node.archived) return true
+            return ["title", "directory", "locationID", "projectID", "workspaceID"].some(
+              (key) => key in info && info[key] !== node[key as keyof typeof node],
             )
-          if (["external", "channel", "parentID"].some((key) => key in info)) {
-            const kind = info.external ? "consultation" : info.channel ? "acp" : info.parentID ? "subagent" : "native"
-            if (kind !== node.kind) return true
-          }
-          const time = info.time as { archived?: number | null } | undefined
-          if (time && "archived" in time && !!time.archived !== node.archived) return true
-          return ["title", "directory", "locationID", "projectID", "workspaceID"].some(
-            (key) => key in info && info[key] !== node[key as keyof typeof node],
-          )
-        })
+          },
+          ["projectID", "locationID", "directory", "workspaceID"].some((key) => key in info),
+        )
         return
       }
       if (
@@ -293,7 +446,15 @@ export function createSessionGraphCache(options: {
         ].includes(event.type) ||
         event.type.startsWith("session.fork.")
       ) {
-        invalidate(same)
+        invalidate(
+          relevant,
+          event.type === "session.deleted" ||
+            event.type === "workspace.updated" ||
+            event.type === "session.fork.endpoint.deleted" ||
+            event.type === "session.fork.endpoint.located" ||
+            !!change?.sourceDeleted ||
+            !!change?.targetDeleted,
+        )
       }
     },
     dispose() {
@@ -306,6 +467,8 @@ export function createSessionGraphCache(options: {
       entries.clear()
       sequences.clear()
       metadata.clear()
+      forks.clear()
+      sessions.clear()
     },
   }
 }

@@ -10,6 +10,9 @@ import type { Session } from "./session"
 import { SessionTable } from "./session.sql"
 import { ForkError, type Info } from "./fork-schema"
 import { SessionForkTable } from "./lineage.sql"
+import * as Log from "@opencode-ai/core/util/log"
+
+const log = Log.create({ service: "session.fork.remote" })
 
 export const prepare = (input: {
   info: Info
@@ -145,10 +148,32 @@ export const prepare = (input: {
             () =>
               Effect.gen(function* () {
                 yield* Effect.promise((signal) =>
-                  restored.start(signal, { resumeSessionID: remoteID!, strictResume: true }),
+                  restored.start(signal, { resumeSessionID: remoteID!, strictResume: true, loadOnly: true }),
+                ).pipe(
+                  Effect.catchCause(() => {
+                    const empty = input.info.strategy === "context-seed"
+                    const code = empty ? "ACP_EMPTY_SESSION_UNRESTORABLE" : "ACP_RESTORE_FAILED"
+                    log.warn("fresh process restore rejected", {
+                      forkID: input.info.id,
+                      code,
+                      remoteIdentityPreserved: true,
+                    })
+                    return Effect.die(
+                      new ForkError({
+                        code,
+                        forkID: input.info.id,
+                        message: empty
+                          ? "The ACP adapter cannot restore the new empty session in a fresh process. No prompt was sent. Explicitly choose context-seed to native OpenCode instead; retry only loads this same remote ID."
+                          : "The ACP adapter cannot restore the forked session in a fresh process. Retry only loads this same remote ID; an explicit native context-seed is available as a separate request.",
+                      }),
+                    )
+                  }),
                 )
                 if (restored.sessionID !== remoteID)
                   throw new ForkError({ code: "REMOTE_ID_COLLISION", message: "Restore changed the remote identity" })
+                const model = input.info.targetBackend.model ?? cfg.model
+                if (model) yield* Effect.promise(() => restored.setModel(model))
+                if (cfg.mode) yield* Effect.promise(() => restored.setMode(cfg.mode!))
                 yield* input.change({ phase: "remote-restored" })
               }),
             (c) => Effect.promise(() => c.stop()),

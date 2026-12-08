@@ -35,10 +35,13 @@ export function supportsAnchor(capability: SessionForkCapabilities["strategies"]
   )
 }
 
-export function forkFailure(error: unknown): { code?: string; message: string; forkID?: string } {
+export function forkFailure(error: unknown, depth = 0): { code?: string; message: string; forkID?: string } {
+  if (depth > 8) return { message: "Invalid nested server error" }
   if (error && typeof error === "object") {
-    if ("data" in error) return forkFailure(error.data)
-    if ("error" in error && error.error && typeof error.error === "object") return forkFailure(error.error)
+    if ("cause" in error && error.cause && typeof error.cause === "object" && "body" in error.cause)
+      return forkFailure(error.cause.body, depth + 1)
+    if ("data" in error) return forkFailure(error.data, depth + 1)
+    if ("error" in error && error.error && typeof error.error === "object") return forkFailure(error.error, depth + 1)
     return {
       code: "code" in error && typeof error.code === "string" ? error.code : undefined,
       message: "message" in error && typeof error.message === "string" ? error.message : JSON.stringify(error),
@@ -50,4 +53,14 @@ export function forkFailure(error: unknown): { code?: string; message: string; f
 
 export function canRetryFork(operation: SessionFork) {
   return operation.status === "failed" && operation.error?.retryable === true && operation.remoteOutcome !== "unknown"
+}
+
+export function nativeSeedAlternative(operation?: SessionFork) {
+  return (
+    operation?.status === "failed" &&
+    operation.targetBackend.backend === "acp" &&
+    ["ACP_EMPTY_SESSION_UNRESTORABLE", "ACP_RESTORE_FAILED", "RESTORE_UNSUPPORTED"].includes(
+      operation.error?.code ?? "",
+    )
+  )
 }

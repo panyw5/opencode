@@ -30,6 +30,117 @@ const tick = async () => {
   await Promise.resolve()
 }
 
+test("unlogged legacy seq=0 duplicates and scoped foreign sequence gaps cannot blank a loaded graph", async () => {
+  let calls = 0
+  const scoped = { ...query, projectID: "project-a", scope: "project" as const }
+  const cache = createSessionGraphCache({
+    fetch: async () => {
+      calls++
+      return page("a")
+    },
+  })
+  const stop = cache.watch(scoped, () => {})
+  await tick()
+  cache.event(query.server, query.domain, {
+    type: "session.created",
+    properties: { sessionID: "foreign", info: { id: "foreign", projectID: "project-b", directory: "/other" } },
+  })
+  const sync = (seq: number) => ({
+    type: "sync",
+    syncEvent: { aggregateID: "foreign", seq, data: { sessionID: "foreign", info: { title: "update" } } },
+  })
+  for (let i = 0; i < 20; i++) cache.event(query.server, query.domain, sync(0))
+  cache.event(query.server, query.domain, sync(5))
+  await tick()
+  expect(cache.read(scoped).page?.nodes[0].id).toBe("a")
+  expect(calls).toBe(1)
+  stop()
+  cache.dispose()
+})
+
+test("relevant event bursts coalesce without aborting reads or clearing the last safe page; sustained writes make progress", async () => {
+  const pending: { resolve: (page: SessionGraphPage) => void; signal: AbortSignal }[] = []
+  const scoped = { ...query, projectID: "project-a", scope: "project" as const }
+  const cache = createSessionGraphCache({
+    fetch: (_, __, signal) => new Promise((resolve) => pending.push({ resolve, signal })),
+  })
+  const stop = cache.watch(scoped, () => {})
+  await tick()
+  pending[0].resolve(page("initial"))
+  await tick()
+  const event = {
+    type: "session.fork.changed",
+    properties: {
+      forkID: "fork-new",
+      info: {
+        sourceSessionID: "new-source",
+        targetSessionID: "new-target",
+        source: { projectID: "project-a", directory: "/repo" },
+        target: { projectID: "project-b", directory: "/else" },
+      },
+    },
+  }
+  for (let i = 0; i < 100; i++) cache.event(query.server, query.domain, event)
+  expect(cache.read(scoped).page?.nodes[0].id).toBe("initial")
+  await tick()
+  expect(pending).toHaveLength(2)
+  for (let i = 0; i < 10; i++) {
+    cache.event(query.server, query.domain, event)
+    await tick()
+  }
+  expect(pending).toHaveLength(2)
+  expect(pending[1].signal.aborted).toBe(false)
+  pending[1].resolve(page("progress", "v2"))
+  await tick()
+  expect(cache.read(scoped).page?.nodes[0].id).toBe("progress")
+  expect(pending).toHaveLength(3)
+  pending[2].resolve(page("settled", "v3"))
+  await tick()
+  expect(cache.read(scoped).stale).toBe(false)
+  expect(cache.read(scoped).page?.nodes[0].id).toBe("settled")
+  stop()
+  cache.dispose()
+})
+
+test("fork scope uses both endpoints and workspace/location; deletion redacts immediately and stale responses cannot restore it", async () => {
+  const pending: ((page: SessionGraphPage) => void)[] = []
+  const scoped = { ...query, workspace: "w1", projectID: "project-a", locationID: "l1", scope: "location" as const }
+  const cache = createSessionGraphCache({ fetch: () => new Promise((resolve) => pending.push(resolve)) })
+  const stop = cache.watch(scoped, () => {})
+  await tick()
+  pending[0](page("a"))
+  await tick()
+  const changed = (workspaceID: string, locationID: string) => ({
+    type: "session.fork.changed",
+    properties: {
+      forkID: "fork-f",
+      info: {
+        source: { projectID: "project-a", workspaceID, locationID },
+        target: { projectID: "project-b", workspaceID, locationID },
+      },
+    },
+  })
+  cache.event(query.server, query.domain, changed("w2", "l1"))
+  cache.event(query.server, query.domain, changed("w1", "l2"))
+  await tick()
+  expect(pending).toHaveLength(1)
+  cache.event(query.server, query.domain, changed("w1", "l1"))
+  await tick()
+  expect(pending).toHaveLength(2)
+  cache.event(query.server, query.domain, { type: "session.deleted", properties: { sessionID: "a" } })
+  expect(cache.read(scoped).page).toBeUndefined()
+  await tick()
+  expect(pending).toHaveLength(3)
+  pending[1](page("a"))
+  await tick()
+  expect(cache.read(scoped).page).toBeUndefined()
+  pending[2](page("redacted"))
+  await tick()
+  expect(cache.read(scoped).page?.nodes[0].id).toBe("redacted")
+  stop()
+  cache.dispose()
+})
+
 test("fork changes wholly outside an explicit project scope do not clear or restart its graph", async () => {
   let calls = 0
   const scoped = { ...query, projectID: "project-a", scope: "project" as const }
@@ -137,14 +248,14 @@ test("keys isolate server/domain/project/location/directory/workspace/filters wi
   expect(graphKey({ ...query, relationTypes: "subagent,consultation,fork,fork" })).toBe(graphKey(query))
 })
 
-test("deduplicates requests, ignores late responses after invalidation, and isolates servers", async () => {
+test("deduplicates requests, ignores late responses after hard deletion invalidation, and isolates servers", async () => {
   const pending: ((page: SessionGraphPage) => void)[] = []
   const cache = createSessionGraphCache({ fetch: () => new Promise((resolve) => pending.push(resolve)) })
   const stop = cache.watch(query, () => {})
   const old = cache.next(query)
   await tick()
   expect(pending).toHaveLength(1)
-  cache.event(query.server, query.domain, { type: "session.created" })
+  cache.event(query.server, query.domain, { type: "session.deleted" })
   await tick()
   pending[1](page("new"))
   await tick()
@@ -171,7 +282,7 @@ test("merges boundary edges/counts and restarts exactly once when a cursor expir
         }
       if (calls === 2)
         return { ...page("b"), nextCursor: "d", edges: [{ id: "ab", source: "a", target: "b", type: "fork" as const }] }
-      if (cursor) throw { code: "GRAPH_SNAPSHOT_EXPIRED" }
+      if (cursor) throw new Error("Graph changed", { cause: { body: { code: "GRAPH_SNAPSHOT_EXPIRED" }, status: 409 } })
       return page("fresh", "v2")
     },
   })

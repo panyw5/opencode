@@ -2,7 +2,8 @@ import assert from "node:assert/strict"
 import { mkdir, writeFile } from "node:fs/promises"
 
 const base = process.env.FORK_TEST_URL ?? "http://127.0.0.1:4196"
-const root = "/private/tmp/opencode-fork-validation"
+const root = process.env.FORK_GRAPH_PERF_ROOT ?? "/private/tmp/opencode-fork-validation"
+assert.ok(root.startsWith("/private/tmp/"), "Use an isolated validation root")
 const samples: unknown[] = []
 for (const shape of ["wide", "deep"] as const) {
   for (const count of [100, 500, 1000]) {

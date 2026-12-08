@@ -6,6 +6,8 @@ import { SessionLineage } from "@/session/lineage"
 import { SessionFork } from "@/session/fork"
 import { RequestID } from "@/session/fork-schema"
 import { MessageID, PartID } from "@/session/schema"
+import { SessionForkTable, SessionForkSnapshotTable } from "@/session/lineage.sql"
+import { Database, eq } from "@/storage/db"
 import { TestInstance, disposeAllInstances, tmpdirScoped } from "../fixture/fixture"
 import { resetDatabase } from "../fixture/db"
 import { testEffect } from "../lib/effect"
@@ -22,6 +24,64 @@ const request = (directory: string, url: string, body?: unknown) =>
     ),
   )
 const json = (response: Response) => Effect.promise(() => response.json())
+
+it.instance(
+  "every input admission rejects preparing/failed and uncertain seed before side effects, without leaking cross-scope operations",
+  () =>
+    Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const ctx = yield* TestInstance
+      const source = yield* sessions.create({})
+      const target = yield* sessions.fork({ sessionID: source.id })
+      const operation = SessionLineage.byTarget(target.id)!
+      const other = yield* tmpdirScoped({ git: true })
+      const endpoints = [
+        ["message", { parts: [{ type: "text", text: "must not run" }], noReply: true }],
+        ["prompt_async", { parts: [{ type: "text", text: "must not run" }] }],
+        ["shell", { agent: "build", command: "exit 42" }],
+        ["command", { command: "init", arguments: "" }],
+        ["flush", {}],
+        ["init", { providerID: "test", modelID: "test", messageID: MessageID.ascending() }],
+        ["summarize", { providerID: "test", modelID: "test" }],
+      ] as const
+      for (const state of ["failed", "preparing", "unknown", "pending"] as const) {
+        // Model persisted interrupted operations, not runtime/provider errors.
+        const fork = {
+          ...operation,
+          status: state === "failed" || state === "preparing" ? state : ("ready" as const),
+          ...(state === "unknown" || state === "pending"
+            ? { seed: { version: 1, hash: "fixture", omissions: [], delivery: state } }
+            : {}),
+        }
+        Database.use((db) => {
+          db.update(SessionForkTable).set(SessionLineage.row(fork)).where(eq(SessionForkTable.id, operation.id)).run()
+          db.update(SessionForkSnapshotTable)
+            .set({ seed: "[]" })
+            .where(eq(SessionForkSnapshotTable.session_id, target.id))
+            .run()
+        })
+        for (const [endpoint, payload] of endpoints) {
+          if (state === "pending" && ["message", "prompt_async"].includes(endpoint)) continue
+          const response = yield* request(ctx.directory, `/session/${target.id}/${endpoint}`, payload)
+          expect(response.status).toBe(409)
+          expect(yield* json(response)).toMatchObject({
+            code:
+              state === "unknown"
+                ? "SEED_DELIVERY_UNKNOWN"
+                : state === "pending"
+                  ? "SEED_FIRST_MESSAGE_REQUIRED"
+                  : "FORK_NOT_READY",
+            forkID: operation.id,
+          })
+        }
+        const hidden = yield* request(other, `/session/fork/${operation.id}`)
+        expect(hidden.status).toBe(409)
+        expect(JSON.stringify(yield* json(hidden))).not.toContain(operation.id)
+        expect(yield* sessions.messages({ sessionID: target.id })).toHaveLength(0)
+      }
+    }),
+  { git: true, config: { formatter: false, lsp: false } },
+)
 afterEach(async () => {
   await disposeAllInstances()
   await resetDatabase()

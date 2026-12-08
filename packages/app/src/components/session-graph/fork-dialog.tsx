@@ -13,6 +13,7 @@ import { domainFromDirectory } from "@/pages/layout/extra-agents"
 import { Persist, persisted } from "@/utils/persist"
 import {
   canRetryFork,
+  nativeSeedAlternative,
   forkFailure,
   supportsAnchor,
   isPreflightFailure,
@@ -269,6 +270,27 @@ export function DialogForkBranch(props: ForkDialogProps) {
       if (!disposed) setState("busy", false)
     }
   }
+  const chooseNativeSeed = () => {
+    if (state.busy || !nativeSeedAlternative(state.operation)) return
+    // This is a new, explicit request with a new preview/consent, never a
+    // downgrade or retry of the operation holding the remote identity.
+    forgetRequest()
+    generation++
+    setState({
+      strategy: "context-seed",
+      backend: "native",
+      request: undefined,
+      operation: undefined,
+      anchor:
+        state.anchor.kind === "end" && state.anchor.basis === "agent-tail"
+          ? { kind: "end", basis: "local-snapshot" }
+          : state.anchor,
+      preview: undefined,
+      consent: false,
+      cancelled: false,
+      error: "",
+    })
+  }
   return (
     <Dialog title={language.t("sessionGraph.create")} size="large">
       <div class="session-fork-form">
@@ -407,6 +429,12 @@ export function DialogForkBranch(props: ForkDialogProps) {
                 {language.t(`sessionGraph.fork.${operation().status}`)} · {operation().phase}
               </p>
               <p>{operation().error?.message}</p>
+              <Show when={nativeSeedAlternative(operation())}>
+                <p>{language.t("sessionGraph.restoreFailed")}</p>
+                <Button disabled={state.busy} onClick={chooseNativeSeed}>
+                  {language.t("sessionGraph.nativeSeedAlternative")}
+                </Button>
+              </Show>
               <Show when={operation().remoteOutcome === "unknown"}>
                 <p>{language.t("sessionGraph.unknownOutcome")}</p>
               </Show>

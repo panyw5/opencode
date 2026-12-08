@@ -22,7 +22,9 @@ export function sessionScope(scope: Scope): SQL {
 }
 
 export function endpointScope(scope: Scope, side: "source" | "target"): SQL {
-  const field = (key: string) => sql`json_extract(${SessionForkTable.data}, ${`$.${side}.${key}`})`
+  // Paths are fixed schema keys, not user values. Literal paths allow SQLite
+  // to use the corresponding source/target scope expression indexes.
+  const field = (key: string) => sql`json_extract(${SessionForkTable.data}, ${sql.raw(`'$.${side}.${key}'`)})`
   return and(
     sql`${field("projectID")} = ${scope.projectID}`,
     scope.workspaceID ? sql`${field("workspaceID")} = ${scope.workspaceID}` : sql`${field("workspaceID")} IS NULL`,

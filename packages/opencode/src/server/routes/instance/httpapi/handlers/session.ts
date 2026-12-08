@@ -10,7 +10,7 @@ import { Session } from "@/session/session"
 import { ForkError } from "@/session/fork-schema"
 import { SessionGraph } from "@/session/graph"
 import { SessionLineage } from "@/session/lineage"
-import { forkScope } from "@/session/graph-scope"
+import { forkScope, sessionScope } from "@/session/graph-scope"
 import { SessionForkTable } from "@/session/lineage.sql"
 import type { ForkID, Request as ForkRequest } from "@/session/fork-schema"
 import { SessionForkError as ApiForkError, type ApiNotFoundError } from "../errors"
@@ -357,6 +357,33 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       const current = yield* requireSession(sessionID)
       if (current.external) return yield* new HttpApiError.BadRequest({})
       return current
+    })
+
+    const requireInput = Effect.fn("SessionHttpApi.requireInput")(function* (sessionID: SessionID, message = false) {
+      const scope = yield* SessionGraph.currentScope()
+      const visible = Database.use((db) =>
+        db
+          .select({ id: SessionTable.id })
+          .from(SessionTable)
+          .where(and(eq(SessionTable.id, sessionID), sessionScope(scope)))
+          .get(),
+      )
+      if (!visible) return yield* notFound(`Session not found: ${sessionID}`)
+      yield* requireRegularSession(sessionID)
+      yield* mapFork(
+        Effect.sync(() => {
+          try {
+            SessionLineage.assertInput(sessionID, message)
+          } catch (error) {
+            log.info("input admission rejected", {
+              sessionID,
+              code: error instanceof ForkError ? error.code : "UNKNOWN",
+              forkID: error instanceof ForkError ? error.forkID : undefined,
+            })
+            throw error
+          }
+        }),
+      )
     })
 
     const get = Effect.fn("SessionHttpApi.get")(function* (ctx: { params: { sessionID: SessionID } }) {
@@ -807,6 +834,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     }) {
       const parent = yield* requireSession(ctx.params.sessionID)
       const worker = yield* requireMathWorker({ parentID: parent.id, workerID: ctx.params.workerID })
+      yield* requireInput(parent.id)
       const record = readSwarm(worker.directory).workers[worker.id]
       if (
         !record ||
@@ -1298,7 +1326,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof InitPayload.Type
     }) {
-      yield* requireSession(ctx.params.sessionID)
+      yield* requireInput(ctx.params.sessionID)
       yield* promptSvc
         .command({
           sessionID: ctx.params.sessionID,
@@ -1334,7 +1362,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof SummarizePayload.Type
     }) {
-      yield* requireRegularSession(ctx.params.sessionID)
+      yield* requireInput(ctx.params.sessionID)
       yield* SessionError.mapBusy(runState.assertNotBusy(ctx.params.sessionID))
       yield* revertSvc.cleanup(yield* requireSession(ctx.params.sessionID))
       const messages = yield* SessionError.mapStorageNotFound(session.messages({ sessionID: ctx.params.sessionID }))
@@ -1366,7 +1394,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof PromptPayload.Type
     }) {
-      yield* requireRegularSession(ctx.params.sessionID)
+      yield* requireInput(ctx.params.sessionID, true)
       yield* captureContextLocale(ctx.params.sessionID)
       const message = yield* promptSvc
         .prompt({
@@ -1397,6 +1425,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         .pipe(
           Effect.mapError((error) => (error instanceof InvalidRequestError ? error : new HttpApiError.BadRequest({}))),
         )
+        .pipe(mapFork)
       return HttpServerResponse.stream(Stream.make(JSON.stringify(message)).pipe(Stream.encodeText), {
         contentType: "application/json",
       })
@@ -1406,7 +1435,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof PromptPayload.Type
     }) {
-      yield* requireRegularSession(ctx.params.sessionID)
+      yield* requireInput(ctx.params.sessionID, true)
       yield* captureContextLocale(ctx.params.sessionID)
       yield* promptSvc.prompt({ ...ctx.payload, sessionID: ctx.params.sessionID }).pipe(
         Effect.catchCause((cause) =>
@@ -1451,7 +1480,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     })
 
     const flush = Effect.fn("SessionHttpApi.flush")(function* (ctx: { params: { sessionID: SessionID } }) {
-      yield* requireSession(ctx.params.sessionID)
+      yield* requireInput(ctx.params.sessionID)
       // Jump the queue: gracefully interrupt the in-flight step and restart the
       // run so pending user prompts are served immediately. Forked like
       // prompt_async so the HTTP call returns without awaiting the restarted run.
@@ -1535,20 +1564,21 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof CommandPayload.Type
     }) {
-      yield* requireRegularSession(ctx.params.sessionID)
+      yield* requireInput(ctx.params.sessionID)
       yield* captureContextLocale(ctx.params.sessionID)
       return yield* promptSvc
         .command({ ...ctx.payload, sessionID: ctx.params.sessionID })
         .pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
+        .pipe(mapFork)
     })
 
     const shell = Effect.fn("SessionHttpApi.shell")(function* (ctx: {
       params: { sessionID: SessionID }
       payload: typeof ShellPayload.Type
     }) {
-      yield* requireRegularSession(ctx.params.sessionID)
+      yield* requireInput(ctx.params.sessionID)
       yield* captureContextLocale(ctx.params.sessionID)
-      return yield* SessionError.mapBusy(promptSvc.shell({ ...ctx.payload, sessionID: ctx.params.sessionID }))
+      return yield* mapFork(SessionError.mapBusy(promptSvc.shell({ ...ctx.payload, sessionID: ctx.params.sessionID })))
     })
 
     const revert = Effect.fn("SessionHttpApi.revert")(function* (ctx: {

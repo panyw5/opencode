@@ -11950,6 +11950,10 @@ export type SessionMathWorkerEventErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * SessionForkError
+   */
+  409: SessionForkError
 }
 
 export type SessionMathWorkerEventError = SessionMathWorkerEventErrors[keyof SessionMathWorkerEventErrors]
@@ -12190,6 +12194,10 @@ export type SessionPromptErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * SessionForkError
+   */
+  409: SessionForkError
 }
 
 export type SessionPromptError = SessionPromptErrors[keyof SessionPromptErrors]
@@ -12603,6 +12611,10 @@ export type SessionFlushErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * SessionForkError
+   */
+  409: SessionForkError
 }
 
 export type SessionFlushError = SessionFlushErrors[keyof SessionFlushErrors]
@@ -12780,6 +12792,10 @@ export type SessionInitErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * SessionForkError
+   */
+  409: SessionForkError
 }
 
 export type SessionInitError = SessionInitErrors[keyof SessionInitErrors]
@@ -12895,9 +12911,9 @@ export type SessionSummarizeErrors = {
    */
   404: NotFoundError
   /**
-   * SessionBusyError
+   * SessionBusyError | SessionForkError
    */
-  409: SessionBusyError
+  409: SessionBusyError | SessionForkError
 }
 
 export type SessionSummarizeError = SessionSummarizeErrors[keyof SessionSummarizeErrors]
@@ -12981,6 +12997,10 @@ export type SessionPromptAsyncErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * SessionForkError
+   */
+  409: SessionForkError
 }
 
 export type SessionPromptAsyncError = SessionPromptAsyncErrors[keyof SessionPromptAsyncErrors]
@@ -13220,6 +13240,10 @@ export type SessionCommandErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * SessionForkError
+   */
+  409: SessionForkError
 }
 
 export type SessionCommandError = SessionCommandErrors[keyof SessionCommandErrors]
@@ -13266,9 +13290,9 @@ export type SessionShellErrors = {
    */
   404: NotFoundError
   /**
-   * SessionBusyError
+   * SessionBusyError | SessionForkError
    */
-  409: SessionBusyError
+  409: SessionBusyError | SessionForkError
 }
 
 export type SessionShellError = SessionShellErrors[keyof SessionShellErrors]

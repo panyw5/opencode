@@ -108,11 +108,22 @@ export function seedText(id: SessionID) {
 
 export function assertNoPendingSeed(id: SessionID) {
   assertReady(id)
-  if (byTarget(id)?.seed?.delivery !== undefined && byTarget(id)?.seed?.delivery !== "admitted")
+  const fork = byTarget(id)
+  if (fork?.seed?.delivery === "unknown") seedText(id)
+  if (fork?.seed?.delivery !== undefined && fork.seed.delivery !== "admitted")
     throw new ForkError({
       code: "SEED_FIRST_MESSAGE_REQUIRED",
       message: "Send the first message before commands, shells or queued inputs",
+      forkID: fork.id,
     })
+}
+
+// Non-mutating admission preflight. Execution paths keep their own checks so a
+// state change after HTTP acknowledgement cannot activate a failed branch.
+export function assertInput(id: SessionID, message = false) {
+  assertReady(id)
+  if (message) seedText(id)
+  else assertNoPendingSeed(id)
 }
 
 export function admitSeed(id: SessionID, messageID: MessageID, delivery: "admitted" | "unknown" = "admitted") {

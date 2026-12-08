@@ -36,6 +36,14 @@ export const SessionForkTable = sqliteTable(
     index("session_fork_source_location_id_idx").on(t.source_location_id),
     index("session_fork_target_location_id_idx").on(t.target_location_id),
     index("session_fork_status_idx").on(t.status),
+    index("session_fork_source_scope_idx").on(
+      sql`json_extract(${t.data}, '$.source.projectID')`,
+      sql`json_extract(${t.data}, '$.source.workspaceID')`,
+    ),
+    index("session_fork_target_scope_idx").on(
+      sql`json_extract(${t.data}, '$.target.projectID')`,
+      sql`json_extract(${t.data}, '$.target.workspaceID')`,
+    ),
     uniqueIndex("session_fork_remote_identity_idx").on(
       sql`json_extract(${t.data}, '$.targetBackend.advisor')`,
       sql`json_extract(${t.data}, '$.remoteSessionID')`,

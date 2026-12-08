@@ -84,6 +84,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       ],
     })
   } else if (method === "session/load") {
+    if (process.env.ACP_FIXTURE_EMPTY_UNRESTORABLE === "1" && params.sessionId.startsWith("acp-fixture-")) {
+      send({ id, error: { code: -32002, message: "Empty session not persisted" } })
+      continue
+    }
     if (process.env.ACP_FIXTURE_BUSY === "1") {
       send({
         id,

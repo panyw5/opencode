@@ -29,7 +29,7 @@ export function SessionGraphProvider(props: ParentProps) {
     return `${runtime.url}#${runtime.version}`
   }
   const unsubscribe = sdk.listenAll((event) => {
-    cache.event(serverKey(event.domain), event.domain, event.details)
+    cache.event(serverKey(event.domain), event.domain, { ...event.details, directory: event.name })
   })
   onCleanup(() => {
     unsubscribe()

@@ -494,7 +494,7 @@ export const SessionApi = HttpApi.make("session")
           query: WorkspaceRoutingQuery,
           payload: MathWorkerEventPayload,
           success: described(HttpApiSchema.NoContent, "Math worker event accepted"),
-          error: [HttpApiError.BadRequest, ApiNotFoundError],
+          error: [HttpApiError.BadRequest, ApiNotFoundError, SessionForkError],
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "session.math_worker_event",
@@ -705,7 +705,7 @@ export const SessionApi = HttpApi.make("session")
           params: { sessionID: SessionID },
           query: WorkspaceRoutingQuery,
           success: described(HttpApiSchema.NoContent, "Queued prompts accepted"),
-          error: [HttpApiError.BadRequest, ApiNotFoundError],
+          error: [HttpApiError.BadRequest, ApiNotFoundError, SessionForkError],
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "session.flush",
@@ -772,7 +772,7 @@ export const SessionApi = HttpApi.make("session")
           query: WorkspaceRoutingQuery,
           payload: InitPayload,
           success: described(Schema.Boolean, "200"),
-          error: [HttpApiError.BadRequest, ApiNotFoundError],
+          error: [HttpApiError.BadRequest, ApiNotFoundError, SessionForkError],
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "session.init",
@@ -810,7 +810,7 @@ export const SessionApi = HttpApi.make("session")
           query: WorkspaceRoutingQuery,
           payload: SummarizePayload,
           success: described(Schema.Boolean, "Summarized session"),
-          error: [HttpApiError.BadRequest, ApiNotFoundError, SessionBusyError],
+          error: [HttpApiError.BadRequest, ApiNotFoundError, SessionBusyError, SessionForkError],
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "session.summarize",
@@ -836,7 +836,7 @@ export const SessionApi = HttpApi.make("session")
           query: WorkspaceRoutingQuery,
           payload: PromptPayload,
           success: described(MessageV2.WithParts, "Created message"),
-          error: [HttpApiError.BadRequest, InvalidRequestError, ApiNotFoundError],
+          error: [HttpApiError.BadRequest, InvalidRequestError, ApiNotFoundError, SessionForkError],
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "session.prompt",
@@ -849,7 +849,7 @@ export const SessionApi = HttpApi.make("session")
           query: WorkspaceRoutingQuery,
           payload: PromptPayload,
           success: described(HttpApiSchema.NoContent, "Prompt accepted"),
-          error: [HttpApiError.BadRequest, ApiNotFoundError],
+          error: [HttpApiError.BadRequest, ApiNotFoundError, SessionForkError],
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "session.prompt_async",
@@ -926,7 +926,7 @@ export const SessionApi = HttpApi.make("session")
           query: WorkspaceRoutingQuery,
           payload: CommandPayload,
           success: described(MessageV2.WithParts, "Created message"),
-          error: [HttpApiError.BadRequest, ApiNotFoundError],
+          error: [HttpApiError.BadRequest, ApiNotFoundError, SessionForkError],
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "session.command",
@@ -939,7 +939,7 @@ export const SessionApi = HttpApi.make("session")
           query: WorkspaceRoutingQuery,
           payload: ShellPayload,
           success: described(MessageV2.WithParts, "Created message"),
-          error: [HttpApiError.BadRequest, ApiNotFoundError, SessionBusyError],
+          error: [HttpApiError.BadRequest, ApiNotFoundError, SessionBusyError, SessionForkError],
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "session.shell",

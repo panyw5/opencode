@@ -4,16 +4,87 @@ import { Session } from "@/session/session"
 import { SessionGraph } from "@/session/graph"
 import { SessionStatus } from "@/session/status"
 import { SessionLineage } from "@/session/lineage"
+import { SessionForkTable } from "@/session/lineage.sql"
 import { SessionTable, SessionMessageTable } from "@/session/session.sql"
 import { SessionMessage } from "@opencode-ai/core/session-message"
 import { SessionID, MessageID, PartID } from "@/session/schema"
 import { ProjectID, LocationID } from "@/project/schema"
-import { Database, eq } from "@/storage/db"
+import { Database, eq, sql } from "@/storage/db"
+import { endpointScope } from "@/session/graph-scope"
 import { SyncScope } from "@/sync/scope"
 import { SyncEvent } from "@/sync"
 import { testEffect } from "../lib/effect"
+import { ProjectTable } from "@/project/project.sql"
 
 const it = testEffect(Layer.mergeAll(Session.defaultLayer, SessionStatus.defaultLayer, SyncEvent.defaultLayer))
+
+it.instance(
+  "unrelated project writes and runtime changes cannot expire scoped cursors, but boundary authorization changes do",
+  () =>
+    Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const a = yield* sessions.create({ title: "private boundary title" })
+      const b = yield* sessions.fork({ sessionID: a.id })
+      yield* sessions.setTitle({ sessionID: b.id, title: "visible branch" })
+      const scope = yield* SessionGraph.currentScope()
+      for (const side of ["source", "target"] as const) {
+        const plan = Database.use((db) =>
+          db.all<{ detail: string }>(
+            sql`EXPLAIN QUERY PLAN SELECT ${SessionForkTable.id} FROM ${SessionForkTable} WHERE ${endpointScope(scope, side)}`,
+          ),
+        )
+        expect(plan.some((step) => step.detail.includes(`session_fork_${side}_scope_idx`))).toBe(true)
+      }
+      const query = { focus: b.id, limit: 1, depth: 0 }
+      const first = SessionGraph.query(query, scope)
+      expect(first.nextCursor).toBeString()
+      const otherID = SessionID.make(`ses_other_${a.id}`)
+      const otherProject = ProjectID.make(`other_${a.projectID}`)
+      Database.transaction((db) => {
+        const project = db.select().from(ProjectTable).where(eq(ProjectTable.id, a.projectID)).get()!
+        db.insert(ProjectTable)
+          .values({ ...project, id: otherProject, worktree: "/other-graph-project" })
+          .run()
+        const base = db.select().from(SessionTable).where(eq(SessionTable.id, a.id)).get()!
+        db.insert(SessionTable)
+          .values({
+            ...base,
+            id: otherID,
+            project_id: otherProject,
+            directory: "/other-graph-project",
+            title: "unrelated",
+          })
+          .run()
+      })
+      for (let i = 0; i < 5; i++) {
+        Database.use((db) =>
+          db
+            .update(SessionTable)
+            .set({ title: `other-update-${i}` })
+            .where(eq(SessionTable.id, otherID))
+            .run(),
+        )
+        const page = SessionGraph.query(
+          { ...query, cursor: first.nextCursor },
+          scope,
+          new Map([[otherID, { type: "busy" }]]),
+        )
+        expect(page.snapshotVersion).toBe(first.snapshotVersion)
+        expect(page.nodes[0].id).toBe(a.id)
+      }
+      Database.use((db) =>
+        db
+          .update(SessionTable)
+          .set({ project_id: otherProject, directory: "/other-graph-project" })
+          .where(eq(SessionTable.id, a.id))
+          .run(),
+      )
+      expect(() => SessionGraph.query({ ...query, cursor: first.nextCursor }, scope)).toThrow("Graph changed")
+      const fresh = SessionGraph.query({ focus: b.id }, scope)
+      expect(fresh.nodes.find((node) => node.id === a.id)?.access).toBe("restricted")
+      expect(JSON.stringify(fresh)).not.toContain("private boundary title")
+    }),
+)
 
 it.instance("deep ancestor paths stop at 32 and expose continuation counts, respecting relation filters", () =>
   Effect.gen(function* () {
