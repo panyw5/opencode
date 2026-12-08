@@ -13,7 +13,7 @@ test("an ACP session agent can consult and ask the user through the real MCP bri
         codex: {
           type: "acp",
           command: [process.execPath, path.join(fixture, "acp-consult-bridge.mjs")],
-          tools: ["claude_consult", "question"],
+          tools: ["claude_consult", "question", "task_list", "task_transcript"],
         },
         claude: {
           type: "acp",
@@ -141,6 +141,25 @@ test("an ACP session agent can consult and ask the user through the real MCP bri
       } finally {
         void turn.catch(() => {})
       }
+    }
+
+    // A bridge call without a live projector must close its own message.
+    for (const [name, args, status] of [
+      ["task_list", {}, "completed"],
+      ["task_transcript", { task_id: "ses_missing" }, "error"],
+    ] as const) {
+      const call = await request("/agent-backend/bridge/call", {
+        advisor: "codex",
+        sessionID: id,
+        name,
+        arguments: args,
+      })
+      expect(call.isError).toBe(status === "error")
+      const messages = await request(`/session/${id}/message`)
+      const latest = messages.at(-1)
+      expect(latest.info).toMatchObject({ role: "assistant", finish: "stop", time: { completed: expect.any(Number) } })
+      expect(latest.parts).toHaveLength(1)
+      expect(latest.parts[0]).toMatchObject({ type: "tool", tool: name, state: { status } })
     }
   } finally {
     clearTimeout(timeout)

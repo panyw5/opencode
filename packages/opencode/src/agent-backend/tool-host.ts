@@ -148,8 +148,8 @@ export const call = Effect.fn("AgentToolHost.call")(function* (input: {
   const sink = sinks.get(input.sessionID)
   const messageID = sink
     ? yield* sink()
-    : yield* Effect.gen(function* () {
-        const message = yield* sessions.updateMessage({
+    : (yield* Effect.acquireRelease(
+        sessions.updateMessage({
           id: MessageID.ascending(),
           role: "assistant",
           parentID: MessageID.ascending(),
@@ -162,9 +162,17 @@ export const call = Effect.fn("AgentToolHost.call")(function* (input: {
           modelID: ModelID.make("default"),
           providerID: ProviderID.make(`external-${input.advisor}`),
           time: { created: Date.now() },
-        })
-        return message.id
-      })
+        }),
+        (message) =>
+          Effect.gen(function* () {
+            yield* sessions.updateMessage({
+              ...message,
+              finish: "stop",
+              time: { ...message.time, completed: Date.now() },
+            })
+            log.info("standalone tool message finalized", { sessionID: input.sessionID, messageID: message.id })
+          }),
+      )).id
   log.info("call target message", { messageID, sink: Boolean(sink) })
 
   const callID = ulid()
@@ -177,9 +185,26 @@ export const call = Effect.fn("AgentToolHost.call")(function* (input: {
     tool: def.id,
     state: { status: "running", input: args, time: { start: started } },
   })
+  const abort = new AbortController()
+  yield* Effect.addFinalizer(() =>
+    Effect.gen(function* () {
+      if (part.state.status !== "running") return
+      abort.abort()
+      yield* sessions.updatePart({
+        ...part,
+        state: {
+          status: "error",
+          error: "Tool call ended before returning a result",
+          input: args,
+          metadata: part.state.metadata,
+          time: { start: started, end: Date.now() },
+        },
+      } satisfies MessageV2.ToolPart)
+      log.warn("unfinished tool part finalized", { sessionID: input.sessionID, messageID, callID })
+    }),
+  )
   yield* plugin.trigger("tool.execute.before", { tool: def.id, sessionID: input.sessionID, callID }, { args })
 
-  const abort = new AbortController()
   const agent = yield* agents.defaultAgent()
   const agentInfo = yield* agents.get(agent)
   const ruleset = Permission.merge(agentInfo.permission, session.permission ?? [])
@@ -224,7 +249,7 @@ export const call = Effect.fn("AgentToolHost.call")(function* (input: {
 
   if (!result) {
     const message = error?.message ?? "Tool execution failed"
-    yield* sessions.updatePart({
+    part = yield* sessions.updatePart({
       ...part,
       state: {
         status: "error",
@@ -244,7 +269,7 @@ export const call = Effect.fn("AgentToolHost.call")(function* (input: {
     messageID,
   }))
   yield* plugin.trigger("tool.execute.after", { tool: def.id, sessionID: input.sessionID, callID, args }, result)
-  yield* sessions.updatePart({
+  part = yield* sessions.updatePart({
     ...part,
     state: {
       status: "completed",
@@ -264,6 +289,6 @@ export const call = Effect.fn("AgentToolHost.call")(function* (input: {
     attachments: attachments?.length ?? 0,
   })
   return { isError: false, text: result.output, images: images(result.attachments) } satisfies CallResult
-})
+}, Effect.scoped)
 
 export * as AgentToolHost from "./tool-host"
