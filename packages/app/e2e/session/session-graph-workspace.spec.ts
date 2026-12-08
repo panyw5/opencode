@@ -219,7 +219,11 @@ test("workspace scope reaches graph, details, fork lifecycle and both anchor sto
     await form.getByRole("button", { name: "Preview and validate snapshot" }).click()
     await expect(form.getByText(/Snapshot validated/)).toBeVisible()
     await form.getByRole("button", { name: "Create independent branch", exact: true }).click()
-    await expect(form.getByText("Workspace operation fixture", { exact: true }).first()).toBeVisible()
+    await expect(
+      form
+        .locator('section[aria-live="polite"]')
+        .getByText("FIXTURE_COPY_FAILED: Workspace operation fixture", { exact: true }),
+    ).toBeVisible()
     await form.getByRole("button", { name: "Retry recoverable operation" }).click()
     await expect.poll(() => retryCount).toBe(1)
     await form.getByRole("button", { name: "Cancel", exact: true }).click()

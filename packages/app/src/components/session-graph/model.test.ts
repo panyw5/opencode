@@ -52,6 +52,29 @@ test("an ACP restoration failure offers only an explicit new native seed, never 
   )
   expect(nativeSeedAlternative({ ...operation, status: "ready" })).toBe(false)
 })
+test("known ACP activation and release failures allow explicit same-operation retry, never a native-seed substitute", () => {
+  for (const code of ["ACP_ACTIVATION_BUSY", "ACP_RELEASE_UNCONFIRMED"]) {
+    const operation = {
+      status: "failed",
+      targetBackend: { backend: "acp" },
+      remoteOutcome: "known",
+      error: { code, message: "fixture", retryable: true },
+    } as SessionFork
+    expect(canRetryFork(operation)).toBe(true)
+    expect(nativeSeedAlternative(operation)).toBe(false)
+    expect(canRetryFork({ ...operation, remoteOutcome: "unknown" })).toBe(false)
+    expect(canRetryFork({ ...operation, status: "ready" })).toBe(false)
+    expect(canRetryFork({ ...operation, error: { ...operation.error!, retryable: false } })).toBe(false)
+    expect(
+      forkFailure({ cause: { body: { code, message: "fixture", forkID: "fork_existing" }, status: 409 } }),
+    ).toEqual({
+      code,
+      message: "fixture",
+      forkID: "fork_existing",
+    })
+  }
+})
+
 const graph = (count = 4): GraphModel => ({
   nodes: Array.from({ length: count }, (_, i) => node(String(i))),
   edges: Array.from({ length: count - 1 }, (_, i) => ({

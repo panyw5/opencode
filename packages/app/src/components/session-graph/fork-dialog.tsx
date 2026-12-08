@@ -219,7 +219,12 @@ export function DialogForkBranch(props: ForkDialogProps) {
   const inspect = async (forkID: string) => {
     const result = await client.session.forkOperation({ ...scope, forkID })
     if (state.request) requests.inspected(journalKey, state.request.requestID, forkID)
-    if (!disposed && result.data) setState("operation", result.data)
+    if (!disposed && result.data) {
+      console.debug(
+        `[session-graph] fork operation source=${props.sessionID} fork=${forkID} status=${result.data.status} code=${result.data.error?.code ?? "none"}`,
+      )
+      setState("operation", result.data)
+    }
     return result.data
   }
   const failure = async (error: unknown) => {
@@ -500,7 +505,13 @@ export function DialogForkBranch(props: ForkDialogProps) {
               <p>
                 {language.t(`sessionGraph.fork.${operation().status}`)} · {operation().phase}
               </p>
-              <p>{operation().error?.message}</p>
+              <Show when={operation().error}>
+                {(error) => (
+                  <p class="session-graph-error">
+                    {error().code}: {error().message}
+                  </p>
+                )}
+              </Show>
               <Show when={nativeSeedAlternative(operation())}>
                 <p>{language.t("sessionGraph.restoreFailed")}</p>
                 <Button disabled={state.busy} onClick={chooseNativeSeed}>
