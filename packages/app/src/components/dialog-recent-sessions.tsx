@@ -14,6 +14,7 @@ export function DialogRecentSessions(props: {
   currentSessionID?: Accessor<string | undefined>
   onSelect: (session: GlobalSession) => void
   onGraph?: () => void
+  graphDisabled?: boolean
 }) {
   const dialog = useDialog()
   const language = useLanguage()
@@ -36,7 +37,7 @@ export function DialogRecentSessions(props: {
       title={language.t("command.session.recent")}
       titleAction={
         <Show when={props.onGraph}>
-          <Button variant="ghost" icon="fork" onClick={props.onGraph}>
+          <Button variant="ghost" icon="fork" disabled={props.graphDisabled} onClick={props.onGraph}>
             {language.t("sessionGraph.title")}
           </Button>
         </Show>

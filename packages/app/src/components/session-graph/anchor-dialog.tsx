@@ -11,19 +11,22 @@ import { useLanguage } from "@/context/language"
 import { domainFromDirectory } from "@/pages/layout/extra-agents"
 import { forkFailure, type ForkAnchor } from "./fork-state"
 import { DialogForkBranch } from "./fork-dialog"
+import type { SessionGraphScope } from "./scope"
 
-export function DialogSourceAnchor(props: {
-  directory: string
-  sessionID: string
-  messageID: string
-  store: "legacy" | "v2"
-  side: "before" | "after"
-}) {
+export function DialogSourceAnchor(
+  props: SessionGraphScope & {
+    sessionID: string
+    messageID: string
+    store: "legacy" | "v2"
+    side: "before" | "after"
+  },
+) {
   const language = useLanguage()
   const sdk = useGlobalSDK()
   const layout = useLayout()
   const dialog = useDialog()
   const navigate = useNavigate()
+  const scope: SessionGraphScope = { directory: props.directory, workspace: props.workspace }
   const client = sdk
     .forDomain(domainFromDirectory(props.directory))
     .createClient({ directory: props.directory, throwOnError: true })
@@ -45,7 +48,11 @@ export function DialogSourceAnchor(props: {
     setState({ busy: true, error: "" })
     try {
       if (props.store === "legacy") {
-        const result = await client.session.message({ sessionID: props.sessionID, messageID: props.messageID })
+        const result = await client.session.message({
+          ...scope,
+          sessionID: props.sessionID,
+          messageID: props.messageID,
+        })
         if (!disposed && result.data) {
           const message = result.data.info
           setState({
@@ -56,6 +63,7 @@ export function DialogSourceAnchor(props: {
         }
       } else {
         const result = await client.v2.session.messages({
+          ...scope,
           sessionID: props.sessionID,
           cursor: state.cursor,
           limit: 100,
@@ -124,9 +132,7 @@ export function DialogSourceAnchor(props: {
           <Button
             disabled={!state.found}
             onClick={() =>
-              dialog.show(() => (
-                <DialogForkBranch directory={props.directory} sessionID={props.sessionID} anchor={anchor} />
-              ))
+              dialog.show(() => <DialogForkBranch {...scope} sessionID={props.sessionID} anchor={anchor} />)
             }
           >
             {language.t("sessionGraph.create")}

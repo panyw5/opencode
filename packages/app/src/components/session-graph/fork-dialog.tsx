@@ -11,6 +11,7 @@ import { useLayout } from "@/context/layout"
 import { useLanguage } from "@/context/language"
 import { domainFromDirectory } from "@/pages/layout/extra-agents"
 import { Persist, persisted } from "@/utils/persist"
+import { forkJournalKey, unscopedPendingRequest, type SessionGraphScope } from "./scope"
 import {
   canRetryFork,
   nativeSeedAlternative,
@@ -25,8 +26,7 @@ import {
 import "./session-graph.css"
 
 export type ForkMessage = { id: string; text: string; role: "user" | "assistant"; store: "legacy" | "v2" }
-export type ForkDialogProps = {
-  directory: string
+export type ForkDialogProps = SessionGraphScope & {
   sessionID: string
   anchor?: ForkAnchor
   messages?: ForkMessage[]
@@ -41,7 +41,8 @@ export function DialogForkBranch(props: ForkDialogProps) {
   const navigate = useNavigate()
   const runtime = global.forDomain(domainFromDirectory(props.directory))
   const client = runtime.createClient({ directory: props.directory, throwOnError: true })
-  const journalKey = JSON.stringify([runtime.url, domainFromDirectory(props.directory), props.sessionID])
+  const scope: SessionGraphScope = { directory: props.directory, workspace: props.workspace }
+  const journalKey = forkJournalKey(runtime.url, domainFromDirectory(props.directory), props.sessionID, scope.workspace)
   const [journal, setJournal, , journalReady] = persisted(
     Persist.global("session.fork.requests.v1"),
     createStore({ entries: {} as Record<string, { request: FrozenForkRequest; forkID?: string }> }),
@@ -60,6 +61,7 @@ export function DialogForkBranch(props: ForkDialogProps) {
     operation: undefined as SessionFork | undefined,
     cancelled: false,
     request: undefined as FrozenForkRequest | undefined,
+    unscopedRequest: "",
   })
   let disposed = false
   let generation = 0
@@ -70,8 +72,8 @@ export function DialogForkBranch(props: ForkDialogProps) {
   onMount(async () => {
     try {
       const [source, capabilities] = await Promise.all([
-        client.session.get({ sessionID: props.sessionID }),
-        client.session.forkCapabilities({ sessionID: props.sessionID }),
+        client.session.get({ ...scope, sessionID: props.sessionID }),
+        client.session.forkCapabilities({ ...scope, sessionID: props.sessionID }),
       ])
       if (!disposed) setState({ source: source.data, capabilities: capabilities.data })
     } catch (error) {
@@ -82,7 +84,19 @@ export function DialogForkBranch(props: ForkDialogProps) {
     on(journalReady, (ready) => {
       if (!ready) return
       const pending = untrack(() => journal.entries[journalKey])
-      if (!pending) return
+      if (!pending) {
+        const legacy = untrack(() =>
+          unscopedPendingRequest(
+            journal.entries,
+            runtime.url,
+            domainFromDirectory(props.directory),
+            props.sessionID,
+            scope.workspace,
+          ),
+        )
+        if (legacy) setState("unscopedRequest", legacy)
+        return
+      }
       setState({
         request: pending.request,
         strategy: pending.request.strategy,
@@ -131,7 +145,7 @@ export function DialogForkBranch(props: ForkDialogProps) {
     const value = capability()
     return !!value && supportsAnchor(value, state.anchor)
   }
-  const locked = () => !journalReady() || state.busy || !!state.request
+  const locked = () => !journalReady() || state.busy || !!state.request || !!state.unscopedRequest
   const target = (): ForkTarget =>
     state.strategy === "acp-native"
       ? {
@@ -163,7 +177,7 @@ export function DialogForkBranch(props: ForkDialogProps) {
     setJournal("entries", reconcile(entries))
   }
   const inspect = async (forkID: string) => {
-    const result = await client.session.forkOperation({ forkID })
+    const result = await client.session.forkOperation({ ...scope, forkID })
     const pending = journal.entries[journalKey]
     if (pending && pending.request.requestID === state.request?.requestID)
       setJournal("entries", journalKey, "forkID", forkID)
@@ -189,6 +203,7 @@ export function DialogForkBranch(props: ForkDialogProps) {
     setState({ busy: true, error: "", preview: undefined, consent: false })
     try {
       const result = await client.session.forkPreview({
+        ...scope,
         sessionID: props.sessionID,
         requestID: crypto.randomUUID(),
         strategy: state.strategy,
@@ -205,6 +220,7 @@ export function DialogForkBranch(props: ForkDialogProps) {
   const create = async () => {
     if (
       !journalReady() ||
+      !!state.unscopedRequest ||
       state.busy ||
       state.cancelled ||
       state.operation ||
@@ -231,7 +247,7 @@ export function DialogForkBranch(props: ForkDialogProps) {
     )
     setState({ busy: true, error: "" })
     try {
-      const result = await client.session.fork({ sessionID: props.sessionID, ...state.request! })
+      const result = await client.session.fork({ ...scope, sessionID: props.sessionID, ...state.request! })
       if (result.data) {
         if (result.data.fork && result.data.fork.status !== "ready") await inspect(result.data.fork.id)
         else {
@@ -250,15 +266,20 @@ export function DialogForkBranch(props: ForkDialogProps) {
     if (!operation || state.busy) return
     setState({ busy: true, error: "" })
     try {
-      if (action === "retry") await client.session.forkRetry({ forkID: operation.id })
+      if (action === "retry") await client.session.forkRetry({ ...scope, forkID: operation.id })
       if (action === "cancel") {
-        await client.session.forkCancel({ forkID: operation.id })
+        await client.session.forkCancel({ ...scope, forkID: operation.id })
         forgetRequest()
         if (!disposed) setState("cancelled", true)
       }
       const next = await inspect(operation.id)
       if (!disposed && next?.status === "ready") {
-        const result = await client.session.get({ sessionID: next.targetSessionID })
+        const result = await client.session.get({
+          ...scope,
+          workspace: next.target.workspaceID ?? scope.workspace,
+          directory: next.target.directory,
+          sessionID: next.targetSessionID,
+        })
         if (!disposed && result.data) {
           forgetRequest()
           open(result.data, next.requestedAnchor)
@@ -294,6 +315,16 @@ export function DialogForkBranch(props: ForkDialogProps) {
   return (
     <Dialog title={language.t("sessionGraph.create")} size="large">
       <div class="session-fork-form">
+        <Show when={state.unscopedRequest}>
+          <p role="alert">
+            {language.t("sessionGraph.unscopedRequest")} <code>{state.unscopedRequest}</code>
+          </p>
+        </Show>
+        <Show when={scope.workspace}>
+          <p class="session-graph-muted">
+            {language.t("sessionGraph.workspace")}: <code>{scope.workspace}</code>
+          </p>
+        </Show>
         <p class="session-graph-muted">{state.source?.title ?? props.sessionID}</p>
         <p>{language.t("sessionGraph.diskWarning")}</p>
         <Show when={state.source?.external}>
@@ -471,6 +502,7 @@ export function DialogForkBranch(props: ForkDialogProps) {
             variant="primary"
             disabled={
               state.busy ||
+              !!state.unscopedRequest ||
               !!state.operation ||
               state.cancelled ||
               (!state.request && (!state.preview || (state.strategy === "context-seed" && !state.consent)))

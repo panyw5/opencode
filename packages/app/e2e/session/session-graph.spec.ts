@@ -1,6 +1,19 @@
 import { test, expect } from "../fixtures"
-import { cleanupSession, withSession } from "../actions"
+import { cleanupSession, seedProjects, waitSessionGraphEntry, withSession } from "../actions"
+import { sessionPath } from "../utils"
 import type { AssistantMessage, SessionGraphNode, SessionGraphPage } from "@opencode-ai/sdk/v2/client"
+
+async function gotoGraphSession(
+  page: Parameters<typeof seedProjects>[0],
+  sdk: Parameters<typeof withSession>[0],
+  sessionID: string,
+) {
+  const session = (await sdk.session.get({ sessionID })).data!
+  await seedProjects(page, { directory: session.directory })
+  await page.goto(sessionPath(session.directory, sessionID))
+  // Graph actions require owner metadata, not the model-selection test driver.
+  await waitSessionGraphEntry(page, sessionID)
+}
 
 test("completed assistant response action selects an explicit after anchor", async ({ page, sdk, gotoSession }) => {
   await withSession(sdk, "assistant anchor fixture", async (source) => {
@@ -28,30 +41,12 @@ test("completed assistant response action selects an explicit after anchor", asy
       cost: 0,
       tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
     }
-    await page.route((url) => url.pathname === `/session/${source.id}/overview`, async (route) => {
-      const response = await route.fetch()
-      const overview = await response.json()
-      overview.messages = [
-        ...messages,
-        {
-          info: assistant,
-          parts: [
-            {
-              id: "prt_fixture_response",
-              messageID: responseID,
-              sessionID: source.id,
-              type: "text",
-              text: "completed assistant fixture",
-            },
-          ],
-        },
-      ]
-      await route.fulfill({ response, json: overview })
-      console.info(`[graph-after-fixture] overview injected rows=${overview.messages.length}`)
-    })
-    await page.route((url) => url.pathname === `/session/${source.id}/message`, (route) =>
-      route.fulfill({
-        json: [
+    await page.route(
+      (url) => url.pathname === `/session/${source.id}/overview`,
+      async (route) => {
+        const response = await route.fetch()
+        const overview = await response.json()
+        overview.messages = [
           ...messages,
           {
             info: assistant,
@@ -65,10 +60,33 @@ test("completed assistant response action selects an explicit after anchor", asy
               },
             ],
           },
-        ],
-      }),
+        ]
+        await route.fulfill({ response, json: overview })
+        console.info(`[graph-after-fixture] overview injected rows=${overview.messages.length}`)
+      },
     )
-    await gotoSession(source.id)
+    await page.route(
+      (url) => url.pathname === `/session/${source.id}/message`,
+      (route) =>
+        route.fulfill({
+          json: [
+            ...messages,
+            {
+              info: assistant,
+              parts: [
+                {
+                  id: "prt_fixture_response",
+                  messageID: responseID,
+                  sessionID: source.id,
+                  type: "text",
+                  text: "completed assistant fixture",
+                },
+              ],
+            },
+          ],
+        }),
+    )
+    await gotoGraphSession(page, sdk, source.id)
     console.info("[graph-after-fixture] session ready")
     await expect(page.getByText("completed assistant fixture", { exact: true })).toBeVisible()
     await page.getByRole("button", { name: "Branch after this response", exact: true }).click()
@@ -79,13 +97,16 @@ test("completed assistant response action selects an explicit after anchor", asy
   })
 })
 
-test("home session management opens a global graph without a focus filter", async ({ page, sdk, gotoSession }) => {
+test("home session management opens a global graph without a focus filter", async ({ page, sdk }) => {
   await withSession(sdk, "home graph entry", async (source) => {
     let focus: string | null | undefined
     page.on("request", (request) => {
       if (request.url().includes("/session/graph?")) focus = new URL(request.url()).searchParams.get("focus")
     })
-    await gotoSession(source.id)
+    const session = (await sdk.session.get({ sessionID: source.id })).data!
+    await seedProjects(page, { directory: session.directory })
+    await page.goto(sessionPath(session.directory, source.id))
+    await expect(page.getByRole("button", { name: "Current branch family", exact: true })).toBeEnabled()
     await page.getByRole("button", { name: "Home", exact: true }).click()
     await expect(page.getByRole("heading", { name: "Home", exact: true })).toBeVisible()
     await page
@@ -94,6 +115,8 @@ test("home session management opens a global graph without a focus filter", asyn
       .click()
     await page.getByRole("dialog").getByRole("button", { name: "Session graph", exact: true }).click()
     const graph = page.locator('[data-component="session-graph"]')
+    await graph.getByRole("searchbox").fill(source.id)
+    await graph.locator(".session-graph-results").getByRole("button", { name: source.title, exact: true }).click()
     await expect(graph.locator(`[data-graph-node="${source.id}"]`)).toBeAttached()
     expect(focus).toBeNull()
     await expect(graph.getByRole("button", { name: "Current branch family", exact: true })).toBeDisabled()
@@ -111,7 +134,7 @@ test("graph follows recorded forks, collapses ancestors, restores viewport and r
     try {
       await sdk.session.update({ sessionID: b.id, title: "graph middle" })
       await sdk.session.update({ sessionID: c.id, title: "graph leaf" })
-      await gotoSession(c.id)
+      await gotoGraphSession(page, sdk, c.id)
       await page.getByRole("button", { name: "Current branch family", exact: true }).click()
       const graph = page.locator('[data-component="session-graph"]')
       const canvas = graph.locator('[data-component="session-graph-canvas"]')
@@ -154,7 +177,7 @@ test("node fork requires preview and explicit seed consent and creates a real in
   await withSession(sdk, "graph seed source", async (source) => {
     let targetID: string | undefined
     try {
-      await gotoSession(source.id)
+      await gotoGraphSession(page, sdk, source.id)
       await page.getByRole("button", { name: "Current branch family", exact: true }).click()
       await page.getByRole("button", { name: "Create independent branch", exact: true }).click()
       const form = page.getByRole("dialog", { name: "Create independent branch", exact: true })
@@ -188,7 +211,7 @@ test("narrow graph supports keyboard selection, details switching and native cap
 }) => {
   await withSession(sdk, "narrow graph", async (source) => {
     await page.setViewportSize({ width: 390, height: 844 })
-    await gotoSession(source.id)
+    await gotoGraphSession(page, sdk, source.id)
     await page.getByRole("button", { name: "Current branch family", exact: true }).click()
     const graph = page.locator('[data-component="session-graph"]')
     const canvas = graph.locator('[data-component="session-graph-canvas"]')
@@ -221,7 +244,7 @@ test("ACP graph never advertises negotiated support or silently substitutes cont
     })
   ).data!
   try {
-    await gotoSession(source.id)
+    await gotoGraphSession(page, sdk, source.id)
     await page.getByRole("button", { name: "Current branch family", exact: true }).click()
     const graph = page.locator('[data-component="session-graph"]')
     await expect(graph.getByText(/NEGOTIATION_REQUIRED/)).toBeVisible()
@@ -257,7 +280,7 @@ test("a lost fork response survives closing and reopens with the same idempotenc
       await route.abort("failed")
     })
     try {
-      await gotoSession(source.id)
+      await gotoGraphSession(page, sdk, source.id)
       await page.getByRole("button", { name: "Current branch family", exact: true }).click()
       await page.getByRole("button", { name: "Create independent branch", exact: true }).click()
       let form = page.getByRole("dialog", { name: "Create independent branch", exact: true })
@@ -300,7 +323,7 @@ test("message fork preserves before anchor, inspects the exact source and opens 
       })
       await expect.poll(async () => (await sdk.session.messages({ sessionID: source.id })).data?.length).toBe(1)
       const message = (await sdk.session.messages({ sessionID: source.id })).data![0].info
-      await gotoSession(source.id)
+      await gotoGraphSession(page, sdk, source.id)
       await page.getByText("source anchor fixture, no model call", { exact: true }).hover()
       await page.getByRole("button", { name: "Fork to new session", exact: true }).click()
       const form = page.getByRole("dialog", { name: "Create independent branch", exact: true })
@@ -340,7 +363,10 @@ test("bounded graph pages expose all kinds and keep secondary relations opt-in a
     // Keep this metadata fixture deterministic: real project enumeration emits
     // project.updated and correctly restarts a paginated graph snapshot.
     const projects = (await sdk.project.list()).data ?? []
-    await page.route((url) => url.pathname === "/project", (route) => route.fulfill({ json: projects }))
+    await page.route(
+      (url) => url.pathname === "/project",
+      (route) => route.fulfill({ json: projects }),
+    )
     const kinds = ["native", "acp", "subagent", "consultation", "v2", "unknown"] as const
     const nodes: SessionGraphNode[] = Array.from({ length: 120 }, (_, i) => ({
       id: i === 0 ? source.id : `ses_fixture_${i}`,
@@ -379,7 +405,7 @@ test("bounded graph pages expose all kinds and keep secondary relations opt-in a
       }
       await route.fulfill({ json: response })
     })
-    await gotoSession(source.id)
+    await gotoGraphSession(page, sdk, source.id)
     await page.getByRole("button", { name: "Current branch family", exact: true }).click()
     const graph = page.locator('[data-component="session-graph"]')
     await expect(graph.getByText(/100 loaded/)).toBeVisible()
@@ -396,11 +422,7 @@ test("bounded graph pages expose all kinds and keep secondary relations opt-in a
   })
 })
 
-test("V2 anchors inspect exact paged messages and unknown remote outcomes cannot be retried", async ({
-  page,
-  sdk,
-  gotoSession,
-}) => {
+test("V2 anchors inspect exact paged messages and unknown remote outcomes cannot be retried", async ({ page, sdk }) => {
   await withSession(sdk, "V2 anchor target", async (target) => {
     const source = (await sdk.session.create({ title: "V2 source fixture" })).data!
     try {
@@ -465,7 +487,9 @@ test("V2 anchors inspect exact paged messages and unknown remote outcomes cannot
                 },
         })
       })
-      await gotoSession(target.id)
+      await seedProjects(page, { directory })
+      await page.goto(sessionPath(directory, target.id))
+      await expect(page.getByRole("button", { name: "Current branch family", exact: true })).toBeEnabled()
       await page.getByRole("button", { name: "Current branch family", exact: true }).click()
       const graph = page.locator('[data-component="session-graph"]')
       await expect(graph.getByText(/Remote outcome unknown/)).toBeVisible()

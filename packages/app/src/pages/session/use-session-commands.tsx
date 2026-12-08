@@ -680,7 +680,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         description: language.t("command.session.compact.description"),
         keywords: kw("command.session.compact", "command.session.compact.description"),
         slash: "compact",
-        disabled: !params.id,
+        disabled: !!info()?.external || !params.id || userMessages().length === 0,
         onSelect: async () => {
           const sessionID = params.id
           if (!sessionID) return
@@ -705,7 +705,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         description: language.t("command.session.fork.description"),
         keywords: kw("command.session.fork", "command.session.fork.description"),
         slash: "fork",
-        disabled: !!info()?.external || !params.id || userMessages().length === 0,
+        disabled: !params.id || !info(),
         onSelect: () => dialog.showForOwner(() => <DialogFork />),
       }),
       ...share,

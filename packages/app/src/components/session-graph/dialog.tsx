@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, on, onCleanup, untrack } from "solid-js"
+import { For, Show, createEffect, createMemo, on, onCleanup, onMount, untrack } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { useNavigate } from "@solidjs/router"
 import { base64Encode } from "@opencode-ai/core/util/encode"
@@ -6,7 +6,7 @@ import { Button } from "@opencode-ai/ui/button"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { showToast } from "@opencode-ai/ui/toast"
-import type { Project, Session, SessionFork } from "@opencode-ai/sdk/v2/client"
+import type { Project, Session, SessionFork, Workspace } from "@opencode-ai/sdk/v2/client"
 import { useSessionGraph } from "@/context/session-graph"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useLayout } from "@/context/layout"
@@ -29,10 +29,71 @@ import { DialogForkBranch } from "./fork-dialog"
 import { DialogSourceAnchor } from "./anchor-dialog"
 import { canRetryFork, forkFailure } from "./fork-state"
 import "./session-graph.css"
+import { graphNodeScope, graphViewKey, type SessionGraphScope } from "./scope"
 
 type SavedView = { viewport?: Viewport; selected?: string; incoming: string[]; outgoing: string[]; at: number }
 
-export function DialogSessionGraph(props: { directory: string; focus?: string; global?: boolean }) {
+export function DialogCurrentSessionGraph(props: { directory: string; sessionID: string; global?: boolean }) {
+  const sdk = useGlobalSDK()
+  const language = useLanguage()
+  const [state, setState] = createStore({ session: undefined as Session | undefined, loading: false, error: "" })
+  let active = true
+  onCleanup(() => {
+    active = false
+  })
+  const load = async () => {
+    if (state.loading) return
+    setState({ loading: true, error: "" })
+    try {
+      // This is the authorized current-session lookup, not a graph query that
+      // expands its scope by focus. Mount the graph only with explicit owner metadata.
+      const result = await sdk
+        .forDomain(domainFromDirectory(props.directory))
+        .createClient({ directory: props.directory, throwOnError: true })
+        .session.get({ sessionID: props.sessionID })
+      if (active && result.data) {
+        console.debug(
+          `[session-graph] current entry source=${result.data.id} workspace=${result.data.workspaceID ?? "local"}`,
+        )
+        setState("session", result.data)
+      }
+    } catch (error) {
+      if (active) setState("error", forkFailure(error).message)
+    } finally {
+      if (active) setState("loading", false)
+    }
+  }
+  onMount(() => void load())
+  return (
+    <Show
+      when={state.session}
+      fallback={
+        <Dialog title={language.t("sessionGraph.title")}>
+          <div class="session-fork-form">
+            <p role={state.error ? "alert" : "status"}>{state.error || language.t("common.loading")}</p>
+            <Show when={state.error}>
+              <Button onClick={() => void load()}>{language.t("prompt.session.retry")}</Button>
+            </Show>
+          </div>
+        </Dialog>
+      }
+    >
+      {(session) => (
+        <DialogSessionGraph
+          directory={session().directory}
+          workspace={session().workspaceID}
+          projectID={session().projectID}
+          focus={session().id}
+          global={props.global}
+        />
+      )}
+    </Show>
+  )
+}
+
+export function DialogSessionGraph(
+  props: SessionGraphScope & { projectID?: string; focus?: string; global?: boolean },
+) {
   const language = useLanguage()
   const layout = useLayout()
   const sdk = useGlobalSDK()
@@ -41,6 +102,8 @@ export function DialogSessionGraph(props: { directory: string; focus?: string; g
   const navigate = useNavigate()
   const [state, setState] = createStore({
     directory: props.directory,
+    workspace: props.workspace,
+    projectID: props.projectID,
     focus: props.global ? undefined : props.focus,
     scope: "project" as "project" | "directory",
     subagent: false,
@@ -54,6 +117,8 @@ export function DialogSessionGraph(props: { directory: string; focus?: string; g
     collapsed: { incoming: [] as string[], outgoing: [] as string[] },
     operation: undefined as SessionFork | undefined,
     projects: [] as Project[],
+    workspaces: [] as Workspace[],
+    workspaceError: "",
     session: undefined as Session | undefined,
     operationError: "",
     operationBusy: false,
@@ -67,10 +132,14 @@ export function DialogSessionGraph(props: { directory: string; focus?: string; g
   const originURL = runtime().url
   const originDomain = domain()
   const current = () =>
-    runtime().url === originURL && domain() === originDomain && state.directory === props.directory
+    runtime().url === originURL &&
+    domain() === originDomain &&
+    state.directory === props.directory &&
+    state.workspace === props.workspace
       ? props.focus
       : undefined
   const client = () => runtime().createClient({ directory: state.directory, throwOnError: true })
+  const requestScope = (): SessionGraphScope => ({ directory: state.directory, workspace: state.workspace })
   createEffect(
     on(
       () => `${runtime().url}#${runtime().version}:${domain()}`,
@@ -89,11 +158,43 @@ export function DialogSessionGraph(props: { directory: string; focus?: string; g
       },
     ),
   )
+  const catalogDirectory = createMemo(
+    () =>
+      (
+        state.projects.find((project) => project.id === state.projectID) ??
+        state.projects.find(
+          (project) => project.worktree === state.directory || project.sandboxes.includes(state.directory),
+        )
+      )?.worktree ?? (state.workspace ? undefined : state.directory),
+  )
+  createEffect(
+    on(
+      () => [runtime().url, runtime().version, domain(), catalogDirectory()] as const,
+      async () => {
+        let active = true
+        onCleanup(() => {
+          active = false
+        })
+        setState({ workspaces: [], workspaceError: "" })
+        try {
+          // Workspace discovery stays on the control plane. Graph/operation calls
+          // use the selected explicit workspace; a focus ID never expands scope.
+          const result = await runtime().client.experimental.workspace.list({ directory: catalogDirectory() })
+          if (active) setState("workspaces", result.data ?? [])
+        } catch (error) {
+          if (active) setState("workspaceError", forkFailure(error).message)
+        }
+      },
+    ),
+  )
   const relations = () =>
     ["fork", ...(state.subagent ? ["subagent"] : []), ...(state.consultation ? ["consultation"] : [])].join(",")
   const query = useSessionGraph().watch({
     get directory() {
       return state.directory
+    },
+    get workspace() {
+      return state.workspace
     },
     get domain() {
       return domain()
@@ -111,7 +212,14 @@ export function DialogSessionGraph(props: { directory: string; focus?: string; g
     limit: 100,
   })
   const key = createMemo(() =>
-    JSON.stringify([runtime().url, domain(), state.directory, state.scope, state.focus ?? null, relations()]),
+    graphViewKey({
+      server: runtime().url,
+      domain: domain(),
+      ...requestScope(),
+      scope: state.scope,
+      focus: state.focus,
+      relations: relations(),
+    }),
   )
   const [view, setView] = createStore({ viewport: undefined as Viewport | undefined })
   createEffect(
@@ -225,7 +333,8 @@ export function DialogSessionGraph(props: { directory: string; focus?: string; g
   const fork = (node: GraphNode) => {
     if (!node.directory || node.access !== "live") return
     save()
-    dialog.show(() => <DialogForkBranch directory={node.directory!} sessionID={node.id} />)
+    const scope = graphNodeScope(requestScope(), node)
+    dialog.show(() => <DialogForkBranch {...scope} sessionID={node.id} />)
   }
   const jump = async (edge: GraphEdge) => {
     const source = model().nodes.find((node) => node.id === edge.source)
@@ -237,7 +346,7 @@ export function DialogSessionGraph(props: { directory: string; focus?: string; g
     save()
     dialog.show(() => (
       <DialogSourceAnchor
-        directory={source.directory!}
+        {...graphNodeScope(requestScope(), source)}
         sessionID={source.id}
         messageID={anchor.messageID}
         store={anchor.store as "legacy" | "v2"}
@@ -259,9 +368,10 @@ export function DialogSessionGraph(props: { directory: string; focus?: string; g
         setState({ operation: undefined, session: undefined, operationError: "" })
         const node = selected()
         if (!node || node.access !== "live" || !node.directory) return
+        const scope = graphNodeScope(requestScope(), node)
         void runtime()
           .createClient({ directory: node.directory, throwOnError: true })
-          .session.get({ sessionID: node.id })
+          .session.get({ ...scope, sessionID: node.id })
           .then((result) => {
             if (!disposed && token === generation) setState("session", result.data)
           })
@@ -270,7 +380,7 @@ export function DialogSessionGraph(props: { directory: string; focus?: string; g
           })
         if (!node.fork) return
         try {
-          const result = await client().session.forkOperation({ forkID: node.fork.id })
+          const result = await client().session.forkOperation({ ...scope, forkID: node.fork.id })
           if (!disposed && token === generation) setState("operation", result.data)
         } catch (error) {
           if (!disposed && token === generation) setState("operationError", forkFailure(error).message)
@@ -281,13 +391,16 @@ export function DialogSessionGraph(props: { directory: string; focus?: string; g
   const operate = async (action: "retry" | "cancel") => {
     if (!state.operation || state.operationBusy) return
     const operation = state.operation
+    const scope = selected() ? graphNodeScope(requestScope(), selected()!) : requestScope()
+    const requestClient = client()
     const token = generation
     setState({ operationBusy: true, operationError: "" })
     try {
-      if (action === "retry" && canRetryFork(operation)) await client().session.forkRetry({ forkID: operation.id })
+      if (action === "retry" && canRetryFork(operation))
+        await requestClient.session.forkRetry({ ...scope, forkID: operation.id })
       else if (action === "cancel" && operation.status !== "ready")
-        await client().session.forkCancel({ forkID: operation.id })
-      const result = await client().session.forkOperation({ forkID: operation.id })
+        await requestClient.session.forkCancel({ ...scope, forkID: operation.id })
+      const result = await requestClient.session.forkOperation({ ...scope, forkID: operation.id })
       if (!disposed && token === generation) {
         setState("operation", result.data)
         void query.refresh()
@@ -324,7 +437,13 @@ export function DialogSessionGraph(props: { directory: string; focus?: string; g
                 if (!connection) return
                 const agent = extraAgents.find((agent) => agent.id === connection.integration)
                 server.setActive(ServerConnection.key(connection))
-                setState({ directory: agent?.directory ?? props.directory, focus: undefined, selected: undefined })
+                setState({
+                  directory: agent?.directory ?? props.directory,
+                  workspace: undefined,
+                  projectID: undefined,
+                  focus: undefined,
+                  selected: undefined,
+                })
               }}
             >
               <For each={server.list}>
@@ -339,10 +458,60 @@ export function DialogSessionGraph(props: { directory: string; focus?: string; g
               value={state.directory}
               onChange={(event) => {
                 save()
-                setState({ directory: event.currentTarget.value, focus: undefined, selected: undefined })
+                const directory = event.currentTarget.value
+                const project = state.projects.find(
+                  (project) => project.worktree === directory || project.sandboxes.includes(directory),
+                )
+                setState({
+                  directory,
+                  workspace: undefined,
+                  projectID: project?.id,
+                  focus: undefined,
+                  selected: undefined,
+                })
               }}
             >
               <For each={directories()}>{(directory) => <option value={directory}>{directory}</option>}</For>
+            </select>
+          </label>
+          <label>
+            {language.t("sessionGraph.workspace")}
+            <select
+              aria-label={language.t("sessionGraph.workspace")}
+              value={state.workspace ?? ""}
+              title={state.workspaceError || undefined}
+              onChange={(event) => {
+                save()
+                const workspace = state.workspaces.find((workspace) => workspace.id === event.currentTarget.value)
+                if (event.currentTarget.value && !workspace) return
+                const directory = workspace?.directory ?? catalogDirectory() ?? state.directory
+                console.debug(
+                  `[session-graph] scope select workspace=${workspace?.id ?? "local"} directory=${directory}`,
+                )
+                setState({
+                  workspace: workspace?.id,
+                  projectID: workspace?.projectID,
+                  directory,
+                  focus: undefined,
+                  selected: undefined,
+                })
+              }}
+            >
+              <option value="" selected={!state.workspace}>
+                {language.t("sessionGraph.workspace.local")}
+              </option>
+              <Show when={state.workspace && !state.workspaces.some((workspace) => workspace.id === state.workspace)}>
+                <option value={state.workspace} selected>
+                  {state.workspace}
+                </option>
+              </Show>
+              <For each={state.workspaces}>
+                {(workspace) => (
+                  <option value={workspace.id} selected={workspace.id === state.workspace}>
+                    {workspace.name ? `${workspace.name} · ${workspace.id}` : workspace.id}
+                  </option>
+                )}
+              </For>
             </select>
           </label>
           <label>

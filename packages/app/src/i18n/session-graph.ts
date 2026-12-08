@@ -5,6 +5,8 @@ export const en = {
   "sessionGraph.server": "Server",
   "sessionGraph.project": "Project / directory",
   "sessionGraph.scope": "Scope",
+  "sessionGraph.workspace": "Workspace",
+  "sessionGraph.workspace.local": "Local sessions",
   "sessionGraph.scope.directory": "Directory",
   "sessionGraph.scope.project": "Project",
   "sessionGraph.search": "Find a loaded session by title or ID",
@@ -105,6 +107,8 @@ export const en = {
   "sessionGraph.omissions": "Content omitted from reference context:",
   "sessionGraph.consent": "I reviewed the reference context and accept the listed omissions.",
   "sessionGraph.requestLocked": "Request frozen to prevent duplicate branches. A retry uses this same request ID:",
+  "sessionGraph.unscopedRequest":
+    "An older pending request has no workspace identity. It was not reused or discarded. Resolve its outcome in the original scope before creating another branch:",
   "sessionGraph.retryRequest": "Retry same request",
   "sessionGraph.unknownOutcome":
     "Remote outcome unknown. Do not create another branch or resend remotely. Check status or cancel explicitly.",
@@ -124,6 +128,8 @@ export const zh: Record<Keys, string> = {
   "sessionGraph.server": "服务端",
   "sessionGraph.project": "项目 / 目录",
   "sessionGraph.scope": "范围",
+  "sessionGraph.workspace": "工作区",
+  "sessionGraph.workspace.local": "本地会话",
   "sessionGraph.scope.directory": "当前目录",
   "sessionGraph.scope.project": "整个项目",
   "sessionGraph.search": "按标题或 ID 定位已加载会话",
@@ -214,6 +220,8 @@ export const zh: Record<Keys, string> = {
   "sessionGraph.omissions": "参考上下文省略内容：",
   "sessionGraph.consent": "我已核对参考上下文并接受列出的省略项。",
   "sessionGraph.requestLocked": "请求已冻结以避免重复分支；重试复用同一请求 ID：",
+  "sessionGraph.unscopedRequest":
+    "旧待决请求未记录工作区身份，未复用或丢弃它。请先在原作用域确认其结果，再创建另一分支：",
   "sessionGraph.retryRequest": "重试同一请求",
   "sessionGraph.unknownOutcome": "远端结果未知，请勿另建分支或重复远端请求；请查询状态或显式取消。",
   "sessionGraph.checkOperation": "查询分支状态",
@@ -231,6 +239,8 @@ export const zht: Record<Keys, string> = {
   "sessionGraph.server": "伺服器",
   "sessionGraph.project": "專案 / 目錄",
   "sessionGraph.scope": "範圍",
+  "sessionGraph.workspace": "工作區",
+  "sessionGraph.workspace.local": "本機會話",
   "sessionGraph.scope.directory": "目前目錄",
   "sessionGraph.scope.project": "整個專案",
   "sessionGraph.searchHint": "僅搜尋已載入的中繼資料；載入更多可納入剩餘會話。",
@@ -321,6 +331,8 @@ export const zht: Record<Keys, string> = {
   "sessionGraph.previewReady": "快照已驗證；建立時將複核同一快照。",
   "sessionGraph.omissions": "參考上下文省略內容：",
   "sessionGraph.requestLocked": "請求已凍結以避免重複分支；重試重用同一請求 ID：",
+  "sessionGraph.unscopedRequest":
+    "舊待決請求未記錄工作區身分，未重用或捨棄它。請先在原範圍確認其結果，再建立另一分支：",
   "sessionGraph.retryRequest": "重試同一請求",
   "sessionGraph.unknownOutcome": "遠端結果未知，請勿另建分支或重複遠端請求；請查詢狀態或明確取消。",
   "sessionGraph.checkOperation": "查詢分支狀態",

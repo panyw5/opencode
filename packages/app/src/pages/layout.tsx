@@ -98,7 +98,7 @@ import { themeOptionCurrent, themeOptionIDs, themeOptionName, themeOptionTarget 
 import { DialogSwitchProject } from "@/components/dialog-switch-project"
 import { DialogTransferSession } from "@/components/dialog-transfer-session"
 import { DialogRecentSessions } from "@/components/dialog-recent-sessions"
-import { DialogSessionGraph } from "@/components/session-graph/dialog"
+import { DialogCurrentSessionGraph, DialogSessionGraph } from "@/components/session-graph/dialog"
 import { DebugBar } from "@/components/debug-bar"
 import { QuickAssistant } from "@/components/quick-assistant"
 import { resolveDropComposer } from "@/components/prompt-input/composer-boundary"
@@ -1841,15 +1841,23 @@ export default function Layout(props: ParentProps) {
         id: "session.graph",
         title: language.t("sessionGraph.title"),
         category: language.t("command.category.session"),
-        disabled: !routeDir() && !layout.sidebar.project() && !layout.projects.list().length,
+        disabled:
+          (!routeDir() && !layout.sidebar.project() && !layout.projects.list().length) ||
+          (!!params.id && !globalSync.session.info.get(routeDir(), params.id)),
         onSelect: () =>
-          dialog.show(() => (
-            <DialogSessionGraph
-              directory={routeDir() || layout.sidebar.project() || layout.projects.list()[0]?.worktree || ""}
-              focus={params.id}
-              global
-            />
-          )),
+          dialog.show(() =>
+            params.id ? (
+              <DialogCurrentSessionGraph directory={routeDir()} sessionID={params.id} global />
+            ) : (
+              <DialogSessionGraph
+                directory={routeDir() || layout.sidebar.project() || layout.projects.list()[0]?.worktree || ""}
+                focus={params.id}
+                workspace={params.id ? globalSync.session.info.get(routeDir(), params.id)?.workspaceID : undefined}
+                projectID={params.id ? globalSync.session.info.get(routeDir(), params.id)?.projectID : undefined}
+                global
+              />
+            ),
+          ),
       },
       {
         id: "session.recent",
@@ -1866,14 +1874,25 @@ export default function Layout(props: ParentProps) {
                 load={loadRecentSessions}
                 currentSessionID={() => params.id}
                 onSelect={navigateToSession}
+                graphDisabled={!!params.id && !globalSync.session.info.get(routeDir(), params.id)}
                 onGraph={() =>
-                  dialog.show(() => (
-                    <DialogSessionGraph
-                      directory={routeDir() || layout.sidebar.project() || layout.projects.list()[0]?.worktree || ""}
-                      focus={params.id}
-                      global
-                    />
-                  ))
+                  dialog.show(() =>
+                    params.id ? (
+                      <DialogCurrentSessionGraph directory={routeDir()} sessionID={params.id} global />
+                    ) : (
+                      <DialogSessionGraph
+                        directory={routeDir() || layout.sidebar.project() || layout.projects.list()[0]?.worktree || ""}
+                        focus={params.id}
+                        workspace={
+                          params.id ? globalSync.session.info.get(routeDir(), params.id)?.workspaceID : undefined
+                        }
+                        projectID={
+                          params.id ? globalSync.session.info.get(routeDir(), params.id)?.projectID : undefined
+                        }
+                        global
+                      />
+                    ),
+                  )
                 }
               />
             ),

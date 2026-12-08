@@ -29,7 +29,7 @@ import { OPEN_APPS, apps, getOpenPlan, type OpenApp, type OS } from "./open-app"
 import { useComponentMountProfile } from "@/utils/component-mount-profile"
 import { SessionPanelMenu } from "./session-panel-menu"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
-import { DialogSessionGraph } from "@/components/session-graph/dialog"
+import { DialogCurrentSessionGraph } from "@/components/session-graph/dialog"
 
 const detectOS = (platform: ReturnType<typeof usePlatform>): OS => {
   if (platform.platform === "desktop" && platform.os) return platform.os
@@ -237,8 +237,11 @@ export function SessionHeader() {
                     icon="fork"
                     aria-label={language.t("sessionGraph.family")}
                     data-action="session-graph-family"
+                    disabled={!params.id || !sync.session.get(params.id)}
                     onClick={() =>
-                      dialog.show(() => <DialogSessionGraph directory={projectDirectory()} focus={params.id} />)
+                      dialog.show(() => (
+                        <DialogCurrentSessionGraph directory={projectDirectory()} sessionID={params.id!} />
+                      ))
                     }
                   >
                     <span class="hidden sm:inline">{language.t("sessionGraph.title")}</span>
