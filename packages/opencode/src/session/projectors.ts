@@ -122,9 +122,19 @@ export default [
 
   SyncEvent.project(Session.Event.Updated, (db, data) => {
     const info = data.info
+    const patch = toPartialRow(info as Session.Patch)
+    const metadata = patch.metadata
     const row = db
       .update(SessionTable)
-      .set({ time_updated: sql`${SessionTable.time_updated}`, ...toPartialRow(info as Session.Patch) })
+      .set({
+        time_updated: sql`${SessionTable.time_updated}`,
+        ...patch,
+        ...(metadata !== undefined && {
+          metadata: sql`CASE WHEN json_extract(${SessionTable.metadata}, '$.localTransfer') = 1
+            THEN json_set(${JSON.stringify(metadata)}, '$.localTransfer', json('true'))
+            ELSE ${JSON.stringify(metadata)} END`,
+        }),
+      })
       .where(eq(SessionTable.id, data.sessionID))
       .returning()
       .get()

@@ -974,8 +974,7 @@ export const layer = Layer.effect(
         Effect.gen(function* () {
           const markReady = ready ? ready.open.pipe(Effect.asVoid) : Effect.void
           const { msg, part, cwd } = yield* Effect.gen(function* () {
-            const ctx = yield* InstanceState.context
-            const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
+            const { ctx, session } = yield* requireSessionOwner(input.sessionID, "shell")
             if (session.revert) {
               yield* revert.cleanup(session)
             }
@@ -2177,6 +2176,23 @@ export const layer = Layer.effect(
       yield* ensureInboxRecovery()
     }).pipe(Effect.forkIn(scope, { startImmediately: true }))
 
+    const launchPrompt = Effect.fn("SessionPrompt.launchPrompt")(function* (input: PromptInput) {
+      yield* prompt(input).pipe(
+        Effect.catchCause((cause) =>
+          Effect.gen(function* () {
+            if (Cause.hasInterruptsOnly(cause)) return
+            yield* elog.error("session launch prompt failed", { sessionID: input.sessionID, cause })
+            yield* bus.publish(Session.Event.Error, {
+              sessionID: input.sessionID,
+              error: new NamedError.Unknown({ message: Cause.pretty(cause) }).toObject(),
+            })
+          }),
+        ),
+        Effect.interruptible,
+        Effect.forkIn(scope, { startImmediately: true }),
+      )
+    })
+
     const prompt: (input: PromptInput) => Effect.Effect<MessageV2.WithParts, Image.Error> = Effect.fn(
       "SessionPrompt.prompt",
     )(function* (input: PromptInput) {
@@ -2266,7 +2282,8 @@ export const layer = Layer.effect(
             })
             return
           }
-          yield* revert.cleanup(session)
+          const { session: current } = yield* requireSessionOwner(input.sessionID, "prompt-write")
+          yield* revert.cleanup(current)
           // Keep cleanup and the new trigger in the same history mutation.
           yield* promoteInbox(input.sessionID)
           const message = yield* createUserMessage(input)
@@ -2689,6 +2706,7 @@ export const layer = Layer.effect(
                   bypassAgentCheck,
                   messages: msgs,
                   promptOps,
+                  launchPrompt,
                   unattended,
                   imSource,
                   imMessageID,

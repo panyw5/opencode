@@ -8,6 +8,7 @@ import { MessageV2 } from "@/session/message-v2"
 import { SessionPrompt } from "@/session/prompt"
 import { SessionRevert } from "@/session/revert"
 import { SessionStatus } from "@/session/status"
+import { SessionTransfer } from "@/session/transfer"
 import { ExternalSessionState } from "@/session/external-schema"
 import { ChannelOptions, ChannelUpdateInput } from "@/session/channel-schema"
 import { SessionSummary } from "@/session/summary"
@@ -24,7 +25,13 @@ import {
   WorkspaceRoutingQuery,
   WorkspaceRoutingQueryFields,
 } from "../middleware/workspace-routing"
-import { ApiNotFoundError, InvalidRequestError, PermissionNotFoundError, SessionBusyError } from "../errors"
+import {
+  ApiNotFoundError,
+  ConflictError,
+  InvalidRequestError,
+  PermissionNotFoundError,
+  SessionBusyError,
+} from "../errors"
 import { described } from "./metadata"
 import { QueryBoolean } from "./query"
 
@@ -267,6 +274,7 @@ export const SessionPaths = {
   remove: `${root}/:sessionID`,
   update: `${root}/:sessionID`,
   fork: `${root}/:sessionID/fork`,
+  transfer: `${root}/:sessionID/transfer`,
   abort: `${root}/:sessionID/abort`,
   channel: `${root}/:sessionID/channel`,
   flush: `${root}/:sessionID/flush`,
@@ -563,6 +571,19 @@ export const SessionApi = HttpApi.make("session")
             identifier: "session.fork",
             summary: "Fork session",
             description: "Create a new session by forking an existing session at a specific message point.",
+          }),
+        ),
+        HttpApiEndpoint.post("transfer", SessionPaths.transfer, {
+          params: { sessionID: SessionID },
+          query: WorkspaceRoutingQuery,
+          payload: SessionTransfer.Payload,
+          success: described(Session.Info, "Transferred session"),
+          error: [InvalidRequestError, ApiNotFoundError, ConflictError, SessionBusyError],
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "session.transfer",
+            summary: "Transfer session",
+            description: "Move or copy an idle session to a different registered local project.",
           }),
         ),
         HttpApiEndpoint.post("abort", SessionPaths.abort, {

@@ -8,6 +8,7 @@ import * as Fence from "@/server/shared/fence"
 import {
   getWorkspaceRouteSessionID,
   isLocalWorkspaceRoute,
+  isSessionTransferRoute,
   sessionRouteDirectory,
   workspaceProxyURL,
 } from "@/server/shared/workspace-routing"
@@ -254,7 +255,9 @@ function routeHttpApiWorkspace<E>(
 > {
   return Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
-    const sessionID = getWorkspaceRouteSessionID(requestURL(request))
+    const url = requestURL(request)
+    // Transfer is scoped to the requested source, not the stored session owner.
+    const sessionID = isSessionTransferRoute(request.method, url.pathname) ? null : getWorkspaceRouteSessionID(url)
     const session = sessionID
       ? yield* Session.Service.use((svc) => svc.get(sessionID)).pipe(
           Effect.catchIf(NotFoundError.isInstance, () => Effect.succeed(undefined)),

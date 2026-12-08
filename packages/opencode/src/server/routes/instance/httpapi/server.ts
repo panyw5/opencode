@@ -97,6 +97,9 @@ import { providerHandlers } from "./handlers/provider"
 import { ptyConnectRoute, ptyHandlers } from "./handlers/pty"
 import { questionHandlers } from "./handlers/question"
 import { sessionHandlers } from "./handlers/session"
+import { SessionHistory } from "@/session/history"
+import { SessionTransfer } from "@/session/transfer"
+import { Storage } from "@/storage/storage"
 import { scheduledTaskHandlers } from "./handlers/scheduled-task"
 import { projectTaskHandlers } from "./handlers/project-task"
 import { syncHandlers } from "./handlers/sync"
@@ -233,6 +236,7 @@ export function createRoutes(
     Layer.provide(embeddedLayer),
     Layer.provide(ScheduledTask.layer),
     Layer.provide(ProjectTask.layer),
+    Layer.provide(SessionTransfer.layer),
     Layer.provide([
       errorLayer,
       compressionLayer,
@@ -270,6 +274,7 @@ export function createRoutes(
       Ripgrep.defaultLayer,
       RuntimeFlags.defaultLayer,
       Session.defaultLayer,
+      SessionHistory.defaultLayer,
       SessionCompaction.defaultLayer,
       SessionPrompt.defaultLayer,
       SessionChannel.defaultLayer,
@@ -280,6 +285,7 @@ export function createRoutes(
       SessionSummary.defaultLayer,
       ShareNext.defaultLayer,
       Snapshot.defaultLayer,
+      Storage.defaultLayer,
       SyncEvent.defaultLayer,
       EventV2Bridge.defaultLayer,
       Skill.defaultLayer,

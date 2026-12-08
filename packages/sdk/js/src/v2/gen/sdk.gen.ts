@@ -402,6 +402,8 @@ import type {
   SessionSummarizeResponses,
   SessionTodoErrors,
   SessionTodoResponses,
+  SessionTransferErrors,
+  SessionTransferResponses,
   SessionUnrevertErrors,
   SessionUnrevertResponses,
   SessionUnshareErrors,
@@ -6303,9 +6305,50 @@ export class Session2 extends HeyApiClient {
   }
 
   /**
+   * Transfer session
+   *
+   * Move or copy an idle session to a different registered local project.
+   */
+  public transfer<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      targetDirectory?: string
+      mode?: "move" | "copy"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "targetDirectory" },
+            { in: "body", key: "mode" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<SessionTransferResponses, SessionTransferErrors, ThrowOnError>({
+      url: "/session/{sessionID}/transfer",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
    * Abort session
    *
-   * Abort an active session and stop any ongoing AI processing or command execution.
+   * Abort an active session. Mode 'full' (default) stops the session and all child background jobs and pauses automatic wake-ups; mode 'pause' stops only the foreground turn so background jobs continue and can wake the session later.
    */
   public abort<ThrowOnError extends boolean = false>(
     parameters: {

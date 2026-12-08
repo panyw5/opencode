@@ -66,7 +66,7 @@ export const layer = Layer.effect(
       const range = all.slice(boundary)
       const patches = range.flatMap((msg, index) =>
         (index === 0 && partial ? msg.parts.slice(part) : msg.parts).filter(
-          (part): part is Snapshot.Patch & MessageV2.Part => part.type === "patch",
+          (part): part is MessageV2.PatchPart => part.type === "patch" && !part.historical,
         ),
       )
       yield* state.invalidate(input.sessionID)

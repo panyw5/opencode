@@ -881,6 +881,7 @@ export type PatchPart = {
   type: "patch"
   hash: string
   files: Array<string>
+  historical?: boolean
 }
 
 export type AgentPart = {
@@ -2894,6 +2895,12 @@ export type UserMessageIndexItem = {
   }
 }
 
+export type SessionBusyError = {
+  _tag: "SessionBusyError"
+  sessionID: string
+  message: string
+}
+
 export type ChannelUpdateInput = {
   model?: string
   mode?: string
@@ -2969,12 +2976,6 @@ export type ExternalSessionState = {
   queued: boolean
   waitingForInput: boolean
   stopping: boolean
-}
-
-export type SessionBusyError = {
-  _tag: "SessionBusyError"
-  sessionID: string
-  message: string
 }
 
 export type ScheduledTaskCreateInput = {
@@ -11672,6 +11673,47 @@ export type SessionForkResponses = {
 
 export type SessionForkResponse = SessionForkResponses[keyof SessionForkResponses]
 
+export type SessionTransferData = {
+  body?: {
+    targetDirectory: string
+    mode: "move" | "copy"
+  }
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/transfer"
+}
+
+export type SessionTransferErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+  /**
+   * ConflictError | SessionBusyError
+   */
+  409: ConflictError | SessionBusyError
+}
+
+export type SessionTransferError = SessionTransferErrors[keyof SessionTransferErrors]
+
+export type SessionTransferResponses = {
+  /**
+   * Transferred session
+   */
+  200: Session
+}
+
+export type SessionTransferResponse = SessionTransferResponses[keyof SessionTransferResponses]
+
 export type SessionAbortData = {
   body?: {
     mode?: "full" | "pause"
@@ -12088,6 +12130,10 @@ export type SessionSummarizeErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * SessionBusyError
+   */
+  409: SessionBusyError
 }
 
 export type SessionSummarizeError = SessionSummarizeErrors[keyof SessionSummarizeErrors]

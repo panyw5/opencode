@@ -99,6 +99,8 @@ export const PatchPart = Schema.Struct({
   type: Schema.Literal("patch"),
   hash: Schema.String,
   files: Schema.Array(Schema.String),
+  // Transferred patches describe edits in another checkout and must not be applied here.
+  historical: Schema.optional(Schema.Boolean),
 }).annotate({ identifier: "PatchPart" })
 export type PatchPart = Types.DeepMutable<Schema.Schema.Type<typeof PatchPart>>
 

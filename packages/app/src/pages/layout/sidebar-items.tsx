@@ -285,6 +285,7 @@ export type SessionItemProps = {
   selectSession: (session: Session) => void
   prefetchSession: (session: Session, priority?: "high" | "low") => void
   archiveSession: (session: Session) => Promise<void>
+  transferSession: (session: Session) => void
   editorOpen: (id: string) => boolean
   openEditor: (id: string, value: string) => void
   InlineEditor: SessionInlineEditorComponent
@@ -482,7 +483,11 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
   const permission = usePermission()
   const globalSDK = useGlobalSDK()
   const globalSync = useGlobalSync()
-  const [menu, setMenu] = createStore({ pendingRename: false, copied: false, favoritePending: false })
+  const [menu, setMenu] = createStore({
+    pendingRename: false,
+    copied: false,
+    favoritePending: false,
+  })
   const reference = useNewSessionWithReference()
   let copiedTimer: ReturnType<typeof setTimeout> | undefined
   // Keep module shimmer signal subscribed at SessionItem level so remounts still animate.
@@ -1063,6 +1068,21 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
             <ContextMenu.ItemLabel>{language.t("common.rename")}</ContextMenu.ItemLabel>
           </ContextMenu.Item>
           <ContextMenu.Separator />
+          <Show when={!props.session.external && !props.session.channel}>
+            <ContextMenu.Item
+              data-action="session-transfer"
+              onSelect={() => {
+                const session = props.session
+                // Wait out the context menu's exit animation so focus returns before the dialog opens.
+                setTimeout(() => props.transferSession(session), 180)
+              }}
+            >
+              <ContextMenu.Icon>
+                <Icon name="folder" size="small" />
+              </ContextMenu.Icon>
+              <ContextMenu.ItemLabel>{language.t("session.transfer.title")}</ContextMenu.ItemLabel>
+            </ContextMenu.Item>
+          </Show>
           <ContextMenu.Item
             data-action="session-archive"
             data-session={base64Encode(props.session.id)}

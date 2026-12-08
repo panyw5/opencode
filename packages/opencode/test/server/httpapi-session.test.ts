@@ -29,7 +29,8 @@ import * as DateTime from "effect/DateTime"
 import * as Log from "@opencode-ai/core/util/log"
 import { desc, eq } from "drizzle-orm"
 import { resetDatabase } from "../fixture/db"
-import { disposeAllInstances, TestInstance } from "../fixture/fixture"
+import { disposeAllInstances, TestInstance, tmpdirScoped } from "../fixture/fixture"
+import { GlobalBus } from "@/bus/global"
 import { pollWithTimeout, testEffect } from "../lib/effect"
 import { getContextLocale } from "@/session/context-locale"
 import { UI_LOCALE_HEADER } from "@opencode-ai/core/locale"
@@ -248,6 +249,14 @@ function requestJson<T>(path: string, init?: RequestInit) {
   return request(path, init).pipe(Effect.flatMap(json<T>))
 }
 
+function transferSession(sessionID: SessionIDType, directory: string, targetDirectory: string, mode: "move" | "copy") {
+  return request(`${pathFor(SessionPaths.transfer, { sessionID })}?${new URLSearchParams({ directory })}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ targetDirectory, mode }),
+  })
+}
+
 afterEach(async () => {
   Flag.OPENCODE_EXPERIMENTAL_WORKSPACES = originalWorkspaces
   await disposeAllInstances()
@@ -255,6 +264,141 @@ afterEach(async () => {
 })
 
 describe("session HttpApi", () => {
+  it.instance("copies conversation into a registered non-git project without transferring runtime settings", () =>
+    Effect.gen(function* () {
+      const { directory } = yield* TestInstance
+      const target = yield* tmpdirScoped()
+      const { project, location } = yield* Project.use.fromDirectory(target, { visibility: "user" })
+      const source = yield* createSession({ title: "Transfer copy", agent: "build" })
+      const original = yield* createTextMessage(source.id, "Keep this conversation")
+      yield* Session.use.setPermission({
+        sessionID: source.id,
+        permission: [{ permission: "edit", pattern: "*", action: "allow" }],
+      })
+      yield* insertLegacyAssistantMessage(source.id)
+
+      const response = yield* transferSession(source.id, directory, target, "copy")
+      const copy = yield* json<Session.Info>(response)
+      expect(copy).toMatchObject({
+        projectID: project.id,
+        locationID: location.id,
+        directory: target,
+        path: "",
+        title: source.title,
+      })
+      expect(copy.id).not.toBe(source.id)
+      expect(copy.permission).toBeUndefined()
+      expect(copy.agent).toBeUndefined()
+      expect((yield* Session.use.get(source.id)).directory).toBe(directory)
+      const [message] = yield* Session.use.messages({ sessionID: copy.id })
+      expect(message.info.id).not.toBe(original.info.id)
+      expect(message.parts[0]).toMatchObject({
+        type: "text",
+        text: "Keep this conversation",
+        sessionID: copy.id,
+        messageID: message.info.id,
+      })
+      expect(message.parts[0].id).not.toBe(original.part.id)
+      const copiedLegacy = Database.use((db) =>
+        db.select().from(SessionMessageTable).where(eq(SessionMessageTable.session_id, copy.id)).all(),
+      )
+      expect(copiedLegacy).toMatchObject([{ type: "assistant", seq: 0 }])
+    }),
+  )
+
+  it.instance("moves a session in place and notifies both directories without deleting its history", () =>
+    Effect.gen(function* () {
+      const { directory } = yield* TestInstance
+      const target = yield* tmpdirScoped({ git: true })
+      const { project, location } = yield* Project.use.fromDirectory(target, { visibility: "user" })
+      const source = yield* createSession({ title: "Transfer move" })
+      const { info, part } = yield* createTextMessage(source.id, "Do not cascade-delete me")
+      const patch = yield* Session.use.updatePart({
+        id: PartID.ascending(),
+        messageID: info.id,
+        sessionID: source.id,
+        type: "patch",
+        hash: "old-snapshot",
+        files: [path.join(directory, "history.txt")],
+      })
+      yield* Session.use.setRevert({
+        sessionID: source.id,
+        revert: { messageID: info.id },
+        summary: { additions: 0, deletions: 0, files: 0 },
+      })
+      yield* Session.use.touch(source.id)
+      const events: { directory?: string; type: string }[] = []
+      const listener = (event: Parameters<Parameters<typeof GlobalBus.on<"event">>[1]>[0]) => {
+        if (event.payload.properties?.sessionID === source.id)
+          events.push({ directory: event.directory, type: event.payload.type })
+      }
+      yield* Effect.acquireRelease(
+        Effect.sync(() => GlobalBus.on("event", listener)),
+        () =>
+          Effect.sync(() => {
+            GlobalBus.off("event", listener)
+          }),
+      )
+      const response = yield* transferSession(source.id, directory, target, "move")
+      const moved = yield* json<Session.Info>(response)
+      expect(moved).toMatchObject({
+        id: source.id,
+        projectID: project.id,
+        locationID: location.id,
+        directory: target,
+        path: "",
+      })
+      expect(moved.revert).toBeUndefined()
+      const [message] = yield* Session.use.messages({ sessionID: moved.id })
+      expect(message.info.id).toBe(info.id)
+      expect(message.parts).toEqual([part, { ...patch, historical: true }])
+      expect(events).toEqual([
+        { directory, type: "session.deleted" },
+        { directory: target, type: "session.created" },
+      ])
+      expect((yield* transferSession(source.id, directory, target, "move")).status).toBe(404)
+    }),
+  )
+
+  it.instance("rejects wrong sources, unknown targets and sessions with children", () =>
+    Effect.gen(function* () {
+      const { directory } = yield* TestInstance
+      const target = yield* tmpdirScoped()
+      const source = yield* createSession()
+      expect((yield* transferSession(source.id, directory, target, "copy")).status).toBe(400)
+      yield* Project.use.fromDirectory(target, { visibility: "user" })
+      expect((yield* transferSession(source.id, target, directory, "copy")).status).toBe(404)
+      expect((yield* transferSession(source.id, directory, directory, "move")).status).toBe(400)
+      yield* createSession({ parentID: source.id })
+      const conflict = yield* transferSession(source.id, directory, target, "move")
+      expect(conflict.status).toBe(409)
+      expect(yield* responseJson(conflict)).toMatchObject({ message: expect.stringContaining("child session") })
+      expect((yield* Session.use.get(source.id)).directory).toBe(directory)
+    }),
+  )
+
+  it.instance("rejects a session with an active background shell", () =>
+    Effect.gen(function* () {
+      const { directory } = yield* TestInstance
+      const target = yield* tmpdirScoped()
+      yield* Project.use.fromDirectory(target, { visibility: "user" })
+      const source = yield* createSession()
+      const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+      yield* Effect.acquireRelease(
+        requestJson<{ id: string }>("/background-shell", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ sessionID: source.id, command: "sleep 30", background: true }),
+        }),
+        (shell) => request(`/background-shell/${shell.id}`, { method: "DELETE", headers }),
+      )
+      const response = yield* transferSession(source.id, directory, target, "move")
+      expect(response.status).toBe(409)
+      expect(yield* responseJson(response)).toMatchObject({ _tag: "SessionBusyError", sessionID: source.id })
+      expect((yield* Session.use.get(source.id)).directory).toBe(directory)
+    }),
+  )
+
   it.instance(
     "prompt endpoints capture the UI locale without changing message text",
     () =>

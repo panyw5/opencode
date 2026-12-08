@@ -643,11 +643,22 @@ export const layer = Layer.effect(
 
         const current = yield* db((db) =>
           db
-            .select({ workspaceID: SessionTable.workspace_id })
+            .select({ workspaceID: SessionTable.workspace_id, metadata: SessionTable.metadata })
             .from(SessionTable)
             .where(eq(SessionTable.id, input.sessionID))
             .get(),
         )
+
+        // Local transfers persist the projection, not a replayable remote history.
+        if (input.workspaceID && current?.metadata?.localTransfer === true) {
+          return yield* new SessionWarpHttpError({
+            message: "A locally transferred session cannot be moved into a workspace.",
+            sessionID: input.sessionID,
+            workspaceID: input.workspaceID,
+            status: 409,
+            body: "Local transfer history is not replayable.",
+          })
+        }
 
         if (current?.workspaceID) {
           const previous = yield* get(current.workspaceID)

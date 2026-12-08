@@ -19,6 +19,7 @@ import { SessionRevert } from "@/session/revert"
 import { SessionRunState } from "@/session/run-state"
 import { SessionQueuedMessage } from "@/session/queued-message"
 import { SessionStatus } from "@/session/status"
+import { SessionTransfer } from "@/session/transfer"
 import { makeExternalSessions } from "@/session/external"
 import { InstanceState } from "@/effect/instance-state"
 import { Database, and, eq, inArray } from "@/storage/db"
@@ -87,7 +88,7 @@ import {
   SummarizePayload,
   UpdatePayload,
 } from "../groups/session"
-import { InvalidRequestError, PermissionNotFoundError } from "../errors"
+import { ConflictError, InvalidRequestError, PermissionNotFoundError, notFound, SessionBusyError } from "../errors"
 import * as SessionError from "./session-errors"
 
 const log = Log.create({ service: "session.http" })
@@ -177,6 +178,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const revertSvc = yield* SessionRevert.Service
     const compactSvc = yield* SessionCompaction.Service
     const runState = yield* SessionRunState.Service
+    const transfer = yield* SessionTransfer.Service
     const agentSvc = yield* Agent.Service
     const permissionSvc = yield* Permission.Service
     const statusSvc = yield* SessionStatus.Service
@@ -1525,9 +1527,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       // A queued user prompt is not consumed by the running turn yet. Removing it
       // while the session is busy is safe and is what "cancel queued prompt"
       // does in the UI, so only guard turns that already started.
-      const allMessages = yield* SessionError.mapStorageNotFound(
-        session.messages({ sessionID: ctx.params.sessionID }),
-      )
+      const allMessages = yield* SessionError.mapStorageNotFound(session.messages({ sessionID: ctx.params.sessionID }))
       const target = allMessages.find((item) => item.info.id === ctx.params.messageID)
       const status = yield* statusSvc.get(ctx.params.sessionID)
       if (SessionQueuedMessage.isQueuedPrompt({ status, message: target?.info, messages: allMessages })) {
@@ -1598,6 +1598,19 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       .handle("remove", remove)
       .handle("update", update)
       .handleRaw("fork", forkRaw)
+      .handle("transfer", ({ params, payload }) =>
+        transfer.transfer({ sessionID: params.sessionID, ...payload }).pipe(
+          Effect.mapError((error) => {
+            if (error instanceof SessionTransfer.InvalidTarget)
+              return new InvalidRequestError({ message: error.message, field: "targetDirectory" })
+            if (error instanceof SessionTransfer.Unsupported)
+              return new ConflictError({ message: error.message, resource: "session" })
+            if (error instanceof Session.BusyError)
+              return new SessionBusyError({ sessionID: error.sessionID, message: "The session is still running." })
+            return notFound(error.message)
+          }),
+        ),
+      )
       .handleRaw("abort", abortRaw)
       .handle("channel", channelOptions)
       .handle("channelUpdate", channelUpdate)

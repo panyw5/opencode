@@ -9,12 +9,17 @@ const RULES: Array<Rule> = [
 ]
 
 export function isLocalWorkspaceRoute(method: string, path: string) {
+  if (isSessionTransferRoute(method, path)) return true
   for (const rule of RULES) {
     if (rule.method && rule.method !== method) continue
     const match = rule.exact ? path === rule.path : path === rule.path || path.startsWith(rule.path + "/")
     if (match) return rule.action === "local"
   }
   return false
+}
+
+export function isSessionTransferRoute(method: string, path: string) {
+  return method === "POST" && /^\/session\/[^/]+\/transfer\/?$/.test(path)
 }
 
 export function getWorkspaceRouteSessionID(url: URL) {

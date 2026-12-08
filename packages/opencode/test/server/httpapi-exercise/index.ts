@@ -1302,6 +1302,19 @@ const scenarios: Scenario[] = [
       "status",
     ),
   http.protected
+    .post("/session/{sessionID}/transfer", "session.transfer")
+    .mutating()
+    .seeded((ctx) => ctx.session({ title: "Transfer source" }))
+    .at((ctx) => ({
+      path: route("/session/{sessionID}/transfer", { sessionID: ctx.state.id }),
+      headers: ctx.headers(),
+      body: { targetDirectory: ctx.directory, mode: "copy" },
+    }))
+    .json(400, (body) => {
+      object(body)
+      check(body.field === "targetDirectory", "transfer should reject the source directory as the target")
+    }),
+  http.protected
     .post("/session/{sessionID}/abort", "session.abort")
     .mutating()
     .seeded((ctx) => ctx.session({ title: "Abort session" }))

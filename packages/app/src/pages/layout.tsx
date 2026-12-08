@@ -96,6 +96,7 @@ import { DialogEditProject } from "@/components/dialog-edit-project"
 import { DialogSelectTheme } from "@/components/dialog-select-theme"
 import { themeOptionCurrent, themeOptionIDs, themeOptionName, themeOptionTarget } from "@/components/theme-options"
 import { DialogSwitchProject } from "@/components/dialog-switch-project"
+import { DialogTransferSession } from "@/components/dialog-transfer-session"
 import { DialogRecentSessions } from "@/components/dialog-recent-sessions"
 import { DebugBar } from "@/components/debug-bar"
 import { QuickAssistant } from "@/components/quick-assistant"
@@ -1438,6 +1439,53 @@ export default function Layout(props: ParentProps) {
       { directory: session.directory, id: session.id, title: session.title, parentID: session.parentID },
       "archived",
     )
+  }
+
+  function transferSession(session: Session) {
+    const sourceRoot = projectRoot(session.directory)
+    const client = globalSDK.client
+    dialog.show(() => (
+      <DialogTransferSession
+        title={stripScheduledSessionTitle(session.title)}
+        projects={layout.projects.rail().filter((project) => !sameWorkspacePath(project.worktree, sourceRoot))}
+        onTransfer={async (targetDirectory, mode) => {
+          const { data } = await client.session
+            .transfer({
+              sessionID: session.id,
+              directory: session.directory,
+              targetDirectory,
+              mode,
+            })
+            .catch((error: unknown) => {
+              if (error && typeof error === "object" && "message" in error && typeof error.message === "string") {
+                throw new Error(error.message)
+              }
+              throw error
+            })
+          if (!data) throw new Error(language.t("common.requestFailed"))
+          if (mode === "move") {
+            for (const [root, recent] of Object.entries(store.lastProjectSession)) {
+              if (recent.id === session.id && sameWorkspacePath(recent.directory, session.directory)) {
+                clearLastProjectSession(root)
+              }
+            }
+            layout.sessionBar.setInfo(session.directory, data.id, {
+              directory: data.directory,
+              title: data.title,
+              parentID: data.parentID ?? null,
+            })
+            sessionTabs.restore(data)
+            void globalSync.project.loadSessions(session.directory, { silent: true, force: true })
+          }
+          void globalSync.project.loadSessions(data.directory, { silent: true, force: true })
+          navigateToSession(data)
+          showToast({
+            variant: "success",
+            title: language.t(mode === "move" ? "session.transfer.moved" : "session.transfer.copied"),
+          })
+        }}
+      />
+    ))
   }
 
   async function reloadBackendFromCommand() {
@@ -4233,6 +4281,7 @@ export default function Layout(props: ParentProps) {
     selectSession,
     prefetchSession,
     archiveSession,
+    transferSession,
     workspaceName,
     renameWorkspace,
     editorOpen,
