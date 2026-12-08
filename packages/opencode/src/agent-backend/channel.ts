@@ -1,12 +1,7 @@
 import { readFile } from "node:fs/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Semaphore } from "effect"
-import type {
-  AvailableCommand,
-  ContentBlock,
-  RequestPermissionRequest,
-  RequestPermissionResponse,
-} from "@agentclientprotocol/sdk"
+import { Cause, Context, Deferred, Effect, Exit, Layer, Option, Semaphore } from "effect"
+import type { AvailableCommand, ContentBlock } from "@agentclientprotocol/sdk"
 import * as Log from "@opencode-ai/core/util/log"
 import { BackgroundShell } from "@/background/shell"
 import { Config } from "@/config/config"
@@ -30,6 +25,7 @@ import { pickModel, resolveAdvisorConfig } from "@/tool/external-cli"
 import { ToolRegistry } from "@/tool/registry"
 import type { PromptInput } from "@/session/prompt"
 import { AcpAgentClient, AcpAuthenticationRequired } from "./acp-client"
+import { AcpPermission } from "./acp-permission"
 import { AcpTranscript } from "./acp-transcript"
 import { applyAdapterLease, managedAgents } from "./install"
 import { AgentToolHost } from "./tool-host"
@@ -165,48 +161,6 @@ export const layer = Layer.effect(
           yield* stopEntry(victim[1])
         }
       })
-
-    const requestPermission =
-      (entry: Entry, sessionID: SessionID) =>
-      async (request: RequestPermissionRequest, signal: AbortSignal): Promise<RequestPermissionResponse> => {
-        const cancelled = { outcome: { outcome: "cancelled" as const } }
-        if (signal.aborted) return cancelled
-        const reject = request.options.find((item) => item.kind === "reject_once")
-        const deny = () =>
-          reject ? { outcome: { outcome: "selected" as const, optionId: reject.optionId } } : cancelled
-        const allow = request.options.find((item) => item.kind === "allow_once")
-        const bridge = entry.bridge
-        if (entry.permissionPolicy !== "ask" || !allow || !bridge) return deny()
-        log.info(
-          `permission session=${sessionID} advisor=${entry.advisor} tool=${request.toolCall.toolCallId} policy=${entry.permissionPolicy}`,
-        )
-        const fiber = bridge.fork(
-          permission.ask({
-            sessionID,
-            permission: "external_agent_tool",
-            patterns: request.toolCall.locations?.length
-              ? request.toolCall.locations.map((item) => item.path)
-              : [request.toolCall.toolCallId],
-            always: [],
-            metadata: { advisor: entry.advisor, backend: "acp", toolCall: request.toolCall },
-            ruleset: entry.ruleset,
-          }),
-        )
-        const abort = () => {
-          bridge.fork(Fiber.interrupt(fiber))
-        }
-        signal.addEventListener("abort", abort, { once: true })
-        if (signal.aborted) abort()
-        try {
-          await bridge.promise(Fiber.join(fiber))
-        } catch (error) {
-          log.info(`permission rejected session=${sessionID} advisor=${entry.advisor} error=${String(error)}`)
-          return deny()
-        } finally {
-          signal.removeEventListener("abort", abort)
-        }
-        return signal.aborted ? cancelled : { outcome: { outcome: "selected", optionId: allow.optionId } }
-      }
 
     const ensure = Effect.fn("SessionChannel.ensure")(function* (
       current: State,
@@ -360,10 +314,15 @@ export const layer = Layer.effect(
               .catch((error) => log.warn(`projection failed session=${session.id} error=${String(error)}`))
           }, PROJECTION_THROTTLE_MS)
         },
-        requestPermission: (request, signal) => {
+        requestPermission: (request, signal, details) => {
           const target = holder.entry
           if (!target) return Promise.resolve({ outcome: { outcome: "cancelled" as const } })
-          return requestPermission(target, session.id)(request, signal)
+          return AcpPermission.handle(request, signal, details, {
+            advisor: target.advisor,
+            policy: target.permissionPolicy,
+            bridge: target.bridge,
+            ask: (input) => permission.ask({ ...input, sessionID: session.id, ruleset: target.ruleset }),
+          })
         },
       })
 

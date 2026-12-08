@@ -21,6 +21,7 @@ import {
 } from "@agentclientprotocol/sdk"
 import * as Log from "@opencode-ai/core/util/log"
 import { relinkAntigravitySession } from "./antigravity-stores"
+import { AcpPermission } from "./acp-permission"
 import type { AcpConfig } from "./schema"
 
 const log = Log.create({ service: "agent-backend.acp" })
@@ -61,6 +62,7 @@ export class AcpAgentClient {
   private failure?: Error
   private exited = false
   private permissionAbort = new AbortController()
+  private readonly permissionTools = new AcpPermission.ToolCalls()
   private refreshPromptDeadline?: () => void
   sessionID?: string
   model?: string
@@ -84,7 +86,11 @@ export class AcpAgentClient {
       /** Keep the process alive when a single turn is aborted (session channels). */
       keepAlive?: boolean
       onEvent: (event: SessionNotification) => void
-      requestPermission: (request: RequestPermissionRequest, signal: AbortSignal) => Promise<RequestPermissionResponse>
+      requestPermission: (
+        request: RequestPermissionRequest,
+        signal: AbortSignal,
+        details: RequestPermissionRequest["toolCall"],
+      ) => Promise<RequestPermissionResponse>
     },
   ) {}
 
@@ -211,6 +217,7 @@ export class AcpAgentClient {
             return
           }
           log.debug(`update session=${event.sessionId} type=${event.update.sessionUpdate}`)
+          if (event.sessionId === this.sessionID) this.permissionTools.update(event)
           switch (event.update.sessionUpdate) {
             case "agent_thought_chunk":
             case "agent_message_chunk":
@@ -223,8 +230,13 @@ export class AcpAgentClient {
           this.options.onEvent(event)
         },
         requestPermission: (request) => {
-          if (request.sessionId === this.sessionID) this.refreshPromptDeadline?.()
-          return this.options.requestPermission(request, this.permissionAbort.signal)
+          if (request.sessionId !== this.sessionID) return Promise.resolve({ outcome: { outcome: "cancelled" } })
+          this.refreshPromptDeadline?.()
+          return this.options.requestPermission(
+            request,
+            this.permissionAbort.signal,
+            this.permissionTools.details(request.toolCall),
+          )
         },
       }),
       ndJsonStream(
@@ -386,6 +398,7 @@ export class AcpAgentClient {
     const connection = this.connection
     const sessionId = this.sessionID
     if (!connection || !sessionId) throw new Error("ACP client is not ready")
+    this.permissionTools.clear()
     const blocks: ContentBlock[] = typeof content === "string" ? [{ type: "text", text: content }] : content
     const kinds = blocks.map((block) => block.type).join("+")
     const chars = blocks.reduce((sum, block) => sum + (block.type === "text" ? block.text.length : 0), 0)
@@ -401,9 +414,11 @@ export class AcpAgentClient {
       signal,
       timeout,
       timeoutKind,
-    ).catch((error) => {
-      throw this.failure ?? error
-    })
+    )
+      .catch((error) => {
+        throw this.failure ?? error
+      })
+      .finally(() => this.permissionTools.clear())
     log.info(`completed session=${sessionId} reason=${result.stopReason}`)
     return result
   }

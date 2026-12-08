@@ -1,5 +1,5 @@
 import path from "node:path"
-import { Effect, Fiber } from "effect"
+import { Effect } from "effect"
 import * as Log from "@opencode-ai/core/util/log"
 import { EffectBridge } from "@/effect/bridge"
 import { InstanceState } from "@/effect/instance-state"
@@ -12,6 +12,7 @@ import type { Config } from "@/config/config"
 import type { AgentBackend } from "./backend"
 import type { AcpConfig } from "./schema"
 import { AcpAgentClient } from "./acp-client"
+import { AcpPermission } from "./acp-permission"
 import { AcpTranscript } from "./acp-transcript"
 import { acpMcpServers, type McpConfig } from "./mcp-servers"
 import { AgentToolHost } from "./tool-host"
@@ -114,48 +115,16 @@ export function acpBackend(
               live.apply(event)
               queuePublish()
             },
-            requestPermission: async (request, signal) => {
-              log.info(
-                `permission advisor=${advisor} session=${request.sessionId} tool=${request.toolCall.toolCallId} policy=${config.permission ?? "deny"}`,
-              )
-              const cancelled = { outcome: { outcome: "cancelled" as const } }
-              if (signal.aborted || ctx.abort.aborted || request.sessionId !== client.sessionID) return cancelled
-              const reject = request.options.find((item) => item.kind === "reject_once")
-              const deny = () => {
-                deniedPermissions++
-                return reject ? { outcome: { outcome: "selected" as const, optionId: reject.optionId } } : cancelled
-              }
-              // Never choose allow_always: remembered decisions belong to the agent.
-              const allow = request.options.find((item) => item.kind === "allow_once")
-              if (config.permission !== "ask" || !allow) return deny()
-              try {
-                const fiber = bridge.fork(
-                  ctx.ask({
-                    permission: "external_agent_tool",
-                    patterns: request.toolCall.locations?.length
-                      ? request.toolCall.locations.map((item) => item.path)
-                      : [request.toolCall.toolCallId],
-                    always: [],
-                    metadata: { advisor, backend: "acp", toolCall: request.toolCall },
-                  }),
-                )
-                const abort = () => {
-                  bridge.fork(Fiber.interrupt(fiber))
-                }
-                signal.addEventListener("abort", abort, { once: true })
-                if (signal.aborted) abort()
-                try {
-                  await bridge.promise(Fiber.join(fiber))
-                } finally {
-                  signal.removeEventListener("abort", abort)
-                }
-                if (signal.aborted || ctx.abort.aborted) return cancelled
-                return { outcome: { outcome: "selected", optionId: allow.optionId } }
-              } catch (error) {
-                log.info(`permission rejected advisor=${advisor} error=${String(error)}`)
-                return signal.aborted || ctx.abort.aborted ? cancelled : deny()
-              }
-            },
+            requestPermission: (request, signal, details) =>
+              AcpPermission.handle(request, AbortSignal.any([signal, ctx.abort]), details, {
+                advisor,
+                policy: config.permission ?? "deny",
+                bridge,
+                ask: ctx.ask,
+                onDeny: () => {
+                  deniedPermissions++
+                },
+              }),
           })
           yield* Effect.addFinalizer(() =>
             Effect.promise(async () => {

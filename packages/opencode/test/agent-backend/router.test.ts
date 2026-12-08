@@ -229,7 +229,7 @@ describe("unified AgentBackend routing", () => {
                 type: "acp",
                 command: [process.execPath, `${import.meta.dir}/../fixture/acp-agent.mjs`],
                 permission: policy,
-                env: { ACP_FIXTURE_EMPTY_LOCATIONS: "1" },
+                env: { ACP_FIXTURE_SPARSE_PERMISSION: "1" },
               },
             },
           }),
@@ -242,7 +242,19 @@ describe("unified AgentBackend routing", () => {
             ask: (request) =>
               Effect.sync(() => {
                 requests.push(request.permission)
-                if (request.permission === "external_agent_tool") expect(request.patterns).toEqual(["read-1"])
+                if (request.permission !== "external_agent_tool") return
+                expect(request.patterns).toEqual(["read-1"])
+                expect(request.always).toEqual([])
+                expect(request.metadata).toMatchObject({
+                  backend: "acp",
+                  advisor: "claude",
+                  toolCall: {
+                    title: "Read fixture",
+                    kind: "read",
+                    locations: [{ path: "/fixture/readme.md", line: 2 }],
+                    rawInput: { path: "readme.md" },
+                  },
+                })
               }),
           },
         )

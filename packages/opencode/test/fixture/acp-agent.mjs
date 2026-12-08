@@ -195,12 +195,21 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     if (prompt === "permission" || prompt.endsWith("\n\npermission")) {
       pendingPermission = id
+      if (process.env.ACP_FIXTURE_SPARSE_PERMISSION) {
+        update({ sessionUpdate: "tool_call", toolCallId: "read-1", title: "Read fixture", kind: "read", status: "pending" })
+        update({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "read-1",
+          locations: [{ path: "/fixture/readme.md", line: 2 }],
+          rawInput: { path: "readme.md" },
+        })
+      }
       send({
         id: "permission",
         method: "session/request_permission",
         params: {
           sessionId,
-          toolCall: {
+          toolCall: process.env.ACP_FIXTURE_SPARSE_PERMISSION ? { toolCallId: "read-1" } : {
             toolCallId: "read-1",
             title: "Read fixture",
             kind: "read",
