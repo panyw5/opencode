@@ -110,6 +110,10 @@ export const en = {
   "sessionGraph.unscopedRequest":
     "An older pending request has no workspace identity. It was not reused or discarded. Resolve its outcome in the original scope before creating another branch:",
   "sessionGraph.retryRequest": "Retry same request",
+  "sessionGraph.seed.pending": "Reference context: waiting for the first input.",
+  "sessionGraph.seed.admitted": "Reference context: first input admitted.",
+  "sessionGraph.seed.unknown":
+    "Reference context: first-input delivery unknown. Do not resend; inspect or cancel explicitly.",
   "sessionGraph.unknownOutcome":
     "Remote outcome unknown. Do not create another branch or resend remotely. Check status or cancel explicitly.",
   "sessionGraph.checkOperation": "Check branch status",
@@ -223,6 +227,9 @@ export const zh: Record<Keys, string> = {
   "sessionGraph.unscopedRequest":
     "旧待决请求未记录工作区身份，未复用或丢弃它。请先在原作用域确认其结果，再创建另一分支：",
   "sessionGraph.retryRequest": "重试同一请求",
+  "sessionGraph.seed.pending": "参考上下文：等待首问。",
+  "sessionGraph.seed.admitted": "参考上下文：首问已接收。",
+  "sessionGraph.seed.unknown": "参考上下文：首问投递结果未知，请勿重发；请查询或显式取消。",
   "sessionGraph.unknownOutcome": "远端结果未知，请勿另建分支或重复远端请求；请查询状态或显式取消。",
   "sessionGraph.checkOperation": "查询分支状态",
   "sessionGraph.retryOperation": "重试可恢复操作",
@@ -334,6 +341,9 @@ export const zht: Record<Keys, string> = {
   "sessionGraph.unscopedRequest":
     "舊待決請求未記錄工作區身分，未重用或捨棄它。請先在原範圍確認其結果，再建立另一分支：",
   "sessionGraph.retryRequest": "重試同一請求",
+  "sessionGraph.seed.pending": "參考上下文：等待首問。",
+  "sessionGraph.seed.admitted": "參考上下文：首問已接收。",
+  "sessionGraph.seed.unknown": "參考上下文：首問投遞結果未知，請勿重發；請查詢或明確取消。",
   "sessionGraph.unknownOutcome": "遠端結果未知，請勿另建分支或重複遠端請求；請查詢狀態或明確取消。",
   "sessionGraph.checkOperation": "查詢分支狀態",
   "sessionGraph.retryOperation": "重試可復原操作",

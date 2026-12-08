@@ -362,7 +362,7 @@ export function DialogSessionGraph(
   })
   createEffect(
     on(
-      () => [state.selected, key(), selected()?.fork?.id] as const,
+      () => [state.selected, key(), selected()?.fork?.id, query.state.page?.snapshotVersion] as const,
       async () => {
         const token = ++generation
         setState({ operation: undefined, session: undefined, operationError: "" })
@@ -789,6 +789,13 @@ export function DialogSessionGraph(
                         </Show>
                         <Show when={operation().remoteOutcome === "unknown"}>
                           <p>{language.t("sessionGraph.unknownOutcome")}</p>
+                        </Show>
+                        <Show when={operation().seed}>
+                          {(seed) => (
+                            <p data-seed-delivery={seed().delivery}>
+                              {language.t(`sessionGraph.seed.${seed().delivery}`)}
+                            </p>
+                          )}
                         </Show>
                         <Show when={operation().status !== "ready"}>
                           <div class="session-graph-actions">

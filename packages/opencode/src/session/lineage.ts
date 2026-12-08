@@ -9,8 +9,19 @@ import { EventSequenceTable } from "@/sync/event.sql"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { GlobalBus } from "@/bus/global"
 import * as Log from "@opencode-ai/core/util/log"
+import { createHash } from "node:crypto"
 
 const log = Log.create({ service: "session.lineage.outbox" })
+
+export function publicInfo(info: Info): Info {
+  const { ownerPID: _, ownerHost: __, ...value } = info
+  return {
+    ...value,
+    requestScope: /^scope_sha256:[a-f0-9]{64}$/.test(info.requestScope)
+      ? info.requestScope
+      : `scope_sha256:${createHash("sha256").update(info.requestScope).digest("hex")}`,
+  }
+}
 
 export const Event = {
   Prepared: SyncEvent.define({

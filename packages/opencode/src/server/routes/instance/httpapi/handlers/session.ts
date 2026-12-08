@@ -231,7 +231,8 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         if (!row) throw new ForkError({ code: "FORK_NOT_FOUND", message: "Fork operation is outside this scope" })
         return row.data
       })
-    const forkOperation = (ctx: { params: { forkID: ForkID } }) => mapFork(requireFork(ctx.params.forkID))
+    const forkOperation = (ctx: { params: { forkID: ForkID } }) =>
+      mapFork(requireFork(ctx.params.forkID).pipe(Effect.map(SessionLineage.publicInfo)))
     const forkRetry = (ctx: { params: { forkID: ForkID } }) =>
       mapFork(
         requireFork(ctx.params.forkID).pipe(
@@ -239,7 +240,12 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         ),
       )
     const forkCancel = (ctx: { params: { forkID: ForkID } }) =>
-      mapFork(requireFork(ctx.params.forkID).pipe(Effect.andThen(() => session.cancelFork(ctx.params.forkID))))
+      mapFork(
+        requireFork(ctx.params.forkID).pipe(
+          Effect.andThen(() => session.cancelFork(ctx.params.forkID)),
+          Effect.map(SessionLineage.publicInfo),
+        ),
+      )
 
     const list = Effect.fn("SessionHttpApi.list")(function* (ctx: { query: typeof ListQuery.Type }) {
       const result = yield* session.list({

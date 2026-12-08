@@ -91,6 +91,7 @@ export type Event =
   | EventVcsBranchUpdated
   | EventWorktreeReady
   | EventWorktreeFailed
+  | EventSessionRevoked
   | EventWorkspaceReady
   | EventWorkspaceFailed
   | EventWorkspaceStatus
@@ -2307,6 +2308,7 @@ export type GlobalEvent = {
     | EventVcsBranchUpdated
     | EventWorktreeReady
     | EventWorktreeFailed
+    | EventSessionRevoked
     | EventWorkspaceReady
     | EventWorkspaceFailed
     | EventWorkspaceStatus
@@ -3274,6 +3276,11 @@ export type ProjectTaskUpdateInput = {
 
 export type ProjectTaskMountInput = {
   taskID: string
+}
+
+export type SyncCheckpointRequired = {
+  code: "SYNC_CHECKPOINT_REQUIRED"
+  message: string
 }
 
 export type V2SessionsResponse = {
@@ -5525,6 +5532,14 @@ export type EventWorktreeFailed = {
   type: "worktree.failed"
   properties: {
     message: string
+  }
+}
+
+export type EventSessionRevoked = {
+  id: string
+  type: "session.revoked"
+  properties: {
+    sessionID: string
   }
 }
 
@@ -13953,6 +13968,79 @@ export type ProjectTaskMountResponses = {
 
 export type ProjectTaskMountResponse = ProjectTaskMountResponses[keyof ProjectTaskMountResponses]
 
+export type SyncCheckpointData = {
+  body?: {
+    [key: string]: string
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/sync/checkpoint"
+}
+
+export type SyncCheckpointErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type SyncCheckpointError = SyncCheckpointErrors[keyof SyncCheckpointErrors]
+
+export type SyncCheckpointResponses = {
+  /**
+   * Success
+   */
+  200: {
+    version: 1
+    projectID: string
+    workspaceID?: string
+    manifest: {
+      [key: string]: {
+        hash: string
+        seq: number
+      }
+    }
+    sessions: Array<{
+      info: Session
+      messages: Array<{
+        info: Message
+        parts: Array<Part>
+      }>
+      next: Array<{
+        id: string
+        type: string
+        seq: number
+        time_created: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        time_updated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        data: {
+          [key: string]: unknown
+        }
+      }>
+      events?: Array<{
+        id: string
+        aggregateID: string
+        seq: number
+        type: string
+        data: {
+          [key: string]: unknown
+        }
+      }>
+    }>
+    forks: Array<SessionFork>
+    boundaries: Array<{
+      id: string
+      source: string
+      target: string
+      type: "fork"
+    }>
+  }
+}
+
+export type SyncCheckpointResponse = SyncCheckpointResponses[keyof SyncCheckpointResponses]
+
 export type SyncStartData = {
   body?: never
   path?: never
@@ -14072,6 +14160,10 @@ export type SyncHistoryListErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * SyncCheckpointRequired
+   */
+  409: SyncCheckpointRequired
 }
 
 export type SyncHistoryListError = SyncHistoryListErrors[keyof SyncHistoryListErrors]

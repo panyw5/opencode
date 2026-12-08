@@ -6,6 +6,15 @@ import { Authorization } from "../middleware/authorization"
 import { InstanceContextMiddleware } from "../middleware/instance-context"
 import { WorkspaceRoutingMiddleware, WorkspaceRoutingQuery } from "../middleware/workspace-routing"
 import { described } from "./metadata"
+import { SyncCheckpoint } from "@/sync/checkpoint"
+
+export class SyncCheckpointRequired extends Schema.ErrorClass<SyncCheckpointRequired>("SyncCheckpointRequired")(
+  {
+    code: Schema.Literal("SYNC_CHECKPOINT_REQUIRED"),
+    message: Schema.String,
+  },
+  { httpApiStatus: 409 },
+) {}
 
 const root = "/sync"
 export const ReplayEvent = Schema.Struct({
@@ -40,12 +49,25 @@ export const SyncPaths = {
   replay: `${root}/replay`,
   steal: `${root}/steal`,
   history: `${root}/history`,
+  checkpoint: `${root}/checkpoint`,
 } as const
 
 export const SyncApi = HttpApi.make("sync")
   .add(
     HttpApiGroup.make("sync")
       .add(
+        HttpApiEndpoint.post("checkpoint", SyncPaths.checkpoint, {
+          query: WorkspaceRoutingQuery,
+          payload: Schema.Record(Schema.String, Schema.String),
+          success: SyncCheckpoint.Packet,
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "sync.checkpoint",
+            summary: "Reconcile authorized workspace projections",
+            description:
+              "Versioned authoritative manifest and changed current projections. Pull only; no replay upload. Peers must support this protocol to reconcile scope revocation.",
+          }),
+        ),
         HttpApiEndpoint.post("start", SyncPaths.start, {
           query: WorkspaceRoutingQuery,
           success: described(Schema.Boolean, "Workspace sync started"),
@@ -84,7 +106,7 @@ export const SyncApi = HttpApi.make("sync")
           query: WorkspaceRoutingQuery,
           payload: HistoryPayload,
           success: described(Schema.Array(HistoryEvent), "Sync events"),
-          error: HttpApiError.BadRequest,
+          error: [HttpApiError.BadRequest, SyncCheckpointRequired],
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "sync.history.list",

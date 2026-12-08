@@ -210,8 +210,21 @@ it.instance(
       const ownHistory = yield* json(yield* request(ctx.directory, "/sync/history", {}))
       const forkEvents = ownHistory.filter((event: any) => event.aggregate_id === fork.id)
       expect(forkEvents.length).toBeGreaterThan(0)
-      const hidden = yield* json(yield* request(other, "/sync/history", { [a.id]: 0, [fork.id]: 0 }))
-      expect(hidden).toEqual([])
+      const operation = yield* json(yield* request(ctx.directory, `/session/fork/${fork.id}`))
+      expect(operation.requestScope).toMatch(/^scope_sha256:[a-f0-9]{64}$/)
+      expect(operation.ownerPID).toBeUndefined()
+      expect(operation.ownerHost).toBeUndefined()
+      expect(SessionLineage.get(fork.id)?.requestScope).toBe(fork.requestScope)
+      const hidden = yield* request(other, "/sync/history", { [a.id]: 0, [fork.id]: 0 })
+      expect(hidden.status).toBe(409)
+      expect(yield* json(hidden)).toMatchObject({ code: "SYNC_CHECKPOINT_REQUIRED" })
+      const checkpoint = yield* json(
+        yield* request(other, "/sync/checkpoint", { [a.id]: "untrusted-hash", [fork.id]: "untrusted-hash" }),
+      )
+      expect(checkpoint.manifest).toEqual({})
+      expect(checkpoint.sessions).toEqual([])
+      expect(checkpoint.forks).toEqual([])
+      expect(JSON.stringify(checkpoint)).not.toContain("PRIVATE GRAPH SOURCE")
       const replay = yield* request(other, "/sync/replay", {
         directory: other,
         events: forkEvents.map((event: any) => ({ ...event, aggregateID: event.aggregate_id })),

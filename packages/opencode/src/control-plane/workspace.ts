@@ -5,14 +5,15 @@ import { Database } from "@/storage/db"
 import { asc } from "drizzle-orm"
 import { eq } from "drizzle-orm"
 import { inArray } from "drizzle-orm"
-import { or } from "drizzle-orm"
+import { or, sql } from "drizzle-orm"
 import { Project } from "@/project/project"
 import { BusEvent } from "@/bus/bus-event"
 import { GlobalBus } from "@/bus/global"
 import { Auth } from "@/auth"
 import { SyncEvent } from "@/sync"
-import { EventSequenceTable, EventTable } from "@/sync/event.sql"
+import { EventSequenceTable, EventTable, SyncReplicaTable } from "@/sync/event.sql"
 import { SyncScope } from "@/sync/scope"
+import { SyncCheckpoint } from "@/sync/checkpoint"
 import { SessionForkTable } from "@/session/lineage.sql"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import * as Log from "@opencode-ai/core/util/log"
@@ -341,7 +342,7 @@ export const layer = Layer.effect(
       headers: HeadersInit | undefined,
     ) {
       const syncScope = { projectID: space.projectID, workspaceID: space.id }
-      const state = SyncScope.watermarks(syncScope)
+      const state = SyncCheckpoint.known(space.id)
 
       log.info("syncing workspace history", {
         workspaceID: space.id,
@@ -349,8 +350,10 @@ export const layer = Layer.effect(
         known: Object.keys(state).length,
       })
 
+      const endpoint = route(url, "/sync/checkpoint")
+      endpoint.searchParams.set("workspace", space.id)
       const response = yield* http.execute(
-        HttpClientRequest.post(route(url, "/sync/history"), {
+        HttpClientRequest.post(endpoint, {
           headers: new Headers(headers),
           body: HttpBody.jsonUnsafe(state),
         }),
@@ -358,6 +361,16 @@ export const layer = Layer.effect(
 
       if (response.status < 200 || response.status >= 300) {
         const body = yield* response.text
+        if (response.status === 401 || response.status === 403)
+          SyncCheckpoint.apply(syncScope, {
+            version: 1,
+            projectID: space.projectID,
+            workspaceID: space.id,
+            manifest: {},
+            sessions: [],
+            forks: [],
+            boundaries: [],
+          })
         return yield* new SyncHttpError({
           message: `Workspace history HTTP failure: ${response.status} ${body}`,
           status: response.status,
@@ -365,21 +378,10 @@ export const layer = Layer.effect(
         })
       }
 
-      const events = (yield* response.json) as HistoryEvent[]
+      const packet = yield* response.json
 
-      log.info("workspace history synced", {
-        workspaceID: space.id,
-        events: events.length,
-      })
-
-      const groups = SyncScope.grouped(events.map((event) => ({ ...event, aggregateID: event.aggregate_id })))
-      for (const group of groups) {
-        SyncScope.authorizeReplay(syncScope, group, { workspaceImport: !group[0].aggregateID.startsWith("fork_") })
-        yield* sync
-          .replayAll(group, { publish: true, ownerID: space.id })
-          .pipe(Effect.provideService(WorkspaceRef, space.id))
-      }
-    })
+      SyncCheckpoint.apply(syncScope, packet)
+    }, Effect.timeout("10 seconds"))
 
     const syncWorkspaceLoop = Effect.fn("Workspace.syncWorkspaceLoop")(function* (space: Info) {
       const target = yield* WorkspaceAdapterRuntime.target(space)
@@ -396,6 +398,19 @@ export const layer = Layer.effect(
           Effect.tap(() => syncHistory(space, target.url, target.headers)),
           Effect.catch((err) =>
             Effect.sync(() => {
+              if (err instanceof SyncHttpError && (err.status === 401 || err.status === 403))
+                SyncCheckpoint.apply(
+                  { projectID: space.projectID, workspaceID: space.id },
+                  {
+                    version: 1,
+                    projectID: space.projectID,
+                    workspaceID: space.id,
+                    manifest: {},
+                    sessions: [],
+                    forks: [],
+                    boundaries: [],
+                  },
+                )
               setStatus(space.id, "error")
               log.info("failed to connect to global sync", {
                 workspace: space.name,
@@ -415,19 +430,54 @@ export const layer = Layer.effect(
           yield* parseSSE(stream, (evt) =>
             Effect.gen(function* () {
               if (!evt || typeof evt !== "object" || !("payload" in evt)) return
-              const payload = evt.payload as { type?: string; syncEvent?: SyncEvent.SerializedEvent }
-              if (payload.type === "server.heartbeat") return
+              const payload = evt.payload as {
+                type?: string
+                properties?: unknown
+                syncEvent?: SyncEvent.SerializedEvent
+              }
+              // Heartbeats reconcile even when a scope-exit event is filtered.
+              // The manifest also fences buffered old creations after revocation.
+              if (payload.type === "server.heartbeat") {
+                yield* syncHistory(space, target.url, target.headers).pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.sync(() =>
+                      log.warn("workspace checkpoint failed", {
+                        workspaceID: space.id,
+                        reason: errorMessage(Cause.squash(cause)).slice(0, 512),
+                      }),
+                    ),
+                  ),
+                )
+                return
+              }
               if (!SyncScope.allowsEvent({ projectID: space.projectID, workspaceID: space.id }, evt)) {
                 log.debug("workspace event outside authorized scope", { workspaceID: space.id, type: payload.type })
+                return
+              }
+
+              if (
+                payload.type === "sync" &&
+                payload.syncEvent &&
+                (!SyncCheckpoint.contains(space.id, payload.syncEvent.aggregateID) ||
+                  payload.syncEvent.aggregateID.startsWith("fork_"))
+              ) {
+                yield* syncHistory(space, target.url, target.headers).pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.sync(() =>
+                      log.warn("workspace checkpoint failed", {
+                        workspaceID: space.id,
+                        reason: errorMessage(Cause.squash(cause)).slice(0, 512),
+                      }),
+                    ),
+                  ),
+                )
                 return
               }
 
               if (payload.type === "sync" && payload.syncEvent) {
                 const remoteEvent = payload.syncEvent
                 const failed = yield* Effect.sync(() =>
-                  SyncScope.authorizeReplay({ projectID: space.projectID, workspaceID: space.id }, [remoteEvent], {
-                    workspaceImport: !remoteEvent.aggregateID.startsWith("fork_"),
-                  }),
+                  SyncScope.authorizeReplay({ projectID: space.projectID, workspaceID: space.id }, [remoteEvent]),
                 ).pipe(
                   Effect.andThen(() => sync.replay(remoteEvent, { publish: false, ownerID: space.id })),
                   Effect.as(false),
@@ -458,6 +508,11 @@ export const layer = Layer.effect(
                   )
                   return
                 }
+              }
+
+              if (payload.type !== "sync" && !SyncCheckpoint.admitsMetadata(space.id, payload)) {
+                log.debug("workspace metadata outside current manifest", { workspaceID: space.id, type: payload.type })
+                return
               }
 
               try {
@@ -700,6 +755,34 @@ export const layer = Layer.effect(
             const target = yield* WorkspaceAdapterRuntime.target(previous)
 
             if (target.type === "remote") {
+              const lineage = yield* db(
+                (db) =>
+                  db
+                    .select({ id: SessionForkTable.id })
+                    .from(SessionForkTable)
+                    .where(
+                      or(
+                        eq(SessionForkTable.source_session_id, input.sessionID),
+                        eq(SessionForkTable.target_session_id, input.sessionID),
+                      ),
+                    )
+                    .limit(1)
+                    .get() ??
+                  db.get<{ id: string }>(
+                    sql`SELECT json_extract(b.value, '$.id') AS id FROM ${SyncReplicaTable}, json_each(${SyncReplicaTable.boundaries}) b WHERE ${SyncReplicaTable.owner_id} = ${previous.id} AND (json_extract(b.value, '$.source') = ${input.sessionID} OR json_extract(b.value, '$.target') = ${input.sessionID}) LIMIT 1`,
+                  ),
+              )
+              if (lineage) {
+                log.info("remote lineage warp refused before claim", { sessionID: input.sessionID, forkID: lineage.id })
+                return yield* new SessionWarpHttpError({
+                  message:
+                    "Moving a remote session with fork lineage is not supported; its private execution material stays with its owner.",
+                  sessionID: input.sessionID,
+                  workspaceID: input.workspaceID ?? previous.id,
+                  status: 409,
+                  body: "Cross-server lineage transfer is not supported.",
+                })
+              }
               yield* syncHistory(previous, target.url, target.headers).pipe(
                 Effect.catch((error) =>
                   Effect.sync(() => {

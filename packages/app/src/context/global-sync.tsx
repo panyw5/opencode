@@ -1004,6 +1004,7 @@ function createGlobalSync() {
     })
     if (mutation) sessionService.event(logical, mutation)
     const removedSession = (() => {
+      if (event.type === "session.revoked") return (event.properties as { sessionID: string }).sessionID
       if (event.type === "session.deleted") return (event.properties as { info?: { id?: string } }).info?.id
       if (event.type !== "session.updated") return
       const info = (event.properties as { info?: { id?: string; time?: { archived?: number } } }).info

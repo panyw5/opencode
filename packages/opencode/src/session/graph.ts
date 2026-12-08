@@ -11,6 +11,7 @@ import type { ProjectID, LocationID } from "@/project/schema"
 import { SessionID } from "./schema"
 import { SessionTable } from "./session.sql"
 import { SessionForkTable } from "./lineage.sql"
+import { SyncReplicaTable } from "@/sync/event.sql"
 import { ForkError } from "./fork-schema"
 import { SessionStatus } from "./status"
 import { endpointScope, sessionScope, type Scope } from "./graph-scope"
@@ -147,7 +148,11 @@ function cte(scope: Scope, relations: Graph.Relation[]) {
     relations(id, source, target, type) AS (
       SELECT ${SessionForkTable.id}, ${SessionForkTable.source_session_id}, ${SessionForkTable.target_session_id}, 'fork'
         FROM ${SessionForkTable}
-      UNION ALL
+      UNION
+      SELECT json_extract(b.value, '$.id'), json_extract(b.value, '$.source'), json_extract(b.value, '$.target'), 'fork'
+        FROM ${SyncReplicaTable}, json_each(${SyncReplicaTable.boundaries}) b
+        WHERE ${SyncReplicaTable.project_id} = ${scope.projectID} AND ${SyncReplicaTable.workspace_id} = ${scope.workspaceID ?? ""}
+      UNION
       SELECT 'parent:' || ${SessionTable.id}, ${SessionTable.parent_id}, ${SessionTable.id},
         CASE WHEN json_extract(${SessionTable.metadata}, '$.external') IS NOT NULL THEN 'consultation' ELSE 'subagent' END
         FROM ${SessionTable} WHERE ${SessionTable.parent_id} IS NOT NULL
@@ -254,7 +259,11 @@ export function query(input: Query, scope: Scope, statuses = new Map<SessionID, 
           SELECT id, min(depth) AS distance, 0 AS priority FROM ancestors GROUP BY id
           UNION ALL SELECT id, min(depth), 1 FROM walk WHERE id NOT IN (SELECT id FROM ancestors) GROUP BY id
         )`
-      : sql`${base}, candidates AS (SELECT id, 0 AS distance, 0 AS priority FROM allowed)`
+      : sql`${base}, candidates AS (
+          SELECT id, 0 AS distance, 0 AS priority FROM allowed
+          UNION SELECT source, 1, 1 FROM edges WHERE source NOT IN (SELECT id FROM allowed)
+          UNION SELECT target, 1, 1 FROM edges WHERE target NOT IN (SELECT id FROM allowed)
+        )`
     const selected = db.all<{ id: SessionID; distance: number; priority: number }>(sql`${walk}
       SELECT * FROM candidates ORDER BY priority, distance, id LIMIT ${limit + 1} OFFSET ${cursor?.offset ?? 0}`)
     const traversalRead = performance.now()

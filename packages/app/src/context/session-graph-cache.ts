@@ -50,6 +50,7 @@ type Entry = {
   state: GraphState
   generation: number
   dirty: number
+  pages: number
   scheduled?: boolean
   listeners: Set<(state: GraphState) => void>
   request?: Promise<void>
@@ -150,6 +151,7 @@ export function createSessionGraphCache(options: {
       state: { loading: false, stale: true },
       generation: 0,
       dirty: 0,
+      pages: 1,
       listeners: new Set(),
     }
     entries.set(key, entry)
@@ -172,9 +174,18 @@ export function createSessionGraphCache(options: {
     const request = Promise.resolve().then(async () => {
       try {
         if (!current()) return
-        const page = await options.fetch(entry.query, cursor, abort.signal)
+        let page = await options.fetch(entry.query, cursor, abort.signal)
         if (!current()) return
+        if (!cursor) {
+          // Refresh the expanded window, not just its first page. Never merge
+          // old and new snapshots, and publish only after this window is ready.
+          for (let index = 1; index < entry.pages && page.nextCursor; index++) {
+            page = merge(page, await options.fetch(entry.query, page.nextCursor, abort.signal))
+            if (!current()) return
+          }
+        }
         const result = cursor && entry.state.page ? merge(entry.state.page, page) : page
+        if (cursor) entry.pages++
         notify(entry, { page: result, loading: false, stale: dirty !== entry.dirty })
       } catch (error) {
         if (!current()) return
@@ -184,16 +195,20 @@ export function createSessionGraphCache(options: {
         ) {
           // Do not mix snapshots or retry a stale cursor. Restart once without
           // one; a second failure stays visible until an explicit refresh.
-          notify(entry, { loading: true, stale: true })
+          notify(entry, { ...entry.state, loading: true, stale: true })
           try {
-            const page = await options.fetch(entry.query, undefined, abort.signal)
+            let page = await options.fetch(entry.query, undefined, abort.signal)
+            for (let index = 1; index < entry.pages && page.nextCursor; index++) {
+              page = merge(page, await options.fetch(entry.query, page.nextCursor, abort.signal))
+              if (!current()) return
+            }
             if (current()) notify(entry, { page, loading: false, stale: dirty !== entry.dirty })
           } catch (error) {
-            if (current()) notify(entry, { loading: false, stale: true, error })
+            if (current()) notify(entry, { ...entry.state, loading: false, stale: true, error })
           }
           return
         }
-        notify(entry, { loading: false, stale: true, error })
+        notify(entry, { ...entry.state, loading: false, stale: true, error })
       } finally {
         if (entry.request === request) entry.request = undefined
         if (entry.abort === abort) entry.abort = undefined
@@ -438,6 +453,7 @@ export function createSessionGraphCache(options: {
         [
           "session.created",
           "session.deleted",
+          "session.revoked",
           "workspace.updated",
           "session.next.prompted",
           "session.next.synthetic",
@@ -449,6 +465,7 @@ export function createSessionGraphCache(options: {
         invalidate(
           relevant,
           event.type === "session.deleted" ||
+            event.type === "session.revoked" ||
             event.type === "workspace.updated" ||
             event.type === "session.fork.endpoint.deleted" ||
             event.type === "session.fork.endpoint.located" ||

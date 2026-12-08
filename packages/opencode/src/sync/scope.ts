@@ -97,10 +97,11 @@ export function watermarks(scope: Scope): Record<string, number> {
 
 export function history(scope: Scope, known: Record<string, number>) {
   const ids = aggregates(scope)
+  if (Object.keys(known).some((id) => !ids.includes(id))) throw new Error("SYNC_CHECKPOINT_REQUIRED")
   if (!ids.length) return []
   // A bounded SQL key lookup avoids binding every watermark in one enormous
   // predicate. Unknown/untrusted keys do not expand the authorized aggregate set.
-  return Database.use((db) =>
+  const events = Database.use((db) =>
     db
       .select()
       .from(EventTable)
@@ -117,6 +118,25 @@ export function history(scope: Scope, known: Record<string, number>) {
           : row,
       ),
   )
+  const sequences = Database.use((db) =>
+    db.select().from(EventSequenceTable).where(inArray(EventSequenceTable.aggregate_id, ids)).all(),
+  )
+  for (const row of sequences) {
+    const after = known[row.aggregate_id] ?? -1
+    if (row.seq <= after) continue
+    const group = events.filter((event) => event.aggregate_id === row.aggregate_id)
+    if (group.length !== row.seq - after || group.some((event, index) => event.seq !== after + index + 1))
+      throw new Error("SYNC_CHECKPOINT_REQUIRED")
+  }
+  // A current endpoint grant never authorizes old scope/location envelopes.
+  // Moved aggregates are reconstructed by the separate projection checkpoint.
+  try {
+    for (const group of grouped(events.map((row) => ({ ...row, aggregateID: row.aggregate_id }))))
+      authorizeReplay(scope, group)
+  } catch {
+    throw new Error("SYNC_CHECKPOINT_REQUIRED")
+  }
+  return events
 }
 
 function endpointAllowed(

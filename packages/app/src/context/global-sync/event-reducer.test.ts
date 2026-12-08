@@ -92,6 +92,31 @@ const baseState = (input: Partial<State> = {}) =>
     ...input,
   }) as State
 
+test("ID-only scope revocation clears history, controls and metadata without recursively removing an independent branch", () => {
+  const source = rootSession({ id: "source" })
+  const branch = rootSession({ id: "branch" })
+  const message = userMessage("message", source.id)
+  const [store, setStore] = createStore(
+    baseState({
+      session: [source, branch],
+      sessionTotal: 2,
+      message: { source: [message], branch: [userMessage("independent", branch.id)] },
+      part: { message: [textPart("private", source.id, message.id)] },
+      permission: { source: [permissionRequest("permit", source.id)] },
+      question: { source: [questionRequest("question", source.id)] },
+    }),
+  )
+  const event = { type: "session.revoked", properties: { sessionID: source.id } }
+  applyDirectoryEvent({ event, store, setStore, directory: "/tmp", push() {}, loadLsp() {} })
+  expect(store.session.map((session) => session.id)).toEqual([branch.id])
+  expect(store.sessionTotal).toBe(1)
+  expect(store.message.source).toBeUndefined()
+  expect(store.part.message).toBeUndefined()
+  expect(store.permission.source).toBeUndefined()
+  expect(store.question.source).toBeUndefined()
+  expect(store.message.branch?.[0].id).toBe("independent")
+})
+
 describe("applyGlobalEvent", () => {
   test("upserts project.updated in sorted position", () => {
     const project = [{ id: "a" }, { id: "c" }] as Project[]

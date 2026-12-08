@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createMemo, on, onCleanup, onMount, untrack } from "solid-js"
-import { createStore, reconcile } from "solid-js/store"
+import { createStore } from "solid-js/store"
 import type { Session, SessionFork, SessionForkCapabilities, SessionForkPreview } from "@opencode-ai/sdk/v2/client"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { Button } from "@opencode-ai/ui/button"
@@ -10,7 +10,9 @@ import { useGlobalSDK } from "@/context/global-sdk"
 import { useLayout } from "@/context/layout"
 import { useLanguage } from "@/context/language"
 import { domainFromDirectory } from "@/pages/layout/extra-agents"
-import { Persist, persisted } from "@/utils/persist"
+import { useSessionGraph } from "@/context/session-graph"
+import { extractPromptFromParts } from "@/utils/prompt"
+import { v2ForkParts } from "./fork-draft"
 import { forkJournalKey, unscopedPendingRequest, type SessionGraphScope } from "./scope"
 import {
   canRetryFork,
@@ -39,14 +41,14 @@ export function DialogForkBranch(props: ForkDialogProps) {
   const layout = useLayout()
   const dialog = useDialog()
   const navigate = useNavigate()
+  const graph = useSessionGraph()
   const runtime = global.forDomain(domainFromDirectory(props.directory))
   const client = runtime.createClient({ directory: props.directory, throwOnError: true })
   const scope: SessionGraphScope = { directory: props.directory, workspace: props.workspace }
   const journalKey = forkJournalKey(runtime.url, domainFromDirectory(props.directory), props.sessionID, scope.workspace)
-  const [journal, setJournal, , journalReady] = persisted(
-    Persist.global("session.fork.requests.v1"),
-    createStore({ entries: {} as Record<string, { request: FrozenForkRequest; forkID?: string }> }),
-  )
+  const requests = graph.journal
+  const journal = requests.state
+  const journalReady = requests.ready
   const [state, setState] = createStore({
     source: undefined as Session | undefined,
     capabilities: undefined as SessionForkCapabilities | undefined,
@@ -161,26 +163,62 @@ export function DialogForkBranch(props: ForkDialogProps) {
     generation++
     setState({ preview: undefined, consent: false, error: "" })
   }
-  const open = (session: Session, anchor: ForkAnchor) => {
-    dialog.close()
+  const open = async (session: Session, anchor: ForkAnchor) => {
     if (props.onCreated) {
+      dialog.close()
       props.onCreated(session, anchor)
       return
     }
+    if (anchor.kind === "message" && anchor.side === "before") {
+      const parts = await (async () => {
+        if (anchor.store === "legacy") {
+          const result = await client.session.message({
+            ...scope,
+            sessionID: props.sessionID,
+            messageID: anchor.messageID,
+          })
+          if (result.data?.info.role !== "user") throw new Error(language.t("sessionGraph.anchorUnavailable"))
+          return result.data.parts
+        }
+        let cursor: string | undefined
+        const seen = new Set<string>()
+        do {
+          const result = await client.v2.session.messages({
+            ...scope,
+            sessionID: props.sessionID,
+            cursor,
+            limit: 100,
+            order: "desc",
+          })
+          const message = result.data?.items.find((item) => item.id === anchor.messageID)
+          if (message?.type === "user") return v2ForkParts(message)
+          cursor = result.data?.cursor.next
+          if (cursor && seen.has(cursor)) break
+          if (cursor) seen.add(cursor)
+        } while (cursor)
+        throw new Error(language.t("sessionGraph.anchorUnavailable"))
+      })()
+      if (disposed) return
+      await graph.draft(
+        session.directory,
+        session.id,
+        extractPromptFromParts(parts, {
+          directory: session.directory,
+          attachmentName: language.t("common.attachment"),
+        }),
+      )
+    }
+    if (disposed) return
+    dialog.close()
     layout.sessionBar.open(session.directory, session.id, session.title, session.parentID)
     navigate(`/${base64Encode(session.directory)}/session/${session.id}`)
   }
   const forgetRequest = () => {
-    const stored = journal.entries[journalKey]
-    if (stored?.request.requestID !== state.request?.requestID) return
-    const { [journalKey]: _, ...entries } = journal.entries
-    setJournal("entries", reconcile(entries))
+    requests.forget(journalKey, state.request?.requestID)
   }
   const inspect = async (forkID: string) => {
     const result = await client.session.forkOperation({ ...scope, forkID })
-    const pending = journal.entries[journalKey]
-    if (pending && pending.request.requestID === state.request?.requestID)
-      setJournal("entries", journalKey, "forkID", forkID)
+    if (state.request) requests.inspected(journalKey, state.request.requestID, forkID)
     if (!disposed && result.data) setState("operation", result.data)
     return result.data
   }
@@ -240,7 +278,10 @@ export function DialogForkBranch(props: ForkDialogProps) {
             ? { previewHash: state.preview!.previewHash!, acceptOmissions: state.consent }
             : undefined,
       })
-      setJournal("entries", journalKey, { request: { ...state.request! } })
+      if (!requests.begin(journalKey, { ...state.request! })) {
+        setState("request", journal.entries[journalKey]?.request)
+        return
+      }
     }
     console.debug(
       `[session-graph] fork create source=${props.sessionID} strategy=${state.request!.strategy} request=${state.request!.requestID}`,
@@ -251,8 +292,8 @@ export function DialogForkBranch(props: ForkDialogProps) {
       if (result.data) {
         if (result.data.fork && result.data.fork.status !== "ready") await inspect(result.data.fork.id)
         else {
+          if (!disposed) await open(result.data, state.request!.anchor)
           forgetRequest()
-          if (!disposed) open(result.data, state.request!.anchor)
         }
       }
     } catch (error) {
@@ -281,8 +322,8 @@ export function DialogForkBranch(props: ForkDialogProps) {
           sessionID: next.targetSessionID,
         })
         if (!disposed && result.data) {
+          await open(result.data, next.requestedAnchor)
           forgetRequest()
-          open(result.data, next.requestedAnchor)
         }
       }
     } catch (error) {

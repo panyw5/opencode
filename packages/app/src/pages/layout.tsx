@@ -1841,9 +1841,7 @@ export default function Layout(props: ParentProps) {
         id: "session.graph",
         title: language.t("sessionGraph.title"),
         category: language.t("command.category.session"),
-        disabled:
-          (!routeDir() && !layout.sidebar.project() && !layout.projects.list().length) ||
-          (!!params.id && !globalSync.session.info.get(routeDir(), params.id)),
+        disabled: !routeDir() && !layout.sidebar.project() && !layout.projects.list().length,
         onSelect: () =>
           dialog.show(() =>
             params.id ? (
@@ -1874,7 +1872,7 @@ export default function Layout(props: ParentProps) {
                 load={loadRecentSessions}
                 currentSessionID={() => params.id}
                 onSelect={navigateToSession}
-                graphDisabled={!!params.id && !globalSync.session.info.get(routeDir(), params.id)}
+                graphDisabled={!routeDir() && !layout.sidebar.project() && !layout.projects.list().length}
                 onGraph={() =>
                   dialog.show(() =>
                     params.id ? (

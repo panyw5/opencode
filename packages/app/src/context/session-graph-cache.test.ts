@@ -30,6 +30,44 @@ const tick = async () => {
   await Promise.resolve()
 }
 
+test("status, title, archive and fork revisions rebuild the expanded window without dropping b", async () => {
+  let version = 1
+  let runtime: "busy" | "idle" = "idle"
+  let title = "a"
+  let archived = false
+  const q = { ...query, limit: 1 }
+  const cache = createSessionGraphCache({
+    fetch: async (_, cursor) => ({
+      ...page(cursor ? "b" : "a", `v${version}`),
+      nodes: [{ ...node(cursor ? "b" : "a"), runtime, title: cursor ? "b" : title, archived }],
+      nextCursor: cursor ? undefined : `next-${version}`,
+    }),
+  })
+  const stop = cache.watch(q, () => {})
+  await tick()
+  await cache.next(q)
+  expect(cache.read(q).page?.nodes.map((node) => node.id)).toEqual(["a", "b"])
+  for (const event of [
+    { type: "session.status", properties: { sessionID: "a", status: { type: "busy" } } },
+    { type: "session.updated", properties: { info: { id: "a", title: "renamed" } } },
+    { type: "session.updated", properties: { info: { id: "a", time: { archived: 1 } } } },
+    { type: "session.fork.changed", properties: { forkID: "f", info: { sourceSessionID: "a", targetSessionID: "b" } } },
+  ]) {
+    version++
+    if (event.type === "session.status") runtime = "busy"
+    if (event.type === "session.updated" && event.properties.info && "title" in event.properties.info) title = "renamed"
+    if (event.type === "session.updated" && event.properties.info && "time" in event.properties.info) archived = true
+    cache.event(q.server, q.domain, event)
+    await tick()
+    await tick()
+    expect(cache.read(q).page?.nodes.map((node) => node.id)).toEqual(["a", "b"])
+    expect(cache.read(q).page?.nodes[0]).toMatchObject({ runtime, title, archived })
+    expect(cache.read(q).page?.snapshotVersion).toBe(`v${version}`)
+  }
+  stop()
+  cache.dispose()
+})
+
 test("unlogged legacy seq=0 duplicates and scoped foreign sequence gaps cannot blank a loaded graph", async () => {
   let calls = 0
   const scoped = { ...query, projectID: "project-a", scope: "project" as const }

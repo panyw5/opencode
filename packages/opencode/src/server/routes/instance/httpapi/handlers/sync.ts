@@ -12,7 +12,8 @@ import { eq } from "drizzle-orm"
 import { Effect, Scope } from "effect"
 import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
-import { HistoryPayload, ReplayPayload, SessionPayload } from "../groups/sync"
+import { HistoryPayload, ReplayPayload, SessionPayload, SyncCheckpointRequired } from "../groups/sync"
+import { SyncCheckpoint } from "@/sync/checkpoint"
 import * as Log from "@opencode-ai/core/util/log"
 
 const log = Log.create({ service: "server.sync" })
@@ -104,9 +105,28 @@ export const syncHandlers = HttpApiBuilder.group(InstanceHttpApi, "sync", (handl
     })
 
     const history = Effect.fn("SyncHttpApi.history")(function* (ctx: { payload: typeof HistoryPayload.Type }) {
-      return SyncScope.history(yield* SessionGraph.currentScope({ scope: "project" }), { ...ctx.payload })
+      const scope = yield* SessionGraph.currentScope({ scope: "project" })
+      return yield* Effect.try({
+        try: () => SyncScope.history(scope, { ...ctx.payload }),
+        catch: () =>
+          new SyncCheckpointRequired({
+            code: "SYNC_CHECKPOINT_REQUIRED",
+            message: "Reconcile the authorized manifest and current projections through /sync/checkpoint.",
+          }),
+      })
     })
 
-    return handlers.handle("start", start).handle("replay", replay).handle("steal", steal).handle("history", history)
+    const checkpoint = Effect.fn("SyncHttpApi.checkpoint")(function* (ctx: {
+      payload: Readonly<Record<string, string>>
+    }) {
+      return SyncCheckpoint.produce(yield* SessionGraph.currentScope({ scope: "project" }), { ...ctx.payload })
+    })
+
+    return handlers
+      .handle("start", start)
+      .handle("replay", replay)
+      .handle("steal", steal)
+      .handle("history", history)
+      .handle("checkpoint", checkpoint)
   }),
 )

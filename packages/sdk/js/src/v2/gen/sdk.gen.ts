@@ -425,6 +425,8 @@ import type {
   SessionUserMessageIndexErrors,
   SessionUserMessageIndexResponses,
   SubtaskPartInput,
+  SyncCheckpointErrors,
+  SyncCheckpointResponses,
   SyncHistoryListErrors,
   SyncHistoryListResponses,
   SyncReplayErrors,
@@ -8149,6 +8151,45 @@ export class History extends HeyApiClient {
 }
 
 export class Sync extends HeyApiClient {
+  /**
+   * Reconcile authorized workspace projections
+   *
+   * Versioned authoritative manifest and changed current projections. Pull only; no replay upload. Peers must support this protocol to reconcile scope revocation.
+   */
+  public checkpoint<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      body?: {
+        [key: string]: string
+      }
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "body", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<SyncCheckpointResponses, SyncCheckpointErrors, ThrowOnError>({
+      url: "/sync/checkpoint",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
   /**
    * Start workspace sync
    *

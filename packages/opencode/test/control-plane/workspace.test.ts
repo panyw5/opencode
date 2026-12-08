@@ -17,7 +17,9 @@ import { Session as SessionNs } from "@/session/session"
 import { SessionID } from "@/session/schema"
 import { SessionTable } from "@/session/session.sql"
 import { SyncEvent } from "@/sync"
-import { EventSequenceTable } from "@/sync/event.sql"
+import { EventSequenceTable, EventTable } from "@/sync/event.sql"
+import { SyncCheckpoint } from "@/sync/checkpoint"
+import { WorkspaceRef } from "@/effect/instance-ref"
 import { resetDatabase } from "../fixture/db"
 import { disposeAllInstances, provideTmpdirInstance, requireInstance, TestInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
@@ -62,6 +64,7 @@ const testServerLayer = Layer.mergeAll(
   NodeHttpServer.layer(Http.createServer, { host: "127.0.0.1", port: 0 }),
   workspaceLayer(true),
   SessionNs.defaultLayer,
+  SyncEvent.defaultLayer,
 )
 const it = testEffect(testServerLayer)
 
@@ -314,9 +317,53 @@ function insertProject(id: ProjectID, worktree: string) {
 }
 
 function attachSessionToWorkspace(sessionID: SessionID, workspaceID: WorkspaceID) {
-  Database.use((db) =>
-    db.update(SessionTable).set({ workspace_id: workspaceID }).where(eq(SessionTable.id, sessionID)).run(),
-  )
+  Database.use((db) => {
+    db.update(SessionTable).set({ workspace_id: workspaceID }).where(eq(SessionTable.id, sessionID)).run()
+    db.update(EventSequenceTable)
+      .set({ owner_id: workspaceID })
+      .where(eq(EventSequenceTable.aggregate_id, sessionID))
+      .run()
+  })
+}
+
+// Simulated authority: read a current authorized packet, optionally after one
+// remote update, without mutating the replica database under test.
+function fixtureCheckpoint(url: URL, title?: string) {
+  const id = WorkspaceID.make(url.searchParams.get("workspace")!)
+  return Database.transaction((db) => {
+    const workspace = db.select().from(WorkspaceTable).where(eq(WorkspaceTable.id, id)).get()!
+    const session = db.select().from(SessionTable).where(eq(SessionTable.workspace_id, id)).get()
+    const sequence =
+      session && db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, session.id)).get()
+    let eventID: string | undefined
+    if (session && title && sequence) {
+      db.update(SessionTable).set({ title }).where(eq(SessionTable.id, session.id)).run()
+      eventID = `evt_${unique("checkpoint-update")}`
+      db.insert(EventTable)
+        .values({
+          id: eventID,
+          aggregate_id: session.id,
+          seq: sequence.seq + 1,
+          type: sessionUpdatedType(),
+          data: { sessionID: session.id, info: { title } },
+        })
+        .run()
+      db.update(EventSequenceTable)
+        .set({ seq: sequence.seq + 1 })
+        .where(eq(EventSequenceTable.aggregate_id, session.id))
+        .run()
+    }
+    const packet = SyncCheckpoint.produce({ projectID: workspace.project_id, workspaceID: id }, {})
+    if (session && title && sequence) {
+      db.update(SessionTable).set({ title: session.title }).where(eq(SessionTable.id, session.id)).run()
+      db.delete(EventTable).where(eq(EventTable.id, eventID!)).run()
+      db.update(EventSequenceTable)
+        .set({ seq: sequence.seq })
+        .where(eq(EventSequenceTable.aggregate_id, session.id))
+        .run()
+    }
+    return packet
+  })
 }
 
 function sessionSequence(sessionID: SessionID) {
@@ -715,7 +762,8 @@ describe("workspace CRUD", () => {
           calls.push(call)
           if (call.url.pathname === "/base/global/event")
             return HttpServerResponse.fromWeb(eventStreamResponse([], false))
-          if (call.url.pathname === "/base/sync/history") return yield* HttpServerResponse.json([])
+          if (call.url.pathname === "/base/sync/checkpoint")
+            return yield* HttpServerResponse.json(fixtureCheckpoint(call.url))
           return HttpServerResponse.text("unexpected", { status: 500 })
         }),
       )
@@ -733,7 +781,7 @@ describe("workspace CRUD", () => {
 
             expect(
               calls.map((call) => `${call.method} ${call.url.pathname}${call.url.search}${call.url.hash}`),
-            ).toEqual(["GET /base/global/event", "POST /base/sync/history"])
+            ).toEqual(["GET /base/global/event", `POST /base/sync/checkpoint?workspace=${info.id}`])
             expect(calls[1].json).toEqual({})
             expect((yield* workspace.status()).find((item) => item.workspaceID === info.id)?.status).toBe("connected")
             expect(yield* workspace.isSyncing(info.id)).toBe(true)
@@ -980,17 +1028,8 @@ describe("workspace CRUD", () => {
             json: bodyText ? JSON.parse(bodyText) : undefined,
           }
           calls.push(call)
-          if (call.url.pathname === "/warp-source/sync/history") {
-            return yield* HttpServerResponse.json([
-              {
-                id: `evt_${unique("warp-source-history")}`,
-                aggregate_id: historySessionID!,
-                seq: historyNextSeq,
-                type: sessionUpdatedType(),
-                data: { sessionID: historySessionID!, info: { title: "from source history" } },
-              },
-            ])
-          }
+          if (call.url.pathname === "/warp-source/sync/checkpoint")
+            return yield* HttpServerResponse.json(fixtureCheckpoint(call.url, "from source history"))
           if (call.url.pathname === "/warp-source/vcs/diff/raw") return HttpServerResponse.text("remote patch")
           if (call.url.pathname === "/warp-target/sync/replay")
             return yield* HttpServerResponse.json({ sessionID: "ok" })
@@ -1015,7 +1054,7 @@ describe("workspace CRUD", () => {
             insertWorkspace(target)
             registerAdapter(instance.project.id, previousType, remoteAdapter(`${url}/warp-source`).adapter)
             registerAdapter(instance.project.id, targetType, remoteAdapter(`${url}/warp-target`).adapter)
-            const session = yield* sessionSvc.create({})
+            const session = yield* sessionSvc.create({}).pipe(Effect.provideService(WorkspaceRef, previous.id))
             attachSessionToWorkspace(session.id, previous.id)
             historySessionID = session.id
             historyNextSeq = (sessionSequence(session.id) ?? -1) + 1
@@ -1023,13 +1062,13 @@ describe("workspace CRUD", () => {
             yield* workspace.sessionWarp({ workspaceID: target.id, sessionID: session.id, copyChanges: true })
 
             expect(calls.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-              "POST /warp-source/sync/history",
+              "POST /warp-source/sync/checkpoint",
               "GET /warp-source/vcs/diff/raw",
               "POST /warp-target/vcs/apply",
               "POST /warp-target/sync/replay",
               "POST /warp-target/sync/steal",
             ])
-            expect(calls[0].json).toEqual({ [session.id]: historyNextSeq - 1 })
+            expect(calls[0].json).toEqual({})
             expect(calls[2].json).toEqual({ patch: "remote patch" })
             expect(calls[3].json).toMatchObject({
               directory: "remote-target-dir",
@@ -1057,6 +1096,67 @@ describe("workspace CRUD", () => {
 })
 
 describe("workspace sync state", () => {
+  it.live("authenticated reconnect denial revokes remote projections but leaves independent local forks", () => {
+    let denied = false
+    let controller: ReadableStreamDefaultController<Uint8Array> | undefined
+    return Effect.gen(function* () {
+      yield* HttpServer.serveEffect()(
+        Effect.gen(function* () {
+          const req = yield* HttpServerRequest.HttpServerRequest
+          const url = new URL(req.url, "http://localhost")
+          if (denied) return HttpServerResponse.text("revoked", { status: 403 })
+          if (url.pathname === "/revoked/global/event")
+            return HttpServerResponse.fromWeb(
+              new Response(
+                new ReadableStream({
+                  start(value) {
+                    controller = value
+                    value.enqueue(
+                      new TextEncoder().encode('data: {"payload":{"type":"server.connected","properties":{}}}\n\n'),
+                    )
+                  },
+                }),
+                { headers: { "content-type": "text/event-stream" } },
+              ),
+            )
+          if (url.pathname === "/revoked/sync/checkpoint") return yield* HttpServerResponse.json(fixtureCheckpoint(url))
+          return HttpServerResponse.empty({ status: 404 })
+        }),
+      )
+      const url = yield* serverUrl()
+      yield* provideTmpdirInstance(
+        () =>
+          Effect.gen(function* () {
+            const workspace = yield* Workspace.Service
+            const sessions = yield* SessionNs.Service
+            const sync = yield* SyncEvent.Service
+            const instance = yield* requireInstance
+            const type = unique("remote-revoked")
+            const info = workspaceInfo(instance.project.id, type)
+            insertWorkspace(info)
+            registerAdapter(instance.project.id, type, remoteAdapter(`${url}/revoked`).adapter)
+            const source = yield* sessions.create({ title: "revoked private projection" })
+            const branch = yield* sessions.fork({ sessionID: source.id })
+            yield* sync.run(SessionNs.Event.Updated, { sessionID: source.id, info: { workspaceID: info.id } })
+            yield* sync.claim(source.id, info.id)
+            yield* workspace.startWorkspaceSyncing(instance.project.id)
+            yield* eventuallyEffect(Effect.sync(() => expect(SyncCheckpoint.contains(info.id, source.id)).toBe(true)))
+            denied = true
+            controller!.close()
+            yield* eventuallyEffect(
+              Effect.gen(function* () {
+                expect((yield* Effect.exit(sessions.get(source.id)))._tag).toBe("Failure")
+                expect((yield* sessions.get(branch.id)).id).toBe(branch.id)
+                expect(SyncCheckpoint.contains(info.id, source.id)).toBe(false)
+              }),
+              5000,
+            )
+            yield* workspace.remove(info.id)
+          }),
+        { git: true },
+      )
+    })
+  })
   it.instance(
     "startWorkspaceSyncing is disabled by the experimental workspace flag",
     () =>
@@ -1202,7 +1302,8 @@ describe("workspace sync state", () => {
           }
           calls.push(call)
           if (call.url.pathname === "/sync/global/event") return HttpServerResponse.fromWeb(eventStreamResponse())
-          if (call.url.pathname === "/sync/sync/history") return HttpServerResponse.fromWeb(Response.json([]))
+          if (call.url.pathname === "/sync/sync/checkpoint")
+            return HttpServerResponse.fromWeb(Response.json(fixtureCheckpoint(call.url)))
           return HttpServerResponse.text("unexpected", { status: 500 })
         }),
       )
@@ -1238,7 +1339,7 @@ describe("workspace sync state", () => {
                   .map((event) => event.payload.properties.status),
               ).toEqual(["disconnected", "connecting", "connected"])
               expect(calls.filter((call) => call.url.pathname === "/sync/global/event")).toHaveLength(1)
-              expect(calls.filter((call) => call.url.pathname === "/sync/sync/history")).toHaveLength(1)
+              expect(calls.filter((call) => call.url.pathname === "/sync/sync/checkpoint")).toHaveLength(1)
               expect(yield* workspace.isSyncing(info.id)).toBe(true)
 
               yield* workspace.remove(info.id)
@@ -1298,7 +1399,7 @@ describe("workspace sync state", () => {
           const url = new URL(req.url, "http://localhost")
           if (url.pathname === "/history-failed/global/event")
             return HttpServerResponse.fromWeb(eventStreamResponse([], false))
-          if (url.pathname === "/history-failed/sync/history")
+          if (url.pathname === "/history-failed/sync/checkpoint")
             return HttpServerResponse.text("history failed", { status: 500 })
           return HttpServerResponse.fromWeb(Response.json([]))
         }),
@@ -1342,19 +1443,9 @@ describe("workspace sync state", () => {
           const bodyText = yield* req.text
           const url = new URL(req.url, "http://localhost")
           if (url.pathname === "/history/global/event") return HttpServerResponse.fromWeb(eventStreamResponse())
-          if (url.pathname === "/history/sync/history") {
+          if (url.pathname === "/history/sync/checkpoint") {
             historyBodies.push(bodyText ? JSON.parse(bodyText) : undefined)
-            return HttpServerResponse.fromWeb(
-              Response.json([
-                {
-                  id: `evt_${unique("history")}`,
-                  aggregate_id: historySessionID!,
-                  seq: historyNextSeq,
-                  type: sessionUpdatedType(),
-                  data: { sessionID: historySessionID!, info: { title: "from history" } },
-                },
-              ]),
-            )
+            return HttpServerResponse.fromWeb(Response.json(fixtureCheckpoint(url, "from history")))
           }
           return HttpServerResponse.text("unexpected", { status: 500 })
         }),
@@ -1384,13 +1475,13 @@ describe("workspace sync state", () => {
                   expect((yield* sessionSvc.get(session.id).pipe(Effect.orDie)).title).toBe("from history")
                 }),
               )
-              expect(historyBodies).toEqual([{ [session.id]: historyNextSeq - 1 }])
+              expect(historyBodies).toEqual([{}])
               expect(
                 captured.events.some(
                   (event) =>
                     event.workspace === info.id &&
-                    event.payload.type === "sync" &&
-                    event.payload.syncEvent.seq === historyNextSeq,
+                    event.payload.type === "session.updated" &&
+                    event.payload.properties.info.title === "from history",
                 ),
               ).toBe(true)
               yield* workspace.remove(info.id)
@@ -1416,14 +1507,16 @@ describe("workspace sync state", () => {
                   { directory: "remote-dir", project: "remote-project", payload: { type: "server.heartbeat" } },
                   {
                     directory: "remote-dir",
-                    project: "remote-project",
+                    project: Database.use((db) => db.select().from(WorkspaceTable).get()!.project_id),
+                    workspace: Database.use((db) => db.select().from(WorkspaceTable).get()!.id),
                     payload: { type: "custom.remote", properties: { ok: true } },
                   },
                 ],
                 false,
               ),
             )
-          if (url.pathname === "/sse-forward/sync/history") return HttpServerResponse.fromWeb(Response.json([]))
+          if (url.pathname === "/sse-forward/sync/checkpoint")
+            return HttpServerResponse.fromWeb(Response.json(fixtureCheckpoint(url)))
           return HttpServerResponse.text("unexpected", { status: 500 })
         }),
       )
@@ -1462,7 +1555,7 @@ describe("workspace sync state", () => {
                 captured.events.find((event) => event.workspace === info.id && event.payload.type === "custom.remote"),
               ).toMatchObject({
                 directory: "remote-dir",
-                project: "remote-project",
+                project: instance.project.id,
                 payload: { properties: { ok: true } },
               })
               yield* workspace.remove(info.id)
@@ -1489,7 +1582,8 @@ describe("workspace sync state", () => {
                 [
                   {
                     directory: "remote-dir",
-                    project: "remote-project",
+                    project: Database.use((db) => db.select().from(WorkspaceTable).get()!.project_id),
+                    workspace: Database.use((db) => db.select().from(WorkspaceTable).get()!.id),
                     payload: {
                       type: "sync",
                       syncEvent: {
@@ -1505,7 +1599,8 @@ describe("workspace sync state", () => {
                 false,
               ),
             )
-          if (url.pathname === "/sse-sync/sync/history") return HttpServerResponse.fromWeb(Response.json([]))
+          if (url.pathname === "/sse-sync/sync/checkpoint")
+            return HttpServerResponse.fromWeb(Response.json(fixtureCheckpoint(url)))
           return HttpServerResponse.text("unexpected", { status: 500 })
         }),
       )

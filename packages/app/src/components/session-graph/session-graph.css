@@ -206,6 +206,8 @@
 .session-graph-help {
   padding: 8px 16px;
   font-size: 11px;
+  flex-shrink: 0;
+  line-height: 1.4;
 }
 .session-graph-error {
   color: var(--text-critical-base);
@@ -303,6 +305,9 @@
   }
   .session-graph-main {
     flex: 1;
+  }
+  .session-graph-canvas {
+    min-height: 0;
   }
   .session-graph-details {
     flex: 1;
