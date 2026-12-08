@@ -2440,6 +2440,63 @@ it.instance("agent creates an independent empty session through session_create",
   }),
 )
 
+for (const target of [
+  { kind: "opencode", agent: "build", model: "test/test-model" },
+  { kind: "acp", advisor: "codex", model: "fixture/other" },
+] as const) {
+  it.instance(`session_launch runs a separate ${target.kind} session with the selected model`, () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig((url) => ({
+        ...providerCfg(url),
+        agent_backends: {
+          codex: { type: "acp", command: [process.execPath, `${import.meta.dir}/../fixture/acp-agent.mjs`] },
+        },
+      }))
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const caller = yield* sessions.create({
+        title: "Launch caller",
+        permission: [{ permission: "session_launch", pattern: "*", action: "allow" }],
+      })
+      yield* prompt.prompt({
+        sessionID: caller.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "Launch an independent session" }],
+      })
+      yield* llm.tool("session_launch", { target, title: "Independent work", prompt: "Hello from launch" })
+      yield* llm.text("Acknowledged")
+      if (target.kind === "opencode") yield* llm.text("Acknowledged")
+      yield* prompt.loop({ sessionID: caller.id })
+      const call = (yield* MessageV2.filterCompactedEffect(caller.id))
+        .flatMap((message) => message.parts)
+        .find(
+          (part): part is CompletedToolPart =>
+            part.type === "tool" && part.tool === "session_launch" && part.state.status === "completed",
+        )
+      if (!call) throw new Error("session_launch did not complete")
+      const created = yield* sessions.get(SessionID.make(JSON.parse(call.state.output).session_id))
+      expect(created.parentID).toBeUndefined()
+      expect(created.projectID).toBe(caller.projectID)
+      const answer = yield* pollWithTimeout(
+        MessageV2.filterCompactedEffect(created.id).pipe(
+          Effect.map((messages) =>
+            messages.find((message) => message.info.role === "assistant" && message.info.time.completed),
+          ),
+        ),
+        "launched session did not finish its first turn",
+      )
+      expect(answer.info).toMatchObject({
+        providerID: target.kind === "acp" ? "external-codex" : "test",
+        modelID: target.kind === "acp" ? "fixture/other" : "test-model",
+      })
+      expect(answer.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("")).toBe(
+        target.kind === "acp" ? "ACP_REPLY_1: complete" : "Acknowledged",
+      )
+    }),
+  )
+}
+
 it.instance("agent creates a scheduled task through the built-in tool", () =>
   Effect.gen(function* () {
     const { llm } = yield* useServerConfig(providerCfg)

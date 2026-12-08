@@ -47,6 +47,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   bypassAgentCheck: boolean
   messages: MessageV2.WithParts[]
   promptOps: TaskPromptOps
+  launchPrompt?: Tool.Context["launchPrompt"]
   unattended?: boolean
   imSource?: boolean
   imMessageID?: string
@@ -90,6 +91,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     messageID: input.processor.message.id,
     callID: options.toolCallId,
     extra: { model: input.model, bypassAgentCheck: input.bypassAgentCheck, promptOps: input.promptOps },
+    launchPrompt: input.launchPrompt,
     agent: input.agent.name,
     messages: input.messages,
     recordFileChange: (change) =>

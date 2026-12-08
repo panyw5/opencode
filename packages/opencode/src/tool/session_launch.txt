@@ -1,0 +1,7 @@
+Create a new, independent top-level session in the current project/workspace and submit its first prompt asynchronously. Use this when the user wants a separate session they can open and continue. For delegated work that should return its answer here, use `task` or an external consultation instead.
+
+- `target.kind: "opencode"`: select a visible OpenCode agent by name via `agent`. Optionally set `model` to `provider/model`.
+- `target.kind: "acp"`: select a configured ACP integration via `advisor`. Optionally set `model` to the external agent's model ID (exactly as advertised). CLI-only consultations and browser advisors are not supported.
+- Write a self-contained `prompt`: conversation history and project task mounts are not copied. Provide an optional `title` for the new session.
+- Returns the new `session_id` once its first prompt is scheduled, not the assistant answer or a guarantee that the backend started successfully. ACP validates the requested model when it connects and does not fall back if the model is rejected. Use `session_transcript` with the returned ID to read the session. Do not relaunch merely because the answer has not appeared yet.
+- Launch requires permission. The optional `session_launch` permission rule matches `opencode:<agent>` or `acp:<advisor>`. The caller's active session restrictions (denials and approval requirements) carry over.

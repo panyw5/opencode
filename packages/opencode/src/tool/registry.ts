@@ -12,6 +12,7 @@ import { TaskTranscriptTool } from "./task_transcript"
 import { SessionTranscriptTool } from "./session_transcript"
 import { IssueQueryTool } from "./issue_query"
 import { SessionCreateTool } from "./session_create"
+import { SessionLaunchTool } from "./session_launch"
 import { TaskInterruptTool } from "./task_interrupt"
 import { TodoWriteTool } from "./todo"
 import {
@@ -149,6 +150,7 @@ const BUILTINS = {
   session_transcript: SessionTranscriptTool,
   issue_query: IssueQueryTool,
   session_create: SessionCreateTool,
+  session_launch: SessionLaunchTool,
   task_interrupt: TaskInterruptTool,
   im_list: IMListTool,
   im_read: IMReadTool,
