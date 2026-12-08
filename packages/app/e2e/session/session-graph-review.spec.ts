@@ -207,6 +207,7 @@ test("selected details follow passive revisions and distinguish remote identity 
     const branch = (
       await sdk.session.fork({ ...request, seedConsent: { previewHash: preview.previewHash!, acceptOmissions: true } })
     ).data!
+    let release = () => {}
     try {
       const family = (await sdk.session.graph({ focus: branch.id })).data!
       const original = (
@@ -215,7 +216,6 @@ test("selected details follow passive revisions and distinguish remote identity 
       let revision = 0
       const status = () => (revision === 4 ? "failed" : revision ? "ready" : "preparing")
       let operationReads = 0
-      let release!: () => void
       const old = new Promise<void>((resolve) => {
         release = resolve
       })
@@ -289,6 +289,8 @@ test("selected details follow passive revisions and distinguish remote identity 
       expect(legend).toBeTruthy()
       expect(keyboard!.y + keyboard!.height).toBeLessThanOrEqual(legend!.y + 1)
     } finally {
+      release()
+      await page.unrouteAll({ behavior: "wait" })
       await cleanupSession({ sdk, sessionID: branch.id })
     }
   })
