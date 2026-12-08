@@ -553,7 +553,10 @@ export const layer = Layer.effect(
       entry.sink = () => projector.ensureAssistant()
       AgentToolHost.registerSink(session.id, entry.sink)
 
-      const prompt = [text || "Continue.", consultGuidance, context].filter(Boolean).join("\n\n")
+      const questionGuidance = entry.consultTools.has("question")
+        ? "When you need the user to choose between options, use the question tool from the opencode-tools MCP server instead of your native ask_question tool or a numbered list in chat. Continue based on the tool result."
+        : undefined
+      const prompt = [text || "Continue.", consultGuidance, questionGuidance, context].filter(Boolean).join("\n\n")
       const supportsImage = Boolean(entry.client.capabilities?.promptCapabilities?.image)
       const blocks = yield* promptBlocks(input.parts, prompt, supportsImage)
       const timeout = info.agent_channels?.timeout_ms

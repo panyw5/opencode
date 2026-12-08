@@ -17,9 +17,9 @@ describe("tool exposure", () => {
   })
 
   test("consult tools are withheld when nested", () => {
-    const selected = ["present_file", "codex_consult", "gpt_pro_consult"]
+    const selected = ["present_file", "codex_consult", "gpt_pro_consult", "question"]
     expect(ToolExposure.allowedTools({ selected, nested: false })).toEqual(selected)
-    expect(ToolExposure.allowedTools({ selected, nested: true })).toEqual(["present_file"])
+    expect(ToolExposure.allowedTools({ selected, nested: true })).toEqual(["present_file", "question"])
   })
 
   test("every exposable id belongs to exactly one group", () => {

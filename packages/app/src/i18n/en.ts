@@ -59,6 +59,7 @@ export const dict = {
   "agentTools.title": "Expose OpenCode tools",
   "agentTools.description":
     "Selected tools are offered to this agent through the opencode-tools MCP server. Nothing is exposed by default, and calls follow OpenCode permissions.",
+  "agentTools.group.interaction": "User interaction",
   "agentTools.group.present": "Present and generate",
   "agentTools.group.browser": "Browser",
   "agentTools.group.task": "Tasks and queries",

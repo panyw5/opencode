@@ -61,6 +61,7 @@ export const dict = {
   "agentTools.title": "暴露 OpenCode 工具",
   "agentTools.description":
     "所选工具会通过 opencode-tools MCP 服务器提供给该智能体。默认不暴露任何工具，调用仍遵循 OpenCode 权限规则。",
+  "agentTools.group.interaction": "用户交互",
   "agentTools.group.present": "展示与生成",
   "agentTools.group.browser": "浏览器",
   "agentTools.group.task": "任务与查询",

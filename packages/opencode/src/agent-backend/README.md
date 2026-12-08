@@ -141,7 +141,7 @@ external editors. It is not the client backend implemented here.
 `agent_backends.<advisor>.tools` lists OpenCode tool ids offered to that agent through an
 `opencode-tools` stdio MCP server (`opencode agent-tools-bridge`, added to the ACP `mcpServers`
 next to your configured servers). The default is empty: nothing is exposed. Only ids in
-`tool-exposure.ts` (present, browser, task/query and consult tools) can be selected; shell and
+`tool-exposure.ts` (interaction, present, browser, task/query and consult tools) can be selected; shell and
 edit tools never appear. Select them per agent in **Config > External Agents**.
 
 - The bridge calls back into this sidecar (`/agent-backend/bridge/*`). Calls run with a real
@@ -151,6 +151,13 @@ edit tools never appear. Select them per agent in **Config > External Agents**.
   credentials through its environment. Treat the adapter as trusted.
 - Consult tools are withheld inside a nested consultation (`OPENCODE_BRIDGE_DEPTH`).
 - Changes apply to agent processes started afterwards.
+
+To let an ACP agent ask a multiple-choice question, enable **User interaction → question**
+for that agent (or add `"question"` to `agent_backends.<advisor>.tools`). In a new ACP
+session OpenCode guides the agent to use the MCP `question` tool. The normal question
+dock shows the choices and returns the answer to the agent in the same turn. This
+requires an adapter that loads the `opencode-tools` MCP server; the agent's own
+`ask_question` tool and numbered lists in chat are not converted to question requests.
 
 ## Verification
 

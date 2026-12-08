@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/unstable/httpapi"
 import { InstallStatus, PrepareInput, PreparedInstall, ProbeInput, ProbeResult } from "@/agent-backend/install-schema"
+import { TOOL_GROUPS } from "@/agent-backend/tool-exposure"
 import { Advisor } from "@/session/external-schema"
 import { AgentSessionList, AgentSessionPreview, ChannelOptions } from "@/session/channel-schema"
 import { Authorization } from "../middleware/authorization"
@@ -8,7 +9,7 @@ import { InstanceContextMiddleware } from "../middleware/instance-context"
 import { WorkspaceRoutingMiddleware, WorkspaceRoutingQuery } from "../middleware/workspace-routing"
 import { InvalidRequestError, ConflictError, UpstreamError, ForbiddenError } from "../errors"
 
-const ToolGroupSchema = Schema.Literals(["present", "browser", "task", "consult"])
+const ToolGroupSchema = Schema.Literals(TOOL_GROUPS)
 const ExposableTool = Schema.Struct({ id: Schema.String, group: ToolGroupSchema, description: Schema.String })
 const BridgeTarget = Schema.Struct({
   advisor: Advisor,

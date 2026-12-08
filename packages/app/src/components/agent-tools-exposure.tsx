@@ -5,9 +5,7 @@ import { useLanguage } from "@/context/language"
 import { AgentSettingsCard } from "./agent-settings-layout"
 import type { AdvisorID } from "./agent-backend-settings"
 
-type Group = "present" | "browser" | "task" | "consult"
-
-const GROUPS: Group[] = ["present", "browser", "task", "consult"]
+const GROUPS = ["interaction", "present", "browser", "task", "consult"] as const
 
 /**
  * Per-agent opt-in list of OpenCode tools offered through the `opencode-tools`

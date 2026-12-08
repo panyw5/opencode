@@ -7331,7 +7331,7 @@ export type AgentBackendToolsResponses = {
    */
   200: Array<{
     id: string
-    group: "present" | "browser" | "task" | "consult"
+    group: "interaction" | "present" | "browser" | "task" | "consult"
     description: string
   }>
 }

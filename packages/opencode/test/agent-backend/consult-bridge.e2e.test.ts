@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import path from "node:path"
 import { tmpdir } from "../fixture/fixture"
 
-test("an ACP session agent sends a curated consult prompt through the real MCP bridge", async () => {
+test("an ACP session agent can consult and ask the user through the real MCP bridge", async () => {
   const fixture = path.resolve(import.meta.dir, "../fixture")
   const advisorLog = "advisor-acp.jsonl"
   await using workspace = await tmpdir({
@@ -13,7 +13,7 @@ test("an ACP session agent sends a curated consult prompt through the real MCP b
         codex: {
           type: "acp",
           command: [process.execPath, path.join(fixture, "acp-consult-bridge.mjs")],
-          tools: ["claude_consult"],
+          tools: ["claude_consult", "question"],
         },
         claude: {
           type: "acp",
@@ -35,6 +35,7 @@ test("an ACP session agent sends a curated consult prompt through the real MCP b
         OPENCODE_CLI_PATH: "",
         OPENCODE_CONFIG_CONTENT: "{}",
         OPENCODE_DISABLE_MODELS_FETCH: "true",
+        OPENCODE_CLIENT: "desktop",
         OPENCODE_SERVER_USERNAME: "opencode",
         OPENCODE_SERVER_PASSWORD: password,
         XDG_CONFIG_HOME: path.join(workspace.path, "config"),
@@ -46,7 +47,7 @@ test("an ACP session agent sends a curated consult prompt through the real MCP b
   )
   const diagnostics = new Response(server.stderr).text()
   const output = server.stdout.pipeThrough(new TextDecoderStream()).getReader()
-  const timeout = setTimeout(() => server.kill(), 25_000)
+  const timeout = setTimeout(() => server.kill("SIGKILL"), 25_000)
   try {
     let startup = ""
     let url: string | undefined
@@ -56,9 +57,9 @@ test("an ACP session agent sends a curated consult prompt through the real MCP b
       startup += chunk.value
       url = startup.match(/opencode server listening on (http:\/\/127\.0\.0\.1:\d+)/)?.[1]
     }
-    const request = async (route: string, body?: unknown) => {
+    const request = async (route: string, body?: unknown, method = body === undefined ? "GET" : "POST") => {
       const response = await fetch(`${url}${route}`, {
-        method: body === undefined ? "GET" : "POST",
+        method,
         headers: {
           authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`,
           "content-type": "application/json",
@@ -96,9 +97,54 @@ test("an ACP session agent sends a curated consult prompt through the real MCP b
       text: "You are an external advisor consulted by OpenCode. Do not modify files.\n\nSuggest a concise title for the fixture README.",
     }])
     expect(trace).not.toContain("ACP_PARENT_ONLY_MARKER")
+
+    const catalog = await request("/agent-backend/tools")
+    expect(catalog).toContainEqual(expect.objectContaining({ id: "question", group: "interaction" }))
+    for (const action of ["reply", "reject"] as const) {
+      const turn = request(`/session/${id}/message`, {
+        parts: [{ type: "text", text: action === "reply" ? "ACP_QUESTION_FIXTURE" : "ACP_QUESTION_FIXTURE_REJECT" }],
+      })
+      try {
+        let pending: { id: string; sessionID: string; questions: unknown[] } | undefined
+        await Promise.race([
+          turn.then(() => { throw new Error("ACP turn ended without waiting for the user") }),
+          (async () => {
+            const deadline = Date.now() + 5_000
+            while (Date.now() < deadline) {
+              pending = (await request("/question")).find((item: { sessionID: string }) => item.sessionID === id)
+              if (pending) return
+              await Bun.sleep(30)
+            }
+            throw new Error("ACP question was never registered")
+          })(),
+        ])
+        if (!pending) throw new Error("Missing pending question")
+        expect(pending.questions).toContainEqual(expect.objectContaining({ question: "Which check should run next?" }))
+        await request(
+          `/question/${pending.id}/${action}`,
+          action === "reply" ? { answers: [["Review changes"]] } : undefined,
+          "POST",
+        )
+        const answer = await turn
+        expect(answer.parts).toContainEqual(expect.objectContaining({ type: "text", text: "ACP_BRIDGE_QUESTION_OK" }))
+        expect(answer.parts).toContainEqual(expect.objectContaining({
+          type: "tool",
+          tool: "question",
+          state: action === "reply"
+            ? expect.objectContaining({
+                status: "completed",
+                metadata: expect.objectContaining({ answers: [["Review changes"]] }),
+              })
+            : expect.objectContaining({ status: "error" }),
+        }))
+        expect(await request("/question")).toEqual([])
+      } finally {
+        void turn.catch(() => {})
+      }
+    }
   } finally {
     clearTimeout(timeout)
-    server.kill()
+    server.kill("SIGKILL")
     await output.cancel()
     await server.exited
     await diagnostics

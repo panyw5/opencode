@@ -4,11 +4,13 @@
  * `agent_backends.<advisor>.tools`; only ids listed here can ever be exposed,
  * so shell/edit style tools (which every agent already has natively) never appear.
  */
-export type ToolGroup = "present" | "browser" | "task" | "consult"
+export const TOOL_GROUPS = ["interaction", "present", "browser", "task", "consult"] as const
+export type ToolGroup = (typeof TOOL_GROUPS)[number]
 
 export const BRIDGE_SERVER_NAME = "opencode-tools"
 
 const GROUPS: Record<ToolGroup, readonly string[]> = {
+  interaction: ["question"],
   present: ["present_file", "present_diagram", "present_task", "generate_image"],
   browser: [
     "browser_navigate",
@@ -47,8 +49,6 @@ const GROUPS: Record<ToolGroup, readonly string[]> = {
     "gpt_pro_consult",
   ],
 }
-
-export const TOOL_GROUPS = Object.keys(GROUPS) as ToolGroup[]
 
 export const EXPOSABLE_TOOLS: ReadonlyArray<{ id: string; group: ToolGroup }> = TOOL_GROUPS.flatMap((group) =>
   GROUPS[group].map((id) => ({ id, group })),
