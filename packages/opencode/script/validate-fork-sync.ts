@@ -155,6 +155,7 @@ if (process.argv[2] === "server") {
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(15_000),
     })
+    if (route === "/experimental/workspace/warp") console.log(`SYNC_WARP_HEADERS status=${response.status}`)
     const data = response.status === 204 ? undefined : await response.json()
     return { status: response.status, data }
   }
@@ -202,22 +203,24 @@ if (process.argv[2] === "server") {
       "plain-session-replicated",
       async () => (await graph(replica!, detached.id))?.nodes.some((node: any) => node.id === detached.id) || undefined,
     )
-    await until("plain-session-handoff", async () => {
-      const warp = await call(replica!, "/experimental/workspace/warp", { sessionID: detached.id, id: null })
-      if (warp.status === 204) return true
-      assert.equal(warp.status, 400, JSON.stringify(warp.data))
-      assert.match(
-        warp.data?.data?.message ?? "",
-        /Final authoritative checkpoint|Source ownership or checkpoint changed/,
-      )
-      assert.equal(
-        (await api(replica!, `/session/${detached.id}`)).workspaceID,
-        workspace,
-        "A rejected fence must not claim ownership",
-      )
-      console.log("SYNC_CHECK concurrent-fence-rejected-with-owner-preserved")
-      return undefined
-    })
+    const detach = (id: string, label: string) =>
+      until(label, async () => {
+        const warp = await call(replica!, "/experimental/workspace/warp", { sessionID: id, id: null })
+        if (warp.status === 204) return true
+        assert.equal(warp.status, 400, JSON.stringify(warp.data))
+        assert.match(
+          warp.data?.data?.message ?? "",
+          /Final authoritative checkpoint|Source ownership or checkpoint changed/,
+        )
+        assert.equal(
+          (await api(replica!, `/session/${id}`)).workspaceID,
+          workspace,
+          "A rejected fence must not claim ownership",
+        )
+        console.log("SYNC_CHECK concurrent-fence-rejected-with-owner-preserved")
+        return undefined
+      })
+    await detach(detached.id, "plain-session-handoff")
     await api(replica, `/session/${detached.id}`, { title: "Locally owned takeover" }, "PATCH")
     assert.equal((await api(replica, `/session/${detached.id}`)).workspaceID, undefined)
     await api(authority, `/session/${detached.id}`, { title: "Old authority must not overwrite takeover" }, "PATCH")
@@ -314,6 +317,36 @@ if (process.argv[2] === "server") {
     )
     feedAbort.abort()
     await reading
+    const conflict = await call(replica, "/experimental/workspace/warp", { sessionID: detached.id, id: workspace })
+    assert.equal(conflict.status, 400, "A divergent return must not acknowledge import/steal")
+    assert.match(JSON.stringify(conflict.data), /SYNC_REPLAY_CONFLICT/)
+    assert.equal((await api(replica, `/session/${detached.id}`)).workspaceID, undefined)
+    assert.equal((await api(replica, `/session/${detached.id}`)).title, "Locally owned takeover")
+    assert.equal((await api(authority, `/session/${detached.id}`)).title, "Excluded old grant metadata")
+    console.log("SYNC_CHECK divergent-return-refused-with-both-histories-preserved")
+    const clean = await api(authority, "/session", { title: "Clean remote return" })
+    await until(
+      "clean-session-replicated",
+      async () => (await graph(replica!, clean.id))?.nodes.some((node: any) => node.id === clean.id) || undefined,
+    )
+    await detach(clean.id, "clean-session-handoff")
+    const markers = ["Clean return input 1", "Clean return input 2", "Clean return input 3"]
+    for (const text of markers)
+      await api(replica, `/session/${clean.id}/message`, {
+        noReply: true,
+        model: { providerID: "opencode", modelID: "minimax-m2.5-free" },
+        parts: [{ type: "text", text }],
+      })
+    await api(replica, `/session/${clean.id}`, { title: "Clean return marker" }, "PATCH")
+    const returned = await call(replica, "/experimental/workspace/warp", { sessionID: clean.id, id: workspace })
+    assert.equal(returned.status, 204, JSON.stringify(returned.data))
+    assert.equal((await api(replica, `/session/${clean.id}`)).workspaceID, workspace)
+    assert.equal((await api(authority, `/session/${clean.id}`)).workspaceID, workspace)
+    assert.equal((await api(authority, `/session/${clean.id}`)).title, "Clean return marker")
+    const messages = await api(authority, `/session/${clean.id}/message`)
+    for (const text of markers)
+      assert.ok(messages.some((message: any) => message.parts.some((part: any) => part.text === text)))
+    console.log("SYNC_CHECK verified-multibatch-return-preserves-local-inputs")
     const result = {
       root,
       directory,
@@ -330,6 +363,8 @@ if (process.argv[2] === "server") {
       onlineSourceDeleted: true,
       detachedIndependent: true,
       detachedID: detached.id,
+      divergentReturnRefused: true,
+      cleanReturn: clean.id,
     }
     await writeFile(path.join(root, "result.json"), JSON.stringify(result, null, 2))
     console.log(`SYNC_PASS ${JSON.stringify(result)}`)

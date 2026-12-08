@@ -425,6 +425,8 @@ import type {
   SessionUserMessageIndexErrors,
   SessionUserMessageIndexResponses,
   SubtaskPartInput,
+  SyncCapabilitiesErrors,
+  SyncCapabilitiesResponses,
   SyncCheckpointErrors,
   SyncCheckpointResponses,
   SyncHistoryListErrors,
@@ -8152,6 +8154,36 @@ export class History extends HeyApiClient {
 
 export class Sync extends HeyApiClient {
   /**
+   * Inspect scoped sync import capabilities
+   *
+   * Metadata-only peer negotiation. Verified workspace imports must target this exact project/workspace scope.
+   */
+  public capabilities<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<SyncCapabilitiesResponses, SyncCapabilitiesErrors, ThrowOnError>({
+      url: "/sync/capabilities",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
    * Reconcile authorized workspace projections
    *
    * Versioned authoritative manifest and changed current projections. Pull only; no replay upload. Peers must support this protocol to reconcile scope revocation.
@@ -8223,7 +8255,7 @@ export class Sync extends HeyApiClient {
   /**
    * Replay sync events
    *
-   * Validate and replay a complete sync event history.
+   * Validate and replay a complete sync event history. Workspace imports require a matching stored prefix; divergent or unprovable history returns SYNC_REPLAY_CONFLICT without merging.
    */
   public replay<ThrowOnError extends boolean = false>(
     parameters?: {
@@ -8240,6 +8272,7 @@ export class Sync extends HeyApiClient {
         }
       }>
       workspaceImport?: boolean
+      expectedWorkspace?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -8261,6 +8294,7 @@ export class Sync extends HeyApiClient {
             },
             { in: "body", key: "events" },
             { in: "body", key: "workspaceImport" },
+            { in: "body", key: "expectedWorkspace" },
           ],
         },
       ],
@@ -8287,6 +8321,7 @@ export class Sync extends HeyApiClient {
       directory?: string
       workspace?: string
       sessionID?: string
+      expectedWorkspace?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -8298,6 +8333,7 @@ export class Sync extends HeyApiClient {
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
             { in: "body", key: "sessionID" },
+            { in: "body", key: "expectedWorkspace" },
           ],
         },
       ],

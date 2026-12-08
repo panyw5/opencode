@@ -9,10 +9,16 @@ import { EventSequenceTable } from "@/sync/event.sql"
 import { SessionTable } from "@/session/session.sql"
 import { and } from "drizzle-orm"
 import { eq } from "drizzle-orm"
-import { Effect, Scope } from "effect"
+import { Cause, Effect, Scope } from "effect"
 import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
-import { HistoryPayload, ReplayPayload, SessionPayload, SyncCheckpointRequired } from "../groups/sync"
+import {
+  HistoryPayload,
+  ReplayPayload,
+  SessionPayload,
+  SyncCheckpointRequired,
+  SyncReplayConflict,
+} from "../groups/sync"
 import { SyncCheckpoint } from "@/sync/checkpoint"
 import * as Log from "@opencode-ai/core/util/log"
 
@@ -41,6 +47,13 @@ export const syncHandlers = HttpApiBuilder.group(InstanceHttpApi, "sync", (handl
       }))
       const source = events[0].aggregateID
       const currentScope = yield* SessionGraph.currentScope({ scope: "project" })
+      if (ctx.payload.expectedWorkspace && ctx.payload.expectedWorkspace !== currentScope.workspaceID)
+        return yield* new SyncReplayConflict({
+          code: "SYNC_REPLAY_CONFLICT",
+          message: "Workspace import target scope changed.",
+          aggregateID: source,
+          seq: events[0].seq,
+        })
       if (ctx.payload.workspaceImport && !currentScope.workspaceID) return yield* new HttpApiError.BadRequest({})
       yield* Effect.try({
         try: () => SyncScope.authorizeReplay(currentScope, events, { workspaceImport: ctx.payload.workspaceImport }),
@@ -56,21 +69,46 @@ export const syncHandlers = HttpApiBuilder.group(InstanceHttpApi, "sync", (handl
       yield* sync
         .replayAll(events, {
           publish: false,
+          verifyPrefix: !!ctx.payload.workspaceImport,
           ...(ctx.payload.workspaceImport ? { ownerID: currentScope.workspaceID } : {}),
         })
-        .pipe(Effect.catchCause(() => Effect.fail(new HttpApiError.BadRequest({}))))
+        .pipe(
+          Effect.catchCause((cause): Effect.Effect<never, HttpApiError.BadRequest | SyncReplayConflict> => {
+            const error = Cause.squash(cause)
+            return error instanceof SyncEvent.ReplayConflict
+              ? Effect.fail(
+                  new SyncReplayConflict({
+                    code: "SYNC_REPLAY_CONFLICT",
+                    message: error.message,
+                    aggregateID: error.aggregateID,
+                    seq: error.seq,
+                  }),
+                )
+              : Effect.fail(new HttpApiError.BadRequest({}))
+          }),
+        )
       log.info("sync replay complete", {
         sessionID: source,
         events: events.length,
         first: events[0]?.seq,
         last: events.at(-1)?.seq,
       })
-      return { sessionID: source }
+      return {
+        sessionID: source,
+        ...(ctx.payload.workspaceImport ? { verified: true as const, workspaceID: currentScope.workspaceID } : {}),
+      }
     })
 
     const steal = Effect.fn("SyncHttpApi.steal")(function* (ctx: { payload: typeof SessionPayload.Type }) {
       const workspaceID = yield* InstanceState.workspaceID
       if (!workspaceID) return yield* new HttpApiError.BadRequest({})
+      if (ctx.payload.expectedWorkspace && ctx.payload.expectedWorkspace !== workspaceID)
+        return yield* new SyncReplayConflict({
+          code: "SYNC_REPLAY_CONFLICT",
+          message: "Workspace handoff target scope changed.",
+          aggregateID: ctx.payload.sessionID,
+          seq: 0,
+        })
       const currentScope = yield* SessionGraph.currentScope({ scope: "project" })
       const imported = Database.use((db) =>
         db
@@ -101,7 +139,7 @@ export const syncHandlers = HttpApiBuilder.group(InstanceHttpApi, "sync", (handl
         workspaceID,
       })
 
-      return { sessionID: ctx.payload.sessionID }
+      return { sessionID: ctx.payload.sessionID, workspaceID }
     })
 
     const history = Effect.fn("SyncHttpApi.history")(function* (ctx: { payload: typeof HistoryPayload.Type }) {
@@ -123,6 +161,16 @@ export const syncHandlers = HttpApiBuilder.group(InstanceHttpApi, "sync", (handl
     })
 
     return handlers
+      .handle("capabilities", () =>
+        SessionGraph.currentScope({ scope: "project" }).pipe(
+          Effect.map((scope) => ({
+            version: 1 as const,
+            projectID: scope.projectID,
+            ...(scope.workspaceID ? { workspaceID: scope.workspaceID } : {}),
+            workspaceImport: "verified-prefix-v1" as const,
+          })),
+        ),
+      )
       .handle("start", start)
       .handle("replay", replay)
       .handle("steal", steal)

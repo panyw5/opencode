@@ -52,6 +52,12 @@ export type Properties<Def extends Definition = Definition> = EffectSchema.Schem
 
 export type SerializedEvent<Def extends Definition = Definition> = Event<Def> & { type: string }
 
+export class ReplayConflict extends EffectSchema.TaggedErrorClass<ReplayConflict>()("ReplayConflict", {
+  aggregateID: EffectSchema.String,
+  seq: EffectSchema.Int,
+  message: EffectSchema.String,
+}) {}
+
 type ProjectorFunc = (db: Database.TxOrDb, data: unknown, event: Event, context: { replay: boolean }) => void
 type ConvertEvent = (type: string, data: Event["data"]) => unknown | Promise<unknown>
 
@@ -78,10 +84,13 @@ export interface Interface {
     data: Event<Def>["data"],
     options?: { publish?: boolean; awaitPublish?: boolean },
   ) => Effect.Effect<void>
-  readonly replay: (event: SerializedEvent, options?: { publish: boolean; ownerID?: string }) => Effect.Effect<void>
+  readonly replay: (
+    event: SerializedEvent,
+    options?: { publish: boolean; ownerID?: string; verifyPrefix?: boolean },
+  ) => Effect.Effect<void>
   readonly replayAll: (
     events: SerializedEvent[],
-    options?: { publish: boolean; ownerID?: string },
+    options?: { publish: boolean; ownerID?: string; verifyPrefix?: boolean },
   ) => Effect.Effect<string | undefined>
   readonly remove: (aggregateID: string) => Effect.Effect<void>
   readonly claim: (aggregateID: string, ownerID: string) => Effect.Effect<void>
@@ -200,7 +209,29 @@ export const layer = Layer.effect(Service)(
       )
 
       const latest = row?.seq ?? -1
-      if (event.seq <= latest) return
+      const conflict = () =>
+        new ReplayConflict({
+          aggregateID: event.aggregateID,
+          seq: event.seq,
+          message: "Replay history conflicts with the stored journal or its ownership.",
+        })
+      if (options?.verifyPrefix && row?.ownerID && row.ownerID !== options.ownerID) throw conflict()
+      if (event.seq <= latest) {
+        if (options?.verifyPrefix) {
+          const stored = Database.use((db) => db.select().from(EventTable).where(eq(EventTable.id, event.id)).get())
+          if (
+            !stored ||
+            stored.aggregate_id !== event.aggregateID ||
+            stored.seq !== event.seq ||
+            stored.type !== event.type ||
+            comparableData(def, stored.data) !== comparableData(def, event.data)
+          ) {
+            log.warn("replay prefix conflict", { aggregateID: event.aggregateID, seq: event.seq })
+            throw conflict()
+          }
+        }
+        return
+      }
 
       if (row?.ownerID && row.ownerID !== options?.ownerID) {
         return
@@ -457,6 +488,21 @@ export function encodeData(def: Definition, data: unknown): Record<string, unkno
   return EffectSchema.encodeSync(def.schema as EffectSchema.Codec<unknown>)(value) as Record<string, unknown>
 }
 
+function comparableData(def: Definition, data: unknown): string {
+  const encoded = encodeData(def, decodeData(versionedType(def.type, def.version), data))
+  const canonical = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(canonical)
+    if (value && typeof value === "object")
+      return Object.fromEntries(
+        Object.entries(value)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([key, value]) => [key, canonical(value)]),
+      )
+    return value
+  }
+  return JSON.stringify(canonical(JSON.parse(JSON.stringify(encoded))))
+}
+
 function process<Def extends Definition>(
   def: Def,
   event: Event<Def>,
@@ -493,7 +539,10 @@ function process<Def extends Definition>(
         })
         .onConflictDoUpdate({
           target: EventSequenceTable.aggregate_id,
-          set: { seq: event.seq },
+          set: {
+            seq: event.seq,
+            ...(options.replay && options.ownerID !== undefined ? { owner_id: options.ownerID } : {}),
+          },
         })
         .run()
       tx.insert(EventTable)

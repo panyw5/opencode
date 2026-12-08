@@ -4,7 +4,7 @@ import fs from "node:fs/promises"
 import Http from "node:http"
 import path from "node:path"
 import { NodeHttpServer } from "@effect/platform-node"
-import { Deferred, Effect, Exit, Fiber, Layer, Schema } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer, Schema, Stream } from "effect"
 import { FetchHttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { eq } from "drizzle-orm"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
@@ -1016,6 +1016,7 @@ describe("workspace CRUD", () => {
 
   it.live("sessionWarp syncs previous remote history, replays it, steals, and claims the sequence", () => {
     const calls: FetchCall[] = []
+    let peer: { projectID: string; workspaceID: string }
     let historySessionID: SessionID | undefined
     let historyNextSeq = 0
     return Effect.gen(function* () {
@@ -1031,13 +1032,19 @@ describe("workspace CRUD", () => {
             json: bodyText ? JSON.parse(bodyText) : undefined,
           }
           calls.push(call)
+          if (call.url.pathname === "/warp-target/sync/capabilities")
+            return yield* HttpServerResponse.json({ version: 1, ...peer, workspaceImport: "verified-prefix-v1" })
           if (call.url.pathname === "/warp-source/sync/checkpoint")
             return yield* HttpServerResponse.json(fixtureCheckpoint(call.url, "from source history"))
           if (call.url.pathname === "/warp-source/vcs/diff/raw") return HttpServerResponse.text("remote patch")
           if (call.url.pathname === "/warp-target/sync/replay")
-            return yield* HttpServerResponse.json({ sessionID: "ok" })
+            return yield* HttpServerResponse.json({
+              sessionID: call.json.events[0].aggregateID,
+              workspaceID: peer.workspaceID,
+              verified: true,
+            })
           if (call.url.pathname === "/warp-target/sync/steal")
-            return yield* HttpServerResponse.json({ sessionID: "ok" })
+            return yield* HttpServerResponse.json({ sessionID: call.json.sessionID, workspaceID: peer.workspaceID })
           if (call.url.pathname === "/warp-target/vcs/apply") return yield* HttpServerResponse.json({ applied: true })
           return HttpServerResponse.text("unexpected", { status: 500 })
         }),
@@ -1053,6 +1060,7 @@ describe("workspace CRUD", () => {
             const targetType = unique("warp-remote-target")
             const previous = workspaceInfo(instance.project.id, previousType)
             const target = workspaceInfo(instance.project.id, targetType, { directory: "remote-target-dir" })
+            peer = { projectID: instance.project.id, workspaceID: target.id }
             insertWorkspace(previous)
             insertWorkspace(target)
             registerAdapter(instance.project.id, previousType, remoteAdapter(`${url}/warp-source`).adapter)
@@ -1065,15 +1073,16 @@ describe("workspace CRUD", () => {
             yield* workspace.sessionWarp({ workspaceID: target.id, sessionID: session.id, copyChanges: true })
 
             expect(calls.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
+              "GET /warp-target/sync/capabilities",
               "POST /warp-source/sync/checkpoint",
               "GET /warp-source/vcs/diff/raw",
               "POST /warp-target/vcs/apply",
               "POST /warp-target/sync/replay",
               "POST /warp-target/sync/steal",
             ])
-            expect(calls[0].json).toEqual({})
-            expect(calls[2].json).toEqual({ patch: "remote patch" })
-            expect(calls[3].json).toMatchObject({
+            expect(calls[1].json).toEqual({})
+            expect(calls[3].json).toEqual({ patch: "remote patch" })
+            expect(calls[4].json).toMatchObject({
               directory: "remote-target-dir",
               events: [
                 {
@@ -1088,7 +1097,7 @@ describe("workspace CRUD", () => {
                 },
               ],
             })
-            expect(calls[4].json).toEqual({ sessionID: session.id })
+            expect(calls[5].json).toEqual({ sessionID: session.id, expectedWorkspace: target.id })
             expect((yield* sessionSvc.get(session.id)).title).toBe("from source history")
             expect(sessionSequenceOwner(session.id)).toBe(target.id)
           }),
@@ -1099,22 +1108,82 @@ describe("workspace CRUD", () => {
 })
 
 describe("checkpoint handoff admission", () => {
+  for (const mode of ["old-peer", "wrong-scope", "missing-ack"])
+    it.live(`unverified destination cannot steal or resume ownership: ${mode}`, () => {
+      let peer: { projectID: string; workspaceID: string }
+      const calls: string[] = []
+      return Effect.gen(function* () {
+        yield* HttpServer.serveEffect()(
+          Effect.gen(function* () {
+            const req = yield* HttpServerRequest.HttpServerRequest
+            const path = new URL(req.url, "http://localhost").pathname
+            calls.push(path)
+            if (path === "/sync/capabilities") {
+              if (mode === "old-peer") return HttpServerResponse.empty({ status: 404 })
+              return yield* HttpServerResponse.json({
+                version: 1,
+                ...peer,
+                workspaceID: mode === "wrong-scope" ? "wrk_other" : peer.workspaceID,
+                workspaceImport: "verified-prefix-v1",
+              })
+            }
+            if (path === "/sync/replay") return yield* HttpServerResponse.json({ sessionID: "legacy-ok" })
+            return HttpServerResponse.empty({ status: 500 })
+          }),
+        )
+        const url = yield* serverUrl()
+        yield* provideTmpdirInstance(
+          () =>
+            Effect.gen(function* () {
+              const instance = yield* requireInstance
+              const workspace = yield* Workspace.Service
+              const sessions = yield* SessionNs.Service
+              const target = workspaceInfo(instance.project.id, unique("unverified-target"))
+              peer = { projectID: instance.project.id, workspaceID: target.id }
+              insertWorkspace(target)
+              registerAdapter(instance.project.id, target.type, remoteAdapter(url).adapter)
+              const a = yield* sessions.create({ title: "remain local" })
+              const owner = sessionSequenceOwner(a.id)
+              expect(
+                (yield* Effect.exit(workspace.sessionWarp({ sessionID: a.id, workspaceID: target.id })))._tag,
+              ).toBe("Failure")
+              expect((yield* sessions.get(a.id)).workspaceID).toBeUndefined()
+              expect(sessionSequenceOwner(a.id)).toBe(owner)
+              expect(calls).toEqual(
+                mode === "missing-ack" ? ["/sync/capabilities", "/sync/replay"] : ["/sync/capabilities"],
+              )
+            }),
+          { git: true },
+        )
+      })
+    })
   it.live("an acknowledged handoff can retry the same destination after remote replay fails", () => {
     let packet: ReturnType<typeof SyncCheckpoint.produce>
+    let peer: { projectID: string; workspaceID: string }
     let attempts = 0
     return Effect.gen(function* () {
       yield* HttpServer.serveEffect()(
         Effect.gen(function* () {
           const req = yield* HttpServerRequest.HttpServerRequest
           const url = new URL(req.url, "http://localhost")
+          if (url.pathname === "/target/sync/capabilities")
+            return yield* HttpServerResponse.json({ version: 1, ...peer, workspaceImport: "verified-prefix-v1" })
           if (url.pathname === "/source/sync/checkpoint") return yield* HttpServerResponse.json(packet)
           if (url.pathname === "/target/sync/replay") {
+            const body = yield* req.json as Effect.Effect<{ events: { aggregateID: string }[] }>
             attempts++
             return attempts === 1
               ? HttpServerResponse.text("retry", { status: 502 })
-              : yield* HttpServerResponse.json({ sessionID: "ok" })
+              : yield* HttpServerResponse.json({
+                  sessionID: body.events[0].aggregateID,
+                  workspaceID: peer.workspaceID,
+                  verified: true,
+                })
           }
-          if (url.pathname === "/target/sync/steal") return yield* HttpServerResponse.json({ sessionID: "ok" })
+          if (url.pathname === "/target/sync/steal") {
+            const body = yield* req.json as Effect.Effect<{ sessionID: string }>
+            return yield* HttpServerResponse.json({ sessionID: body.sessionID, workspaceID: peer.workspaceID })
+          }
           return HttpServerResponse.empty({ status: 404 })
         }),
       )
@@ -1127,6 +1196,7 @@ describe("checkpoint handoff admission", () => {
             const sessions = yield* SessionNs.Service
             const previous = workspaceInfo(instance.project.id, unique("retry-source"))
             const target = workspaceInfo(instance.project.id, unique("retry-target"))
+            peer = { projectID: instance.project.id, workspaceID: target.id }
             insertWorkspace(previous)
             insertWorkspace(target)
             registerAdapter(instance.project.id, previous.type, remoteAdapter(`${url}/source`).adapter)
@@ -1889,6 +1959,77 @@ describe("workspace sync state", () => {
       )
     })
   })
+
+  for (const silence of [false, true])
+    it.live(
+      `SSE body failure or silence reconnects without leaving a dead connected listener: silence=${silence}`,
+      () => {
+        let connections = 0
+        return Effect.gen(function* () {
+          const disconnect = yield* Deferred.make<void>()
+          yield* HttpServer.serveEffect()(
+            Effect.gen(function* () {
+              const req = yield* HttpServerRequest.HttpServerRequest
+              const url = new URL(req.url, "http://localhost")
+              if (url.pathname === "/sync/checkpoint") return yield* HttpServerResponse.json(fixtureCheckpoint(url))
+              if (url.pathname === "/global/event") {
+                connections++
+                if (connections > 1) return HttpServerResponse.fromWeb(eventStreamResponse())
+                return HttpServerResponse.stream(
+                  Stream.make(new TextEncoder().encode('data: {"payload":{"type":"server.connected"}}\n\n')).pipe(
+                    Stream.concat(
+                      Stream.fromEffect(
+                        silence
+                          ? Effect.never
+                          : Deferred.await(disconnect).pipe(
+                              Effect.andThen(Effect.fail(new Error("fixture transport reset"))),
+                            ),
+                      ),
+                    ),
+                  ),
+                  { contentType: "text/event-stream" },
+                )
+              }
+              return HttpServerResponse.empty({ status: 404 })
+            }),
+          )
+          const url = yield* serverUrl()
+          yield* provideTmpdirInstance(
+            () =>
+              Effect.gen(function* () {
+                const instance = yield* requireInstance
+                const workspace = yield* Workspace.Service
+                const sessions = yield* SessionNs.Service
+                const info = workspaceInfo(instance.project.id, unique("body-reconnect"))
+                insertWorkspace(info)
+                registerAdapter(instance.project.id, info.type, remoteAdapter(url).adapter)
+                attachSessionToWorkspace((yield* sessions.create({})).id, info.id)
+                yield* workspace.startWorkspaceSyncing(instance.project.id)
+                yield* eventuallyEffect(
+                  Effect.gen(function* () {
+                    expect((yield* workspace.status()).find((item) => item.workspaceID === info.id)?.status).toBe(
+                      "connected",
+                    )
+                  }),
+                )
+                yield* Deferred.succeed(disconnect, undefined)
+                yield* eventuallyEffect(
+                  Effect.gen(function* () {
+                    expect(connections).toBeGreaterThan(1)
+                    expect((yield* workspace.status()).find((item) => item.workspaceID === info.id)?.status).toBe(
+                      "connected",
+                    )
+                  }),
+                  silence ? 28000 : 1500,
+                )
+                expect(yield* workspace.isSyncing(info.id)).toBe(true)
+                yield* workspace.remove(info.id)
+              }),
+            { git: true },
+          )
+        })
+      },
+    )
 
   it.live("remote connection HTTP failures set error and clear syncing", () =>
     Effect.gen(function* () {

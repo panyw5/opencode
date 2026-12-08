@@ -482,7 +482,16 @@ export const layer = Layer.effect(
           log.info("global sync connected", { workspace: space.name })
           setStatus(space.id, "connected")
 
-          yield* parseSSE(stream, (evt) =>
+          // The peer emits a heartbeat every ten seconds. Half-open bodies must
+          // not keep a dead connection marked connected indefinitely.
+          const watched = stream.pipe(
+            Stream.timeoutOrElse({
+              duration: "25 seconds",
+              orElse: () =>
+                Stream.fail(new SyncHttpError({ message: "Workspace event heartbeat timed out.", status: 408 })),
+            }),
+          )
+          yield* parseSSE(watched, (evt) =>
             Effect.gen(function* () {
               if (!evt || typeof evt !== "object" || !("payload" in evt)) return
               const payload = evt.payload as {
@@ -603,7 +612,20 @@ export const layer = Layer.effect(
       })
 
       while (true) {
-        yield* connect().pipe(Effect.scoped)
+        yield* connect().pipe(
+          Effect.scoped,
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : Effect.sync(() => {
+                  setStatus(space.id, "error")
+                  log.warn("workspace event transport failed; reconnecting", {
+                    workspaceID: space.id,
+                    reason: errorMessage(Cause.squash(cause)).slice(0, 512),
+                  })
+                }),
+          ),
+        )
         // Back off reconnect attempts up to 2 minutes while the workspace
         // stays unavailable.
         yield* Effect.sleep(`${Math.min(120_000, 1_000 * 2 ** attempt)} millis`)
@@ -784,7 +806,11 @@ export const layer = Layer.effect(
 
         const current = yield* db((db) =>
           db
-            .select({ workspaceID: SessionTable.workspace_id, metadata: SessionTable.metadata })
+            .select({
+              workspaceID: SessionTable.workspace_id,
+              metadata: SessionTable.metadata,
+              projectID: SessionTable.project_id,
+            })
             .from(SessionTable)
             .where(eq(SessionTable.id, input.sessionID))
             .get(),
@@ -803,7 +829,8 @@ export const layer = Layer.effect(
 
         if (input.workspaceID) {
           const destination = yield* get(input.workspaceID)
-          if (destination && (yield* WorkspaceAdapterRuntime.target(destination)).type === "remote") {
+          const peer = destination && (yield* WorkspaceAdapterRuntime.target(destination))
+          if (destination && peer?.type === "remote") {
             const fork = yield* db((db) => incidentLineage(db, input.sessionID))
             if (fork)
               return yield* new SessionWarpHttpError({
@@ -813,6 +840,37 @@ export const layer = Layer.effect(
                 workspaceID: input.workspaceID,
                 status: 409,
                 body: "Cross-server lineage transfer is not supported.",
+              })
+            // Negotiate before claiming the source or applying any file changes.
+            const accepted = yield* Effect.gen(function* () {
+              if (current?.projectID !== destination.projectID) return false
+              const response = yield* HttpClient.withScope(http).execute(
+                HttpClientRequest.get(route(peer.url, "/sync/capabilities"), {
+                  headers: new Headers(peer.headers),
+                }),
+              )
+              if (response.status !== 200) return false
+              const body = yield* response.json
+              return Schema.is(
+                Schema.Struct({
+                  version: Schema.Literal(1),
+                  projectID: Schema.Literal(destination.projectID),
+                  workspaceID: Schema.Literal(destination.id),
+                  workspaceImport: Schema.Literal("verified-prefix-v1"),
+                }),
+              )(body)
+            }).pipe(
+              Effect.scoped,
+              Effect.timeout("10 seconds"),
+              Effect.catchCause(() => Effect.succeed(false)),
+            )
+            if (!accepted)
+              return yield* new SessionWarpHttpError({
+                message: "Destination does not confirm verified workspace import in the requested scope.",
+                sessionID: input.sessionID,
+                workspaceID: destination.id,
+                status: 409,
+                body: "Verified-prefix import capability and matching project/workspace are required.",
               })
           }
         }
@@ -1009,6 +1067,7 @@ export const layer = Layer.effect(
                     directory: space.directory ?? "",
                     events,
                     workspaceImport: true,
+                    expectedWorkspace: space.id,
                   }),
                 }),
               )
@@ -1032,6 +1091,24 @@ export const layer = Layer.effect(
                 })
               }
 
+              const acknowledgement = yield* response.json
+              if (
+                !Schema.is(
+                  Schema.Struct({
+                    sessionID: Schema.Literal(input.sessionID),
+                    verified: Schema.Literal(true),
+                    workspaceID: Schema.Literal(space.id),
+                  }),
+                )(acknowledgement)
+              )
+                return yield* new SessionWarpHttpError({
+                  message: "Destination did not verify the imported history.",
+                  workspaceID,
+                  sessionID: input.sessionID,
+                  status: 409,
+                  body: "Missing scoped verified import acknowledgement.",
+                })
+
               log.info("session warp batch posted", {
                 workspaceID: input.workspaceID,
                 sessionID: input.sessionID,
@@ -1046,7 +1123,7 @@ export const layer = Layer.effect(
         const response = yield* http.execute(
           HttpClientRequest.post(route(target.url, "/sync/steal"), {
             headers: new Headers(target.headers),
-            body: HttpBody.jsonUnsafe({ sessionID: input.sessionID }),
+            body: HttpBody.jsonUnsafe({ sessionID: input.sessionID, expectedWorkspace: space.id }),
           }),
         )
         if (response.status < 200 || response.status >= 300) {
@@ -1065,6 +1142,20 @@ export const layer = Layer.effect(
             body,
           })
         }
+
+        const acknowledgement = yield* response.json
+        if (
+          !Schema.is(
+            Schema.Struct({ sessionID: Schema.Literal(input.sessionID), workspaceID: Schema.Literal(space.id) }),
+          )(acknowledgement)
+        )
+          return yield* new SessionWarpHttpError({
+            message: "Destination did not confirm workspace ownership.",
+            workspaceID,
+            sessionID: input.sessionID,
+            status: 409,
+            body: "Missing scoped ownership acknowledgement.",
+          })
 
         yield* sync.claim(input.sessionID, workspaceID)
         yield* sync.run(Session.Event.Updated, { sessionID: input.sessionID, info: { workspaceID } })

@@ -9,6 +9,10 @@
 第三轮最新接口交接为 `specs/session-fork-graph-api-round3.md`：保留 checkpoint v1，
 补上并发拉取/撤权代次、防迟到恢复、拒绝响应头即时撤权与连接请求生命周期。
 
+第四轮最新交接见 `specs/session-fork-graph-api-round4.md`：承接独立审查修复
+`cfd577c8a8`，补迁回时的严格历史前缀验证、对端能力与范围确认、生成 SDK、
+SSE 静默连接监测及实际双后端回归。以该文的最新结果和限制为准。
+
 ## 实际文件
 
 - `packages/opencode/src/session/graph{,-schema,-scope,.sql}.ts`：轻量 DTO、授权范围、图遍历、祖先路径、签名游标、能力提示、图时钟 schema。

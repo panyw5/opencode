@@ -51,6 +51,10 @@ it.instance("V2 journals use their milliseconds codec and replay canonical legac
     const row = history.find((row) => row.type === "session.next.agent.switched.1")!
     expect(row.data.timestamp).toBe(1234)
     const legacy = { ...row, data: { ...row.data, timestamp: "1970-01-01T00:00:01.234Z" } }
+    yield* sync.replayAll([{ ...legacy, id: legacy.id!, aggregateID: legacy.aggregate_id }], {
+      publish: false,
+      verifyPrefix: true,
+    })
     Database.use((db) => db.update(EventTable).set({ data: legacy.data }).where(eq(EventTable.id, row.id)).run())
     expect(SyncScope.history(scope, {}).find((event) => event.id === row.id)?.data.timestamp).toBe(1234)
     Database.transaction((db) => {

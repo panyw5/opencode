@@ -3278,6 +3278,13 @@ export type ProjectTaskMountInput = {
   taskID: string
 }
 
+export type SyncReplayConflict = {
+  code: "SYNC_REPLAY_CONFLICT"
+  message: string
+  aggregateID: string
+  seq: number
+}
+
 export type SyncCheckpointRequired = {
   code: "SYNC_CHECKPOINT_REQUIRED"
   message: string
@@ -13968,6 +13975,39 @@ export type ProjectTaskMountResponses = {
 
 export type ProjectTaskMountResponse = ProjectTaskMountResponses[keyof ProjectTaskMountResponses]
 
+export type SyncCapabilitiesData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/sync/capabilities"
+}
+
+export type SyncCapabilitiesErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type SyncCapabilitiesError = SyncCapabilitiesErrors[keyof SyncCapabilitiesErrors]
+
+export type SyncCapabilitiesResponses = {
+  /**
+   * Success
+   */
+  200: {
+    version: 1
+    projectID: string
+    workspaceID?: string
+    workspaceImport: "verified-prefix-v1"
+  }
+}
+
+export type SyncCapabilitiesResponse = SyncCapabilitiesResponses[keyof SyncCapabilitiesResponses]
+
 export type SyncCheckpointData = {
   body?: {
     [key: string]: string
@@ -14082,6 +14122,7 @@ export type SyncReplayData = {
       }
     }>
     workspaceImport?: boolean
+    expectedWorkspace?: string
   }
   path?: never
   query?: {
@@ -14096,6 +14137,10 @@ export type SyncReplayErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * SyncReplayConflict
+   */
+  409: SyncReplayConflict
 }
 
 export type SyncReplayError = SyncReplayErrors[keyof SyncReplayErrors]
@@ -14106,6 +14151,8 @@ export type SyncReplayResponses = {
    */
   200: {
     sessionID: string
+    verified?: true
+    workspaceID?: string
   }
 }
 
@@ -14114,6 +14161,7 @@ export type SyncReplayResponse = SyncReplayResponses[keyof SyncReplayResponses]
 export type SyncStealData = {
   body?: {
     sessionID: string
+    expectedWorkspace?: string
   }
   path?: never
   query?: {
@@ -14128,6 +14176,10 @@ export type SyncStealErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * SyncReplayConflict
+   */
+  409: SyncReplayConflict
 }
 
 export type SyncStealError = SyncStealErrors[keyof SyncStealErrors]
@@ -14138,6 +14190,7 @@ export type SyncStealResponses = {
    */
   200: {
     sessionID: string
+    workspaceID: string
   }
 }
 
