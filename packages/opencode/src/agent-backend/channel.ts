@@ -7,6 +7,8 @@ import { BackgroundShell } from "@/background/shell"
 import { Config } from "@/config/config"
 import { EffectBridge } from "@/effect/bridge"
 import { InstanceState } from "@/effect/instance-state"
+import { makeRuntime } from "@/effect/run-service"
+import { InstanceLayer } from "@/project/instance-layer"
 import { Permission } from "@/permission"
 import { Plugin } from "@/plugin"
 import { LocationLifecycle } from "@/project/location-lifecycle"
@@ -26,7 +28,8 @@ import * as ExternalAttachment from "@/tool/external-attachment"
 import { pickModel, resolveAdvisorConfig } from "@/tool/external-cli"
 import { ToolRegistry } from "@/tool/registry"
 import type { PromptInput } from "@/session/prompt"
-import { AcpAgentClient, AcpAuthenticationRequired } from "./acp-client"
+import { AcpAgentClient, AcpAuthenticationRequired, AcpSessionBusy } from "./acp-client"
+import { ForkError } from "@/session/fork-schema"
 import { AcpPermission } from "./acp-permission"
 import { AcpTranscript } from "./acp-transcript"
 import { applyAdapterLease, managedAgents } from "./install"
@@ -362,6 +365,17 @@ export const layer = Layer.effect(
       if (Exit.isFailure(result)) {
         yield* stopEntry(entry)
         const error = Cause.squash(result.cause)
+        if (error instanceof AcpSessionBusy) {
+          log.warn(
+            `activation busy session=${session.id} remote=${channel.acpSessionID} fork=${fork?.id ?? "none"} inputSent=false`,
+          )
+          throw new ForkError({
+            code: "ACP_ACTIVATION_BUSY",
+            forkID: fork?.id,
+            message:
+              "Another ACP writer currently owns this session. No input was sent. Retry this same session explicitly after that writer releases it; OpenCode will not close another client or create a replacement.",
+          })
+        }
         if (error instanceof AcpAuthenticationRequired)
           throw new Error(
             `Authentication is required for ${channel.advisor}. Complete it on the backend machine, then retry.`,
@@ -735,6 +749,23 @@ export const defaultLayer = layer.pipe(
   Layer.provide(ToolRegistry.defaultLayer),
   Layer.provide(Config.defaultLayer),
 )
+
+const runtime = makeRuntime(Service, defaultLayer.pipe(Layer.provide(InstanceLayer.layer)))
+
+// Fork preparation uses the same persistent channel as the next prompt. The
+// optional service keeps injected/test layers and production's shared memoMap.
+const forkChannel = (sessionID: SessionID, action: "options" | "dispose") =>
+  Effect.gen(function* () {
+    const local = yield* Effect.serviceOption(Service)
+    if (Option.isSome(local)) return yield* local.value[action](sessionID)
+    const result = yield* Effect.promise((signal) =>
+      runtime.runPromiseExit((svc) => svc[action](sessionID), { signal }),
+    )
+    return yield* result
+  })
+
+export const activateFork = (sessionID: SessionID) => forkChannel(sessionID, "options").pipe(Effect.asVoid)
+export const disposeFork = (sessionID: SessionID) => forkChannel(sessionID, "dispose").pipe(Effect.asVoid)
 
 function promptText(parts: PromptInput["parts"]) {
   const text = parts

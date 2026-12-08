@@ -51,6 +51,19 @@ export const prepare = (input: {
               requestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
             })
           const client = make()
+          const release = (client: AcpAgentClient) =>
+            Effect.promise(() => client.releaseSessions()).pipe(
+              Effect.catchCause(() =>
+                Effect.die(
+                  new ForkError({
+                    code: "ACP_RELEASE_UNCONFIRMED",
+                    forkID: input.info.id,
+                    message:
+                      "The ACP adapter did not acknowledge releasing this session. No prompt was sent. Retry only this same remote identity; no replacement session was created.",
+                  }),
+                ),
+              ),
+            )
           let remoteID = input.info.remoteSessionID
           yield* Effect.acquireUseRelease(
             Effect.succeed(client),
@@ -103,10 +116,11 @@ export const prepare = (input: {
                       .all()
                       .some((row) => {
                         const channel = row.metadata?.channel as { advisor?: string; acpSessionID?: string } | undefined
-                        return channel?.advisor === advisor && channel.acpSessionID === id
+                        return channel?.advisor === advisor && channel.acpSessionID?.trim() === id
                       }),
                   )
-                if (!id || id === input.source.channel?.acpSessionID || collision) {
+                if (!id || id === input.source.channel?.acpSessionID?.trim() || collision) {
+                  if (id) client.forgetSession(id)
                   yield* input.change({ phase: "remote-rejected", remoteOutcome: "known" })
                   throw new ForkError({
                     code: "REMOTE_ID_COLLISION",
@@ -131,50 +145,14 @@ export const prepare = (input: {
                       ),
                   )
                   if (!other) return yield* claimed
+                  client.forgetSession(id)
                   yield* input.change({ phase: "remote-rejected", remoteOutcome: "known" })
                   throw new ForkError({
                     code: "REMOTE_ID_COLLISION",
                     message: "ACP identity is already reserved by another fork",
                   })
                 }
-              }),
-            (c) => Effect.promise(() => c.stop()),
-          )
-          // A fresh process must load exactly the returned ID. No probe prompts and
-          // no fallback to newSession, even when a formerly advertised feature disappears.
-          const restored = make()
-          yield* Effect.acquireUseRelease(
-            Effect.succeed(restored),
-            () =>
-              Effect.gen(function* () {
-                yield* Effect.promise((signal) =>
-                  restored.start(signal, { resumeSessionID: remoteID!, strictResume: true, loadOnly: true }),
-                ).pipe(
-                  Effect.catchCause(() => {
-                    const empty = input.info.strategy === "context-seed"
-                    const code = empty ? "ACP_EMPTY_SESSION_UNRESTORABLE" : "ACP_RESTORE_FAILED"
-                    log.warn("fresh process restore rejected", {
-                      forkID: input.info.id,
-                      code,
-                      remoteIdentityPreserved: true,
-                    })
-                    return Effect.die(
-                      new ForkError({
-                        code,
-                        forkID: input.info.id,
-                        message: empty
-                          ? "The ACP adapter cannot restore the new empty session in a fresh process. No prompt was sent. Explicitly choose context-seed to native OpenCode instead; retry only loads this same remote ID."
-                          : "The ACP adapter cannot restore the forked session in a fresh process. Retry only loads this same remote ID; an explicit native context-seed is available as a separate request.",
-                      }),
-                    )
-                  }),
-                )
-                if (restored.sessionID !== remoteID)
-                  throw new ForkError({ code: "REMOTE_ID_COLLISION", message: "Restore changed the remote identity" })
-                const model = input.info.targetBackend.model ?? cfg.model
-                if (model) yield* Effect.promise(() => restored.setModel(model))
-                if (cfg.mode) yield* Effect.promise(() => restored.setMode(cfg.mode!))
-                yield* input.change({ phase: "remote-restored" })
+                yield* release(client)
               }),
             (c) => Effect.promise(() => c.stop()),
           )
@@ -182,3 +160,35 @@ export const prepare = (input: {
       (lease) => (lease ? Effect.promise(() => lease.release()) : Effect.void),
     )
   }).pipe(Effect.provide(Config.defaultLayer))
+
+export const activate = (info: Info) =>
+  Effect.gen(function* () {
+    const channel = yield* Effect.promise(() => import("@/agent-backend/channel"))
+    // Strict restore happens in the real channel. Do not close/reopen a probe:
+    // Codex may ACK unsubscribe before its writer lease has fully retired.
+    yield* channel.activateFork(info.targetSessionID)
+    log.info("persistent channel activated", { forkID: info.id, remoteIdentityPreserved: true, inputSent: false })
+  }).pipe(
+    Effect.catchCause((cause) => {
+      const error = Cause.squash(cause)
+      if (error instanceof ForkError) return Effect.die(error)
+      const empty = info.strategy === "context-seed"
+      const code = empty ? "ACP_EMPTY_SESSION_UNRESTORABLE" : "ACP_RESTORE_FAILED"
+      log.warn("fresh channel restore rejected", { forkID: info.id, code, remoteIdentityPreserved: true })
+      return Effect.die(
+        new ForkError({
+          code,
+          forkID: info.id,
+          message: empty
+            ? "The ACP adapter cannot restore the new empty session in a fresh process. No prompt was sent. Explicitly choose context-seed to native OpenCode instead; retry only loads this same remote ID."
+            : "The ACP adapter cannot restore the forked session in a fresh process. No prompt was sent. Retry only loads this same remote ID; an explicit native context-seed is available as a separate request.",
+        }),
+      )
+    }),
+  )
+
+export const dispose = (info: Info) =>
+  Effect.gen(function* () {
+    const channel = yield* Effect.promise(() => import("@/agent-backend/channel"))
+    yield* channel.disposeFork(info.targetSessionID)
+  })

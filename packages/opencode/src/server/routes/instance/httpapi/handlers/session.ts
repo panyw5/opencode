@@ -1442,6 +1442,10 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof PromptPayload.Type
     }) {
       yield* requireInput(ctx.params.sessionID, true)
+      // A ready fork's first channel activation can still be refused by an
+      // external writer. Resolve that no-input failure before acknowledging 204.
+      if (SessionLineage.byTarget(ctx.params.sessionID) && (yield* requireSession(ctx.params.sessionID)).channel)
+        yield* mapFork(channelSvc.options(ctx.params.sessionID))
       yield* captureContextLocale(ctx.params.sessionID)
       yield* promptSvc.prompt({ ...ctx.payload, sessionID: ctx.params.sessionID }).pipe(
         Effect.catchCause((cause) =>

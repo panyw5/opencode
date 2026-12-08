@@ -528,6 +528,8 @@ function finish(
               acpSessionID: info.remoteSessionID!,
             },
           })
+          yield* remote.activate(info)
+          info = yield* lineage.change(info, { phase: "remote-restored" })
         }
         if (
           !Database.use((db) =>
@@ -547,6 +549,10 @@ function finish(
       }),
     )
     if (Exit.isSuccess(result)) return result.value
+    if (info.targetBackend.backend === "acp") {
+      const remote = yield* Effect.promise(() => import("./fork-remote"))
+      yield* remote.dispose(info).pipe(Effect.catchCause(() => Effect.void))
+    }
     const cause = Cause.squash(result.cause)
     const unknown = info.phase === "remote-requested" && !info.remoteSessionID
     const code = unknown ? "REMOTE_OUTCOME_UNKNOWN" : cause instanceof ForkError ? cause.code : "FORK_FAILED"

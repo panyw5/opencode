@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline"
-import { appendFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
+import path from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 
 let sessionId = `acp-fixture-${process.pid}`
@@ -7,12 +8,23 @@ let turn = 0
 let pendingPermission
 let authenticated = false
 let mcpNames = []
+let prompted = false
+let loaded = false
+const lease = (id) => path.join(process.env.ACP_FIXTURE_LEASE_DIR, encodeURIComponent(id))
+const own = (id) => {
+  if (!process.env.ACP_FIXTURE_LEASE_DIR) return true
+  mkdirSync(process.env.ACP_FIXTURE_LEASE_DIR, { recursive: true })
+  if (existsSync(lease(id))) return readFileSync(lease(id), "utf8") === String(process.pid)
+  writeFileSync(lease(id), String(process.pid), { flag: "wx" })
+  return true
+}
 const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n")
 const reply = (id, result) => send({ id, result })
 const update = (value, id = sessionId) => send({ method: "session/update", params: { sessionId: id, update: value } })
 const text = (value) => update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: value } })
 const record = (value) => {
-  if (process.env.ACP_FIXTURE_LOG) appendFileSync(process.env.ACP_FIXTURE_LOG, JSON.stringify(value) + "\n")
+  if (process.env.ACP_FIXTURE_LOG)
+    appendFileSync(process.env.ACP_FIXTURE_LOG, JSON.stringify({ ...value, pid: process.pid }) + "\n")
 }
 
 for await (const line of createInterface({ input: process.stdin })) {
@@ -32,6 +44,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       agentCapabilities: {
         loadSession: process.env.ACP_FIXTURE_LOAD_SESSION === "1",
         sessionCapabilities: {
+          ...(process.env.ACP_FIXTURE_CLOSE === "1" ? { close: {} } : {}),
           ...(process.env.ACP_FIXTURE_LIST_SESSIONS === "1" ? { list: {} } : {}),
           ...(process.env.ACP_FIXTURE_FORK ? { fork: process.env.ACP_FIXTURE_FORK === "null" ? null : {} } : {}),
         },
@@ -64,6 +77,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         : process.env.ACP_FIXTURE_FORK === "empty"
           ? ""
           : `forked-${params.sessionId}`
+    if (next && next !== params.sessionId) own(next)
     reply(id, { sessionId: next })
   } else if (method === "session/list") {
     reply(id, {
@@ -84,6 +98,17 @@ for await (const line of createInterface({ input: process.stdin })) {
       ],
     })
   } else if (method === "session/load") {
+    if (process.env.ACP_FIXTURE_BUSY === "structured" || !own(params.sessionId)) {
+      send({
+        id,
+        error: {
+          code: -32600,
+          message: "Writer lease refused",
+          data: { reason: "thread_active_writer", threadId: params.sessionId },
+        },
+      })
+      continue
+    }
     if (process.env.ACP_FIXTURE_EMPTY_UNRESTORABLE === "1" && params.sessionId.startsWith("acp-fixture-")) {
       send({ id, error: { code: -32002, message: "Empty session not persisted" } })
       continue
@@ -98,6 +123,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       })
       continue
     }
+    loaded = true
     sessionId = params.sessionId
     mcpNames = (params.mcpServers ?? []).map((server) => server.name)
     if (process.env.ACP_FIXTURE_REPLAY === "1") {
@@ -128,6 +154,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       send({ id, error: { code: -32000, message: "Authentication required" } })
       continue
     }
+    own(sessionId)
     mcpNames = (params.mcpServers ?? []).map((server) => server.name)
     if (process.env.ACP_FIXTURE_CONFIG_OPTIONS) {
       reply(id, {
@@ -177,7 +204,32 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === "session/set_model" || method === "session/set_mode") reply(id, {})
   else if (method === "session/set_config_option") reply(id, { configOptions: [] })
   else if (method === "session/cancel") record({ cancelled: true })
-  else if (method === "session/prompt") {
+  else if (method === "session/close") {
+    if (process.env.ACP_FIXTURE_CLOSE_FAIL === "1") {
+      send({ id, error: { code: -32603, message: "Release refused" } })
+      continue
+    }
+    // Unsubscribe ACK need not mean the underlying writer has retired yet.
+    // A disposable restore probe would strand this lease before first prompt.
+    if (loaded && !prompted && process.env.ACP_FIXTURE_DEFER_RESTORE_RELEASE === "1") {
+      record({ method: "fixture/deferred-release", sessionID: params.sessionId })
+      reply(id, {})
+      continue
+    }
+    if (process.env.ACP_FIXTURE_CLOSE_GATE && !prompted) {
+      record({ method: "fixture/close-wait", sessionID: params.sessionId, pid: process.pid })
+      while (!existsSync(path.join(process.env.ACP_FIXTURE_CLOSE_GATE, String(process.pid)))) await delay(5)
+    }
+    if (
+      process.env.ACP_FIXTURE_LEASE_DIR &&
+      existsSync(lease(params.sessionId)) &&
+      readFileSync(lease(params.sessionId), "utf8") === String(process.pid)
+    )
+      unlinkSync(lease(params.sessionId))
+    record({ method: "fixture/released", sessionID: params.sessionId, pid: process.pid })
+    reply(id, {})
+  } else if (method === "session/prompt") {
+    prompted = true
     if (process.env.ACP_FIXTURE_PROMPT_EXIT === "1") process.exit(7)
     const prompt = params.prompt[0].text
     turn++

@@ -11,6 +11,9 @@ import { Database, eq } from "@/storage/db"
 import { TestInstance, disposeAllInstances, tmpdirScoped } from "../fixture/fixture"
 import { resetDatabase } from "../fixture/db"
 import { testEffect } from "../lib/effect"
+import { SessionChannel } from "@/agent-backend/channel"
+import path from "node:path"
+import { readFile, unlink, writeFile } from "node:fs/promises"
 
 const it = testEffect(Session.defaultLayer)
 const request = (directory: string, url: string, body?: unknown) =>
@@ -24,6 +27,75 @@ const request = (directory: string, url: string, body?: unknown) =>
     ),
   )
 const json = (response: Response) => Effect.promise(() => response.json())
+
+for (const endpoint of ["message", "prompt_async"]) {
+  it.instance(
+    `ready ACP fork rejects active-writer ${endpoint} before input admission and explicitly retries the same identity`,
+    () =>
+      Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const ctx = yield* TestInstance
+        const source = yield* sessions.create({
+          channel: { kind: "acp", advisor: "codex", acpSessionID: `busy-${endpoint}` },
+        })
+        const response = yield* request(ctx.directory, `/session/${source.id}/fork`, {
+          strategy: "acp-native",
+          target: { backend: "acp", advisor: "codex" },
+          anchor: { kind: "end", basis: "agent-tail" },
+        })
+        expect(response.status).toBe(200)
+        const target = yield* json(response)
+        const operation = SessionLineage.byTarget(target.id)!
+        expect(operation.status).toBe("ready")
+        // Model an idle eviction/restart before another client acquires ownership.
+        yield* SessionChannel.disposeFork(target.id)
+        const lease = path.join(ctx.directory, "leases", `forked-busy-${endpoint}`)
+        yield* Effect.promise(() => writeFile(lease, "external-writer"))
+        const payload = { parts: [{ type: "text", text: "loaded" }] }
+        const refused = yield* request(ctx.directory, `/session/${target.id}/${endpoint}`, payload)
+        expect(refused.status).toBe(409)
+        expect(yield* json(refused)).toMatchObject({ code: "ACP_ACTIVATION_BUSY", forkID: operation.id })
+        expect(yield* Effect.promise(() => readFile(lease, "utf8"))).toBe("external-writer")
+        expect(yield* sessions.messages({ sessionID: target.id })).toHaveLength(0)
+        expect(SessionLineage.byTarget(target.id)).toMatchObject({
+          status: "ready",
+          remoteSessionID: operation.remoteSessionID,
+        })
+        const records = (yield* Effect.promise(() => readFile(path.join(ctx.directory, "activation.log"), "utf8")))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line))
+        expect(records.filter((r) => r.method === "session/prompt" || r.method === "session/new")).toHaveLength(0)
+        expect(records.filter((r) => r.method === "session/fork")).toHaveLength(1)
+        // Only the test's simulated owner releases its lease, never the application.
+        yield* Effect.promise(() => unlink(lease))
+        const retried = yield* request(ctx.directory, `/session/${target.id}/message`, payload)
+        expect(retried.status).toBe(200)
+        expect(JSON.stringify(yield* json(retried))).toContain(`SESSION=forked-busy-${endpoint}`)
+        expect((yield* sessions.get(target.id)).channel?.acpSessionID).toBe(operation.remoteSessionID)
+      }),
+    {
+      config: {
+        formatter: false,
+        lsp: false,
+        agent_backends: {
+          codex: {
+            type: "acp",
+            command: [process.execPath, `${import.meta.dir}/../fixture/acp-agent.mjs`],
+            env: {
+              ACP_FIXTURE_FORK: "1",
+              ACP_FIXTURE_LOAD_SESSION: "1",
+              ACP_FIXTURE_CLOSE: "1",
+              ACP_FIXTURE_LEASE_DIR: "leases",
+              ACP_FIXTURE_LOG: "activation.log",
+            },
+          },
+        },
+      },
+    },
+    20000,
+  )
+}
 
 it.instance(
   "every input admission rejects preparing/failed and uncertain seed before side effects, without leaking cross-scope operations",

@@ -23,6 +23,7 @@ import * as Log from "@opencode-ai/core/util/log"
 import { relinkAntigravitySession } from "./antigravity-stores"
 import { AcpPermission } from "./acp-permission"
 import type { AcpConfig } from "./schema"
+import { isRecord } from "@/util/record"
 
 const log = Log.create({ service: "agent-backend.acp" })
 
@@ -48,16 +49,27 @@ export class AcpSessionBusy extends Error {
   constructor(
     readonly sessionID: string,
     reason?: string,
+    readonly reasonCode = "session_busy",
   ) {
     super(reason ?? `Session already open in another process: ${sessionID}`)
     this.name = "AcpSessionBusy"
   }
 }
 
+export function sessionBusy(error: unknown) {
+  return (
+    error instanceof RequestError &&
+    ((isRecord(error.data) && error.data.reason === "thread_active_writer") ||
+      /already open in another process|session is in use by another (?:Codex )?client/i.test(error.message))
+  )
+}
+
 export class AcpAgentClient {
   private child?: ChildProcessWithoutNullStreams
   private connection?: ClientSideConnection
   private stopping?: Promise<void>
+  private releasing?: Promise<void>
+  private readonly ownedSessions = new Set<string>()
   private stderr = ""
   private failure?: Error
   private exited = false
@@ -74,7 +86,7 @@ export class AcpAgentClient {
   modes?: SessionModeState
 
   get alive() {
-    return !!this.child && !this.exited && !this.failure
+    return !!this.child && !this.exited && !this.failure && !this.stopping
   }
 
   constructor(
@@ -294,8 +306,12 @@ export class AcpAgentClient {
               .catch((error) => {
                 if (error instanceof RequestError && error.code === -32002)
                   throw new AcpSessionNotFound(options.resumeSessionID!, error.message)
-                if (error instanceof RequestError && /already open in another process/i.test(error.message))
-                  throw new AcpSessionBusy(options.resumeSessionID!, error.message)
+                if (sessionBusy(error))
+                  throw new AcpSessionBusy(
+                    options.resumeSessionID!,
+                    error.message,
+                    isRecord(error.data) && typeof error.data.reason === "string" ? error.data.reason : "session_busy",
+                  )
                 throw error
               })
           const session = resumable
@@ -310,6 +326,7 @@ export class AcpAgentClient {
               })
             : await connection.newSession({ cwd: this.options.cwd, mcpServers })
           this.sessionID = resumable ? options.resumeSessionID! : (session as { sessionId: string }).sessionId
+          this.ownedSessions.add(this.sessionID)
           this.configOptions = session.configOptions ?? undefined
           this.models = session.models ?? undefined
           this.modes = session.modes ?? undefined
@@ -447,11 +464,14 @@ export class AcpAgentClient {
       typeof this.options.mcpServers === "function"
         ? this.options.mcpServers(this.capabilities)
         : (this.options.mcpServers ?? [])
-    return this.bounded(
+    const result = await this.bounded(
       () => connection.unstable_forkSession({ sessionId: sourceSessionID, cwd: this.options.cwd, mcpServers }),
       signal,
       30000,
     )
+    if (result.sessionId?.trim() && result.sessionId.trim() !== sourceSessionID.trim())
+      this.ownedSessions.add(result.sessionId)
+    return result
   }
 
   async createSession(signal: AbortSignal) {
@@ -462,7 +482,42 @@ export class AcpAgentClient {
       typeof this.options.mcpServers === "function"
         ? this.options.mcpServers(this.capabilities)
         : (this.options.mcpServers ?? [])
-    return this.bounded(() => connection.newSession({ cwd: this.options.cwd, mcpServers }), signal, 30000)
+    const result = await this.bounded(() => connection.newSession({ cwd: this.options.cwd, mcpServers }), signal, 30000)
+    if (result.sessionId?.trim()) this.ownedSessions.add(result.sessionId)
+    return result
+  }
+
+  /** A rejected/reused identity is not ours to close. */
+  forgetSession(id: string) {
+    for (const owned of this.ownedSessions) if (owned.trim() === id.trim()) this.ownedSessions.delete(owned)
+  }
+
+  /** Wait for the negotiated protocol release, not merely adapter pipe closure. */
+  releaseSessions(): Promise<void> {
+    if (this.releasing) return this.releasing
+    if (this.capabilities?.sessionCapabilities?.close == null || !this.connection) return Promise.resolve()
+    const connection = this.connection
+    this.releasing = (async () => {
+      for (const id of this.ownedSessions) {
+        log.info(`release requested pid=${this.child?.pid} session=${id}`)
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([
+            connection.closeSession({ sessionId: id }),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error("ACP session release was not acknowledged")), 5000)
+            }),
+          ])
+          this.ownedSessions.delete(id)
+          log.info(`release acknowledged pid=${this.child?.pid} session=${id}`)
+        } finally {
+          clearTimeout(timer)
+        }
+      }
+    })().then(() => {
+      this.releasing = undefined
+    })
+    return this.releasing
   }
 
   /** Lists the agent's own sessions. Call after start({ initializeOnly: true }); no session is required. */
@@ -489,23 +544,27 @@ export class AcpAgentClient {
     if (this.stopping) return this.stopping
     const child = this.child
     if (!child || this.exited) return Promise.resolve()
-    this.stopping = new Promise<void>((resolve) => {
-      log.info(`stop pid=${child.pid} session=${this.sessionID ?? "initializing"}`)
-      const kill = (signal: NodeJS.Signals) => {
-        try {
-          if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signal)
-          else child.kill(signal)
-        } catch {}
-      }
-      const timer = setTimeout(() => {
-        kill("SIGKILL")
-      }, 1000)
-      child.once("close", () => {
-        clearTimeout(timer)
-        resolve()
+    this.stopping = (async () => {
+      await this.releaseSessions().catch((error) => log.warn(`release failed pid=${child.pid} error=${String(error)}`))
+      if (this.exited) return
+      await new Promise<void>((resolve) => {
+        log.info(`stop pid=${child.pid} session=${this.sessionID ?? "initializing"}`)
+        const kill = (signal: NodeJS.Signals) => {
+          try {
+            if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signal)
+            else child.kill(signal)
+          } catch {}
+        }
+        const timer = setTimeout(() => {
+          kill("SIGKILL")
+        }, 1000)
+        child.once("close", () => {
+          clearTimeout(timer)
+          resolve()
+        })
+        kill("SIGTERM")
       })
-      kill("SIGTERM")
-    })
+    })()
     return this.stopping
   }
 }
