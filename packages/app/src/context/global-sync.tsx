@@ -23,7 +23,7 @@ import { clearSessionPrefetch, clearSessionPrefetchDirectory, markSessionCold } 
 import { canCoolSessionCache, coolSessionCaches } from "./global-sync/session-cache"
 import { createSessionCacheProtection } from "./global-sync/session-cache-protection"
 import { loadRootSessions } from "./global-sync/session-load"
-import { createSessionListRequests, mergeSessionListSnapshot } from "./global-sync/session-list-snapshot"
+import { createSessionListRequests } from "./global-sync/session-list-snapshot"
 import { sessionDataMutation } from "./global-sync/session-data-event"
 import { createSessionService } from "./global-sync/session-service"
 import type { SessionChildStore } from "./global-sync/session-service-types"
@@ -90,6 +90,7 @@ function createGlobalSync() {
   const booting = new Map<string, Promise<void>>()
   const sessionLoads = new Map<string, Promise<void>>()
   const sessionListRequests = createSessionListRequests()
+  const revocationRechecks = new Set<string>()
   const sessionLoaded = new Set<string>()
   const providerRefreshes = new Map<DomainId, Promise<ProviderListResponse>>()
   const revs = new Map<string, number>()
@@ -705,7 +706,7 @@ function createGlobalSync() {
           `[global-sync] loadSessions list query directory=${logical} queryDirectory=${query.directory} identity=${directoryKey} roots=${query.roots}`,
         )
         const sdk = sdkFor(logical)
-        return sdk.session.list(query, { signal })
+        return sdk.session.list(query, { signal, cache: "no-store" })
       },
     })
       .then((x) => {
@@ -719,7 +720,7 @@ function createGlobalSync() {
           console.debug("[global-sync] session list directory reconciled with host")
           setStore("path", "directory", x.directory)
         }
-        const sessions = mergeSessionListSnapshot(x.data ?? [], store.session, request.changes)
+        const sessions = sessionListRequests.reconcile(directoryKey, request, x.data ?? [], store.session)
         const total = sessions.filter((session) => !session.parentID).length
         console.debug(
           `[session-list] commit directory=${logical} token=${request.token} fetched=${x.data?.length ?? 0} changes=${request.changes.size} roots=${total} rootIDs=${sessions
@@ -961,10 +962,21 @@ function createGlobalSync() {
     const resolved = resolveChild(directory)
     if (!resolved) return
     const { key, child, domain: resolvedDomain } = resolved
-    sessionListRequests.record(key, event)
     children.mark(key)
     const [store, setStore] = child
     const logical = store.path.directory || directory
+    if (!sessionListRequests.record(key, event)) {
+      if ((event.type === "session.created" || event.type === "session.updated") && !revocationRechecks.has(key)) {
+        revocationRechecks.add(key)
+        void Promise.resolve(sessionLoads.get(key))
+          .then(() => loadSessions(logical, { force: true, silent: true }))
+          .catch((error) =>
+            console.debug(`[session-list] revoked grant recheck failed directory=${key} error=${String(error)}`),
+          )
+          .finally(() => revocationRechecks.delete(key))
+      }
+      return
+    }
     const completedSession = sessionToReconcileOnStatusEvent(event, store.session_status)
     const revertTrace = (() => {
       const props = ((event as { properties?: unknown }).properties ?? {}) as {

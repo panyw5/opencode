@@ -42,6 +42,7 @@ for (const old of [false, true])
         "INSERT INTO sync_replica (owner_id,project_id,workspace_id,aggregates,hashes,boundaries) VALUES ('w','p','w','[]','{}','[]')",
       )
       expect(sqlite.query("SELECT owner_id FROM sync_replica").all()).toEqual([{ owner_id: "w" }])
+      expect(sqlite.query("SELECT excluded FROM sync_replica").all()).toEqual([{ excluded: "[]" }])
       expect(sqlite.query("PRAGMA foreign_key_list(session_fork)").all()).toHaveLength(0)
       expect(sqlite.query("PRAGMA index_list(session_fork)").all()).toHaveLength(10)
       if (old) expect(sqlite.query("SELECT title FROM session WHERE id='s'").get()).toEqual({ title: "Old (fork #1)" })

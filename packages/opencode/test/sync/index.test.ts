@@ -386,5 +386,36 @@ describe("SyncEvent", () => {
         }),
       ),
     )
+    it.live(
+      "guarded claim drains pending events before checking the ownership watermark",
+      provideTmpdirInstance(() =>
+        Effect.gen(function* () {
+          const { Created } = setup()
+          const sync = yield* SyncEvent.Service
+          const id = "guarded"
+          yield* sync.run(Created, { id, name: "initial" }, { publish: false })
+          yield* sync.claim(id, "old-owner")
+          const result = yield* Effect.all(
+            [
+              sync.run(Created, { id, name: "queued change" }, { publish: false }),
+              sync.claimChecked(
+                id,
+                "new-owner",
+                (db) =>
+                  db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, id)).get()?.seq === 0,
+              ),
+            ],
+            { concurrency: "unbounded" },
+          )
+          expect(result[1]).toBe(false)
+          expect(
+            Database.use((db) =>
+              db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, id)).get(),
+            ),
+          ).toMatchObject({ seq: 1, owner_id: "old-owner" })
+          expect(yield* sync.claimChecked(id, "new-owner", () => true)).toBe(true)
+        }),
+      ),
+    )
   })
 })

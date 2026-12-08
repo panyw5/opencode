@@ -509,6 +509,13 @@ export const layer = Layer.effect(
                 log.debug("workspace event outside authorized scope", { workspaceID: space.id, type: payload.type })
                 return
               }
+              if (payload.syncEvent && SyncCheckpoint.isExcluded(space.id, payload.syncEvent.aggregateID)) {
+                log.debug("old workspace delta excluded after handoff", {
+                  workspaceID: space.id,
+                  aggregateID: payload.syncEvent.aggregateID,
+                })
+                return
+              }
 
               if (
                 payload.type === "sync" &&
@@ -757,6 +764,17 @@ export const layer = Layer.effect(
       return info
     })
 
+    const incidentLineage = (db: Database.TxOrDb, sessionID: SessionID, ownerID?: WorkspaceID) =>
+      db
+        .select({ id: SessionForkTable.id })
+        .from(SessionForkTable)
+        .where(or(eq(SessionForkTable.source_session_id, sessionID), eq(SessionForkTable.target_session_id, sessionID)))
+        .limit(1)
+        .get() ??
+      db.get<{ id: string }>(
+        sql`SELECT json_extract(b.value, '$.id') AS id FROM ${SyncReplicaTable}, json_each(${SyncReplicaTable.boundaries}) b WHERE ${ownerID ? sql`${SyncReplicaTable.owner_id} = ${ownerID}` : sql`1`} AND (json_extract(b.value, '$.source') = ${sessionID} OR json_extract(b.value, '$.target') = ${sessionID}) LIMIT 1`,
+      )
+
     const sessionWarp = Effect.fn("Workspace.sessionWarp")(function* (input: SessionWarpInput) {
       return yield* Effect.gen(function* () {
         log.info("session warp requested", {
@@ -786,19 +804,7 @@ export const layer = Layer.effect(
         if (input.workspaceID) {
           const destination = yield* get(input.workspaceID)
           if (destination && (yield* WorkspaceAdapterRuntime.target(destination)).type === "remote") {
-            const fork = yield* db((db) =>
-              db
-                .select({ id: SessionForkTable.id })
-                .from(SessionForkTable)
-                .where(
-                  or(
-                    eq(SessionForkTable.source_session_id, input.sessionID),
-                    eq(SessionForkTable.target_session_id, input.sessionID),
-                  ),
-                )
-                .limit(1)
-                .get(),
-            )
+            const fork = yield* db((db) => incidentLineage(db, input.sessionID))
             if (fork)
               return yield* new SessionWarpHttpError({
                 message:
@@ -817,23 +823,7 @@ export const layer = Layer.effect(
             const target = yield* WorkspaceAdapterRuntime.target(previous)
 
             if (target.type === "remote") {
-              const lineage = yield* db(
-                (db) =>
-                  db
-                    .select({ id: SessionForkTable.id })
-                    .from(SessionForkTable)
-                    .where(
-                      or(
-                        eq(SessionForkTable.source_session_id, input.sessionID),
-                        eq(SessionForkTable.target_session_id, input.sessionID),
-                      ),
-                    )
-                    .limit(1)
-                    .get() ??
-                  db.get<{ id: string }>(
-                    sql`SELECT json_extract(b.value, '$.id') AS id FROM ${SyncReplicaTable}, json_each(${SyncReplicaTable.boundaries}) b WHERE ${SyncReplicaTable.owner_id} = ${previous.id} AND (json_extract(b.value, '$.source') = ${input.sessionID} OR json_extract(b.value, '$.target') = ${input.sessionID}) LIMIT 1`,
-                  ),
-              )
+              const lineage = yield* db((db) => incidentLineage(db, input.sessionID, previous.id))
               if (lineage) {
                 log.info("remote lineage warp refused before claim", { sessionID: input.sessionID, forkID: lineage.id })
                 return yield* new SessionWarpHttpError({
@@ -846,23 +836,60 @@ export const layer = Layer.effect(
                 })
               }
               yield* syncHistory(previous, target.url, target.headers).pipe(
-                Effect.catch((error) =>
-                  Effect.sync(() => {
-                    log.warn("session warp final source sync failed", {
-                      workspaceID: previous.id,
+                Effect.catchCause(
+                  (cause) =>
+                    new SessionWarpHttpError({
+                      message: "Final authoritative checkpoint is required before handoff.",
+                      workspaceID: input.workspaceID ?? previous.id,
                       sessionID: input.sessionID,
-                      error: errorData(error),
-                    })
-                  }),
+                      status: 409,
+                      body: errorMessage(Cause.squash(cause)),
+                    }),
                 ),
               )
+              const fence = checkpointState(previous.id)
+              const generation = fence.generation
+              let reason = "Source ownership or checkpoint changed during handoff."
+              const claimed = yield* sync.claimChecked(
+                input.sessionID,
+                input.workspaceID ?? previous.projectID,
+                (tx) => {
+                  if (checkpointState(previous.id) !== fence || fence.generation !== generation) return false
+                  const row = tx.select().from(SessionTable).where(eq(SessionTable.id, input.sessionID)).get()
+                  const sequence = tx
+                    .select()
+                    .from(EventSequenceTable)
+                    .where(eq(EventSequenceTable.aggregate_id, input.sessionID))
+                    .get()
+                  const nextOwner = input.workspaceID ?? previous.projectID
+                  const resuming =
+                    SyncCheckpoint.isExcluded(previous.id, input.sessionID) && sequence?.owner_id === nextOwner
+                  if (row?.workspace_id !== previous.id || (sequence?.owner_id !== previous.id && !resuming))
+                    return false
+                  const found = incidentLineage(tx, input.sessionID, previous.id)
+                  if (found) {
+                    reason = "Cross-server lineage transfer is not supported."
+                    log.info("newly reconciled lineage refused before claim", {
+                      sessionID: input.sessionID,
+                      forkID: found.id,
+                    })
+                    return false
+                  }
+                  return SyncCheckpoint.handoff(tx, previous.id, input.sessionID)
+                },
+              )
+              if (!claimed)
+                return yield* new SessionWarpHttpError({
+                  message: reason,
+                  workspaceID: input.workspaceID ?? previous.id,
+                  sessionID: input.sessionID,
+                  status: 409,
+                  body: reason,
+                })
             } else {
               yield* prompt.cancel(input.sessionID)
+              yield* sync.claim(input.sessionID, input.workspaceID ?? previous.projectID)
             }
-
-            // "claim" this session so any future events coming from
-            // the old workspace are ignored
-            yield* sync.claim(input.sessionID, input.workspaceID ?? previous.projectID)
           }
         }
 
@@ -1040,6 +1067,8 @@ export const layer = Layer.effect(
         }
 
         yield* sync.claim(input.sessionID, workspaceID)
+        yield* sync.run(Session.Event.Updated, { sessionID: input.sessionID, info: { workspaceID } })
+        SyncCheckpoint.resume(workspaceID, input.sessionID)
 
         log.info("session warp complete", {
           workspaceID: input.workspaceID,

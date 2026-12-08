@@ -85,6 +85,11 @@ export interface Interface {
   ) => Effect.Effect<string | undefined>
   readonly remove: (aggregateID: string) => Effect.Effect<void>
   readonly claim: (aggregateID: string, ownerID: string) => Effect.Effect<void>
+  readonly claimChecked: (
+    aggregateID: string,
+    ownerID: string,
+    guard: (db: Database.TxOrDb) => boolean,
+  ) => Effect.Effect<boolean>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SyncEvent") {}
@@ -302,12 +307,30 @@ export const layer = Layer.effect(Service)(
       ),
     )
 
+    const claimChecked: Interface["claimChecked"] = Effect.fn("SyncEvent.claimChecked")((aggregateID, ownerID, guard) =>
+      Effect.promise(() => drain()).pipe(
+        Effect.andThen(() =>
+          Effect.sync(() =>
+            Database.transaction((db) => {
+              if (!guard(db)) return false
+              db.update(EventSequenceTable)
+                .set({ owner_id: ownerID })
+                .where(eq(EventSequenceTable.aggregate_id, aggregateID))
+                .run()
+              return true
+            }),
+          ),
+        ),
+      ),
+    )
+
     return Service.of({
       run,
       replay,
       replayAll,
       remove,
       claim,
+      claimChecked,
     })
   }),
 )

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import { Schema } from "effect"
-import { and, eq, or } from "drizzle-orm"
+import { and, eq, or, inArray } from "drizzle-orm"
 import { BusEvent } from "@/bus/bus-event"
 import { GlobalBus } from "@/bus/global"
 import { SessionID } from "@/session/schema"
@@ -188,8 +188,9 @@ export function produce(scope: Scope, known: Record<string, string>) {
 }
 
 export function known(ownerID: string) {
-  return Database.use((db) => {
-    const hashes = db.select().from(SyncReplicaTable).where(eq(SyncReplicaTable.owner_id, ownerID)).get()?.hashes ?? {}
+  return Database.transaction((db) => {
+    const replica = handedOff(db, ownerID)
+    const hashes = replica?.hashes ?? {}
     return Object.fromEntries(
       Object.entries(hashes).filter(([id]) => {
         const sequence = db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, id)).get()
@@ -218,8 +219,87 @@ export function contains(ownerID: string, aggregateID: string) {
         .from(SyncReplicaTable)
         .where(eq(SyncReplicaTable.owner_id, ownerID))
         .get()
-        ?.aggregates.includes(aggregateID) ?? false,
+        ?.aggregates.includes(aggregateID) === true &&
+      db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, aggregateID)).get()?.owner_id ===
+        ownerID,
   )
+}
+
+export function handoff(db: Database.TxOrDb, ownerID: string, aggregateID: string) {
+  const row = db.select().from(SyncReplicaTable).where(eq(SyncReplicaTable.owner_id, ownerID)).get()
+  if (!row) return false
+  const { [aggregateID]: _, ...hashes } = row.hashes
+  db.update(SyncReplicaTable)
+    .set({
+      excluded: [...new Set([...row.excluded, aggregateID])],
+      aggregates: row.aggregates.filter((id) => id !== aggregateID),
+      hashes,
+    })
+    .where(eq(SyncReplicaTable.owner_id, ownerID))
+    .run()
+  log.info("workspace aggregate handed off", { workspaceID: ownerID, aggregateID })
+  return true
+}
+
+// Upgrade replicas detached before the explicit handoff ledger existed. Only a
+// previously granted identity with a matching durable local owner qualifies.
+function handedOff(db: Database.TxOrDb, ownerID: string) {
+  const row = db.select().from(SyncReplicaTable).where(eq(SyncReplicaTable.owner_id, ownerID)).get()
+  for (const id of row?.aggregates ?? []) {
+    const sequence = db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, id)).get()
+    if (!sequence?.owner_id || sequence.owner_id === ownerID) continue
+    const session = db
+      .select()
+      .from(SessionTable)
+      .where(eq(SessionTable.id, id as Session.Info["id"]))
+      .get()
+    const lineage = db
+      .select({ id: SessionForkTable.id })
+      .from(SessionForkTable)
+      .where(
+        or(
+          eq(SessionForkTable.source_session_id, id as Session.Info["id"]),
+          eq(SessionForkTable.target_session_id, id as Session.Info["id"]),
+        ),
+      )
+      .limit(1)
+      .get()
+    const boundary = row!.boundaries.some((edge) => edge.source === id || edge.target === id)
+    if (
+      !lineage &&
+      !boundary &&
+      session?.project_id === row!.project_id &&
+      session.workspace_id !== ownerID &&
+      sequence.owner_id === (session.workspace_id ?? session.project_id)
+    )
+      handoff(db, ownerID, id)
+  }
+  return db.select().from(SyncReplicaTable).where(eq(SyncReplicaTable.owner_id, ownerID)).get()
+}
+
+export function isExcluded(ownerID: string, aggregateID: string) {
+  return Database.use((db) => {
+    const row = db.select().from(SyncReplicaTable).where(eq(SyncReplicaTable.owner_id, ownerID)).get()
+    return (
+      !!row &&
+      (row.excluded.includes(aggregateID) ||
+        row.boundaries.some(
+          (edge) =>
+            edge.id === aggregateID && (row.excluded.includes(edge.source) || row.excluded.includes(edge.target)),
+        ))
+    )
+  })
+}
+
+export function resume(ownerID: string, aggregateID: string) {
+  Database.use((db) => {
+    const row = db.select().from(SyncReplicaTable).where(eq(SyncReplicaTable.owner_id, ownerID)).get()
+    if (row)
+      db.update(SyncReplicaTable)
+        .set({ excluded: row.excluded.filter((id) => id !== aggregateID) })
+        .where(eq(SyncReplicaTable.owner_id, ownerID))
+        .run()
+  })
 }
 
 export function admitsMetadata(ownerID: string, payload: { type?: unknown; properties?: unknown }) {
@@ -242,14 +322,60 @@ export function apply(scope: Scope & { workspaceID: NonNullable<Scope["workspace
   if (packet.projectID !== scope.projectID || packet.workspaceID !== scope.workspaceID)
     throw new Error("Checkpoint scope mismatch")
   return Database.transaction((db) => {
-    const previous = db.select().from(SyncReplicaTable).where(eq(SyncReplicaTable.owner_id, scope.workspaceID)).get()
+    const previous = handedOff(db, scope.workspaceID)
+    const excluded = new Set(previous?.excluded ?? [])
+    const excludedForks = new Set(
+      packet.forks
+        .filter((fork) => excluded.has(fork.sourceSessionID) || excluded.has(fork.targetSessionID))
+        .map((fork) => fork.id as string),
+    )
+    const excludedIDs = [...excluded] as Session.Info["id"][]
+    if (excludedIDs.length)
+      for (const fork of db
+        .select()
+        .from(SessionForkTable)
+        .where(
+          or(
+            inArray(SessionForkTable.source_session_id, excludedIDs),
+            inArray(SessionForkTable.target_session_id, excludedIDs),
+          ),
+        )
+        .all())
+        excludedForks.add(fork.id)
+    const sessions = packet.sessions.filter((item) => !excluded.has(item.info.id))
+    const forks = packet.forks.filter((info) => !excludedForks.has(info.id))
+    const manifest = Object.fromEntries(
+      Object.entries(packet.manifest).filter(([id]) => !excluded.has(id) && !excludedForks.has(id)),
+    )
+    const boundaries = [
+      ...new Map(
+        [
+          ...packet.boundaries,
+          ...packet.forks
+            .filter((info) => excludedForks.has(info.id))
+            .map((info) => ({
+              id: info.id,
+              source: info.sourceSessionID,
+              target: info.targetSessionID,
+              type: "fork" as const,
+            })),
+        ]
+          .filter(
+            (edge) =>
+              !!manifest[edge.source] ||
+              !!manifest[edge.target] ||
+              (!excluded.has(edge.source) && !excluded.has(edge.target)),
+          )
+          .map((edge) => [edge.id, edge]),
+      ).values(),
+    ]
     const owned = db.select().from(EventSequenceTable).where(eq(EventSequenceTable.owner_id, scope.workspaceID)).all()
-    const allowed = new Set(Object.keys(packet.manifest))
-    const nodes = new Set(Object.keys(packet.manifest).filter((id) => id.startsWith("ses_")))
+    const allowed = new Set(Object.keys(manifest))
+    const nodes = new Set(Object.keys(manifest).filter((id) => id.startsWith("ses_")))
     const incoming = new Map<string, unknown>()
     const endpoint = (value: { projectID: string; workspaceID?: string }) =>
       value.projectID === scope.projectID && value.workspaceID === scope.workspaceID
-    for (const item of packet.sessions) {
+    for (const item of sessions) {
       if (!endpoint(item.info) || !allowed.has(item.info.id) || incoming.has(item.info.id))
         throw new Error("Invalid checkpoint session")
       const messageIDs = new Set(item.messages.map((message) => message.info.id))
@@ -266,7 +392,7 @@ export function apply(scope: Scope & { workspaceID: NonNullable<Scope["workspace
       if (item.events) {
         if (
           item.events.some((event, index) => event.aggregateID !== item.info.id || event.seq !== index) ||
-          item.events.at(-1)?.seq !== packet.manifest[item.info.id].seq
+          item.events.at(-1)?.seq !== manifest[item.info.id].seq
         )
           throw new Error("Invalid checkpoint journal")
         SyncScope.authorizeReplay(
@@ -276,14 +402,14 @@ export function apply(scope: Scope & { workspaceID: NonNullable<Scope["workspace
       }
       incoming.set(item.info.id, item)
     }
-    for (const info of packet.forks) {
+    for (const info of forks) {
       if (!endpoint(info.source) || !endpoint(info.target) || !allowed.has(info.id) || incoming.has(info.id))
         throw new Error("Invalid checkpoint fork")
       incoming.set(info.id, info)
     }
     for (const id of allowed) {
       const fork =
-        packet.forks.find((fork) => fork.id === id) ??
+        forks.find((fork) => fork.id === id) ??
         db
           .select()
           .from(SessionForkTable)
@@ -294,7 +420,7 @@ export function apply(scope: Scope & { workspaceID: NonNullable<Scope["workspace
         nodes.add(fork.targetSessionID)
       }
     }
-    for (const [id, stamp] of Object.entries(packet.manifest)) {
+    for (const [id, stamp] of Object.entries(manifest)) {
       if (incoming.has(id) ? digest(incoming.get(id)) !== stamp.hash : previous?.hashes[id] !== stamp.hash)
         throw new Error("Incomplete checkpoint")
       const sequence = db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, id)).get()
@@ -311,7 +437,7 @@ export function apply(scope: Scope & { workspaceID: NonNullable<Scope["workspace
           .get()
       if (exists && sequence?.owner_id !== scope.workspaceID) throw new Error("Checkpoint identity is locally owned")
     }
-    for (const edge of packet.boundaries) {
+    for (const edge of boundaries) {
       if (allowed.has(edge.id) || (!nodes.has(edge.source) && !nodes.has(edge.target)))
         throw new Error("Invalid checkpoint boundary")
     }
@@ -342,7 +468,7 @@ export function apply(scope: Scope & { workspaceID: NonNullable<Scope["workspace
         )
       revoked++
     }
-    for (const item of packet.sessions) {
+    for (const item of sessions) {
       const id = item.info.id
       SessionContentSearch.clearSession(db, id)
       // Direct projection replacement has no recursive child-delete semantics.
@@ -405,7 +531,7 @@ export function apply(scope: Scope & { workspaceID: NonNullable<Scope["workspace
         }),
       )
     }
-    for (const info of packet.forks) {
+    for (const info of forks) {
       db.insert(SessionForkTable)
         .values(SessionLineage.row(info as Fork.Info))
         .onConflictDoUpdate({ target: SessionForkTable.id, set: SessionLineage.row(info as Fork.Info) })
@@ -422,7 +548,7 @@ export function apply(scope: Scope & { workspaceID: NonNullable<Scope["workspace
         }),
       )
     }
-    for (const [id, stamp] of Object.entries(packet.manifest)) {
+    for (const [id, stamp] of Object.entries(manifest)) {
       if (incoming.has(id)) db.delete(EventTable).where(eq(EventTable.aggregate_id, id)).run()
       db.insert(EventSequenceTable)
         .values({ aggregate_id: id, seq: stamp.seq, owner_id: scope.workspaceID })
@@ -432,7 +558,7 @@ export function apply(scope: Scope & { workspaceID: NonNullable<Scope["workspace
         })
         .run()
     }
-    for (const item of packet.sessions)
+    for (const item of sessions)
       for (const event of item.events ?? [])
         db.insert(EventTable)
           .values({
@@ -448,8 +574,9 @@ export function apply(scope: Scope & { workspaceID: NonNullable<Scope["workspace
       project_id: scope.projectID,
       workspace_id: scope.workspaceID,
       aggregates: [...allowed],
-      hashes: Object.fromEntries(Object.entries(packet.manifest).map(([id, value]) => [id, value.hash])),
-      boundaries: packet.boundaries.map((edge) => ({ ...edge })),
+      excluded: [...excluded],
+      hashes: Object.fromEntries(Object.entries(manifest).map(([id, value]) => [id, value.hash])),
+      boundaries: boundaries.map((edge) => ({ ...edge })),
     }
     db.insert(SyncReplicaTable)
       .values(value)
@@ -459,11 +586,11 @@ export function apply(scope: Scope & { workspaceID: NonNullable<Scope["workspace
       workspaceID: scope.workspaceID,
       aggregates: allowed.size,
       revoked,
-      sessions: packet.sessions.length,
-      forks: packet.forks.length,
-      boundaries: packet.boundaries.length,
+      sessions: sessions.length,
+      forks: forks.length,
+      boundaries: boundaries.length,
     })
-    return { revoked, sessions: packet.sessions.length, forks: packet.forks.length }
+    return { revoked, sessions: sessions.length, forks: forks.length }
   })
 }
 

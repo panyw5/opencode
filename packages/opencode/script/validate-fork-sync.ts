@@ -155,7 +155,7 @@ if (process.argv[2] === "server") {
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(15_000),
     })
-    const data = await response.json()
+    const data = response.status === 204 ? undefined : await response.json()
     return { status: response.status, data }
   }
   const api = async (...args: Parameters<typeof call>) => {
@@ -197,6 +197,30 @@ if (process.argv[2] === "server") {
     const source = await api(authority, "/session", { title: "Sync source" })
     const branch = await api(authority, `/session/${source.id}/fork`, { requestID: "sync-branch" })
     const tail = await api(authority, `/session/${branch.id}/fork`, { requestID: "sync-tail" })
+    const detached = await api(authority, "/session", { title: "Plain remote takeover" })
+    await until(
+      "plain-session-replicated",
+      async () => (await graph(replica!, detached.id))?.nodes.some((node: any) => node.id === detached.id) || undefined,
+    )
+    await until("plain-session-handoff", async () => {
+      const warp = await call(replica!, "/experimental/workspace/warp", { sessionID: detached.id, id: null })
+      if (warp.status === 204) return true
+      assert.equal(warp.status, 400, JSON.stringify(warp.data))
+      assert.match(
+        warp.data?.data?.message ?? "",
+        /Final authoritative checkpoint|Source ownership or checkpoint changed/,
+      )
+      assert.equal(
+        (await api(replica!, `/session/${detached.id}`)).workspaceID,
+        workspace,
+        "A rejected fence must not claim ownership",
+      )
+      console.log("SYNC_CHECK concurrent-fence-rejected-with-owner-preserved")
+      return undefined
+    })
+    await api(replica, `/session/${detached.id}`, { title: "Locally owned takeover" }, "PATCH")
+    assert.equal((await api(replica, `/session/${detached.id}`)).workspaceID, undefined)
+    await api(authority, `/session/${detached.id}`, { title: "Old authority must not overwrite takeover" }, "PATCH")
     await until("streamed-forks", async () => {
       const page = await graph(replica!, branch.id)
       return page?.nodes.length === 3 && page.edges.length === 2 ? page : undefined
@@ -221,6 +245,7 @@ if (process.argv[2] === "server") {
       const page = await graph(replica!, branch.id)
       return page?.nodes.find((node: any) => node.id === branch.id)?.title === "Renamed branch" ? page : undefined
     })
+    assert.equal((await api(replica, `/session/${detached.id}`)).title, "Locally owned takeover")
     await replica.stop()
     await api(authority, `/session/${source.id}`, undefined, "DELETE")
     await api(authority, `/session/${tail.id}`, { time: { archived: Date.now() } }, "PATCH")
@@ -233,6 +258,9 @@ if (process.argv[2] === "server") {
       if (!page.nodes.find((node: any) => node.id === tail.id)?.archived) return
       return page.nodes.some((node: any) => node.id === next.id) && page.edges.length === 3 ? page : undefined
     })
+    assert.equal((await api(replica, `/session/${detached.id}`)).title, "Locally owned takeover")
+    assert.equal((await api(replica, `/session/${detached.id}`)).workspaceID, undefined)
+    console.log("SYNC_CHECK detached-ownership-survived-checkpoint-and-replica-restart")
     const authorityPort = Number(new URL(authority.url).port)
     await authority.stop()
     authority = await start("authority", undefined, authorityPort)
@@ -260,6 +288,7 @@ if (process.argv[2] === "server") {
       seen.push(event)
     })
     await until("relay-observer-ready", async () => (seen.length ? true : undefined))
+    await api(authority, `/session/${detached.id}`, { title: "Excluded old grant metadata" }, "PATCH")
     const foreign = path.join(root, "foreign-project")
     await mkdir(foreign)
     const secret = await api(authority, "/session", { title: "Foreign scoped metadata" }, undefined, foreign)
@@ -269,6 +298,8 @@ if (process.argv[2] === "server") {
       async () => JSON.stringify(seen).includes("Relay boundary marker") || undefined,
     )
     assert.ok(!JSON.stringify(seen).includes(secret.id), "Foreign project event leaked through workspace relay")
+    assert.ok(!JSON.stringify(seen).includes(detached.id), "Old grant metadata leaked after ownership handoff")
+    assert.equal((await api(replica, `/session/${detached.id}`)).title, "Locally owned takeover")
     await api(authority, `/session/${tail.id}`, undefined, "DELETE")
     await until(
       "connected-source-tombstone",
@@ -297,6 +328,8 @@ if (process.argv[2] === "server") {
       authorityRestart: true,
       isolatedRelay: true,
       onlineSourceDeleted: true,
+      detachedIndependent: true,
+      detachedID: detached.id,
     }
     await writeFile(path.join(root, "result.json"), JSON.stringify(result, null, 2))
     console.log(`SYNC_PASS ${JSON.stringify(result)}`)

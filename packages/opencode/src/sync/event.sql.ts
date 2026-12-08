@@ -23,6 +23,7 @@ export const SyncReplicaTable = sqliteTable("sync_replica", {
   project_id: text().notNull(),
   workspace_id: text().notNull(),
   aggregates: text({ mode: "json" }).$type<string[]>().notNull(),
+  excluded: text({ mode: "json" }).$type<string[]>().notNull().default([]),
   hashes: text({ mode: "json" }).$type<Record<string, string>>().notNull(),
   boundaries: text({ mode: "json" }).$type<{ id: string; source: string; target: string; type: "fork" }[]>().notNull(),
 })

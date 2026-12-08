@@ -1,11 +1,74 @@
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
+import { spawn } from "node:child_process"
+import { createWriteStream } from "node:fs"
+import { get } from "node:http"
 
 // Credential-free local UI/sidecar harness. Never opens an installed profile.
 const root = process.env.FORK_REVIEW_ROOT ?? "/private/tmp/opencode-fork-r3"
 if (!root.startsWith("/private/tmp/")) throw new Error("Use an isolated /private/tmp root")
 const mode = process.argv[2]
-if (mode === "desktop") {
+if (mode === "stack") {
+  const children: ReturnType<typeof spawn>[] = []
+  const cleanup = () => {
+    for (const child of children)
+      if (child.pid && child.exitCode === null && child.signalCode === null) {
+        try {
+          process.kill(-child.pid, "SIGTERM")
+        } catch {}
+      }
+  }
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const)
+    process.once(signal, () => {
+      cleanup()
+      setTimeout(() => process.exit(0), 1000)
+    })
+  process.once("exit", cleanup)
+  const start = (name: string, args: string[], cwd: string, extra: Record<string, string> = {}) => {
+    const child = spawn(process.execPath, args, {
+      cwd,
+      env: { ...process.env, ...extra },
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+    const log = createWriteStream(path.join(root, `${name}.log`))
+    child.stdout!.pipe(log, { end: false })
+    child.stderr!.pipe(log, { end: false })
+    child.once("exit", () => log.end())
+    children.push(child)
+    console.log(`REVIEW_STACK_CHILD name=${name} pid=${child.pid}`)
+  }
+  await mkdir(root, { recursive: true })
+  const cwd = path.resolve(import.meta.dirname, "..")
+  start("api", ["run", "--conditions=browser", import.meta.path, "server"], cwd)
+  start("llm", ["run", import.meta.path, "llm"], cwd)
+  const deadline = Date.now() + 60000
+  const healthy = () =>
+    new Promise<boolean>((resolve) => {
+      const request = get("http://127.0.0.1:4199/global/health", (response) => {
+        response.resume()
+        resolve(response.statusCode === 200)
+      })
+      request.setTimeout(2000, () => {
+        request.destroy()
+        resolve(false)
+      })
+      request.on("error", () => resolve(false))
+    })
+  while (!(await healthy())) {
+    if (Date.now() > deadline) throw new Error("Isolated API did not start")
+    await Bun.sleep(100)
+  }
+  start(
+    "web",
+    ["run", "dev", "--", "--host", "127.0.0.1", "--port", "4479", "--strictPort"],
+    path.resolve(cwd, "../app"),
+    { VITE_OPENCODE_SERVER_HOST: "127.0.0.1", VITE_OPENCODE_SERVER_PORT: "4199" },
+  )
+  start("desktop", ["run", import.meta.path, "desktop"], cwd)
+  console.log(`REVIEW_STACK_READY root=${root}`)
+  await new Promise(() => {})
+} else if (mode === "desktop") {
   const child = Bun.spawn(["bun", "run", "electron-vite", "dev"], {
     cwd: path.resolve(import.meta.dirname, "../../desktop"),
     env: {
@@ -86,9 +149,84 @@ if (mode === "desktop") {
   await Log.init({ print: true, level: "DEBUG" })
   const { Server } = await import("../src/server/server")
   const server = await Server.listen({ hostname: "127.0.0.1", port: 4199 })
+  const removed = new Map<string, import("../src/session/session").Info>()
+  // Opt-in private-profile fixture control; never part of the production API.
+  const control =
+    process.env.FORK_REVIEW_CONTROL === "1"
+      ? Bun.serve({
+          hostname: "127.0.0.1",
+          port: 4599,
+          async fetch(request) {
+            const { Database, eq } = await import("../src/storage/db")
+            const { SessionTable } = await import("../src/session/session.sql")
+            const { EventSequenceTable, SyncReplicaTable } = await import("../src/sync/event.sql")
+            const { SessionID } = await import("../src/session/schema")
+            const { WorkspaceID } = await import("../src/control-plane/schema")
+            const { SessionLineage } = await import("../src/session/lineage")
+            const { SyncCheckpoint } = await import("../src/sync/checkpoint")
+            const { GlobalBus } = await import("../src/bus/global")
+            const { Session } = await import("../src/session/session")
+            const body = (await request.json()) as { sessionID: string; late?: boolean }
+            const id = SessionID.make(body.sessionID)
+            const saved = removed.get(id)
+            if (body.late && saved) {
+              GlobalBus.emit("event", {
+                directory: saved.directory,
+                project: saved.projectID,
+                payload: { type: "session.updated", properties: { info: saved } },
+              })
+              return Response.json({ late: true })
+            }
+            const row = Database.use((db) => db.select().from(SessionTable).where(eq(SessionTable.id, id)).get())
+            if (!row || (row.directory !== root + "/project" && !row.directory.startsWith(root + "/project/")))
+              return new Response("Not a fixture session", { status: 403 })
+            const owner = WorkspaceID.make("wrk_review_control")
+            removed.set(id, Session.fromRow(row))
+            Database.transaction((db) => {
+              db.update(SessionTable).set({ workspace_id: owner }).where(eq(SessionTable.id, id)).run()
+              db.update(EventSequenceTable)
+                .set({ owner_id: owner })
+                .where(eq(EventSequenceTable.aggregate_id, id))
+                .run()
+              SessionLineage.relocate(db, id, {
+                projectID: row.project_id,
+                workspaceID: owner,
+                directory: row.directory,
+                locationID: row.location_id ?? undefined,
+              })
+              db.insert(SyncReplicaTable)
+                .values({
+                  owner_id: owner,
+                  project_id: row.project_id,
+                  workspace_id: owner,
+                  aggregates: [id],
+                  hashes: {},
+                  boundaries: [],
+                })
+                .onConflictDoUpdate({ target: SyncReplicaTable.owner_id, set: { aggregates: [id], hashes: {} } })
+                .run()
+            })
+            SyncCheckpoint.apply(
+              { projectID: row.project_id, workspaceID: owner },
+              {
+                version: 1,
+                projectID: row.project_id,
+                workspaceID: owner,
+                manifest: {},
+                sessions: [],
+                forks: [],
+                boundaries: [],
+              },
+            )
+            console.log(`REVIEW_CONTROL_REVOKED sid=${id}`)
+            return Response.json({ revoked: id })
+          },
+        })
+      : undefined
   for (const signal of ["SIGTERM", "SIGINT"] as const)
     process.on(signal, () => {
+      void control?.stop(true)
       void server.stop(true).finally(() => process.exit(0))
     })
   console.log(`FORK_REVIEW_SERVER_READY ${server.url}`)
-} else throw new Error("Choose server, desktop or llm")
+} else throw new Error("Choose stack, server, desktop or llm")
