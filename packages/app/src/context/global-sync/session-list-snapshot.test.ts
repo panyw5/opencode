@@ -9,6 +9,54 @@ import type { State } from "./types"
 const event = (type: string, info: Session) => ({ type, properties: { info } })
 
 describe("session list snapshots", () => {
+  test("a renewed list grant is per identity and a newer revocation still fences that list", () => {
+    const requests = createSessionListRequests()
+    const a = sessionInfo("a")
+    const b = sessionInfo("b")
+    const branch = sessionInfo("branch")
+    const revoke = (id: string) =>
+      requests.record("/project", { type: "session.revoked", properties: { sessionID: id } })
+    revoke(a.id)
+    revoke(b.id)
+    const renewed = requests.begin("/project")
+    expect(requests.record("/project", event("session.updated", a))).toBe(false)
+    // A current authorized list can regrant A, but another withdrawal of B
+    // while it is in flight must win over B's captured authorized snapshot.
+    revoke(b.id)
+    expect(requests.reconcile("/project", renewed, [a, b, branch], [branch])).toEqual([a, branch])
+    requests.finish("/project", renewed)
+    expect(requests.record("/project", event("session.updated", a))).toBe(true)
+    expect(requests.record("/project", event("session.created", b))).toBe(false)
+    const denied = requests.begin("/project")
+    expect(requests.reconcile("/project", denied, [a, branch], [a, branch])).toEqual([a, branch])
+    requests.finish("/project", denied)
+    expect(requests.record("/project", event("session.updated", b))).toBe(false)
+    const retry = requests.begin("/project")
+    expect(requests.reconcile("/project", retry, [a, b, branch], [a, branch])).toEqual([a, b, branch])
+    expect(requests.record("/project", event("session.updated", b))).toBe(true)
+    requests.finish("/project", retry)
+    expect(requests.inspect()).toBe(0)
+  })
+
+  test("a failed post-revocation list does not regrant from metadata or a superseded request", () => {
+    const requests = createSessionListRequests()
+    const source = sessionInfo("source")
+    const old = requests.begin("/project")
+    requests.record("/project", { type: "session.revoked", properties: { sessionID: source.id } })
+    const failed = requests.begin("/project")
+    requests.finish("/project", old)
+    expect(requests.current("/project", old)).toBe(false)
+    expect(requests.current("/project", failed)).toBe(true)
+    // The failed request never supplies an authorized snapshot to reconcile.
+    requests.finish("/project", failed)
+    expect(requests.record("/project", event("session.created", source))).toBe(false)
+    expect(requests.record("/other", event("session.created", source))).toBe(true)
+    const denied = requests.begin("/project")
+    expect(requests.reconcile("/project", denied, [], [])).toEqual([])
+    expect(requests.record("/project", event("session.updated", source))).toBe(false)
+    requests.finish("/project", denied)
+  })
+
   test("in-flight list cannot resurrect an ID-only revoked source, its private metadata or root count", () => {
     const requests = createSessionListRequests()
     const source = { ...sessionInfo("source"), title: "formerly authorized private title" }

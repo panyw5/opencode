@@ -1,7 +1,7 @@
 # Unified Session Graph: UI Handoff
 
-Latest revalidation: `session-fork-graph-ui-round3.md` (2026-12-09), following
-the independent-review repair and checkpoint response fences. The results below
+Latest revalidation: `session-fork-graph-ui-round4.md` (2026-12-09), following
+the list-revocation and ownership-handoff repairs. The results below
 are the original round-1 history, not the latest acceptance matrix.
 
 2026-12-08. Workflow step 4 only. This hands off the SolidJS graph and unified creation UI, not the real ACP/context independence/performance acceptance or independent review in steps 5 and 6.
