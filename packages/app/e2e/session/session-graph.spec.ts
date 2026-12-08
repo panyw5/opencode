@@ -3,6 +3,42 @@ import { cleanupSession, seedProjects, waitSessionGraphEntry, withSession } from
 import { sessionPath } from "../utils"
 import type { AssistantMessage, SessionGraphNode, SessionGraphPage } from "@opencode-ai/sdk/v2/client"
 
+test("graph entry does not require the current session to be present in sidebar metadata", async ({
+  page,
+  sdk,
+  gotoSession,
+}) => {
+  await withSession(sdk, "uncached graph source", async (source) => {
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await page.route(
+      (url) => url.pathname === "/session",
+      async (route) => {
+        if (route.request().method() !== "GET") return route.continue()
+        await route.fulfill({ json: [] })
+      },
+    )
+    await page.route(
+      (url) => url.pathname === `/session/${source.id}` || url.pathname === `/session/${source.id}/overview`,
+      async (route) => {
+        await pending
+        await route.continue()
+      },
+    )
+    try {
+      await gotoSession(source.id)
+      await page.getByRole("button", { name: "Current branch family", exact: true }).click()
+      await expect(page.getByRole("dialog", { name: "Session graph", exact: true })).toBeVisible()
+      release()
+      await expect(page.locator(`[data-graph-node="${source.id}"]`)).toBeAttached()
+    } finally {
+      release()
+    }
+  })
+})
+
 async function gotoGraphSession(
   page: Parameters<typeof seedProjects>[0],
   sdk: Parameters<typeof withSession>[0],

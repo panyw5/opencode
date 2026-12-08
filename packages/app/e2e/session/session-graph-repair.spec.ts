@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises"
 import { test, expect } from "../fixtures"
-import { seedProjects, waitSession } from "../actions"
+import { seedProjects, waitSessionGraphEntry } from "../actions"
 import { sessionPath } from "../utils"
 
 const root = process.env.FORK_REPAIR_ROOT
@@ -21,13 +21,16 @@ test("continuous foreign forks cannot starve a thousand-node graph, pagination o
   const manifest = JSON.parse(await readFile(`${root}/repair.json`, "utf8"))
   const before = await writerCount()
   const errors: string[] = []
+  page.on("console", (message) => {
+    if (message.text().includes("[session-graph]")) console.info(`[repair-graph-debug] ${message.text()}`)
+  })
   page.on("pageerror", (error) => errors.push(error.message))
   await seedProjects(page, { directory: manifest.directory })
   await page.addInitScript(() => {
     ;(window as any).__opencode_e2e = { model: { enabled: true } }
   })
   await page.goto(sessionPath(manifest.directory, manifest.source))
-  await waitSession(page, { directory: manifest.directory, sessionID: manifest.source })
+  await waitSessionGraphEntry(page, manifest.source)
   const start = performance.now()
   await page.getByRole("button", { name: "Current branch family", exact: true }).click()
   const graph = page.locator('[data-component="session-graph"]')
@@ -79,7 +82,7 @@ test("real empty ACP restoration failure offers a separate native seed with fres
     ;(window as any).__opencode_e2e = { model: { enabled: true } }
   })
   await page.goto(sessionPath(live.directory, live.source))
-  await waitSession(page, { directory: live.directory, sessionID: live.source })
+  await waitSessionGraphEntry(page, live.source)
   await page.getByRole("button", { name: "Current branch family", exact: true }).click()
   await page.getByRole("button", { name: "Create independent branch", exact: true }).click()
   const form = page.getByRole("dialog", { name: "Create independent branch", exact: true })

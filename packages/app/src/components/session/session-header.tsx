@@ -237,12 +237,15 @@ export function SessionHeader() {
                     icon="fork"
                     aria-label={language.t("sessionGraph.family")}
                     data-action="session-graph-family"
-                    disabled={!params.id || !sync.session.get(params.id)}
-                    onClick={() =>
+                    disabled={!params.id}
+                    onClick={() => {
+                      console.debug(
+                        `[session-graph] opening current entry source=${params.id} cached=${!!sync.session.get(params.id!)}`,
+                      )
                       dialog.show(() => (
                         <DialogCurrentSessionGraph directory={projectDirectory()} sessionID={params.id!} />
                       ))
-                    }
+                    }}
                   >
                     <span class="hidden sm:inline">{language.t("sessionGraph.title")}</span>
                   </Button>

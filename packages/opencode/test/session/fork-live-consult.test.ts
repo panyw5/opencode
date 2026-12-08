@@ -19,9 +19,9 @@ import { testEffect } from "../lib/effect"
 import { testInstanceStoreLayer } from "../fixture/fixture"
 
 const enabled = process.env.FORK_LIVE_CONSULT === "1"
-const liveConfig = enabled
-  ? await Bun.file("/private/tmp/opencode-fork-validation/config/opencode/opencode.json").json()
-  : {}
+const root = process.env.FORK_TEST_ROOT ?? "/private/tmp/opencode-fork-validation"
+if (enabled && !root.startsWith("/private/tmp/")) throw new Error("Use an isolated temporary root")
+const liveConfig = enabled ? await Bun.file(`${root}/config/opencode/opencode.json`).json() : {}
 const it = testEffect(
   Layer.mergeAll(
     Session.defaultLayer,
@@ -124,7 +124,7 @@ run(
         codex: {
           enabled: true,
           binaryPath: "/opt/homebrew/bin/codex",
-          configHome: "/private/tmp/opencode-fork-validation/codex",
+          configHome: `${root}/codex`,
         },
       },
     },

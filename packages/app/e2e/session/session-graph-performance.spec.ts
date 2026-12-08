@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises"
 import { test, expect } from "../fixtures"
-import { seedProjects, waitSession } from "../actions"
+import { seedProjects, waitSessionGraphEntry } from "../actions"
 import { sessionPath } from "../utils"
 
 const manifest = process.env.FORK_GRAPH_PERF_MANIFEST
@@ -18,9 +18,12 @@ for (const shape of ["wide", "deep"]) {
         ;(window as any).__opencode_e2e = { model: { enabled: true } }
       })
       await page.goto(sessionPath(sample.directory, sample.source))
-      await waitSession(page, { directory: sample.directory, sessionID: sample.source })
+      await waitSessionGraphEntry(page, sample.source)
       let queries = 0
       const errors: string[] = []
+      page.on("console", (message) => {
+        if (message.text().includes("[session-graph]")) console.info(`[graph-perf-debug] ${message.text()}`)
+      })
       page.on("pageerror", (error) => errors.push(error.message))
       page.on("request", (request) => {
         if (new URL(request.url()).pathname === "/session/graph") queries++

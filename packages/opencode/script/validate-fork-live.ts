@@ -2,11 +2,17 @@ import assert from "node:assert/strict"
 import { writeFile } from "node:fs/promises"
 
 const base = process.env.FORK_TEST_URL ?? "http://127.0.0.1:4196"
-const directory = "/private/tmp/opencode-fork-validation/project"
+const root = process.env.FORK_TEST_ROOT ?? "/private/tmp/opencode-fork-validation"
+assert.ok(root.startsWith("/private/tmp/"), "Use an isolated temporary root")
+assert.equal(new URL(base).hostname, "127.0.0.1", "Use an isolated loopback backend")
+const directory = `${root}/project`
 const kind = process.argv[2] ?? "native"
 const seed = process.argv[3] === "context-seed"
 const nativeTarget = kind === "native" || process.argv.includes("--native-target")
-const report = `/tmp/opencode-fork-validation-live-${kind}${seed ? "-seed" : ""}${nativeTarget && kind !== "native" ? "-native-target" : ""}.json`
+const suffix = `${kind}${seed ? "-seed" : ""}${nativeTarget && kind !== "native" ? "-native-target" : ""}`
+const report = process.env.FORK_TEST_ROOT
+  ? `${root}/live-${suffix}.json`
+  : `/tmp/opencode-fork-validation-live-${suffix}.json`
 const events: unknown[] = []
 async function request(route: string, body?: unknown, method = body === undefined ? "GET" : "POST") {
   const response = await fetch(`${base}${route}`, {
@@ -19,7 +25,7 @@ async function request(route: string, body?: unknown, method = body === undefine
   if (!response.ok) throw new Error(`${method} ${route}: ${response.status} ${JSON.stringify(result)}`)
   return result
 }
-const config = await Bun.file("/private/tmp/opencode-fork-validation/config/opencode/opencode.json").json()
+const config = await Bun.file(`${root}/config/opencode/opencode.json`).json()
 const [providerID, ...name] = config.model.split("/")
 const model = { providerID, modelID: name.join("/") }
 async function prompt(id: string, text: string) {
