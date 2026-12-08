@@ -300,6 +300,7 @@ export const dict = {
   "prompt.mobile.options": "Message options",
   "prompt.channel.label": "Session channel",
   "prompt.channel.native": "OpenCode",
+  "prompt.channel.loadingAgents": "Loading ACP agents…",
   "prompt.channel.locked": "The channel is fixed after the session starts",
   "prompt.channel.model": "Model",
   "prompt.channel.mode": "Mode",

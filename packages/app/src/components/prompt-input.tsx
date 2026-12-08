@@ -40,6 +40,7 @@ import { useComments } from "@/context/comments"
 import { Button } from "@opencode-ai/ui/button"
 import { DockShellForm, DockTray } from "@opencode-ai/ui/dock-surface"
 import { Icon } from "@opencode-ai/ui/icon"
+import { Spinner } from "@opencode-ai/ui/spinner"
 import { ProviderIcon } from "@opencode-ai/ui/provider-icon"
 import { Tooltip, TooltipKeybind } from "@opencode-ai/ui/tooltip"
 import { IconButton } from "@opencode-ai/ui/icon-button"
@@ -497,12 +498,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const hideAgentSelector = createMemo(() => !!extraAgentCaps()?.hideAgent)
   const hideVariantSelector = createMemo(() => !!extraAgentCaps()?.hideVariant)
   const hideChannelSelector = createMemo(() => !!extraAgentCaps()?.hideAgent)
-  const [backendConfig, setBackendConfig] = createSignal<{
-    agent_backends?: Record<string, { type?: string; command?: readonly string[] } | undefined>
-    external_agents?: Record<string, { enabled?: boolean } | undefined>
-    pi?: { enabled?: boolean }
-  }>()
-  const channelChoices = createMemo(() => readyChannels(backendConfig()))
+  const [channelState, setChannelState] = createStore<{
+    config?: Parameters<typeof readyChannels>[0]
+    pending: boolean
+  }>({ pending: false })
+  const channelChoices = createMemo(() => readyChannels(channelState.config))
   let editorRef!: HTMLDivElement
   let fileInputRef: HTMLInputElement | undefined
   let scrollRef!: HTMLDivElement
@@ -1162,18 +1162,26 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const [proMode, setProMode] = createStore({ background: false })
   createEffect(() => {
     const api = platform.cliAgents
+    const client = sdk.client
+    const directory = sdk.directory
     let cancelled = false
+    let request = 0
+    const loading = window.setTimeout(() => setChannelState("pending", true), 150)
+    setChannelState({ config: undefined, pending: false })
     const refresh = async () => {
-      const config = await sdk.client.config
+      const id = ++request
+      const config = await client.config
         .get()
         .then((result) => result.data)
         .catch(() => undefined)
-      setBackendConfig(config)
+      if (cancelled || id !== request) return
+      window.clearTimeout(loading)
+      setChannelState((state) => ({ pending: false, config: config ?? state.config }))
       console.debug(
-        `[agent-backend] loading consult mentions directory=${sdk.directory} acp=${Object.values(config?.agent_backends ?? {}).filter((item) => item?.type === "acp").length}`,
+        `[agent-backend] loading consult mentions directory=${directory} acp=${Object.values(config?.agent_backends ?? {}).filter((item) => item?.type === "acp").length}`,
       )
       void loadReadyConsultMentions(api, platform.gptPro, config).then((items) => {
-        if (!cancelled) setReadyConsults(items)
+        if (!cancelled && id === request) setReadyConsults(items)
       })
     }
     refresh()
@@ -1181,6 +1189,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     window.addEventListener("focus", refresh)
     onCleanup(() => {
       cancelled = true
+      window.clearTimeout(loading)
       window.removeEventListener("gpt-pro:changed", refresh)
       window.removeEventListener("focus", refresh)
     })
@@ -2822,9 +2831,25 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       class="relative size-full _max-h-[320px] flex flex-col gap-0"
     >
       <Show when={!read()}>
-        <Show when={!hideChannelSelector() && channelChoices().length > 0 && !params.id}>
+        <Show when={!hideChannelSelector() && !params.id && (channelState.pending || channelChoices().length > 0)}>
           <div data-slot="prompt-channels-row" class="flex justify-center px-3 pb-1.5">
-            <ChannelToggles options={channelChoices()} current={currentChannel()} onSelect={setChannel} />
+            <Show
+              when={!channelState.pending}
+              fallback={
+                <div
+                  data-slot="prompt-channels-loading"
+                  role="status"
+                  class="flex h-10 items-center gap-2 text-13-regular text-text-weak"
+                >
+                  <span aria-hidden="true">
+                    <Spinner class="size-4" />
+                  </span>
+                  {language.t("prompt.channel.loadingAgents")}
+                </div>
+              }
+            >
+              <ChannelToggles options={channelChoices()} current={currentChannel()} onSelect={setChannel} />
+            </Show>
           </div>
         </Show>
         <div class="relative">

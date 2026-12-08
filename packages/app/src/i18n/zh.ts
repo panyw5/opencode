@@ -282,6 +282,7 @@ export const dict = {
   "prompt.mobile.options": "消息选项",
   "prompt.channel.label": "会话渠道",
   "prompt.channel.native": "OpenCode",
+  "prompt.channel.loadingAgents": "正在加载 ACP 智能体…",
   "prompt.channel.locked": "会话创建后不能切换渠道",
   "prompt.channel.model": "模型",
   "prompt.channel.mode": "模式",
