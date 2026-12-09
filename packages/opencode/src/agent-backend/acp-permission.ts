@@ -11,13 +11,19 @@ const log = Log.create({ service: "agent-backend.acp.permission" })
 const cancelled = { outcome: { outcome: "cancelled" as const } }
 
 function merge(tool: ToolCall, previous?: ToolCall): ToolCall {
+  const title = tool.title ?? previous?.title
+  const kind = tool.kind ?? previous?.kind
+  const locations = tool.locations ?? previous?.locations
+  const rawInput = tool.rawInput ?? previous?.rawInput
+  const content = tool.content ?? previous?.content
   return {
     toolCallId: tool.toolCallId,
-    title: tool.title ?? previous?.title,
-    kind: tool.kind ?? previous?.kind,
-    locations: tool.locations ?? previous?.locations,
-    rawInput: tool.rawInput ?? previous?.rawInput,
-    content: tool.content ?? previous?.content,
+    // This object becomes permission metadata, which the HTTP API encodes as JSON.
+    ...(title !== undefined && { title }),
+    ...(kind !== undefined && { kind }),
+    ...(locations !== undefined && { locations }),
+    ...(rawInput !== undefined && { rawInput }),
+    ...(content !== undefined && { content }),
   }
 }
 
@@ -68,6 +74,12 @@ export async function handle<E>(
   log.info("request", { advisor, session: request.sessionId, tool: toolCall.toolCallId, policy })
   if (policy !== "ask" || !allow || !bridge) return deny()
 
+  log.debug("enqueue approval", {
+    session: request.sessionId,
+    tool: toolCall.toolCallId,
+    hasLocations: toolCall.locations != null,
+    hasContent: toolCall.content != null,
+  })
   const fiber = bridge.fork(
     input.ask({
       permission: "external_agent_tool",
