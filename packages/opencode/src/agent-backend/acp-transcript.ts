@@ -63,6 +63,22 @@ export class AcpTranscript {
     }
   }
 
+  /**
+   * Changes the kind of an existing item, e.g. a thought chunk the agent's own
+   * transcript records as user-facing narration. A relabeled open chunk is
+   * closed so later thought deltas start a new reasoning item.
+   */
+  relabel(id: string, kind: string) {
+    const item = this.items.get(id)
+    if (!item || item.kind === kind) return false
+    const next = { ...item, kind }
+    this.items.set(id, next)
+    this.transcript[this.transcript.indexOf(item)] = next
+    if (this.chunk?.id === id) this.chunk = undefined
+    this.onTranscript?.({ ...next })
+    return true
+  }
+
   apply({ update }: SessionNotification) {
     const type = update.sessionUpdate
     if (type === "available_commands_update") {

@@ -28,6 +28,7 @@ import { AcpAgentClient } from "./acp-client"
 import { AcpChannelError } from "./channel-error"
 import { AcpPermission } from "./acp-permission"
 import { AcpTranscript } from "./acp-transcript"
+import { KiroNarration } from "./kiro-narration"
 import { applyAdapterLease, managedAgents } from "./install"
 import { AgentToolHost } from "./tool-host"
 import { acpMcpServers, type McpConfig } from "./mcp-servers"
@@ -51,6 +52,8 @@ type Entry = {
   permissionPolicy: "deny" | "ask"
   ruleset: Permission.Ruleset
   live?: AcpTranscript
+  /** Kiro only: relabels thought chunks its session file records as user-facing narration. */
+  narration?: KiroNarration.Reader
   projector?: Projector
   /** Resolves the assistant message that receives opencode-tools bridge calls for the live turn. */
   sink?: () => Effect.Effect<MessageID>
@@ -312,6 +315,7 @@ export const layer = Layer.effect(
             const active = target.projector
             if (!active) return
             target.publishing = target.publishing
+              .then(() => (target.narration && target.live ? target.narration.relabel(target.live, false) : 0))
               .then(() => bridge.promise(active.apply(target.live?.transcript ?? [])))
               .catch((error) => log.warn(`projection failed session=${session.id} error=${String(error)}`))
           }, PROJECTION_THROTTLE_MS)
@@ -370,6 +374,13 @@ export const layer = Layer.effect(
       log.info(
         `ready session=${session.id} advisor=${channel.advisor} acpSession=${client.sessionID ?? "none"} ms=${Date.now() - started}`,
       )
+      if (channel.advisor === "kiro" && client.sessionID) {
+        const root = acpConfig.env?.KIRO_HOME
+        entry.narration = root
+          ? new KiroNarration.Reader(client.sessionID, root)
+          : new KiroNarration.Reader(client.sessionID)
+        log.info(`kiro narration reader session=${session.id} acpSession=${client.sessionID} root=${root ?? "default"}`)
+      }
       if (client.sessionID && client.sessionID !== channel.acpSessionID) {
         yield* sessions.setChannel({
           sessionID: session.id,
@@ -409,6 +420,7 @@ export const layer = Layer.effect(
           userItems: "turns",
           finalIdle: false,
         })
+        if (entry.narration) yield* Effect.promise(() => entry.narration!.relabel(replay, true))
         yield* projector.apply(replay.transcript, true)
         log.info(`replayed session=${session.id} advisor=${channel.advisor} items=${replay.transcript.length}`)
       }
@@ -537,6 +549,7 @@ export const layer = Layer.effect(
         entry.timer = undefined
       }
       yield* Effect.promise(() => entry.publishing)
+      if (entry.narration) yield* Effect.promise(() => entry.narration!.settle(live))
 
       let failure: string | undefined
       let channelError: AcpChannelError | undefined
