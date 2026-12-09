@@ -13,6 +13,7 @@ const log = Log.create({ service: "agent-backend.probe" })
 
 const AGENT_SESSIONS_PAGE_LIMIT = 5
 const AGENT_SESSIONS_LIMIT = 200
+const MODEL_OPTIONS_WAIT_MS = 1500
 
 const normalized = (dir: string) => {
   // agy percent-encodes recorded session cwds (e.g. spaces as %20).
@@ -44,7 +45,7 @@ export async function probeChannelOptions(
   })
   try {
     log.info(`options start advisor=${input.advisor} managed=${!!ref} cwd=${input.cwd}`)
-    await client.start(input.signal, {})
+    await client.start(input.signal, { modelOptionsWaitMs: MODEL_OPTIONS_WAIT_MS })
     const options = channelOptions(client, input.advisor, live.commands)
     log.info(
       `options ready advisor=${input.advisor} models=${options.models.length} modes=${options.modes.length} model=${options.model ?? "none"} sessionImport=${options.sessionImport}`,

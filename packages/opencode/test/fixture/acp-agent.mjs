@@ -110,9 +110,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     mcpNames = (params.mcpServers ?? []).map((server) => server.name)
     if (process.env.ACP_FIXTURE_CONFIG_OPTIONS) {
-      reply(id, {
-        sessionId,
-        configOptions: [
+      const configOptions = [
           {
             id: "model",
             category: "model",
@@ -130,8 +128,16 @@ for await (const line of createInterface({ input: process.stdin })) {
               },
             ],
           },
-        ],
-      })
+      ]
+      const timing = process.env.ACP_FIXTURE_CONFIG_OPTIONS
+      const notification = { sessionUpdate: "config_option_update", configOptions }
+      if (timing === "early") update(notification)
+      reply(id, { sessionId, configOptions: timing === "1" ? configOptions : [] })
+      if (timing === "late") {
+        await delay(50)
+        update(notification, "foreign-session")
+        update(notification)
+      }
       continue
     }
     reply(id, {

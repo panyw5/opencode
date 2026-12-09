@@ -22,6 +22,7 @@ import {
 import * as Log from "@opencode-ai/core/util/log"
 import { relinkAntigravitySession } from "./antigravity-stores"
 import { AcpPermission } from "./acp-permission"
+import { modelOptions } from "./options"
 import type { AcpConfig } from "./schema"
 
 const log = Log.create({ service: "agent-backend.acp" })
@@ -153,6 +154,8 @@ export class AcpAgentClient {
       /** Stop right after session/load — used by history previews that must not
          select models or fall back to session/new. */
       loadOnly?: boolean
+      /** Allow a model-less session/new response to be followed by config_option_update. */
+      modelOptionsWaitMs?: number
     } = {},
   ) {
     if (signal.aborted) throw new Error("ACP startup aborted")
@@ -167,6 +170,8 @@ export class AcpAgentClient {
       detached: process.platform !== "win32",
     })
     this.child = child
+    const pendingOptions = new Map<string, SessionConfigOption[]>()
+    let onOptions: ((options: SessionConfigOption[]) => void) | undefined
     child.on("error", (error) => {
       this.failure = new Error(`ACP process failed: ${error.message}`)
       log.warn(this.failure.message)
@@ -219,6 +224,13 @@ export class AcpAgentClient {
           log.debug(`update session=${event.sessionId} type=${event.update.sessionUpdate}`)
           if (event.sessionId === this.sessionID) this.permissionTools.update(event)
           switch (event.update.sessionUpdate) {
+            case "config_option_update":
+              if (options.modelOptionsWaitMs && !this.sessionID) {
+                pendingOptions.set(event.sessionId, event.update.configOptions)
+              } else if (event.sessionId === this.sessionID) {
+                onOptions?.(event.update.configOptions)
+              }
+              break
             case "agent_thought_chunk":
             case "agent_message_chunk":
             case "tool_call":
@@ -311,6 +323,33 @@ export class AcpAgentClient {
           this.modes = session.modes ?? undefined
           log.info(`session ready id=${this.sessionID} resumed=${resumable} mcp=${mcpServers.length}`)
           if (options.loadOnly) return
+
+          const wait = options.modelOptionsWaitMs
+          if (wait && !modelOptions(this).length) {
+            const early = pendingOptions.get(this.sessionID)
+            if (early) this.configOptions = early
+            if (!modelOptions(this).length && this.alive && !signal.aborted) {
+              log.info(`waiting for ACP model options session=${this.sessionID} ms=${wait}`)
+              await new Promise<void>((resolve) => {
+                const done = () => {
+                  clearTimeout(timer)
+                  signal.removeEventListener("abort", done)
+                  child.off("close", done)
+                  onOptions = undefined
+                  resolve()
+                }
+                const timer = setTimeout(done, wait)
+                signal.addEventListener("abort", done, { once: true })
+                child.once("close", done)
+                onOptions = (configOptions) => {
+                  this.configOptions = configOptions
+                  if (modelOptions(this).length) done()
+                }
+              })
+            }
+            log.info(`ACP model option wait ended session=${this.sessionID} models=${modelOptions(this).length}`)
+          }
+          pendingOptions.clear()
 
           const model = this.options.model ?? this.options.config.model
           if (model && !(await this.selectConfigOption("model", model))) {

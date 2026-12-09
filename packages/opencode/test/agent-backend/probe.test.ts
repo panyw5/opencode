@@ -1,7 +1,30 @@
 import { expect, test } from "bun:test"
-import { probeAdapter, probeAgentSessionPreview } from "../../src/agent-backend/probe"
+import { probeAdapter, probeAgentSessionPreview, probeChannelOptions } from "../../src/agent-backend/probe"
 
 const command = [process.execPath, `${import.meta.dir}/../fixture/acp-agent.mjs`] as [string, ...string[]]
+
+function probeModels(timing: string) {
+  return probeChannelOptions({
+    advisor: "kiro",
+    config: { type: "acp", command, env: { ACP_FIXTURE_CONFIG_OPTIONS: timing } },
+    cwd: import.meta.dir,
+    signal: AbortSignal.timeout(5000),
+  })
+}
+
+test.each(["1", "early", "late"])("ACP model probe reads options advertised with timing %s", async (timing) => {
+  expect(await probeModels(timing)).toMatchObject({
+    model: "fixture/default",
+    models: [
+      { id: "fixture/default", name: "Default" },
+      { id: "fixture/other", name: "Other" },
+    ],
+  })
+})
+
+test("ACP model probe returns an empty list if no model options arrive", async () => {
+  expect(await probeModels("never")).toMatchObject({ models: [] })
+})
 
 test("ACP probe handles Droid-style authentication before any methods are advertised", async () => {
   expect(
