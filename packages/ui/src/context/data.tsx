@@ -77,6 +77,11 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
     onOpenExternalSession?: (part: { sessionID: string; messageID: string; id: string }) => Promise<void>
     loadPresentation?: LoadPresentationFn
     openPresentationSource?: OpenPresentationSourceFn
+    loadOlderImageMessages?: (
+      sessionID: string,
+      signal: AbortSignal,
+      receive: (items: { info: Message; parts: Part[] }[]) => void,
+    ) => Promise<void>
     onOpenTask?: OpenTaskFn
   }) => {
     // One shared lookup per sessions snapshot: task tool cards resolve their
@@ -99,6 +104,7 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
       openExternalSession: props.onOpenExternalSession,
       loadPresentation: props.loadPresentation,
       openPresentationSource: props.openPresentationSource,
+      loadOlderImageMessages: props.loadOlderImageMessages,
       openTask: props.onOpenTask,
     }
   },

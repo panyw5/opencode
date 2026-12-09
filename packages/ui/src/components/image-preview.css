@@ -43,6 +43,17 @@
         align-self: stretch;
       }
 
+      [data-slot="image-preview-footer"] {
+        display: flex;
+        flex: none;
+        flex-wrap: wrap;
+        justify-content: center;
+        align-items: center;
+        gap: 4px;
+        max-width: 100%;
+        padding: 0 8px 8px;
+      }
+
       [data-slot="image-preview-body"] {
         width: 100%;
         display: flex;

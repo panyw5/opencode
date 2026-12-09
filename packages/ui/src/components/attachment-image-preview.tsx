@@ -1,28 +1,49 @@
-import { onCleanup, onMount } from "solid-js"
+import { createMemo, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useI18n } from "../context/i18n"
 import { Button } from "./button"
 import { IconButton } from "./icon-button"
 import { ImagePreview } from "./image-preview"
 
-export function AttachmentImagePreview(props: { src: string; filename: string }) {
+export type PreviewImage = { id: string; src: string; filename: string }
+
+export function AttachmentImagePreview(props: {
+  src: string
+  filename: string
+  gallery?: { selected: string; images: () => readonly PreviewImage[] }
+}) {
   const i18n = useI18n()
-  const [state, setState] = createStore({ zoom: 1 })
+  const [state, setState] = createStore({ zoom: 1, selected: props.gallery?.selected })
+  const images = () => props.gallery?.images() ?? []
+  const index = createMemo(() => images().findIndex((image) => image.id === state.selected))
+  const current = () => images()[index()] ?? props
+  let body: HTMLDivElement | undefined
   let drag: { id: number; x: number; y: number; left: number; top: number } | undefined
 
   onMount(() => console.debug(`[image-preview] opened filename=${props.filename}`))
   onCleanup(() => console.debug(`[image-preview] closed filename=${props.filename}`))
 
+  const canMove = (offset: number) => index() >= 0 && !!images()[index() + offset]
+  const move = (offset: number) => {
+    if (!canMove(offset)) return
+    const next = images()[index() + offset]
+    if (drag && body?.hasPointerCapture(drag.id)) body.releasePointerCapture(drag.id)
+    drag = undefined
+    setState({ selected: next.id, zoom: 1 })
+    body?.scrollTo(0, 0)
+    console.debug(`[image-preview] switched filename=${next.filename} index=${index() + 1} count=${images().length}`)
+  }
+
   const zoom = (value: number) => {
     const next = Math.min(4, Math.max(0.25, value))
-    console.debug(`[image-preview] zoom filename=${props.filename} from=${state.zoom} to=${next}`)
+    console.debug(`[image-preview] zoom filename=${current().filename} from=${state.zoom} to=${next}`)
     setState("zoom", next)
   }
   const save = () => {
-    console.debug(`[image-preview] save requested filename=${props.filename}`)
+    console.debug(`[image-preview] save requested filename=${current().filename}`)
     const link = document.createElement("a")
-    link.href = props.src
-    link.download = props.filename
+    link.href = current().src
+    link.download = current().filename
     document.body.appendChild(link)
     link.click()
     link.remove()
@@ -32,18 +53,48 @@ export function AttachmentImagePreview(props: { src: string; filename: string })
     drag = undefined
     if (event.currentTarget.hasPointerCapture(event.pointerId))
       event.currentTarget.releasePointerCapture(event.pointerId)
-    console.debug(`[image-preview] pan ended filename=${props.filename}`)
+    console.debug(`[image-preview] pan ended filename=${current().filename}`)
   }
 
   return (
     <ImagePreview
-      src={props.src}
-      alt={props.filename}
+      src={current().src}
+      alt={current().filename}
       zoom={state.zoom}
+      toolbarPosition="bottom"
+      bodyRef={(element) => (body = element)}
+      onKeyDown={(event) => {
+        if (!props.gallery || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+        const offset = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0
+        if (!offset) return
+        event.preventDefault()
+        event.stopPropagation()
+        move(offset)
+      }}
       toolbar={
         <>
-          <span class="min-w-0 flex-1 truncate px-2 text-12-regular text-text-weak" title={props.filename}>
-            {props.filename}
+          <Show when={props.gallery}>
+            <IconButton
+              icon="chevron-left"
+              variant="ghost"
+              data-action="image-preview-previous"
+              aria-label={i18n.t("ui.imagePreview.previous")}
+              title={i18n.t("ui.imagePreview.previous")}
+              disabled={!canMove(-1)}
+              onClick={() => move(-1)}
+            />
+            <IconButton
+              icon="chevron-right"
+              variant="ghost"
+              data-action="image-preview-next"
+              aria-label={i18n.t("ui.imagePreview.next")}
+              title={i18n.t("ui.imagePreview.next")}
+              disabled={!canMove(1)}
+              onClick={() => move(1)}
+            />
+          </Show>
+          <span class="max-w-40 truncate px-2 text-12-regular text-text-weak" title={current().filename} aria-live="polite">
+            {current().filename}
           </span>
           <IconButton
             icon="minus"
@@ -95,7 +146,7 @@ export function AttachmentImagePreview(props: { src: string; filename: string })
           top: target.scrollTop,
         }
         target.setPointerCapture(event.pointerId)
-        console.debug(`[image-preview] pan started filename=${props.filename}`)
+        console.debug(`[image-preview] pan started filename=${current().filename}`)
       }}
       onPointerMove={(event) => {
         if (drag?.id !== event.pointerId) return

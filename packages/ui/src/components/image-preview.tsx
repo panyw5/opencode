@@ -10,6 +10,9 @@ export interface ImagePreviewProps {
   fit?: "contain" | "width"
   zoom?: number
   toolbar?: JSX.Element
+  toolbarPosition?: "top" | "bottom"
+  onKeyDown?: JSX.EventHandler<HTMLDivElement, KeyboardEvent>
+  bodyRef?: (element: HTMLDivElement) => void
   onWheel?: JSX.EventHandler<HTMLDivElement, WheelEvent>
   onPointerDown?: JSX.EventHandler<HTMLDivElement, PointerEvent>
   onPointerMove?: JSX.EventHandler<HTMLDivElement, PointerEvent>
@@ -19,6 +22,18 @@ export interface ImagePreviewProps {
 
 export function ImagePreview(props: ImagePreviewProps) {
   const i18n = useI18n()
+  const toolbar = () => (
+    <div data-slot={props.toolbarPosition === "bottom" ? "image-preview-footer" : "image-preview-header"}>
+      {props.toolbar}
+      <Kobalte.CloseButton
+        data-slot="image-preview-close"
+        as={IconButton}
+        icon="close"
+        variant="ghost"
+        aria-label={i18n.t("ui.common.close")}
+      />
+    </div>
+  )
   return (
     <div
       data-component="image-preview"
@@ -27,19 +42,11 @@ export function ImagePreview(props: ImagePreviewProps) {
       data-zoom={props.zoom}
     >
       <div data-slot="image-preview-container">
-        <Kobalte.Content data-slot="image-preview-content">
-          <div data-slot="image-preview-header">
-            {props.toolbar}
-            <Kobalte.CloseButton
-              data-slot="image-preview-close"
-              as={IconButton}
-              icon="close"
-              variant="ghost"
-              aria-label={i18n.t("ui.common.close")}
-            />
-          </div>
+        <Kobalte.Content data-slot="image-preview-content" aria-label={props.alt} onKeyDown={props.onKeyDown}>
+          <Show when={props.toolbarPosition !== "bottom"}>{toolbar()}</Show>
           <div
             data-slot="image-preview-body"
+            ref={props.bodyRef}
             tabIndex={props.zoom !== undefined ? 0 : undefined}
             onWheel={props.onWheel}
             onPointerDown={props.onPointerDown}
@@ -79,6 +86,7 @@ export function ImagePreview(props: ImagePreviewProps) {
               )}
             </Show>
           </div>
+          <Show when={props.toolbarPosition === "bottom"}>{toolbar()}</Show>
         </Kobalte.Content>
       </div>
     </div>

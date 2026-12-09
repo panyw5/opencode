@@ -219,6 +219,8 @@ export const dict = {
   "ui.imagePreview.zoomOut": "缩小",
   "ui.imagePreview.reset": "重置缩放",
   "ui.imagePreview.save": "保存",
+  "ui.imagePreview.previous": "上一张图片",
+  "ui.imagePreview.next": "下一张图片",
   "ui.scrollView.ariaLabel": "可滚动内容",
 
   "ui.tool.read": "读取",

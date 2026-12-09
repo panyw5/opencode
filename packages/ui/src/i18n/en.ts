@@ -231,6 +231,8 @@ export const dict: Record<string, string> = {
   "ui.imagePreview.zoomOut": "Zoom out",
   "ui.imagePreview.reset": "Reset zoom",
   "ui.imagePreview.save": "Save",
+  "ui.imagePreview.previous": "Previous image",
+  "ui.imagePreview.next": "Next image",
   "ui.scrollView.ariaLabel": "scrollable content",
 
   "ui.tool.read": "Read",
