@@ -1078,6 +1078,87 @@ describe("prompt submit worktree selection", () => {
 
     expect(abortedSessions).toEqual([{ directory: "/repo/worktree-a", sessionID: "session-1" }])
   })
+
+  const shellSubmit = () =>
+    createPromptSubmit({
+      info: () => undefined,
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "shell",
+      working: () => false,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      resetInputUndo: () => undefined,
+      onNewSessionWorktreeReset: () => undefined,
+      onSubmit: () => undefined,
+    })
+
+  test("shell mode: concurrent double submit creates only one session", async () => {
+    let resolve!: () => void
+    sessionCreateGate = {
+      promise: new Promise<void>((done) => {
+        resolve = done
+      }),
+      resolve: () => resolve(),
+    }
+    const submit = shellSubmit()
+    const event = { preventDefault() {} } as Event
+    const first = submit.handleSubmit(event)
+    const second = submit.handleSubmit(event)
+    await Bun.sleep(0)
+    expect(sessionCreateCalls).toBe(1)
+    sessionCreateGate.resolve()
+    await Promise.all([first, second])
+    expect(sessionCreateCalls).toBe(1)
+    expect(createdSessions).toHaveLength(1)
+    expect(sentShell).toHaveLength(1)
+  })
+
+  test("shell mode: the lock is released after completion", async () => {
+    const submit = shellSubmit()
+    const event = { preventDefault() {} } as Event
+    await submit.handleSubmit(event)
+    await submit.handleSubmit(event)
+    expect(sessionCreateCalls).toBe(2)
+  })
+
+  test("resubmitting over a failed entry shows feedback and does not create again", async () => {
+    channel = { advisor: "antigravity" }
+    sessionCreateError = new Error("create unavailable")
+    const submit = newPromptSubmit()
+    await submit.handleSubmit({ preventDefault() {} } as Event)
+    const key = pendingSessionKey("http://localhost:4096", current, "draft-1")
+    expect(pendingSessionSubmissions.entries[key]?.phase).toBe("failed")
+    expect(sessionCreateCalls).toBe(1)
+    toasts.length = 0
+
+    await submit.handleSubmit({ preventDefault() {} } as Event)
+
+    expect(sessionCreateCalls).toBe(1)
+    expect(toasts).toHaveLength(1)
+    expect(toasts[0]?.description).toBe("create unavailable")
+  })
+
+  test("entry cleared during the warm window neither throws nor creates a session", async () => {
+    const submit = newPromptSubmit()
+    const key = pendingSessionKey("http://localhost:4096", current, "draft-1")
+    const pending = submit.handleSubmit({ preventDefault() {} } as Event)
+    expect(pendingSessionSubmissions.entries[key]).toBeDefined()
+    pendingSessionSubmissions.finish(key)
+
+    await expect(pending).resolves.toBeUndefined()
+
+    expect(sessionCreateCalls).toBe(0)
+    expect(optimistic).toHaveLength(0)
+    expect(sessionTabEvents).toEqual([])
+    expect(pendingSessionSubmissions.entries[key]).toBeUndefined()
+  })
 })
 
 describe("prompt submit intervene", () => {

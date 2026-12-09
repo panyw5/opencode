@@ -103,26 +103,30 @@ export const useSessionHashScroll = (input: {
         )
         return
       }
+      const setActive = (message: UserMessage | undefined) => {
+        if (navigation.state().sessionKey !== input.sessionKey()) return
+        input.setActiveMessage(message)
+      }
       const target = action.target
       if (target.kind === "reading") {
         navigation.finishSeek(action.token, true)
         return
       }
       if (target.kind === "live") {
-        input.setActiveMessage(undefined)
+        setActive(undefined)
         navigation.finishSeek(action.token, true)
         return
       }
       // Seeking takes viewport ownership after history has been captured/merged;
       // no prepend anchor from an earlier loading phase may restore the old view.
       input.prepareNavigation?.(target)
-      if (target.kind === "message") input.setActiveMessage(messageById().get(target.id))
+      if (target.kind === "message") setActive(messageById().get(target.id))
     })
 
   const applyIntent = (target: MessageNavigationTarget, hash?: string) => {
-    batch(() => {
-      if (target.kind !== "message") input.setActiveMessage(undefined)
-    })
+    if (target.kind !== "message" && navigation.state().sessionKey === input.sessionKey()) {
+      input.setActiveMessage(undefined)
+    }
     input.prepareNavigation?.(target)
     if (hash !== undefined && (location.hash !== hash || navigation.state().pendingHash !== undefined)) {
       navigateHash(hash)
@@ -184,6 +188,7 @@ export const useSessionHashScroll = (input: {
     return id ? { kind: "message", id, behavior } : { kind: "anchor", id: hash.replace(/^#/, ""), behavior }
   }
   let restoredViewport: { key: string; kind: "live" | "reading" } | undefined
+  let initialPendingKey: string | undefined
   const restoreViewport = (key: string, kind: "live" | "reading") => {
     if (location.hash || key !== input.sessionKey()) return
     const state = navigation.state()
@@ -198,9 +203,15 @@ export const useSessionHashScroll = (input: {
     on(
       () => [input.sessionKey(), input.sessionID(), location.hash] as const,
       ([key, sessionID, hash]) => {
-        if (key !== navigation.state().sessionKey) {
-          navigation.reset(key, hash, "session")
-          if (!sessionID) return
+        const fresh = key !== navigation.state().sessionKey
+        if (fresh) navigation.reset(key, hash, "session")
+        if (fresh || initialPendingKey === key) {
+          // sessionID may resolve after sessionKey; remember the unissued initial request.
+          if (!sessionID) {
+            initialPendingKey = key
+            return
+          }
+          initialPendingKey = undefined
           const pending = input.consumePendingMessage(key)
           const restored = restoredViewport?.key === key ? restoredViewport : undefined
           restoredViewport = undefined

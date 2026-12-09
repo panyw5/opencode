@@ -19,8 +19,10 @@ export function createSessionContentGap(
   const [gap, setGap] = createSignal<SessionContentGap>({ left: 0, right: 0, measured: false })
   let row: HTMLElement | undefined
   let frame: number | undefined
+  let disposed = false
 
   const scheduleMeasure = () => {
+    if (disposed) return
     if (typeof requestAnimationFrame !== "function") {
       measure()
       return
@@ -38,14 +40,24 @@ export function createSessionContentGap(
     frame = undefined
   }
 
+  const releaseRow = () => {
+    if (row) rowObserver.unobserve(row)
+    row = undefined
+  }
+
   const rowObserver = new ResizeObserver(() => scheduleMeasure())
   const hostObserver = new ResizeObserver(() => scheduleMeasure())
   const mutations = new MutationObserver(() => scheduleMeasure())
 
   function measure() {
+    if (disposed) return
     const el = host()
     if (!el || !el.isConnected) return
-    if (row && (!row.isConnected || row.getBoundingClientRect().width === 0)) row = undefined
+    // KeepAlive hides inactive slots (display:none => 0 width). Keep the last
+    // measurement so switching back does not jump.
+    const box = el.getBoundingClientRect()
+    if (box.width === 0) return
+    if (row && (!row.isConnected || row.getBoundingClientRect().width === 0)) releaseRow()
     // Virtualized scrolling constantly swaps which row is first in the DOM, so
     // re-pick the first *rendered* match whenever the tracked row goes away.
     let target = row
@@ -58,11 +70,10 @@ export function createSessionContentGap(
       }
     }
     if (target !== row) {
-      if (row) rowObserver.unobserve(row)
+      releaseRow()
       row = target
       if (row) rowObserver.observe(row)
     }
-    const box = el.getBoundingClientRect()
     if (!target) {
       setGap((prev) => (prev.measured ? { left: 0, right: 0, measured: false } : prev))
       return
@@ -87,14 +98,17 @@ export function createSessionContentGap(
       cancelScheduled()
       hostObserver.unobserve(el)
       mutations.disconnect()
+      releaseRow()
     })
   })
 
   onCleanup(() => {
+    disposed = true
     cancelScheduled()
     hostObserver.disconnect()
     rowObserver.disconnect()
     mutations.disconnect()
+    row = undefined
   })
 
   return gap

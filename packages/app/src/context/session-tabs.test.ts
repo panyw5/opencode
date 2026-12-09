@@ -723,7 +723,7 @@ describe("session tabs coordinator", () => {
     h.dispose()
   })
 
-  test("close transaction commits after the Solid adapter remounts", async () => {
+  test("dispose drops the close handoff so a remounted adapter does not commit it", async () => {
     const h = harness({
       tabs: [tab("one"), tab("two", "/other")],
       route: { directory: "/other", id: "two", session: true },
@@ -734,13 +734,12 @@ describe("session tabs coordinator", () => {
     const next = h.remount()
     h.setRoute({ directory: "/repo", id: "one", session: true })
     next.observeRoute({ directory: "/repo", id: "one", session: true })
-    expect(h.tabs().map((item) => item.id)).toEqual(["one"])
-    expect(h.cooled).toEqual([["two"]])
+    expect(h.tabs().map((item) => item.id)).toEqual(["one", "two"])
     next.dispose()
     h.dispose()
   })
 
-  test("a superseded coordinator cannot perform a late navigation", async () => {
+  test("a disposed coordinator cannot perform a late navigation", async () => {
     const h = harness({
       tabs: [tab("one"), tab("two", "/other"), tab("three")],
       route: { directory: "/other", id: "two", session: true },
@@ -749,15 +748,10 @@ describe("session tabs coordinator", () => {
     h.queuePrepare(new Promise<void>((resolve) => (release = resolve)))
     const first = h.coordinator.requestClose(tab("two", "/other"))
 
-    const next = h.remount()
-    h.setRoute({ directory: "/repo", id: "three", session: true })
-    expect(await next.requestClose(tab("three"))).toBe(true)
-    expect(h.targets).toEqual([{ type: "session", directory: "/other", id: "two" }])
-
+    h.coordinator.dispose()
     release()
     expect(await first).toBe(false)
-    expect(h.targets).toEqual([{ type: "session", directory: "/other", id: "two" }])
-    next.dispose()
+    expect(h.targets).toEqual([])
     h.dispose()
   })
 
@@ -1005,6 +999,154 @@ describe("session tabs coordinator", () => {
     expect(await h.coordinator.activate({ type: "session", directory: "/repo", id: "two" })).toBe("failed")
     expect(h.coordinator.pendingTarget()).toBeUndefined()
     h.dispose()
+  })
+
+  test("late commit of a superseded target does not clear the newer intent", async () => {
+    const h = harness({
+      tabs: [tab("one"), tab("two"), tab("three")],
+      route: { directory: "/repo", id: "one", session: true },
+    })
+    let releaseA!: () => void
+    let releaseB!: () => void
+    h.queuePrepare(new Promise<void>((resolve) => (releaseA = resolve)))
+    h.queuePrepare(new Promise<void>((resolve) => (releaseB = resolve)))
+    const a: SessionTabsTarget = { type: "session", directory: "/repo", id: "two" }
+    const b: SessionTabsTarget = { type: "session", directory: "/repo", id: "three" }
+    const first = h.coordinator.activate(a)
+    const second = h.coordinator.activate(b)
+    expect(h.coordinator.pendingTarget()).toEqual(b)
+
+    h.setRoute({ directory: "/repo", id: "two", session: true })
+    h.coordinator.observeRoute({ directory: "/repo", id: "two", session: true })
+    expect(h.coordinator.pendingTarget()).toEqual(b)
+
+    releaseB()
+    expect(await second).toBe("navigated")
+    releaseA()
+    expect(await first).toBe("superseded")
+    expect(h.targets).toEqual([b])
+    h.dispose()
+  })
+
+  test("triple-switch ignores a late commit from the first superseded target", async () => {
+    const h = harness({
+      tabs: [tab("one"), tab("two"), tab("three"), tab("four")],
+      route: { directory: "/repo", id: "one", session: true },
+    })
+    let releaseA!: () => void
+    let releaseB!: () => void
+    let releaseC!: () => void
+    h.queuePrepare(new Promise<void>((resolve) => (releaseA = resolve)))
+    h.queuePrepare(new Promise<void>((resolve) => (releaseB = resolve)))
+    h.queuePrepare(new Promise<void>((resolve) => (releaseC = resolve)))
+    const a: SessionTabsTarget = { type: "session", directory: "/repo", id: "two" }
+    const b: SessionTabsTarget = { type: "session", directory: "/repo", id: "three" }
+    const c: SessionTabsTarget = { type: "session", directory: "/repo", id: "four" }
+    const first = h.coordinator.activate(a)
+    const second = h.coordinator.activate(b)
+    const third = h.coordinator.activate(c)
+
+    h.setRoute({ directory: "/repo", id: "two", session: true })
+    h.coordinator.observeRoute({ directory: "/repo", id: "two", session: true })
+    expect(h.coordinator.pendingTarget()).toEqual(c)
+
+    releaseC()
+    expect(await third).toBe("navigated")
+    releaseA()
+    releaseB()
+    expect(await first).toBe("superseded")
+    expect(await second).toBe("superseded")
+    expect(h.targets).toEqual([c])
+    h.dispose()
+  })
+
+  test("external route jumps still clear the intent as route-diverged", async () => {
+    const h = harness({
+      tabs: [tab("one"), tab("two"), tab("other", "/other")],
+      route: { directory: "/repo", id: "one", session: true },
+    })
+    let release!: () => void
+    h.queuePrepare(new Promise<void>((resolve) => (release = resolve)))
+    const pendingActivation = h.coordinator.activate({ type: "session", directory: "/repo", id: "two" })
+    expect(h.coordinator.pendingTarget()).toBeDefined()
+
+    h.setRoute({ directory: "/other", id: "other", session: true })
+    h.coordinator.observeRoute({ directory: "/other", id: "other", session: true })
+    expect(h.coordinator.pendingTarget()).toBeUndefined()
+
+    release()
+    expect(await pendingActivation).toBe("superseded")
+    h.dispose()
+  })
+
+  test("removing an unrelated tab keeps the in-flight close transaction", async () => {
+    const h = harness({
+      tabs: [tab("bg", "/other"), tab("one"), tab("two")],
+      route: { directory: "/repo", id: "two", session: true },
+    })
+    let release!: () => void
+    h.queuePrepare(new Promise<void>((resolve) => (release = resolve)))
+    const closing = h.coordinator.requestClose(tab("two"))
+
+    await h.coordinator.remove(tab("bg", "/other"), "deleted", { navigate: false })
+    release()
+    expect(await closing).toBe(true)
+    expect(h.targets).toEqual([{ type: "session", directory: "/repo", id: "one" }])
+
+    h.setRoute({ directory: "/repo", id: "one", session: true })
+    h.coordinator.observeRoute({ directory: "/repo", id: "one", session: true })
+    expect(h.tabs().map((item) => item.id)).toEqual(["one"])
+    h.dispose()
+  })
+
+  test("removing the fallback target cancels the in-flight close transaction", async () => {
+    const h = harness({
+      tabs: [tab("one"), tab("two")],
+      route: { directory: "/repo", id: "two", session: true },
+    })
+    let release!: () => void
+    h.queuePrepare(new Promise<void>((resolve) => (release = resolve)))
+    const closing = h.coordinator.requestClose(tab("two"))
+
+    await h.coordinator.remove(tab("one"), "deleted", { navigate: false })
+    release()
+    expect(await closing).toBe(false)
+    expect(h.targets).toEqual([])
+    h.dispose()
+  })
+
+  test("two coordinator instances are isolated and dispose cleans up completely", async () => {
+    const a = harness({
+      tabs: [tab("one"), tab("two")],
+      route: { directory: "/repo", id: "two", session: true },
+    })
+    const b = harness({
+      tabs: [tab("x"), tab("y")],
+      route: { directory: "/repo", id: "y", session: true },
+    })
+    let release!: () => void
+    a.queuePrepare(new Promise<void>((resolve) => (release = resolve)))
+    const closingA = a.coordinator.requestClose(tab("two"))
+    expect(a.coordinator.pendingTarget()).toBeDefined()
+    expect(b.coordinator.pendingTarget()).toBeUndefined()
+
+    expect(await b.coordinator.requestClose(tab("y"))).toBe(true)
+    b.setRoute({ directory: "/repo", id: "x", session: true })
+    b.coordinator.observeRoute({ directory: "/repo", id: "x", session: true })
+    expect(b.tabs().map((item) => item.id)).toEqual(["x"])
+    expect(a.tabs().map((item) => item.id)).toEqual(["one", "two"])
+
+    a.coordinator.dispose()
+    expect(a.coordinator.pendingTarget()).toBeUndefined()
+    release()
+    expect(await closingA).toBe(false)
+    expect(a.targets).toEqual([])
+
+    a.setRoute({ directory: "/repo", id: "one", session: true })
+    a.coordinator.observeRoute({ directory: "/repo", id: "one", session: true })
+    expect(a.tabs().map((item) => item.id)).toEqual(["one", "two"])
+    a.dispose()
+    b.dispose()
   })
 })
 

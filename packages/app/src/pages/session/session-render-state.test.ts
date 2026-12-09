@@ -31,7 +31,7 @@ describe("session render state", () => {
     expect(resumed.phase).toBe("interactive")
     expect(resumed.overlay).toBe("hidden")
     expect(reduceSessionRenderState(resumed, { type: "content-ready", sessionID })).toBe(resumed)
-    expect(reduceSessionRenderState(resumed, { type: "settle", sessionID, generation: entering.generation })).toBe(
+    expect(reduceSessionRenderState(resumed, { type: "settled", sessionID, generation: entering.generation })).toBe(
       resumed,
     )
   })
@@ -43,9 +43,18 @@ describe("session render state", () => {
     })
     expect(entering.overlay).toBe("showing")
     const bound = reduceSessionRenderState(entering, { type: "viewport-bound", sessionID })
-    const warm = reduceSessionRenderState(bound, { type: "warm-ready", sessionID, generation: bound.generation })
+    const warm = reduceSessionRenderState(bound, { type: "warm-ready", sessionID, sessionKey: bound.sessionKey })
     expect(warm.overlay).toBe("hidden")
     expect(warm.phase).toBe("interactive")
+    expect(
+      reduceSessionRenderState(bound, {
+        type: "warm-ready",
+        sessionID,
+        sessionKey: bound.sessionKey,
+        generation: entering.generation,
+      }).phase,
+    ).toBe("interactive")
+    expect(reduceSessionRenderState(bound, { type: "warm-ready", sessionID, sessionKey: "other" })).toBe(bound)
     expect(reduceSessionRenderState(bound, { type: "warm-ready", sessionID, generation: entering.generation })).toBe(
       bound,
     )
@@ -108,13 +117,7 @@ describe("session render state", () => {
       sessionID,
       cached: true,
     })
-    const state = transition(
-      cached,
-      { type: "reconcile", sessionID },
-      { type: "settle", sessionID },
-      { type: "settled", sessionID },
-      { type: "overlay-hidden", sessionID },
-    )
+    const state = transition(cached, { type: "settled", sessionID }, { type: "overlay-hidden", sessionID })
     expect(state.phase).toBe("interactive")
     expect(state.overlay).toBe("hidden")
     expect(sessionContentVisible(state)).toBe(true)
@@ -251,5 +254,48 @@ describe("session render state", () => {
     expect(first.sessionKey).not.toBe(second.sessionKey)
     expect(second.overlay).toBe("showing")
     expect(second.generation).toBeGreaterThan(first.generation)
+  })
+
+  test("resumable cached session-change enters interactive without a showing frame", () => {
+    const state = reduceSessionRenderState(initialSessionRenderState, {
+      type: "session-change",
+      sessionID,
+      sessionKey: `project/${sessionID}`,
+      cached: true,
+      resumable: true,
+    })
+    expect(state.phase).toBe("interactive")
+    expect(state.overlay).toBe("hidden")
+    expect(state.hasContent).toBe(true)
+    expect(sessionContentVisible(state)).toBe(true)
+    // Follow-up keepalive-resume from bindViewport is an idempotent no-op without bumping generation.
+    expect(
+      reduceSessionRenderState(state, {
+        type: "keepalive-resume",
+        sessionID,
+        sessionKey: state.sessionKey!,
+      }),
+    ).toBe(state)
+  })
+
+  test("resumable without cached data still fetches under the overlay", () => {
+    const state = reduceSessionRenderState(initialSessionRenderState, {
+      type: "session-change",
+      sessionID,
+      cached: false,
+      resumable: true,
+    })
+    expect(state.phase).toBe("fetching")
+    expect(state.overlay).toBe("showing")
+  })
+
+  test("warm-ready is idempotent once interactive", () => {
+    const bound = transition(
+      initialSessionRenderState,
+      { type: "session-change", sessionID, sessionKey: "k", cached: true },
+      { type: "viewport-bound", sessionID },
+    )
+    const warm = reduceSessionRenderState(bound, { type: "warm-ready", sessionID, sessionKey: "k" })
+    expect(reduceSessionRenderState(warm, { type: "warm-ready", sessionID, sessionKey: "k" })).toBe(warm)
   })
 })

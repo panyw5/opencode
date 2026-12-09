@@ -367,6 +367,7 @@ export default function Layout(props: ParentProps) {
   // resolvers keep working, but the icon should not look "selected".
   const onConfigRoute = createMemo(() => /\/config(?:\/|$)/.test(location.pathname))
   const onSessionRoute = createMemo(() => /\/session(?:\/|$)/.test(location.pathname))
+  const onHomeRoute = createMemo(() => !routeDir() && !onConfigRoute())
   const sessionDockVisible = createMediaQuery(
     platform.platform === "web" ? "(min-width: 1024px)" : "(min-width: 768px)",
   )
@@ -1527,7 +1528,7 @@ export default function Layout(props: ParentProps) {
         onSelect: (source) => {
           // Home has no project context, so ask which project the session
           // belongs to, then jump straight into its new-session view.
-          if (location.pathname === "/") {
+          if (onHomeRoute()) {
             const canPick = layout.projects.list().length > 0 || enabledExtraAgents(server.list).length > 0
             console.debug(
               `[session-new] source=${source ?? "unknown"} route=${location.pathname} home-picker=${canPick}`,
@@ -1536,11 +1537,12 @@ export default function Layout(props: ParentProps) {
             dialog.show(
               () => (
                 <DialogSwitchProject
-                  onSelect={(directory) => {
-                    const draft = sessionTabs.createDraft(directory, source ?? "menu")
-                    navigateWithSidebarReset(sessionTabsTargetHref({ type: "draft", ...draft }))
-                    layout.sidebar.close()
-                  }}
+                  onSelect={(directory) =>
+                    openNewDraft(directory, source ?? "menu", () => {
+                      layout.sidebar.close()
+                      layout.mobileSidebar.hide()
+                    })
+                  }
                   current={() => currentProject()?.entry}
                   loadSessions={loadRecentSessions}
                   currentSessionID={() => params.id}
@@ -1575,9 +1577,10 @@ export default function Layout(props: ParentProps) {
             `[session-new] source=${source ?? "unknown"} route=${location.pathname} session=${params.id || "none"} session-directory=${sessionDirectory || "none"} route-directory=${routeDirectory || "none"} sidebar-project=${sidebarDirectory || "none"} sidebar-opened=${sidebarOpened} prefer-sidebar=${preferSidebar} target=${directory || "none"}`,
           )
           if (!directory) return
-          const draft = sessionTabs.createDraft(directory, source ?? "menu")
-          navigateWithSidebarReset(sessionTabsTargetHref({ type: "draft", ...draft }))
-          layout.sidebar.close()
+          openNewDraft(directory, source ?? "menu", () => {
+            layout.sidebar.close()
+            layout.mobileSidebar.hide()
+          })
         },
       },
       {
@@ -1588,7 +1591,7 @@ export default function Layout(props: ParentProps) {
         category: language.t("command.category.view"),
         keybind: "mod+shift+p",
         onSelect: (source) => {
-          const home = location.pathname === "/"
+          const home = onHomeRoute()
           const newSession = !!params.dir && !!params.draftID && !params.id
           const defaultCommandIds = home ? HOME_COMMAND_IDS : newSession ? NEW_SESSION_COMMAND_IDS : undefined
           console.debug(
@@ -2694,6 +2697,19 @@ export default function Layout(props: ParentProps) {
     sessionTabs.dispose()
   })
 
+  const openNewDraft = (
+    directory: string,
+    source: Parameters<typeof sessionTabs.createDraft>[1],
+    hideSidebar: () => void,
+  ) => {
+    const draft = sessionTabs.createDraft(directory, source)
+    clearSidebarHoverState()
+    void sessionTabs.activate({ type: "draft", ...draft }).then((result) => {
+      console.debug(`[session-new] draft activate id=${draft.id} source=${source} result=${result}`)
+    })
+    hideSidebar()
+  }
+
   async function navigateToProject(directory: string | undefined, options?: { sidebarDomainRequest?: number }) {
     if (!directory) return
     console.debug(`[project-switch] request directory=${directory} navigated=true`)
@@ -3207,11 +3223,7 @@ export default function Layout(props: ParentProps) {
       actions: [
         {
           label: language.t("command.session.new"),
-          onClick: () => {
-            const draft = sessionTabs.createDraft(directory, "button")
-            navigate(sessionTabsTargetHref({ type: "draft", ...draft }))
-            layout.mobileSidebar.hide()
-          },
+          onClick: () => openNewDraft(directory, "button", () => layout.mobileSidebar.hide()),
         },
         {
           label: language.t("common.dismiss"),
@@ -4152,9 +4164,10 @@ export default function Layout(props: ParentProps) {
     } else {
       console.debug(`[project-switch] dialog new-session directory=${directory} reason=non-project`)
     }
-    const draft = sessionTabs.createDraft(directory, "menu")
-    navigateWithSidebarReset(sessionTabsTargetHref({ type: "draft", ...draft }))
-    layout.sidebar.close()
+    openNewDraft(directory, "menu", () => {
+      layout.sidebar.close()
+      layout.mobileSidebar.hide()
+    })
   }
 
   function switchProjectFromDialog(directory: string) {
@@ -4603,9 +4616,10 @@ export default function Layout(props: ParentProps) {
                                   const dir = worktree()
                                   if (!dir) return
                                   console.debug(`[sidebar-project] new-session root=${dir} source=sidebar-button`)
-                                  const draft = sessionTabs.createDraft(dir, "button")
-                                  navigateWithSidebarReset(sessionTabsTargetHref({ type: "draft", ...draft }))
-                                  layout.sidebar.close()
+                                  openNewDraft(dir, "button", () => {
+                                    layout.sidebar.close()
+                                    layout.mobileSidebar.hide()
+                                  })
                                 },
                               }}
                               moreLabel={language.t("common.moreOptions")}

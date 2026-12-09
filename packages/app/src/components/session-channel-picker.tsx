@@ -13,6 +13,9 @@ import { TextShimmer } from "@opencode-ai/ui/text-shimmer"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { handoffCreatedSession } from "@/context/session-draft-handoff"
+import { loadChannelOptions } from "@/context/channel-options-cache"
+import { base64Encode } from "@opencode-ai/core/util/encode"
+import { Identifier } from "@/utils/id"
 import { useNavigate } from "@solidjs/router"
 import type { AgentSession, Session } from "@opencode-ai/sdk/v2/client"
 import { ChannelQuotaRing, ChannelQuotaTooltipContent, useChannelQuotas } from "@/components/channel-quota"
@@ -260,7 +263,9 @@ export function ChannelModelSelect(props: {
     try {
       const result = props.sessionID
         ? await sdk.client.session.channel({ sessionID: props.sessionID })
-        : await sdk.client.agentBackend.channelOptions({ advisor: props.advisor as ChannelID })
+        : await loadChannelOptions({ url: sdk.url, directory: sdk.directory, advisor: props.advisor! }, () =>
+            sdk.client.agentBackend.channelOptions({ advisor: props.advisor as ChannelID }),
+          )
       const data = result.data
       if (data) {
         props.onImportSupport?.(data.sessionImport)
@@ -601,6 +606,8 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
     messages: [],
   })
   const previewCache = new Map<string, { messages: PreviewMessage[]; unavailable?: string }>()
+  // Reuse the same client-minted session ID across retries of the same agent session.
+  const pickIDs = new Map<string, string>()
 
   onMount(async () => {
     try {
@@ -663,13 +670,17 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
         parameters?: undefined,
         options?: {
           body?: {
+            id?: string
             title?: string
             channel?: { kind: "acp"; advisor: string; model?: string; mode?: string; acpSessionID?: string }
           }
         },
       ) => Promise<{ data?: Session }>
+      const sessionID = pickIDs.get(item.id) ?? Identifier.descending("session")
+      pickIDs.set(item.id, sessionID)
       const session = await createSession(undefined, {
         body: {
+          id: sessionID,
           title: item.name,
           channel: {
             kind: "acp",
@@ -685,18 +696,24 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
         `[channel] bound agent session advisor=${props.advisor} agentSession=${item.id} session=${session.id}`,
       )
       sync.session.created({ directory, info: session })
+      pickIDs.delete(item.id)
       // Warm the channel process so `session/load` replays the agent history into messages.
       void client.session
         .channel({ sessionID: session.id })
         .catch((error) => console.warn(`[channel] warm failed session=${session.id} error=${String(error)}`))
-      handoffCreatedSession({
-        tab: { directory, id: session.id },
-        draft,
-        active: !params.id && params.draftID === draftID && sdk.directory === directory,
-        tabs: sessionTabs,
-        handoff: layout.handoff,
-        navigate,
-      })
+      try {
+        handoffCreatedSession({
+          tab: { directory, id: session.id },
+          draft,
+          active: !params.id && params.draftID === draftID && sdk.directory === directory,
+          tabs: sessionTabs,
+          handoff: layout.handoff,
+          navigate,
+        })
+      } catch (error) {
+        console.warn(`[channel] handoff failed after create session=${session.id} error=${String(error)}`)
+        navigate(`/${base64Encode(directory)}/session/${session.id}`)
+      }
       dialog.close()
     } catch (error) {
       console.warn(`[channel] load agent session failed advisor=${props.advisor} error=${String(error)}`)

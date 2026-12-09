@@ -558,7 +558,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     return operation
   }
 
-  const handleSubmit = async (event: Event, options?: SubmitOptions) => {
+  const submit = async (event: Event, options?: SubmitOptions) => {
     event.preventDefault()
     if (params.id && globalSync.session.history.pending(sdk.directory, params.id)) {
       console.debug(`[session-history] sid=${params.id} stage=submit-blocked`)
@@ -566,10 +566,6 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     }
     const submissionServer = sdk.url
     const submissionKey = pendingSessionKey(submissionServer, sdk.directory, params.draftID)
-    if (!params.id && pendingSessionSubmissions.entries[submissionKey]) {
-      console.debug(`[new-session-submit] duplicate ignored key=${submissionKey}`)
-      return
-    }
     const intervene = options?.intervene === true
 
     const attempt = crypto.randomUUID()
@@ -889,6 +885,21 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             navigate(`/${base64Encode(dir)}/session/new/${draft.id}`)
             return
           }
+          const createdDir = entry.resolvedTarget?.directory
+          const worktreeRoot =
+            "newWorktreeAt" in entry.creation.target ? entry.creation.target.newWorktreeAt : undefined
+          if (!entry.created && createdDir && worktreeRoot) {
+            console.debug(
+              `[new-session-submit] edit: removing orphan worktree key=${submissionKey} directory=${createdDir}`,
+            )
+            WorktreeState.failed(createdDir, "session creation abandoned")
+            void targetClient(worktreeRoot)
+              .worktree.remove({ directory: worktreeRoot, worktreeRemoveInput: { directory: createdDir } })
+              .then(() => console.debug(`[new-session-submit] orphan worktree removed directory=${createdDir}`))
+              .catch((err) =>
+                console.warn(`[new-session-submit] orphan worktree remove failed directory=${createdDir}`, err),
+              )
+          }
           const scope = entry.sessionID
             ? { dir: base64Encode(entry.sessionDirectory!), id: entry.sessionID }
             : submittedScope
@@ -902,6 +913,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
         },
       })
       resetEarly()
+      const owned = pendingSessionSubmissions.entries[submissionKey]
       if (earlyDirectory) {
         // Warm the markdown cache first: the timeline's first paint must be
         // the final render, not the instant raw-text fallback. During the
@@ -920,6 +932,18 @@ export function createPromptSubmit(input: PromptSubmitInput) {
           : Promise.resolve(false)
         deferredRun = (async () => {
           await warm
+          const live = pendingSessionSubmissions.entries[submissionKey]
+          if (!live || live !== owned) {
+            console.warn(`[new-session-submit] entry gone during warm key=${submissionKey}; restoring input`)
+            attachments.restore(captured, {
+              scope: submittedScope,
+              cursor: input.promptLength(currentPrompt),
+              reason: "pending-edit",
+            })
+            input.resetInputUndo(currentPrompt, input.promptLength(currentPrompt))
+            input.setMode(mode)
+            return false
+          }
           const now = Date.now()
           sync.session.created({
             directory: sessionDirectory,
@@ -937,7 +961,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             globalSync.session.status.set(sessionDirectory, firstSessionID!, { type: "busy" })
             setSessionStatusPending(sessionDirectory, firstSessionID!, true, firstMessageID)
           }
-          prepared = { ...preview, message: pendingSessionSubmissions.entries[submissionKey]!.message }
+          prepared = { ...preview, message: live.message }
           sync.session.optimistic.add({
             directory: sessionDirectory,
             sessionID: firstSessionID!,
@@ -951,6 +975,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             promoteDraft(firstSessionID!)
           })
           diagnose("preview-seeded", { sessionID: firstSessionID, messageID: firstMessageID })
+          return true
         })()
       }
       diagnose("preview-ready", { messageID: firstMessageID })
@@ -1485,7 +1510,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     // declaration order does not matter.
     if (deferredRun) {
       return deferredRun.then(
-        () => run(),
+        (ok) => (ok === false ? undefined : run()),
         (err) => {
           pendingSessionSubmissions.fail(submissionKey, errorMessage(err))
           throw err
@@ -1493,6 +1518,34 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       )
     }
     return run()
+  }
+
+  const handleSubmit = async (event: Event, options?: SubmitOptions) => {
+    if (params.id) return submit(event, options)
+    event.preventDefault()
+    const key = pendingSessionKey(sdk.url, sdk.directory, params.draftID)
+    const existing = pendingSessionSubmissions.entries[key]
+    if (existing) {
+      console.debug(`[new-session-submit] resubmit blocked key=${key} phase=${existing.phase}`)
+      if (existing.phase === "failed") {
+        showToast({
+          title: language.t("prompt.toast.promptSendFailed.title"),
+          description: existing.error ?? language.t("prompt.toast.promptSendFailed.description"),
+        })
+      }
+      return
+    }
+    if (!pendingSessionSubmissions.lock(key)) {
+      console.debug(`[new-session-submit] in-flight duplicate ignored key=${key}`)
+      return
+    }
+    console.debug(`[new-session-submit] lock acquired key=${key}`)
+    try {
+      return await submit(event, options)
+    } finally {
+      pendingSessionSubmissions.unlock(key)
+      console.debug(`[new-session-submit] lock released key=${key}`)
+    }
   }
 
   const handlePrimaryAction = (event: Event, action: "send" | "stop") => {

@@ -74,9 +74,10 @@ export function cleanupDroppedSessionCaches(
   setStore: SetStoreFunction<State>,
   next: Session[],
   setSessionTodo?: (sessionID: string, todos: Todo[] | undefined) => void,
+  protectedIDs?: ReadonlySet<string>,
 ) {
   const keep = new Set(next.map((item) => item.id))
-  const stale = [
+  const candidates = [
     ...Object.keys(store.message),
     ...Object.keys(store.session_diff),
     ...Object.keys(store.todo),
@@ -88,6 +89,11 @@ export function cleanupDroppedSessionCaches(
       .map((parts) => parts?.find((part) => !!part?.sessionID)?.sessionID)
       .filter((sessionID): sessionID is string => !!sessionID),
   ].filter((sessionID, index, list) => !keep.has(sessionID) && list.indexOf(sessionID) === index)
+  const skipped = candidates.filter((sessionID) => protectedIDs?.has(sessionID))
+  if (skipped.length > 0) {
+    console.debug(`[global-sync] cleanup skip protected sessions=${skipped.join(",")}`)
+  }
+  const stale = candidates.filter((sessionID) => !protectedIDs?.has(sessionID))
   if (stale.length === 0) return []
   for (const sessionID of stale) {
     setSessionTodo?.(sessionID, undefined)

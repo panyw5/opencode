@@ -265,7 +265,7 @@ export default function Page() {
   const composer = createSessionComposerState()
 
   const draftTabs = createMemo(() => {
-    const pending = layout.handoff.tabs()
+    const pending = layout.handoff.tabs((entry) => entry.id === params.id || entry.draftID === params.draftID)
     const key = pending
       ? `${pending.draftDir ?? pending.dir}/${pending.draftID}`
       : `${params.dir}/${params.draftID ?? ""}`
@@ -279,15 +279,14 @@ export default function Page() {
         if (!id) return
         if (prev) return
 
-        const pending = layout.handoff.tabs()
+        const pending = layout.handoff.tabs((entry) => entry.id === id)
         if (!pending) return
         if (Date.now() - pending.at > 60_000) {
-          layout.handoff.clearTabs()
+          layout.handoff.clearTabs((entry) => entry === pending)
           return
         }
 
-        if (pending.id !== id) return
-        layout.handoff.clearTabs()
+        layout.handoff.clearTabs((entry) => entry.id === id)
         if (pending.dir !== (params.dir ?? "")) return
 
         const from = draftTabs().tabs()
@@ -319,8 +318,8 @@ export default function Page() {
   // Gap between the panel edges and the centered content column, measured off
   // the rendered timeline rows. Drives the rail mark lengths, the content's
   // reserved side padding, and the status pill's compact fallback.
-  let contentGapHost: HTMLDivElement | undefined
-  const contentGap = createSessionContentGap(() => contentGapHost)
+  const [contentGapHost, setContentGapHost] = createSignal<HTMLDivElement | undefined>()
+  const contentGap = createSessionContentGap(contentGapHost)
   const [statusWidth, setStatusWidth] = createStore({ expanded: 172, compact: 56 })
   const [statusCompact, setStatusCompact] = createSignal(false)
   createEffect(() => {
@@ -805,10 +804,11 @@ export default function Page() {
         .map((tab) => tab.id),
     )
   })
+  const warmedKeepAliveSlots = new Set<string>()
   const [sessionRenderState, setSessionRenderState] = createSignal(initialSessionRenderState)
   const optimisticSessionEntry = () => {
-    const pending = layout.handoff.tabs()
-    return !!params.id && !!pending && pending.id === params.id && Date.now() - pending.at < 5_000
+    const pending = layout.handoff.tabs((entry) => entry.id === params.id)
+    return !!params.id && !!pending && Date.now() - pending.at < 5_000
   }
   const dispatchSessionRender = (event: SessionRenderEvent, reason?: string) => {
     const previous = sessionRenderState()
@@ -827,16 +827,19 @@ export default function Page() {
   createComputed(() => {
     const id = params.id
     const ready = messagesReady()
+    const key = sessionKey()
     const current = sessionRenderState()
-    if (current.sessionID !== id || (id && current.sessionKey !== sessionKey())) {
+    if (current.sessionID !== id || (id && current.sessionKey !== key)) {
       const optimistic = optimisticSessionEntry()
+      const resumable = !!id && ready && warmedKeepAliveSlots.has(key)
       dispatchSessionRender(
-        { type: "session-change", sessionID: id, sessionKey: sessionKey(), cached: ready, optimistic },
-        `dataCached=${String(ready)} optimistic=${String(optimistic)} layoutReady=false`,
+        { type: "session-change", sessionID: id, sessionKey: key, cached: ready, optimistic, resumable },
+        `dataCached=${String(ready)} optimistic=${String(optimistic)} resumable=${String(resumable)}`,
       )
       return
     }
     if (id && !ready && current.hasContent && !optimisticSessionEntry()) {
+      viewportState.resumedKey = undefined
       dispatchSessionRender({ type: "messages-invalidated", sessionID: id }, "data-cache-cleared")
       return
     }
@@ -1179,7 +1182,7 @@ export default function Page() {
   const anchor = (id: string) => `message-${id}`
 
   const cursor = () => {
-    const root = scroller
+    const root = scroller()
     if (!root) return store.messageId
 
     const box = root.getBoundingClientRect()
@@ -1279,8 +1282,39 @@ export default function Page() {
   let inputRef!: HTMLDivElement
   let promptDock: HTMLDivElement | undefined
   let dockHeight = 0
-  let scroller: HTMLDivElement | undefined
-  let content: HTMLDivElement | undefined
+  const [scroller, setScroller] = createSignal<HTMLDivElement | undefined>()
+  const viewportState = {
+    snapshots: new Map<string, number>(),
+    ownerKey: undefined as string | undefined,
+    resumedKey: undefined as string | undefined,
+    content: undefined as HTMLDivElement | undefined,
+    initialKey: undefined as string | undefined,
+    initialFrame: undefined as number | undefined,
+    deadlineTimer: undefined as number | undefined,
+    stableFrames: 0,
+    height: undefined as number | undefined,
+    contentReady: undefined as boolean | undefined,
+    generation: 0,
+    until: 0,
+    remember(key: string, top: number) {
+      this.snapshots.delete(key)
+      this.snapshots.set(key, top)
+      if (this.snapshots.size > 16) {
+        const oldest = this.snapshots.keys().next().value
+        if (oldest !== undefined) this.snapshots.delete(oldest)
+      }
+    },
+    clearDeadline() {
+      if (this.deadlineTimer !== undefined) window.clearTimeout(this.deadlineTimer)
+      this.deadlineTimer = undefined
+    },
+    cancelInitial() {
+      if (this.initialFrame !== undefined) cancelAnimationFrame(this.initialFrame)
+      this.initialFrame = undefined
+      this.initialKey = undefined
+      this.clearDeadline()
+    },
+  }
   // Virtualized rows can mount repeatedly; only a submitted message may consume this marker once.
   const userMessagesToAnimate = new Set<string>()
   const markUserMessageForAnimation = (messageID: string) => {
@@ -1300,9 +1334,10 @@ export default function Page() {
 
   const markScrollGesture = (root: HTMLDivElement, input: HistoryInput) => {
     if (!root.isConnected) return
-    if (root !== scroller) {
+    const currentScroller = scroller()
+    if (root !== currentScroller) {
       console.warn(
-        `[session] scroll-root-mismatch sid=${params.id ?? "none"} registeredConnected=${String(scroller?.isConnected ?? false)} inputTop=${root.scrollTop} inputHeight=${root.scrollHeight} inputClient=${root.clientHeight}`,
+        `[session] scroll-root-mismatch sid=${params.id ?? "none"} registeredConnected=${String(currentScroller?.isConnected ?? false)} inputTop=${root.scrollTop} inputHeight=${root.scrollHeight} inputClient=${root.clientHeight}`,
       )
       return
     }
@@ -1328,9 +1363,9 @@ export default function Page() {
   }
 
   const sampleDom = () => {
-    const root = scroller
+    const root = scroller()
     if (!root) return
-    const list = content?.querySelector<HTMLElement>('[data-slot="session-turn-list"]')
+    const list = viewportState.content?.querySelector<HTMLElement>('[data-slot="session-turn-list"]')
     return {
       nodes: root.querySelectorAll("*").length,
       markdown: root.querySelectorAll('[data-component="markdown"]').length,
@@ -1372,11 +1407,11 @@ export default function Page() {
     })
   }
 
-  const debug = (src: string, el = scroller, extra: SessionLayoutMetrics = {}) => {
+  const debug = (src: string, el = scroller(), extra: SessionLayoutMetrics = {}) => {
     if (!lagging()) return
     const metrics = collectSessionLayoutMetrics({
       root: el,
-      content,
+      content: viewportState.content,
       sessionId: params.id,
       directory: sdk.directory,
       renderedCount: visibleUserMessages().length,
@@ -1594,9 +1629,9 @@ export default function Page() {
 
   createEffect(
     on(
-      () => params.dir,
-      (dir) => {
-        if (!dir) return
+      sessionKey,
+      (key) => {
+        if (!key) return
         setStore("newSessionWorktree", "main")
         setStore("newSessionPicked", false)
       },
@@ -1711,7 +1746,7 @@ export default function Page() {
       !(event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) &&
       (event.key === "PageUp" || event.key === "PageDown" || event.key === "Home" || event.key === "End")
     ) {
-      const root = scroller
+      const root = scroller()
       const nested = target?.closest("[data-scrollable]")
       if (!root || (nested && nested !== root)) return
       markScrollGesture(root, {
@@ -2568,39 +2603,23 @@ export default function Page() {
   let contentResizeFrame: number | undefined
   let contentResizeTarget: HTMLDivElement | undefined
   let fillFrame: number | undefined
-  let initialScrollKey: string | undefined
-  let initialScrollFrame: number | undefined
-  let initialScrollDeadlineTimer: number | undefined
-  let initialScrollStableFrames = 0
-  let initialScrollHeight: number | undefined
-  let initialScrollContentReady: boolean | undefined
-  let initialScrollGeneration = 0
-  let viewportSnapshot: { key: string; top: number } | undefined
-  let viewportOwnerKey: string | undefined
-  let until = 0
-
   const viewportWantsBottom = () => {
     const intent = viewportIntent()
     return !intent || intent.kind === "live"
   }
-  const settling = () => !!initialScrollKey && performance.now() < until && viewportWantsBottom()
-
-  const clearInitialScrollDeadline = () => {
-    if (initialScrollDeadlineTimer !== undefined) window.clearTimeout(initialScrollDeadlineTimer)
-    initialScrollDeadlineTimer = undefined
-  }
+  const settling = () => !!viewportState.initialKey && performance.now() < viewportState.until && viewportWantsBottom()
 
   const armInitialScrollDeadline = (key: string) => {
-    clearInitialScrollDeadline()
-    initialScrollContentReady = undefined
-    initialScrollGeneration = sessionRenderState().generation
-    const generation = initialScrollGeneration
+    viewportState.clearDeadline()
+    viewportState.contentReady = undefined
+    viewportState.generation = sessionRenderState().generation
+    const generation = viewportState.generation
     const deadlineMs = sessionRenderState().hasContent ? contentSettleMs : settleMs
-    until = performance.now() + deadlineMs
-    initialScrollDeadlineTimer = window.setTimeout(() => {
-      if (initialScrollGeneration !== generation) return
-      initialScrollDeadlineTimer = undefined
-      if (initialScrollKey !== key || sessionKey() !== key) return
+    viewportState.until = performance.now() + deadlineMs
+    viewportState.deadlineTimer = window.setTimeout(() => {
+      if (viewportState.generation !== generation) return
+      viewportState.deadlineTimer = undefined
+      if (viewportState.initialKey !== key || sessionKey() !== key) return
       const id = params.id
       if (!id) return
       markSessionProfile(id, "initial-scroll-deadline", "source=wall-clock")
@@ -2612,17 +2631,25 @@ export default function Page() {
   }
 
   const settle = (key: string, generation: number) => {
-    if (initialScrollGeneration !== generation || sessionRenderState().generation !== generation) return
-    initialScrollFrame = undefined
-    if (initialScrollKey !== key) return
-    if (sessionKey() !== key) {
-      initialScrollKey = undefined
-      clearInitialScrollDeadline()
+    if (viewportState.generation !== generation) return
+    if (sessionRenderState().generation !== generation) {
+      console.debug(`[session] settle-stale key=${key} generation=${generation}`)
+      viewportState.initialFrame = undefined
+      if (viewportState.initialKey === key) viewportState.initialKey = undefined
+      viewportState.clearDeadline()
       return
     }
-    const root = scroller
-    if (!root) {
-      initialScrollKey = undefined
+    viewportState.initialFrame = undefined
+    if (viewportState.initialKey !== key) return
+    if (sessionKey() !== key) {
+      viewportState.initialKey = undefined
+      viewportState.clearDeadline()
+      return
+    }
+    const root = scroller()
+    if (!root || viewportState.ownerKey !== key) {
+      viewportState.initialKey = undefined
+      viewportState.clearDeadline()
       return
     }
 
@@ -2631,8 +2658,8 @@ export default function Page() {
     const height = root.scrollHeight
     const gapAfter = Math.round(root.scrollHeight - root.clientHeight - root.scrollTop)
     const contentReady = initialTimelineLayoutReady(root)
-    if (contentReady !== initialScrollContentReady) {
-      initialScrollContentReady = contentReady
+    if (contentReady !== viewportState.contentReady) {
+      viewportState.contentReady = contentReady
       const id = params.id
       if (id)
         markSessionProfile(id, "initial-layout-ready", `ready=${String(contentReady)} height=${height} gap=${gapAfter}`)
@@ -2640,49 +2667,49 @@ export default function Page() {
     const positioned = viewportWantsBottom()
       ? Math.abs(gapAfter) <= 1
       : !["waiting", "loading", "seeking"].includes(navigationState.phase)
-    if (contentReady && positioned && height === initialScrollHeight) {
-      initialScrollStableFrames += 1
+    if (contentReady && positioned && height === viewportState.height) {
+      viewportState.stableFrames += 1
     } else {
-      initialScrollStableFrames = 0
+      viewportState.stableFrames = 0
     }
-    initialScrollHeight = height
+    viewportState.height = height
 
     if (
       shouldFinishInitialScroll({
-        stableFrames: initialScrollStableFrames,
+        stableFrames: viewportState.stableFrames,
         now: performance.now(),
-        deadline: until,
+        deadline: viewportState.until,
         contentReady,
       })
     ) {
-      initialScrollKey = undefined
-      clearInitialScrollDeadline()
+      viewportState.initialKey = undefined
+      viewportState.clearDeadline()
       const id = params.id
       if (id) {
         markSessionProfile(
           id,
           "initial-scroll-settled",
-          `frames=${String(initialScrollStableFrames)} gap=${String(gapAfter)} height=${String(height)}`,
+          `frames=${String(viewportState.stableFrames)} gap=${String(gapAfter)} height=${String(height)}`,
         )
         dispatchSessionRender({ type: "settled", sessionID: id, generation }, "initial-scroll")
       }
       return
     }
 
-    initialScrollFrame = requestAnimationFrame(() => settle(key, generation))
+    viewportState.initialFrame = requestAnimationFrame(() => settle(key, generation))
   }
 
   const reconcileContentResize = (root: HTMLDivElement) => {
-    if (!root.isConnected || root !== scroller) return
+    if (!root.isConnected || root !== scroller()) return
     debug("content-resize:before", root)
     debug("content-resize:after", root)
     scheduleScrollState(root)
   }
 
   createResizeObserver(
-    () => content,
+    () => viewportState.content,
     () => {
-      const root = scroller
+      const root = scroller()
       if (!root) return
       contentResizeTarget = root
       if (contentResizeFrame !== undefined) return
@@ -2700,14 +2727,14 @@ export default function Page() {
     geometry?: { scrollTop: number; scrollHeight: number; clientHeight: number },
     _userDelta?: number,
   ) => {
-    if (el !== scroller || viewportOwnerKey !== sessionKey() || !el.isConnected) return
+    if (el !== scroller() || viewportState.ownerKey !== sessionKey() || !el.isConnected) return
     const clientHeight = geometry?.clientHeight ?? el.clientHeight
     const scrollHeight = geometry?.scrollHeight ?? el.scrollHeight
     if (clientHeight <= 0 || scrollHeight <= 0) return
     debug("state:before", el)
     const max = scrollHeight - clientHeight
     const top = geometry?.scrollTop ?? el.scrollTop
-    if (viewportOwnerKey === sessionKey()) viewportSnapshot = { key: viewportOwnerKey, top }
+    if (viewportState.ownerKey === sessionKey()) viewportState.remember(viewportState.ownerKey, top)
     const overflow = max > 1
     const gap = max - top
     const bottom = !overflow || gap <= scrollBottomThreshold
@@ -2727,7 +2754,7 @@ export default function Page() {
     el: HTMLDivElement,
     geometry?: { scrollTop: number; scrollHeight: number; clientHeight: number },
   ) => {
-    if (el !== scroller) return
+    if (el !== scroller()) return
     scrollStateTarget = el
     scrollStateGeometry = geometry
     if (scrollStateFrame !== undefined) return
@@ -2754,7 +2781,7 @@ export default function Page() {
       if (!params.id || !messagesReady()) return
       if (viewportIntent()?.kind !== "live" || historyLoading()) return
 
-      const el = scroller
+      const el = scroller()
       if (!el) return
       if (el.clientHeight <= 0 || el.scrollHeight <= 0) return
       if (el.scrollHeight > el.clientHeight + 1) return
@@ -2782,46 +2809,48 @@ export default function Page() {
   // When the user returns to the bottom, treat the active message as "latest".
   createEffect(
     on(
-      () => [sessionKey(), messagesReady(), !!scroller] as const,
+      () => [sessionKey(), messagesReady(), !!scroller()] as const,
       ([key, ready, mounted]) => {
         if (!ready) return
-        if (!mounted) return
-        if (initialScrollKey === key) return
-        initialScrollKey = key
-        initialScrollStableFrames = 0
-        initialScrollHeight = undefined
+        if (!mounted || viewportState.ownerKey !== key) return
+        if (viewportState.resumedKey === key) return
+        if (viewportState.initialKey === key) return
+        viewportState.initialKey = key
+        viewportState.stableFrames = 0
+        viewportState.height = undefined
         armInitialScrollDeadline(key)
-        const generation = initialScrollGeneration
+        const generation = viewportState.generation
         const id = params.id
         if (id) markSessionProfile(id, "messages-ready")
-        if (initialScrollFrame !== undefined) cancelAnimationFrame(initialScrollFrame)
+        if (viewportState.initialFrame !== undefined) cancelAnimationFrame(viewportState.initialFrame)
 
         // Keep cold content covered until async Markdown and virtual measurements settle.
-        initialScrollFrame = requestAnimationFrame(() => {
-          if (initialScrollKey !== key || initialScrollGeneration !== generation) return
-          initialScrollFrame = requestAnimationFrame(() => {
-            initialScrollFrame = undefined
-            if (initialScrollKey !== key || initialScrollGeneration !== generation) return
+        viewportState.initialFrame = requestAnimationFrame(() => {
+          if (viewportState.initialKey !== key || viewportState.generation !== generation) return
+          viewportState.initialFrame = requestAnimationFrame(() => {
+            viewportState.initialFrame = undefined
+            if (viewportState.initialKey !== key || viewportState.generation !== generation) return
             if (sessionKey() !== key) {
-              initialScrollKey = undefined
-              clearInitialScrollDeadline()
+              viewportState.initialKey = undefined
+              viewportState.clearDeadline()
               return
             }
             if (!viewportWantsBottom()) {
               console.debug(`[session] initial bottom skipped: key=${key} intent=${viewportIntent()?.kind ?? "none"}`)
-              initialScrollFrame = requestAnimationFrame(() => settle(key, generation))
+              viewportState.initialFrame = requestAnimationFrame(() => settle(key, generation))
               return
             }
-            const el = scroller
-            if (!el) {
-              initialScrollKey = undefined
+            const el = scroller()
+            if (!el || viewportState.ownerKey !== key) {
+              viewportState.initialKey = undefined
+              viewportState.clearDeadline()
               return
             }
             debug("initial:before", el, { key })
             setStore("messageId", undefined)
             scheduleScrollState(el)
             debug("initial:after", el, { key })
-            initialScrollFrame = requestAnimationFrame(() => settle(key, generation))
+            viewportState.initialFrame = requestAnimationFrame(() => settle(key, generation))
           })
         })
       },
@@ -2837,8 +2866,9 @@ export default function Page() {
       console.debug(`[session] scroll-root-reject owner=${viewport.sessionKey} current=${key}`)
       return () => {}
     }
+    const prevScroller = scroller()
     console.debug(
-      `[session] scroll-root-bind sid=${params.id ?? "none"} previousConnected=${String(scroller?.isConnected ?? false)} nextConnected=${String(el.isConnected)} same=${String(scroller === el)}`,
+      `[session] scroll-root-bind sid=${params.id ?? "none"} previousConnected=${String(prevScroller?.isConnected ?? false)} nextConnected=${String(el.isConnected)} same=${String(prevScroller === el)}`,
     )
     if (!el.isConnected) return () => {}
     if (id && !resumed)
@@ -2846,16 +2876,18 @@ export default function Page() {
         { type: "viewport-bound", sessionID: id, optimistic: optimisticSessionEntry() },
         "viewport-remount",
       )
-    scroller = el
-    viewportOwnerKey = key
-    content = viewport.content
+    viewportState.ownerKey = key
+    viewportState.resumedKey = resumed && id ? key : undefined
+    viewportState.content = viewport.content
     prepareMessageNavigation = viewport.prepareNavigation
+    setScroller(el)
     if (resumed && id) {
-      until = 0
+      viewportState.cancelInitial()
+      viewportState.until = 0
       const top = el.scrollTop
       const gap = el.scrollHeight - el.clientHeight - top
       const kind = gap <= scrollBottomThreshold ? "live" : "reading"
-      viewportSnapshot = { key, top }
+      viewportState.remember(key, top)
       restoreViewport(key, kind)
       setTimelineLaidOut(true)
       dispatchSessionRender({ type: "keepalive-resume", sessionID: id, sessionKey: key })
@@ -2864,34 +2896,28 @@ export default function Page() {
         `[timeline-keepalive] resume key=${key} intent=${kind} top=${Math.round(top)} gap=${Math.round(gap)}`,
       )
     } else if (
-      viewportSnapshot?.key === key &&
+      viewportState.snapshots.has(key) &&
       navigationState.sessionKey === key &&
       viewportIntent()?.kind === "reading"
     ) {
-      el.scrollTop = viewportSnapshot.top
+      el.scrollTop = viewportState.snapshots.get(key)!
       console.debug(`[session] viewport-reading-restore key=${key} top=${Math.round(el.scrollTop)}`)
     }
     debug("scroll-ref", el)
     scheduleScrollState(el)
     fill()
 
-    // The initial-scroll effect (below) depends on !!scroller, but scroller is
-    // a plain variable — not reactive. If messagesReady() fired before the DOM
-    // mounted, the effect exited early and never re-runs. Compensate here by
-    // triggering the initial scroll when the ref arrives late.
-    if (key && messagesReady()) {
-      initialScrollKey = key
-      if (!resumed) {
-        initialScrollStableFrames = 0
-        initialScrollHeight = undefined
-        armInitialScrollDeadline(key)
-        const generation = initialScrollGeneration
-        if (initialScrollFrame !== undefined) cancelAnimationFrame(initialScrollFrame)
-        initialScrollFrame = requestAnimationFrame(() => settle(key, generation))
-      }
+    if (key && messagesReady() && !resumed) {
+      viewportState.initialKey = key
+      viewportState.stableFrames = 0
+      viewportState.height = undefined
+      armInitialScrollDeadline(key)
+      const generation = viewportState.generation
+      if (viewportState.initialFrame !== undefined) cancelAnimationFrame(viewportState.initialFrame)
+      viewportState.initialFrame = requestAnimationFrame(() => settle(key, generation))
     }
     return () => {
-      const current = scroller === el
+      const current = scroller() === el
       console.debug(`[session] scroll-root-release sid=${params.id ?? "none"} current=${String(current)}`)
       if (!current) return
       if (scrollStateFrame !== undefined) cancelAnimationFrame(scrollStateFrame)
@@ -2901,20 +2927,18 @@ export default function Page() {
       if (contentResizeFrame !== undefined) cancelAnimationFrame(contentResizeFrame)
       contentResizeFrame = undefined
       contentResizeTarget = undefined
-      if (initialScrollFrame !== undefined) cancelAnimationFrame(initialScrollFrame)
-      initialScrollFrame = undefined
-      initialScrollKey = undefined
-      clearInitialScrollDeadline()
-      scroller = undefined
-      viewportOwnerKey = undefined
-      content = undefined
+      viewportState.cancelInitial()
+      viewportState.resumedKey = undefined
+      viewportState.ownerKey = undefined
+      viewportState.content = undefined
+      setScroller(undefined)
       prepareMessageNavigation = () => {}
     }
   }
 
   const markUserScroll = () => {
     scrollMark += 1
-    debug("user-scroll", scroller, { mark: scrollMark })
+    debug("user-scroll", scroller(), { mark: scrollMark })
   }
 
   const historyEdgePx = 200
@@ -3598,7 +3622,7 @@ export default function Page() {
 
       if (next === dockHeight) return
 
-      const el = scroller
+      const el = scroller()
 
       dockHeight = next
 
@@ -3658,8 +3682,7 @@ export default function Page() {
     if (scrollStateFrame !== undefined) cancelAnimationFrame(scrollStateFrame)
     if (contentResizeFrame !== undefined) cancelAnimationFrame(contentResizeFrame)
     if (fillFrame !== undefined) cancelAnimationFrame(fillFrame)
-    if (initialScrollFrame !== undefined) cancelAnimationFrame(initialScrollFrame)
-    clearInitialScrollDeadline()
+    viewportState.cancelInitial()
   })
 
   return (
@@ -3706,11 +3729,7 @@ export default function Page() {
 
         {/* Session panel */}
         <div
-          ref={(el) => {
-            // Host spans the whole panel so the gap can be measured off the
-            // composer column too when the timeline mounts no marked rows.
-            contentGapHost = el
-          }}
+          ref={setContentGapHost}
           data-slot="session-main-panel"
           data-command-scope="session"
           tabIndex={-1}
@@ -3736,7 +3755,13 @@ export default function Page() {
                 enabled={platform.platform === "desktop"}
                 open={openTimelineSessions()}
                 busy={(id) => working(sync.session.status.get(id), sync.data.message[id])}
-                onRetain={(id) => sync.session.retainMessages(id)}
+                onRetain={(id, key) => {
+                  const release = sync.session.retainMessages(id)
+                  return () => {
+                    warmedKeepAliveSlots.delete(key)
+                    release()
+                  }
+                }}
               >
                 {(slot, active) => {
                   // Also check the live route key so a stale slot cannot capture the
@@ -3772,7 +3797,7 @@ export default function Page() {
                         }
                       }}
                       onHistoryScroll={(scrollTop) => {
-                        if (!scroller || viewportIntent()?.kind !== "reading") return
+                        if (!scroller() || viewportIntent()?.kind !== "reading") return
                         const decision = historyEdge.observePosition({ top: scrollTop, cursor: historyCursor() })
                         if (decision.shouldRequest && !historyInFlight() && historyMore()) {
                           void loadEarlier().catch(fail)
@@ -3804,20 +3829,21 @@ export default function Page() {
                       }}
                       onWarmReady={(key) => {
                         const id = params.id
-                        if (!id || key !== sessionKey() || viewportOwnerKey !== key) return
-                        if (initialScrollFrame !== undefined) cancelAnimationFrame(initialScrollFrame)
-                        initialScrollFrame = undefined
-                        initialScrollKey = undefined
-                        clearInitialScrollDeadline()
+                        if (!id || key !== sessionKey() || viewportState.ownerKey !== key) return
+                        viewportState.cancelInitial()
                         markSessionProfile(id, "warm-layout-restored", "source=validated-viewport-cache")
                         dispatchSessionRender(
-                          { type: "warm-ready", sessionID: id, generation: initialScrollGeneration },
+                          { type: "warm-ready", sessionID: id, sessionKey: key },
                           "viewport-cache",
                         )
-                        if (scroller) scheduleScrollState(scroller)
+                        const el = scroller()
+                        if (el) scheduleScrollState(el)
                       }}
                       onViewportTurnChange={(id) => setRailActiveMessageId(() => id)}
-                      onFirstLayout={() => setTimelineLaidOut(true)}
+                      onFirstLayout={() => {
+                        warmedKeepAliveSlots.add(slot.key)
+                        setTimelineLaidOut(true)
+                      }}
                     />
                   )
                 }}

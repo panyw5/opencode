@@ -806,4 +806,35 @@ describe("applyDirectoryEvent", () => {
     delta(35, " paragraph")
     expect((store.part[messageID]![0] as { text: string }).text).toBe("## Title\n\nAlready received and next paragraph")
   })
+
+  test("cleanupDroppedSessionCaches drops unprotected sessions and keeps protected ones", () => {
+    const [store, setStore] = createStore(
+      baseState({
+        message: { keep: [], prot: [], gone: [] },
+        session_history: { prot: { complete: false }, gone: { complete: false } },
+      }),
+    )
+    const stale = cleanupDroppedSessionCaches(
+      store,
+      setStore,
+      [{ id: "keep" } as Session],
+      undefined,
+      new Set(["prot"]),
+    )
+    expect(stale).toEqual(["gone"])
+    expect(store.message.prot).toBeDefined()
+    expect(store.session_history?.prot).toBeDefined()
+    expect(store.message.gone).toBeUndefined()
+  })
+
+  test("cleanupDroppedSessionCaches keeps existing behavior without protection set", () => {
+    const [store, setStore] = createStore(
+      baseState({
+        message: { keep: [], prot: [], gone: [] },
+        session_history: { prot: { complete: false }, gone: { complete: false } },
+      }),
+    )
+    const stale = cleanupDroppedSessionCaches(store, setStore, [{ id: "keep" } as Session])
+    expect(stale.sort()).toEqual(["gone", "prot"])
+  })
 })

@@ -28,6 +28,7 @@ import { browserApi } from "@/browser/types"
 import { createBrowserTabs, OPEN_TAB_EVENT } from "@/browser/tabs"
 import { isExtensionPanelTab } from "@/extensions/panel-tab"
 import { evictExtensionPanelTab } from "@/extensions/panel-registry"
+import { dropHandoff, findHandoff, putHandoff, type TabHandoffEntry } from "./session-draft-handoff"
 
 const AVATAR_COLOR_KEYS = ["pink", "mint", "orange", "purple", "cyan", "lime"] as const
 const DEFAULT_PANEL_WIDTH = 344
@@ -489,7 +490,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
           drafts: [] as SessionBarDraft[],
         },
         handoff: {
-          tabs: undefined as TabHandoff | undefined,
+          tabs: [] as TabHandoffEntry[],
         },
       }),
     )
@@ -928,13 +929,18 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
     return {
       ready,
       handoff: {
-        tabs: createMemo(() => store.handoff?.tabs),
-        setTabs(dir: string, id: string, draftID: string, draftDir?: string) {
-          setStore("handoff", "tabs", { dir, id, at: Date.now(), draftID, draftDir })
+        tabs(match?: (entry: TabHandoffEntry) => boolean) {
+          const list = store.handoff?.tabs
+          return Array.isArray(list) ? findHandoff(list, match) : undefined
         },
-        clearTabs() {
-          if (!store.handoff?.tabs) return
-          setStore("handoff", "tabs", undefined)
+        setTabs(dir: string, id: string, draftID: string, draftDir?: string) {
+          const list = Array.isArray(store.handoff?.tabs) ? store.handoff.tabs : []
+          setStore("handoff", "tabs", putHandoff(list, { dir, id, at: Date.now(), draftID, draftDir }))
+        },
+        clearTabs(match?: (entry: TabHandoffEntry) => boolean) {
+          const list = store.handoff?.tabs
+          if (!Array.isArray(list) || list.length === 0) return
+          setStore("handoff", "tabs", dropHandoff(list, match))
         },
       },
       sessionBar: {

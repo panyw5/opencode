@@ -13,7 +13,7 @@ export function TimelineKeepAlive(props: {
   enabled: boolean
   open: ReadonlySet<string>
   busy: (id: string) => boolean
-  onRetain: (id: string) => () => void
+  onRetain: (id: string, key: string) => () => void
   children: (slot: TimelineSlot, active: Accessor<boolean>) => JSX.Element
 }) {
   const state = createMemo<TimelineSlots>((previous) => {
@@ -53,7 +53,7 @@ export function TimelineKeepAlive(props: {
     <For each={slots()}>
       {(slot) => {
         const active = createMemo(() => props.activeKey === slot.key)
-        if (untrack(() => props.enabled)) onCleanup(props.onRetain(slot.sessionID))
+        if (untrack(() => props.enabled)) onCleanup(props.onRetain(slot.sessionID, slot.key))
         return (
           <div
             class="absolute inset-0 data-[active=false]:pointer-events-none data-[active=false]:[content-visibility:hidden]"

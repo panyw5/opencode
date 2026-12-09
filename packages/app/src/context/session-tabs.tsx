@@ -155,21 +155,12 @@ type CloseHandoff =
 
 type CloseHandoffInput = CloseHandoff extends infer T ? (T extends unknown ? Omit<T, "token"> : never) : never
 
-let closeHandoff: CloseHandoff | undefined
-let closeSequence = 0
-
 type LifecycleTombstone = {
   token: number
   reason: "archived" | "deleted" | "workspace-removed"
   directory: string
   workspaceEpoch?: number
 }
-
-const lifecycleTombstones = new Map<string, LifecycleTombstone>()
-let lifecycleSequence = 0
-const workspaceEpochs = new Map<string, number>()
-const reconcileEpochs = new Map<string, number>()
-let reconcileSequence = 0
 
 const lifecycleReasonRank: Record<LifecycleTombstone["reason"], number> = {
   "workspace-removed": 0,
@@ -183,15 +174,8 @@ type NavigationIntent = {
   target: SessionTabsTarget
   origin: string
   closeToken?: number
-}
-
-let navigationIntent: NavigationIntent | undefined
-let navigationSequence = 0
-const [pendingNavigationTarget, setPendingNavigationTarget] = createSignal<SessionTabsTarget | undefined>(undefined)
-
-const setNavigationIntent = (value: NavigationIntent | undefined) => {
-  navigationIntent = value
-  setPendingNavigationTarget(value?.target)
+  /** Route keys of superseded previous targets so their late commits do not clear this intent. */
+  stale?: Set<string>
 }
 
 const routeKey = (route: SessionTabsRoute) => {
@@ -262,6 +246,20 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
   }
 
   let pending: PendingClose | undefined
+  let closeHandoff: CloseHandoff | undefined
+  let closeSequence = 0
+  const lifecycleTombstones = new Map<string, LifecycleTombstone>()
+  let lifecycleSequence = 0
+  const workspaceEpochs = new Map<string, number>()
+  const reconcileEpochs = new Map<string, number>()
+  let reconcileSequence = 0
+  let navigationIntent: NavigationIntent | undefined
+  let navigationSequence = 0
+  const [pendingNavigationTarget, setPendingNavigationTarget] = createSignal<SessionTabsTarget | undefined>(undefined)
+  const setNavigationIntent = (value: NavigationIntent | undefined) => {
+    navigationIntent = value
+    setPendingNavigationTarget(value?.target)
+  }
 
   const clearNavigation = (value: NavigationIntent, reason: string) => {
     if (navigationIntent?.token !== value.token) return
@@ -283,12 +281,20 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
     options?: { closeToken?: number },
   ) => {
     const previous = navigationIntent
+    const nextKey = targetKey(target)
+    const stale = previous ? new Set(previous.stale) : undefined
+    if (previous) {
+      const prevKey = targetKey(previous.target)
+      if (prevKey !== nextKey) stale!.add(prevKey)
+      stale!.delete(nextKey)
+    }
     const value: NavigationIntent = {
       token: ++navigationSequence,
       source,
       target,
       origin: routeKey(ports.route()),
       closeToken: options?.closeToken,
+      stale: stale && stale.size > 0 ? stale : undefined,
     }
     setNavigationIntent(value)
     if (previous) {
@@ -323,8 +329,13 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
       clearNavigation(intent, "route-committed")
       return
     }
-    if (routeKey(route) === intent.origin) return
-    clearNavigation(intent, `route-diverged:${routeKey(route)}`)
+    const key = routeKey(route)
+    if (key === intent.origin) return
+    if (intent.stale?.has(key)) {
+      console.debug(`[session-tabs] ignore stale commit token=${intent.token} stale=${key}`)
+      return
+    }
+    clearNavigation(intent, `route-diverged:${key}`)
   }
 
   const clearPending = (value = pending) => {
@@ -335,9 +346,21 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
     if (pending?.token === value.token) pending = undefined
   }
 
-  const supersedePending = (reason: string) => {
-    const token = closeHandoff?.token
-    if (!token) return
+  const touchesTabs = (handoff: CloseHandoff, tabs: SessionBarTab[]) => {
+    if (handoff.type === "tabs" && handoff.closing.some((c) => tabs.some((t) => sessionBarKey(t) === sessionBarKey(c))))
+      return true
+    const intent = navigationIntent
+    return !!intent && intent.closeToken === handoff.token && tabs.some((t) => targetMatchesTab(intent.target, t))
+  }
+
+  const supersedePending = (reason: string, touches: (handoff: CloseHandoff) => boolean) => {
+    const handoff = closeHandoff
+    if (!handoff) return
+    if (!touches(handoff)) {
+      console.debug(`[session-tabs] close transaction kept token=${handoff.token} unrelated reason=${reason}`)
+      return
+    }
+    const token = handoff.token
     if (pending?.token === token) clearPending(pending)
     else {
       clearCloseNavigation(token, `close-superseded:${reason}`)
@@ -456,6 +479,13 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
       return draft
     },
     async activate(target, options) {
+      if (targetMatchesRoute(target, ports.route())) {
+        const current = navigationIntent
+        if (current) clearNavigation(current, "activate-route-already-active")
+        if (target.type === "session") ensureOpen({ directory: target.directory, id: target.id })
+        console.debug(`[session-tabs] activate skipped route already active target=${targetKey(target)}`)
+        return "navigated"
+      }
       const intent = beginNavigation(target, "activate")
       try {
         const paint = !targetMatchesRoute(target, ports.route()) ? ports.yieldPaint?.() : undefined
@@ -596,7 +626,7 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
       const route = ports.route()
       const active = route.session && !route.id && route.draftID === draft.id
       if (active) {
-        supersedePending("draft-promoted")
+        supersedePending("draft-promoted", (handoff) => handoff.type === "draft" && handoff.draft.id === draft.id)
         invalidateDraftNavigation(draft, "target-draft-promoted")
         const transaction = startPending({
           type: "draft",
@@ -705,7 +735,7 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
       const owner: LifecycleTombstone = { token: ++lifecycleSequence, reason, directory: tab.directory }
       lifecycleTombstones.set(key, owner)
       console.debug(`[session-tabs] lifecycle remove owner key=${key} token=${owner.token} reason=${reason}`)
-      supersedePending(`lifecycle-${reason}`)
+      supersedePending(`lifecycle-${reason}`, (handoff) => touchesTabs(handoff, [tab]))
       invalidateTabNavigation([tab], `target-${reason}`)
       const route = ports.route()
       const plan = planSessionTabClose({
@@ -763,10 +793,13 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
       }
     },
     async removeDirectory(directory, options) {
-      supersedePending("directory-removed")
       const closing = ports.store.all().filter((tab) => directoryEqual(tab.directory, directory))
+      const gone = ports.store.drafts().filter((item) => directoryEqual(item.directory, directory))
+      supersedePending("directory-removed", (handoff) =>
+        handoff.type === "tabs" ? touchesTabs(handoff, closing) : gone.some((draft) => draft.id === handoff.draft.id),
+      )
       invalidateTabNavigation(closing, "target-directory-removed")
-      for (const draft of ports.store.drafts().filter((item) => directoryEqual(item.directory, directory))) {
+      for (const draft of gone) {
         invalidateDraftNavigation(draft, "target-directory-removed")
         ports.store.closeDraft(draft.id)
       }
@@ -813,9 +846,16 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
       }
     },
     dispose() {
-      // A server switch can remount the Solid adapter while navigation is in
-      // flight. Keep the module-level handoff and navigation owner so the next
-      // adapter can commit the route without reviving an older intent.
+      if (pending) ports.cancelTimeout(pending.timer)
+      console.debug(
+        `[session-tabs] dispose handoff=${closeHandoff?.token ?? "none"} intent=${navigationIntent?.token ?? "none"}`,
+      )
+      pending = undefined
+      closeHandoff = undefined
+      setNavigationIntent(undefined)
+      lifecycleTombstones.clear()
+      workspaceEpochs.clear()
+      reconcileEpochs.clear()
     },
   }
   return coordinator

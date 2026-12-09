@@ -18,6 +18,7 @@ import {
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
 import { useLocal } from "@/context/local"
+import { loadChannelOptions } from "@/context/channel-options-cache"
 import { selectionFromLines, type SelectedLineRange, useFile } from "@/context/file"
 import {
   ContentPart,
@@ -1194,6 +1195,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       window.removeEventListener("focus", refresh)
     })
   })
+  createEffect(() => {
+    const config = channelState.config
+    const current = local.channel.current()
+    if (!config || !current || params.id) return
+    if (readyChannels(config).some((item) => item.id === current.advisor)) return
+    console.debug(`[channel] draft channel no longer ready, clearing advisor=${current.advisor}`)
+    local.channel.set(undefined)
+  })
   const consultList = createMemo((): AtOption[] =>
     readyConsults().map((item) => ({
       type: "consult" as const,
@@ -1514,7 +1523,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     if (!advisor) return
     const request = sessionID
       ? sdk.client.session.channel({ sessionID })
-      : sdk.client.agentBackend.channelOptions({ advisor: advisor as ChannelID })
+      : loadChannelOptions({ url: sdk.url, directory: sdk.directory, advisor }, () =>
+          sdk.client.agentBackend.channelOptions({ advisor: advisor as ChannelID }),
+        )
     request
       .then((result) => {
         if (channelCommandsKey === key) setChannelCommands(result.data?.commands ?? [])

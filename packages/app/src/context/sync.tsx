@@ -1,5 +1,5 @@
 import { batch, createEffect, createMemo, onCleanup } from "solid-js"
-import { createStore, produce } from "solid-js/store"
+import { produce } from "solid-js/store"
 import { Binary } from "@opencode-ai/core/util/binary"
 import { Path } from "@opencode-ai/core/util/path"
 import { createSimpleContext } from "@opencode-ai/ui/context"
@@ -90,11 +90,6 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     // The map key is an identity key, while the entry retains a logical path
     // for all SDK/global-sync/IO calls. Never use the identity key as a path.
     const seen = new Map<string, { directory: string; sessions: Set<string> }>()
-    const [meta, setMeta] = createStore({
-      show: {} as Record<string, number | undefined>,
-      cursor: {} as Record<string, string | undefined>,
-      complete: {} as Record<string, boolean>,
-    })
     const userMessageIndex = createSessionUserMessageIndex({
       key: keyFor,
       version: () => globalSync.version,
@@ -114,32 +109,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       inflight.clear()
       syncRefreshes.clearAll()
       seen.clear()
-      setMeta({ show: {}, cursor: {}, complete: {} })
       userMessageIndex.clearAll("backend-reset")
-    })
-    createEffect(() => {
-      const directory = sdk.directory
-      const prefix = `${identity(directory)}\n`
-      const histories = Object.entries(current()[0].session_history ?? {}).map(([id, history]) => ({
-        key: keyFor(directory, id),
-        cursor: history.cursor,
-        complete: history.complete,
-        show: history.show,
-      }))
-      const keep = new Set(histories.map((history) => history.key))
-      setMeta(
-        produce((draft) => {
-          for (const field of ["show", "cursor", "complete"] as const) {
-            for (const key of Object.keys(draft[field]))
-              if (key.startsWith(prefix) && !keep.has(key)) delete draft[field][key]
-          }
-          for (const history of histories) {
-            draft.cursor[history.key] = history.cursor
-            draft.complete[history.key] = history.complete
-            draft.show[history.key] = history.show
-          }
-        }),
-      )
     })
     const unsubscribeMessageRemoved = sdk.event.on("message.removed", (event) => {
       const props = event.properties
@@ -209,18 +179,11 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
 
     const clearMeta = (directory: string, sessionIDs: string[]) => {
       if (sessionIDs.length === 0) return
-      setMeta(
-        produce((draft) => {
-          for (const sessionID of sessionIDs) {
-            const key = keyFor(directory, sessionID)
-            syncRefreshes.clear(key)
-            inflight.delete(key)
-            delete draft.show[key]
-            delete draft.cursor[key]
-            delete draft.complete[key]
-          }
-        }),
-      )
+      for (const sessionID of sessionIDs) {
+        const key = keyFor(directory, sessionID)
+        syncRefreshes.clear(key)
+        inflight.delete(key)
+      }
       userMessageIndex.clear(directory, sessionIDs)
     }
 
@@ -250,10 +213,17 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       return globalSync.session.messages.get(directory, sessionID)?.length ?? 0
     }
 
+    const history = (directory: string, sessionID: string) => {
+      return globalSync.child(directory, { bootstrap: false })[0].session_history?.[sessionID]
+    }
+
     const view = (directory: string, sessionID: string) => {
+      const cached = count(directory, sessionID)
+      const entry = history(directory, sessionID)
       return shown({
-        cached: count(directory, sessionID),
-        show: meta.show[keyFor(directory, sessionID)],
+        cached,
+        // Keep existing cached rows visible if message cache outlives session_history across a provider reset.
+        show: entry ? entry.show : cached,
         page: initialMessagePageSize,
       })
     }
@@ -266,7 +236,6 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       mode?: "replace" | "prepend"
       authoritative?: boolean
     }) => {
-      const key = keyFor(input.directory, input.sessionID)
       console.debug(
         `[sync] messages load-start directory=${input.directory} sid=${input.sessionID} identity=${identity(input.directory)} mode=${input.mode ?? "replace"} limit=${String(input.limit)} before=${input.before ?? "none"} cached=${String(count(input.directory, input.sessionID))}`,
       )
@@ -277,17 +246,12 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         )
         return false
       }
-      const previousShow = meta.show[key]
+      const previousShow = history(input.directory, input.sessionID)?.show
       const nextShow = previousShow !== undefined && previousShow > result.count ? result.count : previousShow
-      batch(() => {
-        if (nextShow !== previousShow) setMeta("show", key, nextShow)
-        setMeta("cursor", key, result.cursor)
-        setMeta("complete", key, result.complete)
-      })
-      globalSync.session.messages.setShow(input.directory, input.sessionID, nextShow)
+      if (nextShow !== previousShow) globalSync.session.messages.setShow(input.directory, input.sessionID, nextShow)
       markSessionProfile(input.sessionID, "store-commit", `count=${String(result.count)}`)
       console.debug(
-        `[sync] messages load-end directory=${input.directory} sid=${input.sessionID} identity=${identity(input.directory)} mode=${input.mode ?? "replace"} committed=true count=${String(result.count)} show=${String(meta.show[key] ?? "none")}`,
+        `[sync] messages load-end directory=${input.directory} sid=${input.sessionID} identity=${identity(input.directory)} mode=${input.mode ?? "replace"} committed=true count=${String(result.count)} show=${String(nextShow ?? "none")}`,
       )
       return true
     }
@@ -359,13 +323,16 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         created(input: { directory?: string; info: Session }) {
           const directory = input.directory ?? sdk.directory
           const [, setStore] = target(input.directory)
-          const key = keyFor(directory, input.info.id)
           touch(directory, setStore, input.info.id)
           batch(() => {
             setSession(setStore, input.info)
             setStore("message", input.info.id, (messages: Message[] | undefined) => messages ?? [])
-            setMeta("cursor", key, undefined)
-            setMeta("complete", key, false)
+            setStore("session_history", input.info.id, {
+              cursor: undefined,
+              complete: false,
+              show: undefined,
+              at: Date.now(),
+            } satisfies SessionHistoryMeta)
           })
         },
         optimistic: {
@@ -417,35 +384,18 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
           const shared = store.session_history?.[sessionID]
           const seeded = getSessionPrefetch(directory, sessionID)
           console.debug(
-            `[sync] sync-enter directory=${directory} sid=${sessionID} force=${String(!!opts?.force)} messages=${String(store.message[sessionID]?.length ?? 0)} metaComplete=${String(meta.complete[key] ?? "none")} metaShow=${String(meta.show[key] ?? "none")} shared=${shared ? `${String(shared.complete)}:${String(shared.show ?? "none")}` : "none"} prefetch=${seeded ? `${String(seeded.count)}:${String(seeded.complete)}:${String(seeded.at)}` : "none"}`,
+            `[sync] sync-enter directory=${directory} sid=${sessionID} force=${String(!!opts?.force)} messages=${String(store.message[sessionID]?.length ?? 0)} shared=${shared ? `${String(shared.complete)}:${String(shared.show ?? "none")}` : "none"} prefetch=${seeded ? `${String(seeded.count)}:${String(seeded.complete)}:${String(seeded.at)}` : "none"}`,
           )
-          if (shared && store.message[sessionID] !== undefined && meta.complete[key] === undefined) {
-            batch(() => {
-              setMeta("cursor", key, shared.cursor)
-              setMeta("complete", key, shared.complete)
-              setMeta("show", key, shared.show)
-            })
-          } else if (seeded && store.message[sessionID] !== undefined && meta.complete[key] === undefined) {
-            batch(() => {
-              setMeta("cursor", key, seeded.cursor)
-              setMeta("complete", key, seeded.complete)
-            })
+          if (!shared && seeded && store.message[sessionID] !== undefined) {
             setStore("session_history", sessionID, {
               cursor: seeded.cursor,
               complete: seeded.complete,
               show: seeded.count,
               at: seeded.at,
             } satisfies SessionHistoryMeta)
-          } else if (store.message[sessionID] !== undefined && meta.complete[key] === undefined) {
-            // The directory provider can be recreated after prefetch metadata is
-            // intentionally cleared. Keep the existing message cache visible while
-            // the new provider rebuilds its cursor.
-            setMeta("show", key, store.message[sessionID]?.length ?? 0)
-            console.debug(
-              `[sync] sync-cache-seed directory=${directory} sid=${sessionID} show=${String(store.message[sessionID]?.length ?? 0)} reason=message-cache-without-meta`,
-            )
           }
 
+          globalSync.pin(directory)
           return runInflight(
             inflight,
             key,
@@ -458,16 +408,18 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
                 await Promise.race([pending, new Promise((r) => setTimeout(r, 5000))]).catch(() => {})
                 markSessionProfile(sessionID, "prefetch-wait-end")
                 const seeded = getSessionPrefetch(directory, sessionID)
-                if (seeded && store.message[sessionID] !== undefined && meta.complete[key] === undefined) {
-                  batch(() => {
-                    setMeta("cursor", key, seeded.cursor)
-                    setMeta("complete", key, seeded.complete)
-                  })
+                if (seeded && store.message[sessionID] !== undefined && !store.session_history?.[sessionID]) {
+                  setStore("session_history", sessionID, {
+                    cursor: seeded.cursor,
+                    complete: seeded.complete,
+                    show: seeded.count,
+                    at: seeded.at,
+                  } satisfies SessionHistoryMeta)
                 }
               }
 
               const hasSession = Binary.search(store.session, sessionID, (s) => s.id).found
-              const cached = store.message[sessionID] !== undefined && meta.complete[key] !== undefined
+              const cached = store.message[sessionID] !== undefined && store.session_history?.[sessionID] !== undefined
               const currentLength = store.message[sessionID]?.length ?? 0
               const currentShow = view(directory, sessionID)
               if (cached && hasSession && !opts?.force) {
@@ -521,15 +473,16 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
                 )
                 throw error
               })
+              const entry = store.session_history?.[sessionID]
               console.debug(
-                `[sync] sync-end directory=${directory} sid=${sessionID} force=${String(!!opts?.force)} messages=${String(store.message[sessionID]?.length ?? 0)} complete=${String(meta.complete[key] ?? "none")} cursor=${String(!!meta.cursor[key])}`,
+                `[sync] sync-end directory=${directory} sid=${sessionID} force=${String(!!opts?.force)} messages=${String(store.message[sessionID]?.length ?? 0)} complete=${String(entry?.complete ?? "none")} cursor=${String(!!entry?.cursor)}`,
               )
               markSessionProfile(sessionID, "sync-end", `force=${String(!!opts?.force)}`)
             },
             opts?.force
               ? { queue: syncRefreshes, current: () => globalSync.version === version && sdk.directory === directory }
               : undefined,
-          )
+          ).finally(() => globalSync.unpin(directory))
         },
         async diff(sessionID: string, opts?: { force?: boolean }) {
           const directory = sdk.directory
@@ -550,12 +503,12 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         history: {
           more(sessionID: string) {
             const store = current()[0]
-            const key = keyFor(sdk.directory, sessionID)
+            const entry = store.session_history?.[sessionID]
             const cached = store.message[sessionID]?.length ?? 0
             if (cached === 0) return false
             if (view(sdk.directory, sessionID) < cached) return true
-            if (meta.complete[key]) return false
-            return !!meta.cursor[key]
+            if (entry?.complete) return false
+            return !!entry?.cursor
           },
           limit(sessionID: string) {
             const cached = count(sdk.directory, sessionID)
@@ -569,10 +522,10 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             const directory = sdk.directory
             const [, setStore] = globalSync.child(directory)
             touch(directory, setStore, sessionID)
-            const key = keyFor(directory, sessionID)
             const step = count ?? historyMessagePageSize
-            const complete = meta.complete[key] ?? false
-            const cursor = meta.cursor[key]
+            const entry = history(directory, sessionID)
+            const complete = entry?.complete ?? false
+            const cursor = entry?.cursor
             if (globalSync.session.messages.loading(directory, sessionID)) {
               console.debug(`[sync] history skip-loading directory=${directory} sid=${sessionID}`)
               return
@@ -585,8 +538,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             )
 
             if (show < cached) {
-              const nextShow = reveal({ cached, show: meta.show[key], step, page: initialMessagePageSize })
-              setMeta("show", key, nextShow)
+              const nextShow = reveal({ cached, show: entry?.show, step, page: initialMessagePageSize })
               globalSync.session.messages.setShow(directory, sessionID, nextShow)
               console.debug(
                 `[sync] history reveal-only directory=${directory} sid=${sessionID} from=${String(show)} to=${String(nextShow)} cached=${String(cached)}`,
@@ -622,10 +574,10 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
               step,
               page: initialMessagePageSize,
             })
-            setMeta("show", key, nextShow)
             globalSync.session.messages.setShow(directory, sessionID, nextShow)
+            const updated = history(directory, sessionID)
             console.debug(
-              `[sync] history load-end directory=${directory} sid=${sessionID} cached=${String(current()[0].message[sessionID]?.length ?? 0)} show=${String(view(directory, sessionID))} complete=${String(meta.complete[key] ?? false)} cursor=${String(!!meta.cursor[key])}`,
+              `[sync] history load-end directory=${directory} sid=${sessionID} cached=${String(current()[0].message[sessionID]?.length ?? 0)} show=${String(view(directory, sessionID))} complete=${String(updated?.complete ?? false)} cursor=${String(!!updated?.cursor)}`,
             )
           },
         },

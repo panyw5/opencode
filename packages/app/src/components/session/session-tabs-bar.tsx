@@ -205,39 +205,59 @@ export function SessionTabsBar() {
   // hide the consumed draft entry and let its target session tab render active.
   // Must stay above activeTab, which reads it during setup.
   const promoting = createMemo(() => {
-    const pending = layout.handoff.tabs()
-    if (!pending) return undefined
     if (!onSessionRoute()) return undefined
     if (params.id) return undefined
-    if (Date.now() - pending.at > 60_000) return undefined
-    const draftSlug = pending.draftDir ?? pending.dir
-    if (draftSlug !== params.dir) return undefined
-    if (!drafts().some((draft) => draft.id === pending.draftID)) return undefined
-    return pending
+    return layout.handoff.tabs(
+      (entry) =>
+        Date.now() - entry.at <= 60_000 &&
+        (entry.draftDir ?? entry.dir) === params.dir &&
+        drafts().some((draft) => draft.id === entry.draftID),
+    )
   })
   const pendingTarget = createMemo(() => sessionTabs.pendingTarget())
-  const isConfigActive = createMemo(() => onConfigRoute() && !pendingTarget())
-  const activeTab = createMemo(() => {
+  type ActiveItem =
+    | { kind: "config" }
+    | { kind: "session"; tab: SessionBarTab }
+    | { kind: "draft"; draft: SessionBarDraft }
+  // Single source of truth: pendingTarget > config route > route session > promoting draft > route draft
+  const active = createMemo<ActiveItem | undefined>(() => {
     const pending = pendingTarget()
     if (pending) {
-      if (pending.type !== "session") return undefined
-      const key = sessionBarKey(pending)
-      return tabs().find((tab) => sessionBarKey(tab) === key)
+      if (pending.type === "session") {
+        const key = sessionBarKey(pending)
+        const tab = tabs().find((item) => sessionBarKey(item) === key)
+        return tab ? { kind: "session", tab } : undefined
+      }
+      if (pending.type === "draft") {
+        const draft = drafts().find((d) => d.id === pending.id && sameWorkspacePath(d.directory, pending.directory))
+        return draft ? { kind: "draft", draft } : undefined
+      }
+      return undefined
     }
+    if (onConfigRoute()) return { kind: "config" }
     const id = params.id
     const directory = routeDir()
-    if (!id || !directory) {
-      // Draft promotion: the target session tab is active before params.id commits.
-      const promoted = promoting()
-      if (!promoted) return undefined
-      const promotedDirectory = decode64(promoted.dir)
-      if (!promotedDirectory) return undefined
-      return tabs().find(
-        (tab) => tab.id === promoted.id && workspaceKey(tab.directory) === workspaceKey(promotedDirectory),
-      )
+    if (id && directory) {
+      const key = sessionBarKey({ directory, id })
+      const tab = tabs().find((item) => sessionBarKey(item) === key)
+      return tab ? { kind: "session", tab } : undefined
     }
-    const key = sessionBarKey({ directory, id })
-    return tabs().find((tab) => sessionBarKey(tab) === key)
+    const promoted = promoting()
+    if (promoted) {
+      const promotedDirectory = decode64(promoted.dir)
+      const tab = promotedDirectory
+        ? tabs().find((t) => t.id === promoted.id && workspaceKey(t.directory) === workspaceKey(promotedDirectory))
+        : undefined
+      return tab ? { kind: "session", tab } : undefined
+    }
+    if (!onSessionRoute() || id || !params.draftID) return undefined
+    const draft = drafts().find((d) => d.id === params.draftID && sameWorkspacePath(d.directory, directory))
+    return draft ? { kind: "draft", draft } : undefined
+  })
+  const isConfigActive = () => active()?.kind === "config"
+  const activeTab = createMemo(() => {
+    const value = active()
+    return value?.kind === "session" ? value.tab : undefined
   })
   const activeSession = createMemo(() => {
     const tab = activeTab()
@@ -253,17 +273,9 @@ export function SessionTabsBar() {
     const owner = projectOwner(directory, layout.projects.list())
     return owner?.project.name || getFilename(owner?.project.worktree ?? directory) || directory
   }
-  // An id-less route is a draft only after an explicit creation command stored it.
   const activeDraft = createMemo(() => {
-    const pending = pendingTarget()
-    if (pending) {
-      if (pending.type !== "draft") return undefined
-      return drafts().find((draft) => draft.id === pending.id && sameWorkspacePath(draft.directory, pending.directory))
-    }
-    if (!onSessionRoute()) return undefined
-    if (params.id || !params.draftID) return undefined
-    const directory = routeDir()
-    return drafts().find((draft) => draft.id === params.draftID && sameWorkspacePath(draft.directory, directory))
+    const value = active()
+    return value?.kind === "draft" ? value.draft : undefined
   })
   const visibleDrafts = createMemo(() => {
     const pending = promoting()
@@ -275,24 +287,12 @@ export function SessionTabsBar() {
     return tabs().length > 0 || visibleDrafts().length > 0
   })
 
-  const isRouteActive = (tab: SessionBarTab) =>
-    !!params.id && sessionBarKey(tab) === sessionBarKey({ directory: routeDir(), id: params.id })
-  const isActive = (tab: SessionBarTab) => {
-    const pending = pendingTarget()
-    if (pending) {
-      return pending.type === "session" && sessionBarKey(tab) === sessionBarKey(pending)
-    }
-    return isRouteActive(tab)
-  }
-  const isDraftActive = (draft: SessionBarDraft) => {
-    const pending = pendingTarget()
-    if (pending) {
-      return (
-        pending.type === "draft" && draft.id === pending.id && sameWorkspacePath(draft.directory, pending.directory)
-      )
-    }
-    return !params.id && draft.id === params.draftID && sameWorkspacePath(draft.directory, routeDir())
-  }
+  const activeTabKey = createMemo(() => {
+    const tab = activeTab()
+    return tab ? sessionBarKey(tab) : undefined
+  })
+  const isActive = (tab: SessionBarTab) => activeTabKey() === sessionBarKey(tab)
+  const isDraftActive = (draft: SessionBarDraft) => activeDraft()?.id === draft.id
 
   // Only the directory behind the active route warms its full session list on
   // cold start. Background-tab directories stay cold: their titles come from
@@ -305,17 +305,27 @@ export function SessionTabsBar() {
     }
   })
 
-  const reconciledDirectories = new Map<string, string>()
+  // `${marker}\n${workspaceKey}\n${tabKey}`: probe each tab at most once per runtime marker.
+  const probed = new Set<string>()
+  const probeKey = (marker: string, tab: SessionBarTab) =>
+    `${marker}\n${workspaceKey(tab.directory)}\n${sessionBarKey(tab)}`
   const reconciliationInFlight = new Map<string, { marker: string; epoch: number }>()
-  const reconcilePersistedTabs = async (directory: string, marker: string, snapshot: SessionBarTab[]) => {
+  const reconcilePersistedTabs = async (directory: string, marker: string, all: SessionBarTab[]) => {
     const key = workspaceKey(directory)
-    if (reconciledDirectories.get(key) === marker) return
-    if (reconciliationInFlight.get(key)?.marker === marker) return
+    const snapshot = all.filter((tab) => !probed.has(probeKey(marker, tab)))
+    if (snapshot.length === 0) return
+    for (const tab of snapshot) probed.add(probeKey(marker, tab))
+    const unmark = (reason: string) => {
+      for (const tab of snapshot) probed.delete(probeKey(marker, tab))
+      console.debug(
+        `[session-tabs] persisted reconcile unmark directory=${directory} reason=${reason} tabs=${snapshot.length}`,
+      )
+    }
 
     const epoch = sessionTabs.beginReconcile(directory)
     reconciliationInFlight.set(key, { marker, epoch })
     console.debug(
-      `[session-tabs] persisted reconcile requested directory=${directory} marker=${marker} epoch=${epoch} tabs=${snapshot.length}`,
+      `[session-tabs] persisted reconcile requested directory=${directory} marker=${marker} epoch=${epoch} fresh=${snapshot.length}/${all.length}`,
     )
     try {
       const runtime = globalSDK.forDomain(domainFromDirectory(directory))
@@ -370,12 +380,14 @@ export function SessionTabsBar() {
       if (committed) {
         for (const entry of entries) {
           if (entry.state === "present") setState("restoredChannels", entry.tab.id, entry.advisor)
+          // Release unknown entries (e.g. provisional creates or transient 5xx) so they can be re-probed later.
+          if (entry.state === "unknown") probed.delete(probeKey(marker, entry.tab))
         }
-      }
-      if (committed && entries.every((entry) => entry.state !== "unknown")) {
-        reconciledDirectories.set(key, marker)
+      } else {
+        unmark("superseded")
       }
     } catch (error) {
+      unmark("failed")
       console.debug(
         `[session-tabs] persisted reconcile failed directory=${directory} epoch=${epoch} error=${String(error)}`,
       )
@@ -488,7 +500,7 @@ export function SessionTabsBar() {
   }
 
   const close = (tab: SessionBarTab) => {
-    if (isRouteActive(tab) || isActive(tab)) {
+    if (isActive(tab)) {
       console.debug(`[session-tabs] close active dialog session=${tab.id}`)
       dialog.closeOwnerBound()
     }

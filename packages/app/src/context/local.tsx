@@ -14,6 +14,7 @@ import { useSync } from "./sync"
 import { useServer } from "./server"
 import { usePlatform } from "./platform"
 import { workspacePathContext } from "@/pages/layout/helpers"
+import { acpConfigFingerprint, syncChannelOptionsConfig } from "./channel-options-cache"
 
 export type ModelKey = { providerID: string; modelID: string }
 
@@ -76,6 +77,11 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const available = createMemo(() => primaryAgents(sync.data.agent))
     const list = createMemo(() => selectableAgents(sync.data.agent))
     const connected = createMemo(() => new Set(providers.connected().map((item) => item.id)))
+    createEffect(() => {
+      const config = sync.data.config
+      if (!config || Object.keys(config).length === 0) return
+      syncChannelOptionsConfig(sdk.url, sdk.directory, acpConfigFingerprint(config))
+    })
 
     const [saved, setSaved] = persisted(
       {

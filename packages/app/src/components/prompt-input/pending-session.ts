@@ -31,12 +31,21 @@ export type PendingSessionSubmission = {
 }
 
 const [entries, setEntries] = createStore<Record<string, PendingSessionSubmission | undefined>>({})
+const inFlight = new Set<string>()
 
 export const pendingSessionKey = (server: string, directory: string, draftID?: string) =>
   JSON.stringify([server, directory, draftID])
 
 export const pendingSessionSubmissions = {
   entries,
+  lock(key: string) {
+    if (inFlight.has(key)) return false
+    inFlight.add(key)
+    return true
+  },
+  unlock(key: string) {
+    inFlight.delete(key)
+  },
   provisional(server: string, directory: string, sessionID: string) {
     return untrack(() => {
       for (const key in entries) {

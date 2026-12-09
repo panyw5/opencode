@@ -18,6 +18,12 @@ import { useGlobalSDK } from "./global-sdk"
 import { pendingSessionSubmissions } from "@/components/prompt-input/pending-session"
 import { bootstrapDirectory, bootstrapGlobal, isMissingDirectoryError } from "./global-sync/bootstrap"
 import { createChildStoreManager } from "./global-sync/child-store"
+import { createDirectoryGuard, deleteIfCurrent } from "./global-sync/directory-guard"
+import {
+  acpConfigFingerprint,
+  invalidateChannelOptions,
+  syncChannelOptionsConfig,
+} from "./channel-options-cache"
 import { applyDirectoryEvent, applyGlobalEvent, cleanupDroppedSessionCaches } from "./global-sync/event-reducer"
 import { createRefreshQueue } from "./global-sync/queue"
 import { clearSessionPrefetch, clearSessionPrefetchDirectory, markSessionCold } from "./global-sync/session-prefetch"
@@ -253,6 +259,7 @@ function createGlobalSync() {
 
   const updateGlobalConfig = (domain: DomainId, config: Config) => {
     setRoot(domain, "config", config)
+    syncChannelOptionsConfig(runtime(domain).url, undefined, acpConfigFingerprint(config))
   }
 
   const configAffectsProviders = (config: Config) =>
@@ -592,6 +599,22 @@ function createGlobalSync() {
     })
   }
 
+  const directoryGuard = createDirectoryGuard<ReturnType<ChildManager["ensureChild"]>>({
+    rev,
+    lookup: (key) => managerOf(key).children[key],
+  })
+  const guard = (
+    directoryKey: string,
+    child: ReturnType<ChildManager["ensureChild"]>,
+    opts: { manager?: ChildManager; label?: string } = {},
+  ) =>
+    directoryGuard(directoryKey, child, {
+      label: opts.label,
+      lookup: opts.manager ? (key) => opts.manager!.children[key] : undefined,
+    })
+
+  const protectedSessionIDs = (directory: string) => new Set(cacheProtection.sessions(directory))
+
   const sessionApi = {
     ...sessionService.api,
     retainMessages: cacheProtection.retain,
@@ -605,7 +628,7 @@ function createGlobalSync() {
         )
         return []
       }
-      const protectedIDs = new Set(cacheProtection.sessions(directory))
+      const protectedIDs = protectedSessionIDs(directory)
       const cooling = sessionIDs.filter(
         (sessionID) => !protectedIDs.has(sessionID) && canCoolSessionCache(child[0], sessionID),
       )
@@ -736,7 +759,7 @@ function createGlobalSync() {
         // Keep the directory cache complete. Sidebar views own visible limits,
         // so clipping here would let whichever view loads first hide newer rows.
         setStore("session", reconcile(sessions, { key: "id" }))
-        const stale = cleanupDroppedSessionCaches(store, setStore, sessions)
+        const stale = cleanupDroppedSessionCaches(store, setStore, sessions, undefined, protectedSessionIDs(logical))
         if (stale.length > 0) {
           clearSessionPrefetch(logical, stale)
           sessionService.api.clear(logical, stale)
@@ -811,9 +834,11 @@ function createGlobalSync() {
         void Promise.allSettled(
           Object.keys(manager.children).map(async (childDirectory) => {
             if (isolated(childDirectory)) return
-            const next = await sdkFor(childDirectory).provider.list()
             const child = manager.children[childDirectory]
             if (!child) return
+            const ok = guard(childDirectory, child, { manager, label: "refreshProviders" })
+            const next = await sdkFor(childDirectory).provider.list()
+            if (!ok()) return
             child[1]("provider", normalizeProviderList(next.data!))
           }),
         )
@@ -848,10 +873,10 @@ function createGlobalSync() {
     children.pin(directoryKey)
     const promise = (async () => {
       const child = children.ensureChild(logical)
-      const mark = rev(directoryKey)
+      const ok = guard(directoryKey, child, { manager: managerOf(logical), label: "bootstrap" })
       const raw = child[1] as (...args: unknown[]) => unknown
       const setStore = ((...input: unknown[]) => {
-        if (rev(directoryKey) !== mark || managerOf(logical).children[directoryKey] !== child) return input[0]
+        if (!ok()) return input[0]
         return raw(...input)
       }) as (typeof child)[1]
       const cache = children.vcsCache.get(directoryKey)
@@ -880,12 +905,13 @@ function createGlobalSync() {
             authoritative: true,
           }),
       })
+      if (!ok()) return
       setLoaded("dir", directoryKey, true)
     })()
 
     booting.set(directoryKey, promise)
     promise.finally(() => {
-      booting.delete(directoryKey)
+      deleteIfCurrent(booting, directoryKey, promise)
       children.unpin(directoryKey)
     })
     return promise
@@ -1129,6 +1155,7 @@ function createGlobalSync() {
         prevSDKVersion = nextSDKVersion
         const dirs = directoriesInDomain(nextDomain)
         if (!domainSwitch && (serverChanged || connectionChanged)) {
+          invalidateChannelOptions(runtime(nextDomain).url)
           sessionService.clearDomain(nextDomain)
           for (const dir of dirs) {
             booting.delete(dir)
@@ -1305,6 +1332,8 @@ function createGlobalSync() {
     },
     child: children.child,
     peek: children.peek,
+    pin: children.pin,
+    unpin: children.unpin,
     bootstrap,
     refreshConfig,
     refreshCommands,
