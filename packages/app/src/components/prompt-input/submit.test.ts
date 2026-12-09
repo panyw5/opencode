@@ -394,7 +394,10 @@ afterAll(() => {
 })
 
 beforeEach(() => {
-  for (const key of Object.keys(pendingSessionSubmissions.entries)) pendingSessionSubmissions.finish(key)
+  for (const key of Object.keys(pendingSessionSubmissions.entries)) {
+    pendingSessionSubmissions.finish(key)
+    pendingSessionSubmissions.release(key)
+  }
   createdClients.length = 0
   createdSessions.length = 0
   sessionCreateOptions.length = 0

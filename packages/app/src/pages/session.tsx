@@ -227,11 +227,11 @@ export default function Page() {
     surface: "session",
   }))
 
+  // Deep-link `?prompt=` fills the draft once its persisted prompt has hydrated.
   createEffect(() => {
-    if (!untrack(() => prompt.ready())) return
-    prompt.ready()
+    if (!prompt.ready()) return
     untrack(() => {
-      if (params.id || !prompt.ready()) return
+      if (params.id) return
       const text = searchParams.prompt
       if (!text) return
       prompt.set([{ type: "text", content: text, start: 0, end: text.length }], text.length)
@@ -264,14 +264,6 @@ export default function Page() {
 
   const composer = createSessionComposerState()
 
-  const draftTabs = createMemo(() => {
-    const pending = layout.handoff.tabs((entry) => entry.id === params.id || entry.draftID === params.draftID)
-    const key = pending
-      ? `${pending.draftDir ?? pending.dir}/${pending.draftID}`
-      : `${params.dir}/${params.draftID ?? ""}`
-    return layout.tabs(() => key)
-  })
-
   createEffect(
     on(
       () => params.id,
@@ -283,10 +275,11 @@ export default function Page() {
         if (!pending) return
 
         console.debug(`[draft-handoff] consume session=${id} draft=${pending.draftID}`)
+        const source = layout.tabs(() => `${pending.draftDir ?? pending.dir}/${pending.draftID}`)
         layout.handoff.clearTabs((entry) => entry.id === id)
         if (pending.dir !== (params.dir ?? "")) return
 
-        const from = draftTabs().tabs()
+        const from = source.tabs()
         if (from.all.length === 0 && !from.active) return
 
         const current = tabs().tabs()
@@ -297,10 +290,10 @@ export default function Page() {
         tabs().setAll(all)
         tabs().setActive(active && all.includes(active) ? active : all[0])
 
-        draftTabs().setAll([])
-        draftTabs().setActive(undefined)
+        source.setAll([])
+        source.setActive(undefined)
+        console.debug(`[draft-handoff] moved file tabs session=${id} count=${all.length}`)
       },
-      { defer: true },
     ),
   )
 
@@ -333,8 +326,6 @@ export default function Page() {
     platform.platform === "desktop" && statusCompact() ? Math.max(0, statusWidth.compact - 2 - contentGap().right) : 0,
   )
   const pendingSubmission = createMemo(() => pendingSessionSubmissions.get(sdk.url, sdk.directory, params))
-  // The pending banner bridges the gap between the route commit and the
-  // timeline's first settled paint: the virtualizer reports via onFirstLayout.
 
   function normalizeTab(tab: string) {
     if (!tab.startsWith("file://")) return tab
@@ -802,7 +793,8 @@ export default function Page() {
   let keepAlive: TimelineKeepAliveApi | undefined
   const [sessionRenderState, setSessionRenderState] = createSignal(initialSessionRenderState)
   // The session whose first submission is still in flight renders its optimistic message, not a loading overlay.
-  const optimisticSessionEntry = () => !!params.id && !!pendingSubmission()
+  // A failed entry has no optimistic message left, so it must not suppress loading states.
+  const optimisticSessionEntry = () => !!params.id && pendingSubmission()?.phase === "sending"
   const dispatchSessionRender = (event: SessionRenderEvent, reason?: string) => {
     const previous = sessionRenderState()
     const next = reduceSessionRenderState(previous, event)

@@ -429,6 +429,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
         cleanBrowser === value.browser &&
         migratedRightPanel === rightPanel &&
         !("filePreview" in value) &&
+        !("handoff" in value) &&
         migratedFileTree === fileTree &&
         migratedSessionTabs === sessionTabs &&
         migratedSessionBar === sessionBar

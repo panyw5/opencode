@@ -196,6 +196,13 @@ function snapshot(value: unknown) {
   return JSON.parse(JSON.stringify(unwrap(value))) as unknown
 }
 
+// structuredClone keeps `undefined` keys (a store "delete"), unlike a JSON round-trip.
+// Functions (updaters, produce, reconcile) cannot be cloned and are queued as is.
+function queuedArg(arg: unknown) {
+  if (arg === null || typeof arg !== "object") return arg
+  return structuredClone(unwrap(arg))
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
@@ -666,9 +673,9 @@ export function persisted<T>(
   const apply = setStateRaw as (...args: unknown[]) => void
 
   // Signal-based readiness: a createResource read inside JSX/memos (e.g.
-  // `<Show when={prompt.ready()}>` or `<Show when={terminal.ready()}>`)
-  // suspends @solidjs/router's startTransition until desktop IPC resolves,
-  // stalling both route commit and tab highlight on uncached sessions.
+  // `<Show when={terminal.ready()}>`) suspends @solidjs/router's
+  // startTransition until desktop IPC resolves, stalling route commit and
+  // tab highlight on uncached sessions.
   const [ready, setReady] = createSignal(!isDesktop)
   let alive = true
   if (getOwner()) onCleanup(() => (alive = false))
@@ -700,7 +707,7 @@ export function persisted<T>(
   const setState = ((...args: unknown[]) => {
     // Object args become live store state, and hydrate's reconcile rewrites them
     // in place; queue a copy so the replay carries the value as written.
-    if (phase === "loading") pre.push(args.map((arg) => (arg !== null && typeof arg === "object" ? snapshot(arg) : arg)))
+    if (phase === "loading") pre.push(args.map(queuedArg))
     apply(...args)
     if (phase === "failed") {
       persistDebug("write-blocked", { key: config.key, phase })

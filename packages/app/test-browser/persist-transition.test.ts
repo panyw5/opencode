@@ -227,4 +227,25 @@ describe("persisted ready reactivity under router transitions", () => {
       dispose()
     })
   })
+
+  test("pre-hydrate writes keep undefined keys so replay clears the disk value", async () => {
+    let resolveGet!: (value: string | null) => void
+    const pendingGet = new Promise<string | null>((resolve) => (resolveGet = resolve))
+    currentPlatform = {
+      platform: "desktop",
+      storage: () => ({ getItem: () => pendingGet, setItem: async () => undefined, removeItem: async () => undefined }),
+    }
+    await createRoot(async (dispose) => {
+      const [state, setState, init] = persisted(
+        Persist.global("transition.replay-undefined"),
+        createStore({ tabs: { all: [] as string[], active: undefined as string | undefined } }),
+      )
+      setState("tabs", { all: ["a"], active: undefined })
+      resolveGet(JSON.stringify({ tabs: { all: ["old"], active: "old" } }))
+      await init
+      expect(state.tabs.all).toEqual(["a"])
+      expect(state.tabs.active).toBeUndefined()
+      dispose()
+    })
+  })
 })

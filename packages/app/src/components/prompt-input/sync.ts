@@ -16,8 +16,9 @@ export function createEditorSync<T>(input: {
           console.debug("[prompt-editor-sync] deferred reason=editor-unmounted")
           return
         }
-        const hydrated = !!previous && previous[2] === false && ready
-        console.debug(`[prompt-editor-sync] syncing mounted=true ready=${String(ready)} hydrated=${String(hydrated)}`)
+        console.debug(
+          `[prompt-editor-sync] syncing mounted=true ready=${String(ready)} hydrated=${String(previous?.[2] === false && ready)}`,
+        )
         input.sync(current)
       },
     ),

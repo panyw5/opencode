@@ -1,17 +1,19 @@
 import { Show } from "solid-js"
+import { useParams } from "@solidjs/router"
 import { Button } from "@opencode-ai/ui/button"
 import { Spinner } from "@opencode-ai/ui/spinner"
 import { useLanguage } from "@/context/language"
 import type { PendingSessionSubmission } from "@/components/prompt-input/pending-session"
 
-// Slim, non-covering status for the first submission. The optimistic message
-// renders in the session timeline, which owns "sending"; this banner only
-// covers "preparing" (worktree creation or markdown prewarm before the session
-// route exists) and "failed" (retry/edit).
+// Slim, non-covering status for the first submission. On the session route the
+// timeline's optimistic message owns "sending"; while still on the draft route
+// (e.g. awaiting project-task mount before navigation) the banner covers it,
+// along with "preparing" and "failed" (retry/edit).
 export function PendingSessionBanner(props: { submission: PendingSessionSubmission }) {
   const language = useLanguage()
+  const params = useParams()
   return (
-    <Show when={props.submission.phase !== "sending"}>
+    <Show when={props.submission.phase !== "sending" || !params.id}>
       <div
         data-component="pending-session"
         data-phase={props.submission.phase}
@@ -36,7 +38,11 @@ export function PendingSessionBanner(props: { submission: PendingSessionSubmissi
             }
           >
             <Spinner class="size-4" />
-            <span>{language.t("prompt.session.preparing")}</span>
+            <span>
+              {props.submission.phase === "sending"
+                ? language.t("ui.sessionTurn.status.sending")
+                : language.t("prompt.session.preparing")}
+            </span>
           </Show>
         </div>
       </div>

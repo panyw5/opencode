@@ -210,6 +210,7 @@ export function SessionTabsBar() {
     return layout.handoff.tabs(
       (entry) =>
         (entry.draftDir ?? entry.dir) === params.dir &&
+        entry.draftID === params.draftID &&
         drafts().some((draft) => draft.id === entry.draftID),
     )
   })

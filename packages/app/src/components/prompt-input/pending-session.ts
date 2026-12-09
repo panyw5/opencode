@@ -74,11 +74,10 @@ export const pendingSessionSubmissions = {
       return entry.sessionID === route.id && entry.sessionDirectory === directory
     })
   },
+  /** Callers must hold `claim(key)`, which already rejects an existing entry. */
   begin(entry: PendingSessionSubmission) {
-    if (entries[entry.key]) return false
     console.debug(`[new-session-submit] begin key=${entry.key} message=${entry.message.id}`)
     setEntries(entry.key, entry)
-    return true
   },
   retry(key: string) {
     if (entries[key]?.phase !== "failed") return false
