@@ -4,14 +4,7 @@ import { Button } from "@opencode-ai/ui/button"
 import { DockPrompt } from "@opencode-ai/ui/dock-prompt"
 import { Icon } from "@opencode-ai/ui/icon"
 import { useLanguage } from "@/context/language"
-
-function record(value: unknown) {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined
-}
-
-function text(value: unknown) {
-  return typeof value === "string" && value.trim() ? value : undefined
-}
+import { formatAcpPermissionHint, parseAcpPermission } from "./session-permission-dock-helpers"
 
 export function SessionPermissionDock(props: {
   request: PermissionRequest
@@ -19,32 +12,7 @@ export function SessionPermissionDock(props: {
   onDecide: (response: "once" | "always" | "reject") => void
 }) {
   const language = useLanguage()
-  const acp = createMemo(() => {
-    const metadata = props.request.metadata
-    if (props.request.permission !== "external_agent_tool" || metadata?.backend !== "acp") return
-    const tool = record(metadata.toolCall)
-    const field = (key: string): unknown => (tool ? Reflect.get(tool, key) : undefined)
-    const locations = field("locations")
-    const content = field("content")
-    const title = text(field("title"))
-    const input = field("rawInput")
-    return {
-      advisor: text(metadata.advisor),
-      title: title === field("toolCallId") ? undefined : title,
-      kind: text(field("kind")),
-      locations: Array.isArray(locations)
-        ? locations.flatMap((item: unknown) => {
-            const location = record(item)
-            if (!location) return []
-            const path = text(Reflect.get(location, "path"))
-            const line = Reflect.get(location, "line")
-            return path ? [typeof line === "number" ? `${path}:${line}` : path] : []
-          })
-        : [],
-      input: input == null ? undefined : typeof input === "string" ? input : JSON.stringify(input, null, 2),
-      content: Array.isArray(content) && content.length ? content : undefined,
-    }
-  })
+  const acp = createMemo(() => parseAcpPermission(props.request))
 
   const toolDescription = () => {
     const key = `settings.permissions.tool.${props.request.permission}.description`
@@ -64,7 +32,7 @@ export function SessionPermissionDock(props: {
 
   const details = createMemo(() => {
     const agent = acp()
-    if (agent) return [agent.advisor, "ACP", agent.kind].filter(Boolean).join(" · ")
+    if (agent) return formatAcpPermissionHint(agent)
     return [toolDescription(), browserAction()].filter(Boolean).join(" · ")
   })
 
@@ -132,35 +100,82 @@ export function SessionPermissionDock(props: {
           </Show>
         }
       >
-        {(agent) => (
-          <div class="ml-7 mr-1 mt-1 flex min-w-0 flex-col gap-2 text-13-regular text-text-base [overflow-wrap:anywhere]">
-            <Show when={agent().title}>
-              <div dir="auto">{agent().title}</div>
-            </Show>
-            <For each={agent().locations}>
-              {(location) => <code class="whitespace-pre-wrap font-mono" dir="ltr">{location}</code>}
-            </For>
-            <Show when={agent().input != null}>
-              <div>
-                <div class="text-text-weak">{language.t("session.permission.acp.input")}</div>
-                <pre class="max-h-40 overflow-auto whitespace-pre-wrap font-mono" dir="ltr" tabIndex={0}>
-                  {agent().input}
-                </pre>
-              </div>
-            </Show>
-            <Show when={agent().content}>
-              <details>
-                <summary class="cursor-pointer">{language.t("session.permission.acp.content")}</summary>
-                <pre class="max-h-40 overflow-auto whitespace-pre-wrap font-mono" dir="ltr" tabIndex={0}>
-                  {JSON.stringify(agent().content, null, 2)}
-                </pre>
-              </details>
-            </Show>
-            <Show when={!agent().title && !agent().locations.length && agent().input == null && !agent().content}>
-              <span>{language.t("session.permission.acp.missing")}</span>
-            </Show>
-          </div>
-        )}
+        {(agent) => {
+          const patterns = () => {
+            const current = agent()
+            return [...(current.command ? [current.command] : []), ...current.locations]
+          }
+          const hasMissingDetails = () =>
+            !patterns().length && agent().rawInput == null && !agent().content && !agent().description
+          const hasExtra = () => agent().rawInput != null || !!agent().content || hasMissingDetails()
+
+          return (
+            <>
+              <Show when={patterns().length > 0}>
+                <div data-slot="permission-patterns" data-wrap="true">
+                  <For each={patterns()}>
+                    {(pattern) => (
+                      <code data-slot="permission-pattern" dir="ltr">
+                        {pattern}
+                      </code>
+                    )}
+                  </For>
+                </div>
+              </Show>
+              <Show when={hasExtra()}>
+                <div class="ml-7 mr-1 mt-2 flex min-w-0 flex-col gap-1.5 text-13-regular text-text-base [overflow-wrap:anywhere]">
+                  <Show when={agent().rawInput != null}>
+                    <Show
+                      when={agent().collapseInput}
+                      fallback={
+                        <div>
+                          <div class="text-text-weak">{language.t("session.permission.acp.input")}</div>
+                          <pre
+                            class="mt-1 max-h-40 overflow-auto whitespace-pre-wrap font-mono text-12-regular"
+                            dir="ltr"
+                            tabIndex={0}
+                          >
+                            {agent().rawInput}
+                          </pre>
+                        </div>
+                      }
+                    >
+                      <details>
+                        <summary class="cursor-pointer text-12-regular text-text-weak">
+                          {language.t("session.permission.acp.input")}
+                        </summary>
+                        <pre
+                          class="mt-1 max-h-40 overflow-auto whitespace-pre-wrap font-mono text-12-regular"
+                          dir="ltr"
+                          tabIndex={0}
+                        >
+                          {agent().rawInput}
+                        </pre>
+                      </details>
+                    </Show>
+                  </Show>
+                  <Show when={agent().content}>
+                    <details>
+                      <summary class="cursor-pointer text-12-regular text-text-weak">
+                        {language.t("session.permission.acp.content")}
+                      </summary>
+                      <pre
+                        class="mt-1 max-h-40 overflow-auto whitespace-pre-wrap font-mono text-12-regular"
+                        dir="ltr"
+                        tabIndex={0}
+                      >
+                        {JSON.stringify(agent().content, null, 2)}
+                      </pre>
+                    </details>
+                  </Show>
+                  <Show when={hasMissingDetails()}>
+                    <span class="text-text-weak">{language.t("session.permission.acp.missing")}</span>
+                  </Show>
+                </div>
+              </Show>
+            </>
+          )
+        }}
       </Show>
     </DockPrompt>
   )
