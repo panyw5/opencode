@@ -2930,7 +2930,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
             />
             <PromptImageAttachments
               attachments={imageAttachments()}
-              onOpen={(attachment) => dialog.showForOwner(() => <PromptImagePreview attachment={attachment} />)}
+              onOpen={(attachment) => {
+                const session = { id: params.id }
+                const images = imageAttachments()
+                dialog.showForOwner(() => <PromptImagePreview attachment={attachment} attachments={images} session={session} />)
+              }}
               onRemove={removeAttachment}
               removeLabel={language.t("prompt.attachment.remove")}
             />

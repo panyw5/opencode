@@ -117,6 +117,17 @@ function DirectoryDataProvider(
     <DataProvider
       data={sync.data as never}
       directory={directory()}
+      loadOlderImageMessages={async (sessionID, signal, receive) => {
+        const seen = new Set<string>()
+        let before = sync.data.session_history?.[sessionID]?.cursor
+        while (before && !seen.has(before) && !signal.aborted) {
+          seen.add(before)
+          const page = await sdk.client.session.messages({ sessionID, before, limit: 80 }, { signal, throwOnError: true })
+          if (signal.aborted) return
+          receive(page.data ?? [])
+          before = page.response.headers.get("x-next-cursor") ?? undefined
+        }
+      }}
       onNavigateToSession={(sessionID: string) => navigate(`/${slug()}/session/${sessionID}`)}
       onSessionHref={(sessionID: string) => `/${slug()}/session/${sessionID}`}
       onOpenExternalSession={async (part) => {

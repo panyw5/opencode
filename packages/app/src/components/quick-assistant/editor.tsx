@@ -382,7 +382,10 @@ export function QuickAssistantEditor(props: {
       <PromptImageAttachments
         attachments={images()}
         onRemove={attachments.removeAttachment}
-        onOpen={(attachment) => dialog.showForOwner(() => <PromptImagePreview attachment={attachment} />)}
+        onOpen={(attachment) => {
+          const files = images()
+          dialog.showForOwner(() => <PromptImagePreview attachment={attachment} attachments={files} />)
+        }}
         removeLabel={language.t("prompt.attachment.remove")}
       />
       <div class="relative">
