@@ -177,6 +177,7 @@ export const layer = Layer.effect(
         if (pending) {
           const joined = yield* Effect.exit(Deferred.await(pending.settled))
           if (Exit.isSuccess(joined)) return joined.value
+          if (Cause.hasInterruptsOnly(joined.cause)) return yield* Effect.interrupt
           const error = Cause.squash(joined.cause)
           throw error instanceof Error ? error : new Error(String(error))
         }
@@ -352,9 +353,18 @@ export const layer = Layer.effect(
         ),
       )
       if (Exit.isFailure(result)) {
-        yield* stopEntry(entry)
+        const cancelled = signal.aborted || Cause.hasInterruptsOnly(result.cause)
+        if (cancelled) {
+          log.info(
+            `spawn cancelled session=${session.id} advisor=${channel.advisor} aborted=${signal.aborted} interrupted=${Cause.hasInterruptsOnly(result.cause)}`,
+          )
+        }
+        yield* Effect.uninterruptible(stopEntry(entry))
+        if (cancelled) return yield* Effect.interrupt
         const error = AcpChannelError.from(channel.advisor, "start", Cause.squash(result.cause))
-        log.warn(`ACP failed session=${session.id} advisor=${error.advisor} stage=${error.stage} reason=${error.reason} rpcCode=${error.rpcCode ?? "none"}`)
+        log.warn(
+          `ACP failed session=${session.id} advisor=${error.advisor} stage=${error.stage} reason=${error.reason} rpcCode=${error.rpcCode ?? "none"}`,
+        )
         throw error
       }
       log.info(
@@ -661,6 +671,7 @@ export const layer = Layer.effect(
       const current = yield* InstanceState.get(state)
       const pending = current.pending.get(sessionID)
       if (pending) {
+        log.info(`dispose pending spawn session=${sessionID}`)
         pending.abort.abort()
         yield* Effect.exit(Deferred.await(pending.settled))
       }

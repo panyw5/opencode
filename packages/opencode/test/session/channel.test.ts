@@ -1,12 +1,14 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
+import { RequestError } from "@agentclientprotocol/sdk"
 import { Effect, Layer } from "effect"
 import path from "node:path"
 import { writeFile } from "node:fs/promises"
+import { AcpChannelError } from "@/agent-backend/channel-error"
 import { McpServers } from "@/agent-backend/mcp-servers"
 import type { Config } from "@/config/config"
 import { Server } from "@/server/server"
 import { Advisor } from "@/session/external-schema"
-import { MessageID, PartID } from "../../src/session/schema"
+import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { TestInstance } from "../fixture/fixture"
 import { pollWithTimeout, testEffect } from "../lib/effect"
 import { TestLLMServer } from "../lib/llm-server"
@@ -557,6 +559,138 @@ describe("session-level external channel", () => {
           },
         },
         agent_channels: { idle_timeout_ms: 60_000 },
+      },
+    },
+  )
+})
+
+describe("ACP error classification", () => {
+  test("does not treat generic -32000 errors as authentication failures", () => {
+    const error = AcpChannelError.from(
+      "codex",
+      "start",
+      new RequestError(-32000, "fixture-private: server unavailable"),
+    )
+    expect(error.reason).toBe("adapter_error")
+    expect(error.rpcCode).toBe(-32000)
+    expect(error.message).not.toContain("fixture-private")
+  })
+
+  test("classifies authentication hints in RPC details", () => {
+    const error = AcpChannelError.from("codex", "start", new RequestError(-32000, "fixture-private", { details: "Authentication is required" }))
+    expect(error.reason).toBe("authentication")
+    expect(error.message).not.toContain("fixture-private")
+  })
+
+  test("uses ordinary Error messages and string errors", () => {
+    for (const error of [
+      new Error("Authentication is required: fixture-private"),
+      "Please sign in: fixture-private",
+    ]) {
+      const classified = AcpChannelError.from("codex", "start", error)
+      expect(classified.reason).toBe("authentication")
+      expect(classified.message).not.toContain("fixture-private")
+    }
+
+    expect(AcpChannelError.from("codex", "prompt", new Error("HTTP 403: fixture-private")).reason).toBe("access_denied")
+    expect(AcpChannelError.from("codex", "start", new Error("connection refused")).reason).toBe("adapter_error")
+  })
+})
+
+describe("channel creation and startup cancellation", () => {
+  it.instance(
+    "returns the same persisted session for concurrent client-minted IDs",
+    () =>
+      Effect.gen(function* () {
+        const instance = yield* TestInstance
+        const id = SessionID.descending()
+        const body = {
+          id,
+          title: "Concurrent create",
+          channel: { kind: "acp", advisor: "codex" },
+        }
+        const results = yield* Effect.all(
+          Array.from({ length: 24 }, () => call(instance, "/session", { method: "POST", body })),
+          { concurrency: "unbounded" },
+        )
+
+        for (const result of results) {
+          expect(result.status).toBe(200)
+          expect(result.body.id).toBe(id)
+          expect(result.body).toEqual(results[0].body)
+        }
+
+        const replay = yield* call(instance, "/session", {
+          method: "POST",
+          body: { ...body, title: "Must not overwrite" },
+        })
+        expect(replay.status).toBe(200)
+        expect(replay.body).toEqual(results[0].body)
+      }),
+    { config },
+  )
+
+  it.instance(
+    "aborts a pending start without reporting adapter failure and allows retry",
+    () =>
+      Effect.gen(function* () {
+        const instance = yield* TestInstance
+        const created = yield* create(instance)
+        expect(created.status).toBe(200)
+        const sessionID = created.body.id
+
+        const [stopped, aborted] = yield* Effect.all(
+          [
+            prompt(instance, sessionID, [textPart("cancel during startup")]),
+            Effect.gen(function* () {
+              yield* pollWithTimeout(
+                Effect.promise(async () =>
+                  (await Bun.file(path.join(instance.directory, "acp-started")).exists()) ? true : undefined,
+                ),
+                "ACP startup did not begin",
+                10000,
+              )
+              return yield* call(instance, `/session/${sessionID}/abort`, {
+                method: "POST",
+              })
+            }),
+          ],
+          { concurrency: "unbounded" },
+        )
+
+        expect(aborted.status).toBe(200)
+        expect(stopped.text).not.toContain("Check the adapter configuration")
+        expect(stopped.text).not.toContain("AcpChannelError")
+
+        const history = JSON.stringify(yield* messages(instance, sessionID))
+        expect(history).not.toContain("Check the adapter configuration")
+
+        const after = yield* prompt(instance, sessionID, [textPart("retry")])
+        expect(after.status).toBe(200)
+        expect(textOf(after.body)).toContain("ACP_REPLY_1: complete")
+      }),
+    {
+      config: {
+        ...config,
+        agent_backends: {
+          codex: {
+            type: "acp",
+            command: [
+              process.execPath,
+              "-e",
+              `
+                const fs = require("node:fs");
+                if (fs.existsSync("acp-started")) {
+                  import(${JSON.stringify(fixture)});
+                } else {
+                  fs.writeFileSync("acp-started", "1");
+                  process.stdin.resume();
+                  setInterval(() => {}, 1000);
+                }
+              `,
+            ],
+          },
+        },
       },
     },
   )

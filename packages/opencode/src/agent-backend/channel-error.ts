@@ -1,6 +1,9 @@
 import { RequestError } from "@agentclientprotocol/sdk"
+import * as Log from "@opencode-ai/core/util/log"
 import { AcpAuthenticationRequired } from "./acp-client"
 import type { Advisor } from "@/session/external-schema"
+
+const log = Log.create({ service: "acp.channel.error" })
 
 export class AcpChannelError extends Error {
   constructor(
@@ -26,16 +29,30 @@ export class AcpChannelError extends Error {
       typeof data === "object" && data !== null && "details" in data && typeof data.details === "string"
         ? data.details.slice(0, 2048)
         : ""
-    const text = `${rpc?.message.slice(0, 2048) ?? ""}\n${details}`
+    const message = (error instanceof Error ? error.message : String(error)).slice(0, 2048)
+    const text = `${message}\n${details}`
+    const authHint =
+      /re[- ]?authenticat|authentication (?:is )?(?:required|failed)|unauthori[sz]ed|(?:please|must) (?:log|sign) in|\b(?:http|status(?: code)?)[: ]+401\b/i.test(
+        text,
+      )
     const authentication =
       error instanceof AcpAuthenticationRequired ||
-      rpc?.code === -32000 ||
-      /re[- ]?authenticat|authentication (?:is )?required|(?:please|must) (?:log|sign) in|\b(?:http|status(?: code)?)[: ]+401\b/i.test(text)
+      authHint ||
+      (rpc?.code === -32000 && /\bauth(?:entication)?\b|\blogin\b|\bsign[- ]?in\b/i.test(text))
     const reason = authentication
       ? "authentication"
       : /\b(?:http|status(?: code)?)[: ]+403\b|\bforbidden\b/i.test(text)
         ? "access_denied"
         : "adapter_error"
+
+    log.warn("ACP error classified", {
+      advisor,
+      stage,
+      reason,
+      rpcCode: rpc?.code,
+      error: text.slice(0, 2048),
+    })
+
     // Never copy vendor messages, stderr, RPC data, or the original cause into this error.
     return new AcpChannelError(advisor, stage, reason, rpc?.code)
   }

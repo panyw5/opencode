@@ -48,7 +48,7 @@ import { ModelID, ProviderID } from "@/provider/schema"
 import type { Provider } from "@/provider/provider"
 import { Permission } from "@/permission"
 import { Global } from "@opencode-ai/core/global"
-import { Effect, Layer, Option, Context, Schema, Types } from "effect"
+import { Cause, Context, Effect, Exit, Layer, Option, Schema, Types } from "effect"
 import { NonNegativeInt, optionalOmitUndefined } from "@opencode-ai/core/schema"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { ExternalSession } from "./external-schema"
@@ -707,6 +707,7 @@ export const layer: Layer.Layer<
         slug: Slug.create(),
         version: InstallationVersion,
         projectID: ctx.project.id,
+        locationID: ctx.location.id,
         directory: input.directory,
         path: input.path,
         workspaceID: input.workspaceID,
@@ -729,7 +730,22 @@ export const layer: Layer.Layer<
       }
       log.info("created", result)
 
-      yield* sync.run(Event.Created, { sessionID: result.id, info: result })
+      const created = yield* Effect.exit(sync.run(Event.Created, { sessionID: result.id, info: result }))
+      if (Exit.isFailure(created)) {
+        const duplicate =
+          input.id !== undefined &&
+          /SQLITE_CONSTRAINT_(?:PRIMARYKEY|UNIQUE)|UNIQUE constraint failed:\s*session\.id\b/i.test(
+            Cause.pretty(created.cause),
+          )
+        if (duplicate) {
+          const existing = yield* db((d) => d.select().from(SessionTable).where(eq(SessionTable.id, result.id)).get())
+          if (existing) {
+            log.info("create.idempotent-race", { sessionID: result.id })
+            return fromRow({ ...existing, location_id: existing.location_id ?? ctx.location.id })
+          }
+        }
+        return yield* Effect.failCause(created.cause)
+      }
       yield* db((database) =>
         database
           .update(SessionTable)
