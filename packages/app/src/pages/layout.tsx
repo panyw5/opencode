@@ -73,7 +73,6 @@ import { playSoundById } from "@/utils/sound"
 import { setNavigate } from "@/utils/notification-click"
 import { createAttentionRequestTracker } from "@/utils/attention-requests"
 import { Worktree as WorktreeState } from "@/utils/worktree"
-import { setSessionHandoff } from "@/pages/session/handoff"
 import { requestConfigPageRefresh } from "@/utils/config-reload"
 import { prefetchConfigPage } from "@/utils/prefetch-config"
 import { ComponentMountProfile } from "@/utils/component-mount-profile"
@@ -2800,11 +2799,7 @@ export default function Layout(props: ParentProps) {
 
     for (const link of collectNewSessionDeepLinks(urls)) {
       openProject(link.directory, false)
-      const slug = base64Encode(link.directory)
       const draft = sessionTabs.createDraft(link.directory, "deep-link")
-      if (link.prompt) {
-        setSessionHandoff(`${slug}/${draft.id}`, { prompt: link.prompt })
-      }
       const base = sessionTabsTargetHref({ type: "draft", ...draft })
       const href = link.prompt ? `${base}?prompt=${encodeURIComponent(link.prompt)}` : base
       navigateWithSidebarReset(href)

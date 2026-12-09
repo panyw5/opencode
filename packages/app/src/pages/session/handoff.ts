@@ -2,7 +2,6 @@ import type { SelectedLineRange } from "@/context/file"
 import type { SessionContextItem } from "@/context/prompt"
 
 type HandoffSession = {
-  prompt: string
   files: Record<string, SelectedLineRange | null>
   context?: SessionContextItem[]
 }
@@ -25,7 +24,7 @@ const touch = <K, V>(map: Map<K, V>, key: K, value: V) => {
 }
 
 export const setSessionHandoff = (key: string, patch: Partial<HandoffSession>) => {
-  const prev = store.session.get(key) ?? { prompt: "", files: {} }
+  const prev = store.session.get(key) ?? { files: {} }
   touch(store.session, key, { ...prev, ...patch })
 }
 

@@ -92,7 +92,7 @@ import {
   shouldFocusTerminalOnKeyDown,
 } from "@/pages/session/helpers"
 import { MessageTimeline, type MessageTimelineViewport } from "@/pages/session/timeline/message-timeline"
-import { freezeTimelineInput, TimelineKeepAlive } from "@/pages/session/timeline/keepalive"
+import { freezeTimelineInput, TimelineKeepAlive, type TimelineKeepAliveApi } from "@/pages/session/timeline/keepalive"
 import { PRESENTATION_SOURCE_EVENT, type PresentationSourceRequest } from "@/pages/session/presentation-source"
 import { markdownHeadingLine } from "@/pages/session/markdown-heading-line"
 import { type DiffStyle, SessionReviewTab, type SessionReviewTabProps } from "@/pages/session/review-tab"
@@ -281,11 +281,8 @@ export default function Page() {
 
         const pending = layout.handoff.tabs((entry) => entry.id === id)
         if (!pending) return
-        if (Date.now() - pending.at > 60_000) {
-          layout.handoff.clearTabs((entry) => entry === pending)
-          return
-        }
 
+        console.debug(`[draft-handoff] consume session=${id} draft=${pending.draftID}`)
         layout.handoff.clearTabs((entry) => entry.id === id)
         if (pending.dir !== (params.dir ?? "")) return
 
@@ -338,7 +335,6 @@ export default function Page() {
   const pendingSubmission = createMemo(() => pendingSessionSubmissions.get(sdk.url, sdk.directory, params))
   // The pending banner bridges the gap between the route commit and the
   // timeline's first settled paint: the virtualizer reports via onFirstLayout.
-  const [timelineLaidOut, setTimelineLaidOut] = createSignal(false)
 
   function normalizeTab(tab: string) {
     if (!tab.startsWith("file://")) return tab
@@ -794,7 +790,6 @@ export default function Page() {
   })
   // Draft readiness is not permission to mount a timeline during a route transition.
   const timelineKey = createMemo(() => (params.id && messagesReady() ? sessionKey() : undefined))
-  createComputed(on(timelineKey, () => setTimelineLaidOut(false)))
   const openTimelineSessions = createMemo(() => {
     const directory = directoryKey(sdk.directory, sdk.pathContext)
     return new Set(
@@ -804,12 +799,10 @@ export default function Page() {
         .map((tab) => tab.id),
     )
   })
-  const warmedKeepAliveSlots = new Set<string>()
+  let keepAlive: TimelineKeepAliveApi | undefined
   const [sessionRenderState, setSessionRenderState] = createSignal(initialSessionRenderState)
-  const optimisticSessionEntry = () => {
-    const pending = layout.handoff.tabs((entry) => entry.id === params.id)
-    return !!params.id && !!pending && Date.now() - pending.at < 5_000
-  }
+  // The session whose first submission is still in flight renders its optimistic message, not a loading overlay.
+  const optimisticSessionEntry = () => !!params.id && !!pendingSubmission()
   const dispatchSessionRender = (event: SessionRenderEvent, reason?: string) => {
     const previous = sessionRenderState()
     const next = reduceSessionRenderState(previous, event)
@@ -831,7 +824,7 @@ export default function Page() {
     const current = sessionRenderState()
     if (current.sessionID !== id || (id && current.sessionKey !== key)) {
       const optimistic = optimisticSessionEntry()
-      const resumable = !!id && ready && warmedKeepAliveSlots.has(key)
+      const resumable = !!id && ready && !!keepAlive?.laidOut(key)
       dispatchSessionRender(
         { type: "session-change", sessionID: id, sessionKey: key, cached: ready, optimistic, resumable },
         `dataCached=${String(ready)} optimistic=${String(optimistic)} resumable=${String(resumable)}`,
@@ -2889,7 +2882,6 @@ export default function Page() {
       const kind = gap <= scrollBottomThreshold ? "live" : "reading"
       viewportState.remember(key, top)
       restoreViewport(key, kind)
-      setTimelineLaidOut(true)
       dispatchSessionRender({ type: "keepalive-resume", sessionID: id, sessionKey: key })
       markSessionProfile(id, "keepalive-resume", `intent=${kind}`)
       console.debug(
@@ -3755,15 +3747,10 @@ export default function Page() {
                 enabled={platform.platform === "desktop"}
                 open={openTimelineSessions()}
                 busy={(id) => working(sync.session.status.get(id), sync.data.message[id])}
-                onRetain={(id, key) => {
-                  const release = sync.session.retainMessages(id)
-                  return () => {
-                    warmedKeepAliveSlots.delete(key)
-                    release()
-                  }
-                }}
+                ref={(api) => (keepAlive = api)}
+                onRetain={(id) => sync.session.retainMessages(id)}
               >
-                {(slot, active) => {
+                {(slot, active, markLaidOut) => {
                   // Also check the live route key so a stale slot cannot capture the
                   // next route's messages while Solid propagates the switch.
                   const ownsInputs = () => active() && sessionKey() === slot.key
@@ -3840,10 +3827,7 @@ export default function Page() {
                         if (el) scheduleScrollState(el)
                       }}
                       onViewportTurnChange={(id) => setRailActiveMessageId(() => id)}
-                      onFirstLayout={() => {
-                        warmedKeepAliveSlots.add(slot.key)
-                        setTimelineLaidOut(true)
-                      }}
+                      onFirstLayout={markLaidOut}
                     />
                   )
                 }}
@@ -3889,7 +3873,7 @@ export default function Page() {
                 </Match>
               </Switch>
               <Show when={pendingSubmission()}>
-                {(entry) => <PendingSessionBanner submission={entry()} ready={timelineLaidOut()} />}
+                {(entry) => <PendingSessionBanner submission={entry()} />}
               </Show>
             </div>
             {/* New sessions also need the task picker before their first message. */}

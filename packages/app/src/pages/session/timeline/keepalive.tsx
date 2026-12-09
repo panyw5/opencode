@@ -7,15 +7,25 @@ export function freezeTimelineInput<T>(active: Accessor<boolean>, live: Accessor
   return createMemo<T>((previous) => (active() ? live() : previous), untrack(live))
 }
 
+export type TimelineKeepAliveApi = {
+  /** True once the live slot for `key` finished its first layout, so returning to it can skip loading states. */
+  laidOut: (key: string) => boolean
+}
+
 export function TimelineKeepAlive(props: {
   activeKey?: string
   sessionID?: string
   enabled: boolean
   open: ReadonlySet<string>
   busy: (id: string) => boolean
-  onRetain: (id: string, key: string) => () => void
-  children: (slot: TimelineSlot, active: Accessor<boolean>) => JSX.Element
+  onRetain: (id: string) => () => void
+  ref?: (api: TimelineKeepAliveApi) => void
+  children: (slot: TimelineSlot, active: Accessor<boolean>, markLaidOut: () => void) => JSX.Element
 }) {
+  // Slot lifetime owns the flag: evicting a slot forgets it.
+  const laidOut = new Set<string>()
+  props.ref?.({ laidOut: (key) => laidOut.has(key) })
+
   const state = createMemo<TimelineSlots>((previous) => {
     const key = props.activeKey
     const id = props.sessionID
@@ -53,7 +63,13 @@ export function TimelineKeepAlive(props: {
     <For each={slots()}>
       {(slot) => {
         const active = createMemo(() => props.activeKey === slot.key)
-        if (untrack(() => props.enabled)) onCleanup(props.onRetain(slot.sessionID, slot.key))
+        if (untrack(() => props.enabled)) onCleanup(props.onRetain(slot.sessionID))
+        onCleanup(() => laidOut.delete(slot.key))
+        const markLaidOut = () => {
+          if (laidOut.has(slot.key)) return
+          laidOut.add(slot.key)
+          console.debug(`[timeline-keepalive] laid-out key=${slot.key}`)
+        }
         return (
           <div
             class="absolute inset-0 data-[active=false]:pointer-events-none data-[active=false]:[content-visibility:hidden]"
@@ -63,7 +79,7 @@ export function TimelineKeepAlive(props: {
             inert={!active()}
             aria-hidden={active() ? undefined : "true"}
           >
-            {props.children(slot, active)}
+            {props.children(slot, active, markLaidOut)}
           </div>
         )
       }}

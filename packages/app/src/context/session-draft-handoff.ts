@@ -7,7 +7,6 @@ export const HANDOFF_MAX = 8
 export type TabHandoffEntry = {
   dir: string
   id: string
-  at: number
   draftID: string
   draftDir?: string
 }

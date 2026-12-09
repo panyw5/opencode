@@ -1524,10 +1524,11 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     if (params.id) return submit(event, options)
     event.preventDefault()
     const key = pendingSessionKey(sdk.url, sdk.directory, params.draftID)
-    const existing = pendingSessionSubmissions.entries[key]
-    if (existing) {
-      console.debug(`[new-session-submit] resubmit blocked key=${key} phase=${existing.phase}`)
-      if (existing.phase === "failed") {
+    const claim = pendingSessionSubmissions.claim(key)
+    if (!claim.ok) {
+      const existing = claim.entry
+      console.debug(`[new-session-submit] resubmit blocked key=${key} phase=${existing?.phase ?? "in-flight"}`)
+      if (existing?.phase === "failed") {
         showToast({
           title: language.t("prompt.toast.promptSendFailed.title"),
           description: existing.error ?? language.t("prompt.toast.promptSendFailed.description"),
@@ -1535,16 +1536,12 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       }
       return
     }
-    if (!pendingSessionSubmissions.lock(key)) {
-      console.debug(`[new-session-submit] in-flight duplicate ignored key=${key}`)
-      return
-    }
-    console.debug(`[new-session-submit] lock acquired key=${key}`)
+    console.debug(`[new-session-submit] claim acquired key=${key}`)
     try {
       return await submit(event, options)
     } finally {
-      pendingSessionSubmissions.unlock(key)
-      console.debug(`[new-session-submit] lock released key=${key}`)
+      pendingSessionSubmissions.release(key)
+      console.debug(`[new-session-submit] claim released key=${key}`)
     }
   }
 

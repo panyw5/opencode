@@ -698,7 +698,9 @@ export function persisted<T>(
   }
 
   const setState = ((...args: unknown[]) => {
-    if (phase === "loading") pre.push(args)
+    // Object args become live store state, and hydrate's reconcile rewrites them
+    // in place; queue a copy so the replay carries the value as written.
+    if (phase === "loading") pre.push(args.map((arg) => (arg !== null && typeof arg === "object" ? snapshot(arg) : arg)))
     apply(...args)
     if (phase === "failed") {
       persistDebug("write-blocked", { key: config.key, phase })

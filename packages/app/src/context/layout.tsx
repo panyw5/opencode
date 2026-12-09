@@ -436,7 +436,8 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
         return value
       }
 
-      const { filePreview: _, ...rest } = value
+      // `handoff` was persisted before it moved to memory; drop the stale copy.
+      const { filePreview: _, handoff: _handoff, ...rest } = value
       return {
         ...rest,
         sidebar: migratedSidebar,
@@ -489,11 +490,10 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
           all: [] as SessionBarTab[],
           drafts: [] as SessionBarDraft[],
         },
-        handoff: {
-          tabs: [] as TabHandoffEntry[],
-        },
       }),
     )
+    // Draft-to-session tab inheritance only spans one in-app navigation, so it lives in memory.
+    const [handoff, setHandoff] = createStore({ tabs: [] as TabHandoffEntry[] })
 
     const MAX_SESSION_KEYS = 50
     const PENDING_MESSAGE_TTL_MS = 2 * 60 * 1000
@@ -930,17 +930,17 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       ready,
       handoff: {
         tabs(match?: (entry: TabHandoffEntry) => boolean) {
-          const list = store.handoff?.tabs
-          return Array.isArray(list) ? findHandoff(list, match) : undefined
+          return findHandoff(handoff.tabs, match)
         },
         setTabs(dir: string, id: string, draftID: string, draftDir?: string) {
-          const list = Array.isArray(store.handoff?.tabs) ? store.handoff.tabs : []
-          setStore("handoff", "tabs", putHandoff(list, { dir, id, at: Date.now(), draftID, draftDir }))
+          console.debug(`[draft-handoff] set draft=${draftID} session=${id}`)
+          setHandoff("tabs", putHandoff(handoff.tabs, { dir, id, draftID, draftDir }))
         },
         clearTabs(match?: (entry: TabHandoffEntry) => boolean) {
-          const list = store.handoff?.tabs
-          if (!Array.isArray(list) || list.length === 0) return
-          setStore("handoff", "tabs", dropHandoff(list, match))
+          if (handoff.tabs.length === 0) return
+          const next = dropHandoff(handoff.tabs, match)
+          console.debug(`[draft-handoff] clear removed=${handoff.tabs.length - next.length}`)
+          setHandoff("tabs", next)
         },
       },
       sessionBar: {

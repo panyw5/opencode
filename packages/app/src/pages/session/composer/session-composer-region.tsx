@@ -22,7 +22,7 @@ import { useComposerAttachments } from "@/components/prompt-input/use-composer-a
 import { useSDK } from "@/context/sdk"
 import { useServer } from "@/context/server"
 import { domainFromDirectory } from "@/pages/layout/extra-agents"
-import { getSessionHandoff, setSessionHandoff, takeSessionContextHandoff } from "@/pages/session/handoff"
+import { takeSessionContextHandoff } from "@/pages/session/handoff"
 import { useSessionKey } from "@/pages/session/session-layout"
 import {
   listBackgroundShells,
@@ -715,27 +715,12 @@ export function SessionComposerRegion(props: {
   const server = useServer()
   const route = useSessionKey()
 
-  const handoffPrompt = createMemo(() => getSessionHandoff(route.sessionKey())?.prompt)
-
-  const previewPrompt = () =>
-    prompt
-      .current()
-      .map((part) => {
-        if (part.type === "file") return `[file:${part.path}]`
-        if (part.type === "agent") return `@${part.name}`
-        if (part.type === "image") return `[image:${part.filename}]`
-        return part.content
-      })
-      .join("")
-      .trim()
-
   createEffect(() => {
     if (!prompt.ready()) return
     for (const item of takeSessionContextHandoff(route.sessionKey())) {
       attachments.add({ kind: "session", reference: item }, { source: "session-handoff" })
       console.debug(`[session-reference-new] attached id=${item.sessionID} target=${route.sessionKey()}`)
     }
-    setSessionHandoff(route.sessionKey(), { prompt: previewPrompt() })
   })
 
   const [store, setStore] = createStore({
@@ -1050,28 +1035,7 @@ export function SessionComposerRegion(props: {
         </ComposerDockExit>
 
         <ComposerDockExit active={!promptCovered()} animate={promptWasCovered()}>
-          <Show
-            when={prompt.ready()}
-            fallback={
-              <>
-                <Show when={rolled()} keyed>
-                  {(revert) => (
-                    <div class="pb-2">
-                      <SessionRevertDock
-                        items={revert.items}
-                        restoring={revert.restoring}
-                        disabled={revert.disabled}
-                        onRestore={revert.onRestore}
-                      />
-                    </div>
-                  )}
-                </Show>
-                <div class="w-full min-h-32 md:min-h-40 rounded-md border border-border-weak-base bg-background-base/50 px-4 py-3 text-text-weak whitespace-pre-wrap pointer-events-none">
-                  {handoffPrompt() || language.t("prompt.loading")}
-                </div>
-              </>
-            }
-          >
+          <>
             <Show when={showPromptToolbar()}>
               {/* The full-width toolbar overlaps Jump to latest. Only its controls should capture pointers. */}
               <div
@@ -1323,7 +1287,7 @@ export function SessionComposerRegion(props: {
                 {(session) => <ExternalSessionComposer session={session()} />}
               </Show>
             </div>
-          </Show>
+          </>
         </ComposerDockExit>
       </div>
     </div>

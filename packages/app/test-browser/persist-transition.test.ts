@@ -207,4 +207,24 @@ describe("persisted ready reactivity under router transitions", () => {
     })
     dispose()
   })
+
+  test("pre-hydrate array writes survive hydrate reconciling that array in place", async () => {
+    let resolveGet!: (value: string | null) => void
+    const pendingGet = new Promise<string | null>((resolve) => (resolveGet = resolve))
+    currentPlatform = {
+      platform: "desktop",
+      storage: () => ({ getItem: () => pendingGet, setItem: async () => undefined, removeItem: async () => undefined }),
+    }
+    await createRoot(async (dispose) => {
+      const [state, setState, init] = persisted(
+        Persist.global("transition.replay-array"),
+        createStore({ prompt: [{ content: "" }] }),
+      )
+      setState("prompt", [{ content: "typed early" }])
+      resolveGet(JSON.stringify({ prompt: [{ content: "saved draft" }] }))
+      await init
+      expect(state.prompt).toEqual([{ content: "typed early" }])
+      dispose()
+    })
+  })
 })

@@ -1780,6 +1780,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   createEditorSync({
     editor: () => (read() ? undefined : store.editor),
     current: () => prompt.current(),
+    ready: () => prompt.ready(),
     sync: (currentParts) => {
       const inputParts = currentParts.filter((part) => part.type !== "image")
       const mirrorMode = mirror.input

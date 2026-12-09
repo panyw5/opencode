@@ -209,7 +209,6 @@ export function SessionTabsBar() {
     if (params.id) return undefined
     return layout.handoff.tabs(
       (entry) =>
-        Date.now() - entry.at <= 60_000 &&
         (entry.draftDir ?? entry.dir) === params.dir &&
         drafts().some((draft) => draft.id === entry.draftID),
     )

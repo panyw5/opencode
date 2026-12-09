@@ -31,6 +31,8 @@ export type PendingSessionSubmission = {
 }
 
 const [entries, setEntries] = createStore<Record<string, PendingSessionSubmission | undefined>>({})
+// Shell submits on a draft never create an entry, yet still await session
+// creation before clearing the input; this set covers that window.
 const inFlight = new Set<string>()
 
 export const pendingSessionKey = (server: string, directory: string, draftID?: string) =>
@@ -38,12 +40,15 @@ export const pendingSessionKey = (server: string, directory: string, draftID?: s
 
 export const pendingSessionSubmissions = {
   entries,
-  lock(key: string) {
-    if (inFlight.has(key)) return false
+  /** Single new-session submit guard: an existing entry or an in-flight submit blocks the key. */
+  claim(key: string): { ok: true } | { ok: false; entry?: PendingSessionSubmission } {
+    const entry = entries[key]
+    if (entry) return { ok: false, entry }
+    if (inFlight.has(key)) return { ok: false }
     inFlight.add(key)
-    return true
+    return { ok: true }
   },
-  unlock(key: string) {
+  release(key: string) {
     inFlight.delete(key)
   },
   provisional(server: string, directory: string, sessionID: string) {

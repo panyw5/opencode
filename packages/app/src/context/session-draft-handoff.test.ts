@@ -8,7 +8,7 @@ import {
   type TabHandoffEntry,
 } from "./session-draft-handoff"
 
-const entry = (draftID: string, id = `ses_${draftID}`, at = 1): TabHandoffEntry => ({ dir: "d", id, at, draftID })
+const entry = (draftID: string, id = `ses_${draftID}`): TabHandoffEntry => ({ dir: "d", id, draftID })
 
 test("a completed background import or submission cannot navigate away from the active draft", () => {
   const calls: string[] = []

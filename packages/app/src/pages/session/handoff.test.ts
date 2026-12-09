@@ -19,12 +19,12 @@ describe("session reference handoff", () => {
     expect(takeSessionContextHandoff("project/draft_reference")).toEqual([])
   })
 
-  test("preserves references across prompt updates and leaves other handoff data intact", () => {
+  test("preserves references across file updates and leaves other handoff data intact", () => {
     const key = "project/draft_preview"
     setSessionHandoff(key, { context: [reference], files: { "src/main.ts": null } })
-    setSessionHandoff(key, { prompt: "New draft text" })
+    setSessionHandoff(key, { files: { "src/app.ts": null } })
     expect(takeSessionContextHandoff(key)).toEqual([reference])
-    expect(getSessionHandoff(key)).toEqual({ prompt: "New draft text", files: { "src/main.ts": null } })
+    expect(getSessionHandoff(key)).toEqual({ files: { "src/app.ts": null } })
   })
 
   test("separate drafts can reference the same session independently", () => {
