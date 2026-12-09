@@ -1,5 +1,11 @@
 import type { AcpConfig } from "./schema"
-import { AcpAgentClient, AcpAuthenticationRequired, AcpSessionBusy, AcpSessionNotFound } from "./acp-client"
+import {
+  AcpAgentClient,
+  AcpAuthenticationRequired,
+  AcpSessionBusy,
+  AcpSessionNotFound,
+  MODEL_OPTIONS_WAIT_MS,
+} from "./acp-client"
 import { AcpTranscript } from "./acp-transcript"
 import { applyAdapterLease, managedAgents, type AgentInstallManager } from "./install"
 import type { ProbeResult } from "./install-schema"
@@ -13,7 +19,6 @@ const log = Log.create({ service: "agent-backend.probe" })
 
 const AGENT_SESSIONS_PAGE_LIMIT = 5
 const AGENT_SESSIONS_LIMIT = 200
-const MODEL_OPTIONS_WAIT_MS = 1500
 
 const normalized = (dir: string) => {
   // agy percent-encodes recorded session cwds (e.g. spaces as %20).

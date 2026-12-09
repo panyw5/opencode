@@ -26,6 +26,22 @@ describe("ACP subprocess backend", () => {
       await client.stop()
     }
   })
+  test("waits for late model options before selecting the requested model", async () => {
+    const late = () => make({ model: "fixture/other", env: { ACP_FIXTURE_CONFIG_OPTIONS: "late" } }).client
+    const eager = late()
+    try {
+      await expect(eager.start(signal())).rejects.toThrow("requested model fixture/other")
+    } finally {
+      await eager.stop()
+    }
+    const patient = late()
+    try {
+      await patient.start(signal(), { modelOptionsWaitMs: 1500 })
+      expect(patient.model).toBe("fixture/other")
+    } finally {
+      await patient.stop()
+    }
+  })
   test("negotiates capabilities, selects model/mode, streams tools and reuses the session", async () => {
     const { client, live } = make({ model: "fixture/other", mode: "code" })
     try {

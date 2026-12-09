@@ -27,6 +27,9 @@ import type { AcpConfig } from "./schema"
 
 const log = Log.create({ service: "agent-backend.acp" })
 
+/** How long startup waits for config_option_update when session/new returns no model options (Kiro loads its model list asynchronously). */
+export const MODEL_OPTIONS_WAIT_MS = 1500
+
 export class AcpAuthenticationRequired extends Error {
   constructor(readonly methods: AuthMethod[]) {
     super("Authentication is required on the backend machine")
@@ -353,8 +356,12 @@ export class AcpAgentClient {
 
           const model = this.options.model ?? this.options.config.model
           if (model && !(await this.selectConfigOption("model", model))) {
-            if (!this.models?.availableModels.some((item) => item.modelId === model))
+            if (!this.models?.availableModels.some((item) => item.modelId === model)) {
+              log.warn(
+                `requested model not advertised session=${this.sessionID} model=${model} options=${modelOptions(this).length} waitMs=${wait ?? "none"}`,
+              )
               throw new Error(`ACP agent does not advertise requested model ${model}`)
+            }
             if (this.models.currentModelId !== model)
               await connection.unstable_setSessionModel({ sessionId: this.sessionID, modelId: model })
           }

@@ -24,7 +24,7 @@ import * as ExternalAttachment from "@/tool/external-attachment"
 import { pickModel, resolveAdvisorConfig } from "@/tool/external-cli"
 import { ToolRegistry } from "@/tool/registry"
 import type { PromptInput } from "@/session/prompt"
-import { AcpAgentClient } from "./acp-client"
+import { AcpAgentClient, MODEL_OPTIONS_WAIT_MS } from "./acp-client"
 import { AcpChannelError } from "./channel-error"
 import { AcpPermission } from "./acp-permission"
 import { AcpTranscript } from "./acp-transcript"
@@ -349,7 +349,10 @@ export const layer = Layer.effect(
       const started = Date.now()
       const result = yield* Effect.exit(
         Effect.promise((interrupted) =>
-          client.start(AbortSignal.any([interrupted, signal]), { resumeSessionID: channel.acpSessionID }),
+          client.start(AbortSignal.any([interrupted, signal]), {
+            resumeSessionID: channel.acpSessionID,
+            modelOptionsWaitMs: MODEL_OPTIONS_WAIT_MS,
+          }),
         ),
       )
       if (Exit.isFailure(result)) {
@@ -564,6 +567,41 @@ export const layer = Layer.effect(
       return Option.getOrElse(found, () => ({ info: user, parts: [] }))
     })
 
+    // A failed spawn never reaches runTurn, so persist the user's message with
+    // an errored reply; otherwise the prompt silently disappears from history.
+    const recordStartFailure = Effect.fn("SessionChannel.recordStartFailure")(function* (
+      session: Session.Info,
+      input: PromptInput,
+      error: AcpChannelError,
+    ) {
+      const channel = session.channel!
+      log.info(
+        `start failure recording session=${session.id} advisor=${channel.advisor} message=${input.messageID ?? "new"} reason=${error.reason}`,
+      )
+      const projector = makeTranscriptProjector({
+        sessions,
+        statuses: status,
+        session,
+        agent: channel.advisor,
+        model: {
+          providerID: ProviderID.make(`external-${channel.advisor}`),
+          modelID: ModelID.make(channel.model ?? "default"),
+        },
+        initialText: promptText(input.parts),
+        initialMessageID: input.messageID,
+        userItems: "ignore",
+        finalIdle: true,
+      })
+      yield* projector.apply([], true, error.message).pipe(
+        Effect.tap(() => Effect.sync(() => log.info(`start failure recorded session=${session.id}`))),
+        Effect.catchCause((cause) =>
+          Effect.sync(() =>
+            log.warn(`start failure record failed session=${session.id} cause=${Cause.pretty(cause)}`),
+          ),
+        ),
+      )
+    })
+
     // Hold a location lease for the complete external channel prompt (spawn,
     // semaphore wait, turn execution, and permission prompts): prompt_async
     // forks this work and returns immediately, releasing its http-request
@@ -583,7 +621,13 @@ export const layer = Layer.effect(
           const info = yield* config.get()
           const current = yield* InstanceState.get(state)
           yield* reap(current, info)
-          const entry = yield* ensure(current, session, channel, info)
+          const started = yield* Effect.exit(ensure(current, session, channel, info))
+          if (Exit.isFailure(started)) {
+            const error = Cause.squash(started.cause)
+            if (error instanceof AcpChannelError) yield* recordStartFailure(session, input, error)
+            return yield* Effect.failCause(started.cause)
+          }
+          const entry = started.value
           return yield* entry.semaphore.withPermit(
             runTurn(entry, session, info, input, options).pipe(
               Effect.ensuring(
