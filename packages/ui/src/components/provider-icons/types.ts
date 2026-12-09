@@ -116,6 +116,7 @@ export const iconNames = [
   "qoder",
   "antigravity",
   "devin",
+  "kiro",
 ] as const
 
 export type IconName = (typeof iconNames)[number]

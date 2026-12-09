@@ -57,7 +57,7 @@ const externalAdvisorIcons = {
   qoder: "qoder",
   antigravity: "antigravity",
   devin: "devin",
-  kiro: "synthetic",
+  kiro: "kiro",
 } satisfies Record<NonNullable<Session["external"]>["advisor"], string>
 
 const externalAdvisorNames = {
