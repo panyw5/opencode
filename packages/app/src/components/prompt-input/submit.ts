@@ -1084,9 +1084,6 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             session = created
             createdSession = created
             if (shouldAutoAccept) permission.enableAutoAccept(session.id, sessionDirectory)
-            if (!navigatedEarly && localSelection) {
-              local.session.promote(sessionDirectory, session.id, localSelection, ownsDraft())
-            }
             const sessionID = session.id
             if (early && !prepared && route === "prompt") {
               const entry = pendingSessionSubmissions.entries[submissionKey]!
@@ -1153,7 +1150,13 @@ export function createPromptSubmit(input: PromptSubmitInput) {
               `[session-bar] draft transition start directory=${currentDirectory} sessionDirectory=${sessionDirectory} sessionID=${sessionID} earlyNav=${String(navigatedEarly)}`,
             )
             performance.mark("submit:navigate:start")
-            if (!navigatedEarly) batch(() => promoteDraft(sessionID))
+            // Hand the model/agent selection over together with the draft promotion,
+            // so the draft composer never shows a gap between the two.
+            if (!navigatedEarly)
+              batch(() => {
+                if (localSelection) local.session.promote(sessionDirectory, sessionID, localSelection, ownsDraft())
+                promoteDraft(sessionID)
+              })
             performance.mark("submit:navigate:end")
             performance.measure("submit:navigate", "submit:navigate:start", "submit:navigate:end")
             console.debug(

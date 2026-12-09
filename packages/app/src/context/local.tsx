@@ -10,6 +10,7 @@ import { Persist, persisted } from "@/utils/persist"
 import { cycleModelVariant, getConfiguredAgentVariant, resolveModelVariant } from "./model-variant"
 import { internalAgent, primaryAgents, selectableAgents } from "./agent-selection"
 import { useSDK } from "./sdk"
+import { useSessionTabs } from "./session-tabs"
 import { useSync } from "./sync"
 import { useServer } from "./server"
 import { usePlatform } from "./platform"
@@ -66,6 +67,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
   init: () => {
     const params = useParams()
     const sdk = useSDK()
+    const sessionTabs = useSessionTabs()
     const server = useServer()
     const platform = usePlatform()
     const sync = useSync()
@@ -97,7 +99,6 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       current?: string
       locked?: string
       draft?: State
-      promoting?: State
       restored: Record<string, State | undefined>
       last?: {
         type: "agent" | "model" | "variant"
@@ -143,9 +144,18 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       setStore("current", items[0]?.name)
     })
 
+    // While the on-screen draft promotes, its route is still the draft but its selection
+    // already lives under the target session; session-tabs owns that transition.
+    const promotedSelection = () => {
+      const promotion = sessionTabs.promotion()
+      if (!promotion || promotion.draft.id !== params.draftID) return
+      const { directory, id } = promotion.tab
+      return handoff.get(handoffKey(directory, id)) ?? (directory === sdk.directory ? saved.session[id] : undefined)
+    }
+
     const scope = createMemo<State | undefined>(() => {
       const session = id()
-      if (!session) return store.draft ?? store.promoting
+      if (!session) return store.draft ?? promotedSelection()
       return saved.session[session] ?? store.restored[session] ?? handoff.get(handoffKey(sdk.directory, session))
     })
 
@@ -157,7 +167,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         const next = handoff.get(key)
         if (!next) return
         handoff.delete(key)
-        setStore({ draft: clone(next), promoting: undefined })
+        setStore("draft", clone(next))
         return
       }
 
@@ -166,13 +176,11 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       if (!next) return
       if (saved.session[session] !== undefined) {
         handoff.delete(key)
-        setStore("promoting", undefined)
         return
       }
 
       setSaved("session", session, clone(next))
       handoff.delete(key)
-      setStore("promoting", undefined)
     })
 
     const configuredModel = () => {
@@ -429,7 +437,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           handoff.set(handoffKey(directory, draftID), clone(selection)!)
         },
         reset() {
-          setStore({ draft: undefined, promoting: undefined })
+          setStore("draft", undefined)
         },
         promote(dir: string, session: string, selection: State, consumeDraft: boolean) {
           const next = clone(selection)
@@ -441,7 +449,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             setSaved("session", session, next)
           }
 
-          if (consumeDraft) setStore({ promoting: next, draft: undefined })
+          if (consumeDraft) setStore("draft", undefined)
         },
         restore(msg: { sessionID: string; agent: string; model: ModelKey; variant?: string }) {
           const session = id()
