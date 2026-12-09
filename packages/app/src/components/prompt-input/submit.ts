@@ -825,7 +825,6 @@ export function createPromptSubmit(input: PromptSubmitInput) {
         draft: submittedDraft,
         active,
         tabs: sessionTabs,
-        handoff: layout.handoff,
         navigate,
         onCommit: () => {
           pendingScopeReset?.()

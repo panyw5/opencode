@@ -264,39 +264,6 @@ export default function Page() {
 
   const composer = createSessionComposerState()
 
-  createEffect(
-    on(
-      () => params.id,
-      (id, prev) => {
-        if (!id) return
-        if (prev) return
-
-        const pending = layout.handoff.tabs((entry) => entry.id === id)
-        if (!pending) return
-
-        console.debug(`[draft-handoff] consume session=${id} draft=${pending.draftID}`)
-        const source = layout.tabs(() => `${pending.draftDir ?? pending.dir}/${pending.draftID}`)
-        layout.handoff.clearTabs((entry) => entry.id === id)
-        if (pending.dir !== (params.dir ?? "")) return
-
-        const from = source.tabs()
-        if (from.all.length === 0 && !from.active) return
-
-        const current = tabs().tabs()
-        if (current.all.length > 0 || current.active) return
-
-        const all = normalizeTabs(from.all)
-        const active = from.active ? normalizeTab(from.active) : undefined
-        tabs().setAll(all)
-        tabs().setActive(active && all.includes(active) ? active : all[0])
-
-        source.setAll([])
-        source.setActive(undefined)
-        console.debug(`[draft-handoff] moved file tabs session=${id} count=${all.length}`)
-      },
-    ),
-  )
-
   const isDesktop = createMediaQuery(platform.platform === "web" ? "(min-width: 1024px)" : "(min-width: 768px)")
   const size = createSizing()
   const desktopReviewOpen = createMemo(() => isDesktop() && view().reviewPanel.opened())
@@ -330,18 +297,6 @@ export default function Page() {
   function normalizeTab(tab: string) {
     if (!tab.startsWith("file://")) return tab
     return file.tab(tab)
-  }
-
-  function normalizeTabs(list: string[]) {
-    const seen = new Set<string>()
-    const next: string[] = []
-    for (const item of list) {
-      const value = normalizeTab(item)
-      if (seen.has(value)) continue
-      seen.add(value)
-      next.push(value)
-    }
-    return next
   }
 
   const openReviewPanel = () => {

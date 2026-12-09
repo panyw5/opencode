@@ -707,7 +707,6 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
           draft,
           active: !params.id && params.draftID === draftID && sdk.directory === directory,
           tabs: sessionTabs,
-          handoff: layout.handoff,
           navigate,
         })
       } catch (error) {

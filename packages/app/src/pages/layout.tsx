@@ -2596,6 +2596,7 @@ export default function Layout(props: ParentProps) {
       closeAll: layout.sessionBar.closeAll,
       openDraft: layout.sessionBar.openDraft,
       closeDraft: layout.sessionBar.closeDraft,
+      moveDraftTabs: layout.sessionBar.moveDraftTabs,
       setInfo: layout.sessionBar.setInfo,
     },
     route: currentSessionTabsRoute,

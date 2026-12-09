@@ -112,6 +112,7 @@ function harness(input?: {
 }) {
   let tabs = [...(input?.tabs ?? [])]
   let drafts = [...(input?.drafts ?? [])]
+  const movedTabs: string[] = []
   let route = input?.route ?? ({ directory: "/repo", session: true } satisfies SessionTabsRoute)
   let failPrepare = false
   const prepareQueue: Promise<void>[] = []
@@ -147,6 +148,9 @@ function harness(input?: {
       },
       openDraft(value) {
         if (!drafts.some((item) => item.id === value.id)) drafts.push(value)
+      },
+      moveDraftTabs(from, to) {
+        movedTabs.push(`${from.id}->${to.id}`)
       },
       closeDraft(id) {
         drafts = drafts.filter((item) => item.id !== id)
@@ -204,6 +208,7 @@ function harness(input?: {
     remount: () => createSessionTabsCoordinator(ports),
     tabs: () => tabs,
     drafts: () => drafts,
+    movedTabs,
     targets,
     navigationOptions,
     cooled,
@@ -920,9 +925,50 @@ describe("session tabs coordinator", () => {
     h.coordinator.promoteDraft(promoted, draft("draft-promote"))
     expect(h.drafts()).toEqual([draft("draft-promote")])
     expect(h.tabs()).toEqual([promoted])
+    expect(h.coordinator.promotion()).toEqual({ draft: draft("draft-promote"), tab: promoted })
+    expect(h.movedTabs).toEqual([])
 
     h.coordinator.observeRoute({ directory: "/repo", id: promoted.id, session: true })
     expect(h.drafts()).toEqual([])
+    expect(h.movedTabs).toEqual(["draft-promote->promoted"])
+    expect(h.coordinator.promotion()).toBeUndefined()
+    h.dispose()
+  })
+
+  test("a timed-out promotion clears without moving file tabs", async () => {
+    const h = harness({
+      timeoutMs: 1,
+      drafts: [draft("draft-stuck")],
+      route: { directory: "/repo", draftID: "draft-stuck", session: true },
+    })
+    h.coordinator.promoteDraft(tab("stuck"), draft("draft-stuck"))
+    expect(h.coordinator.promotion()?.draft.id).toBe("draft-stuck")
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(h.coordinator.promotion()).toBeUndefined()
+    expect(h.movedTabs).toEqual([])
+    h.dispose()
+  })
+
+  test("a background promotion moves file tabs immediately and never becomes the active promotion", () => {
+    const h = harness({
+      drafts: [draft("draft-bg")],
+      route: { directory: "/repo", id: "other", session: true },
+    })
+    h.coordinator.promoteDraft(tab("bg"), draft("draft-bg"))
+    expect(h.coordinator.promotion()).toBeUndefined()
+    expect(h.movedTabs).toEqual(["draft-bg->bg"])
+    expect(h.drafts()).toEqual([])
+    h.dispose()
+  })
+
+  test("closing a draft is not reported as a promotion", async () => {
+    const h = harness({
+      tabs: [tab("one")],
+      drafts: [draft("draft-close-only")],
+      route: { directory: "/repo", draftID: "draft-close-only", session: true },
+    })
+    void h.coordinator.requestCloseDraft(draft("draft-close-only"))
+    expect(h.coordinator.promotion()).toBeUndefined()
     h.dispose()
   })
 

@@ -207,12 +207,8 @@ export function SessionTabsBar() {
   const promoting = createMemo(() => {
     if (!onSessionRoute()) return undefined
     if (params.id) return undefined
-    return layout.handoff.tabs(
-      (entry) =>
-        (entry.draftDir ?? entry.dir) === params.dir &&
-        entry.draftID === params.draftID &&
-        drafts().some((draft) => draft.id === entry.draftID),
-    )
+    const value = sessionTabs.promotion()
+    return value && value.draft.id === params.draftID ? value : undefined
   })
   const pendingTarget = createMemo(() => sessionTabs.pendingTarget())
   type ActiveItem =
@@ -244,10 +240,8 @@ export function SessionTabsBar() {
     }
     const promoted = promoting()
     if (promoted) {
-      const promotedDirectory = decode64(promoted.dir)
-      const tab = promotedDirectory
-        ? tabs().find((t) => t.id === promoted.id && workspaceKey(t.directory) === workspaceKey(promotedDirectory))
-        : undefined
+      const key = sessionBarKey(promoted.tab)
+      const tab = tabs().find((t) => sessionBarKey(t) === key)
       return tab ? { kind: "session", tab } : undefined
     }
     if (!onSessionRoute() || id || !params.draftID) return undefined
@@ -279,7 +273,7 @@ export function SessionTabsBar() {
   })
   const visibleDrafts = createMemo(() => {
     const pending = promoting()
-    return visibleSessionBarDrafts(drafts(), pending?.draftID)
+    return visibleSessionBarDrafts(drafts(), pending?.draft.id)
   })
   const shown = createMemo(() => {
     if (state.config) return true

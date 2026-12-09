@@ -1,4 +1,5 @@
 import { createStore, produce } from "solid-js/store"
+import { base64Encode } from "@opencode-ai/core/util/encode"
 import { batch, createEffect, createMemo, createSignal, onCleanup, onMount, untrack, type Accessor } from "solid-js"
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import {
@@ -28,7 +29,6 @@ import { browserApi } from "@/browser/types"
 import { createBrowserTabs, OPEN_TAB_EVENT } from "@/browser/tabs"
 import { isExtensionPanelTab } from "@/extensions/panel-tab"
 import { evictExtensionPanelTab } from "@/extensions/panel-registry"
-import { dropHandoff, findHandoff, putHandoff, type TabHandoffEntry } from "./session-draft-handoff"
 
 const AVATAR_COLOR_KEYS = ["pink", "mint", "orange", "purple", "cyan", "lime"] as const
 const DEFAULT_PANEL_WIDTH = 344
@@ -493,8 +493,6 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
         },
       }),
     )
-    // Draft-to-session tab inheritance only spans one in-app navigation, so it lives in memory.
-    const [handoff, setHandoff] = createStore({ tabs: [] as TabHandoffEntry[] })
 
     const MAX_SESSION_KEYS = 50
     const PENDING_MESSAGE_TTL_MS = 2 * 60 * 1000
@@ -929,21 +927,6 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
 
     return {
       ready,
-      handoff: {
-        tabs(match?: (entry: TabHandoffEntry) => boolean) {
-          return findHandoff(handoff.tabs, match)
-        },
-        setTabs(dir: string, id: string, draftID: string, draftDir?: string) {
-          console.debug(`[draft-handoff] set draft=${draftID} session=${id}`)
-          setHandoff("tabs", putHandoff(handoff.tabs, { dir, id, draftID, draftDir }))
-        },
-        clearTabs(match?: (entry: TabHandoffEntry) => boolean) {
-          if (handoff.tabs.length === 0) return
-          const next = dropHandoff(handoff.tabs, match)
-          console.debug(`[draft-handoff] clear removed=${handoff.tabs.length - next.length}`)
-          setHandoff("tabs", next)
-        },
-      },
       sessionBar: {
         all: createMemo(() => store.sessionBar?.all ?? []),
         drafts: createMemo(() => store.sessionBar?.drafts ?? []),
@@ -977,6 +960,27 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
           )
           setStore("sessionBar", "drafts", next)
           return draft
+        },
+        moveDraftTabs(draft: SessionBarDraft, tab: SessionBarTab) {
+          const from = `${base64Encode(draft.directory)}/${draft.id}`
+          const to = `${base64Encode(tab.directory)}/${tab.id}`
+          const source = store.sessionTabs[from]
+          if (!source || (source.all.length === 0 && !source.active)) return
+          const target = store.sessionTabs[to]
+          if (target && (target.all.length > 0 || target.active)) {
+            console.debug(`[draft-handoff] keep session file tabs session=${tab.id} draft=${draft.id}`)
+            return
+          }
+          const next = normalizeStoredSessionTabs(sessionPath(to, pathContext), source)
+          const active = next.active && next.all.includes(next.active) ? next.active : next.all[0]
+          setStore(
+            "sessionTabs",
+            produce((all) => {
+              all[to] = { all: next.all, active }
+              delete all[from]
+            }),
+          )
+          console.debug(`[draft-handoff] moved file tabs session=${tab.id} draft=${draft.id} count=${next.all.length}`)
         },
         closeDraft(id: string) {
           const before = store.sessionBar?.drafts ?? []

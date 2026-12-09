@@ -238,11 +238,6 @@ beforeAll(async () => {
       sessionBar: {
         drafts: () => [{ id: "draft-1", directory: current }],
       },
-      handoff: {
-        setTabs: (directory: string, sessionID: string, draftID: string) => {
-          sessionTabEvents.push(`handoff:${directory}:${sessionID}:${draftID}`)
-        },
-      },
     }),
   }))
 
@@ -776,7 +771,6 @@ describe("prompt submit worktree selection", () => {
     expect(sentShell).toEqual(["/repo/main"])
     expect(promoted).toEqual([{ directory: "/repo/main", sessionID: "session-1" }])
     expect(sessionTabEvents).toEqual([
-      "handoff:/repo/main:session-1:draft-1",
       "promote:/repo/main:session-1:draft-1:/repo/worktree-a",
       "navigate://repo/main/session/session-1",
     ])
