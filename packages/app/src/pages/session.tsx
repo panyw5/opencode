@@ -3822,6 +3822,30 @@ export default function Page() {
               <Show when={pendingSubmission()}>
                 {(entry) => <PendingSessionBanner submission={entry()} />}
               </Show>
+              {/* Covers only the timeline: the composer stays mounted and visible across session switches. */}
+              <Show when={sessionRenderOverlayStatus() === "showing" || sessionRenderOverlayStatus() === "hiding"}>
+                <div
+                  data-slot="session-render-overlay"
+                  data-state={sessionRenderOverlayStatus()}
+                  data-session-id={params.id}
+                  aria-live="polite"
+                  aria-busy={sessionRenderOverlayStatus() === "showing" ? "true" : "false"}
+                  class="absolute inset-0 z-[70] flex items-center justify-center"
+                  classList={{
+                    "opacity-100 pointer-events-auto": sessionRenderOverlayStatus() === "showing",
+                    "opacity-0 pointer-events-none transition-opacity duration-75 ease-out":
+                      sessionRenderOverlayStatus() === "hiding",
+                  }}
+                  style={{
+                    background: "var(--background-stronger)",
+                  }}
+                >
+                  <div class="flex items-center gap-2 rounded-full border border-border-weak-base bg-background-stronger px-3 py-2 text-12-medium text-text-weak shadow-sm">
+                    <Spinner class="size-4" />
+                    <span>{language.t("session.messages.loading")}</span>
+                  </div>
+                </div>
+              </Show>
             </div>
             {/* New sessions also need the task picker before their first message. */}
             <Show when={platform.platform === "desktop"}>
@@ -3968,29 +3992,6 @@ export default function Page() {
             }}
           />
 
-          <Show when={sessionRenderOverlayStatus() === "showing" || sessionRenderOverlayStatus() === "hiding"}>
-            <div
-              data-slot="session-render-overlay"
-              data-state={sessionRenderOverlayStatus()}
-              data-session-id={params.id}
-              aria-live="polite"
-              aria-busy={sessionRenderOverlayStatus() === "showing" ? "true" : "false"}
-              class="absolute inset-0 z-[70] flex items-center justify-center"
-              classList={{
-                "opacity-100 pointer-events-auto": sessionRenderOverlayStatus() === "showing",
-                "opacity-0 pointer-events-none transition-opacity duration-75 ease-out":
-                  sessionRenderOverlayStatus() === "hiding",
-              }}
-              style={{
-                background: "var(--background-stronger)",
-              }}
-            >
-              <div class="flex items-center gap-2 rounded-full border border-border-weak-base bg-background-stronger px-3 py-2 text-12-medium text-text-weak shadow-sm">
-                <Spinner class="size-4" />
-                <span>{language.t("session.messages.loading")}</span>
-              </div>
-            </div>
-          </Show>
 
           <Show when={desktopWidePanelOpen()}>
             <div onPointerDown={() => size.start()}>
