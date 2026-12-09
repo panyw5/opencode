@@ -1,11 +1,5 @@
 import type { AcpConfig } from "./schema"
-import {
-  AcpAgentClient,
-  AcpAuthenticationRequired,
-  AcpSessionBusy,
-  AcpSessionNotFound,
-  MODEL_OPTIONS_WAIT_MS,
-} from "./acp-client"
+import { AcpAgentClient, AcpAuthenticationRequired, AcpSessionBusy, AcpSessionNotFound } from "./acp-client"
 import { AcpTranscript } from "./acp-transcript"
 import { applyAdapterLease, managedAgents, type AgentInstallManager } from "./install"
 import type { ProbeResult } from "./install-schema"
@@ -50,7 +44,7 @@ export async function probeChannelOptions(
   })
   try {
     log.info(`options start advisor=${input.advisor} managed=${!!ref} cwd=${input.cwd}`)
-    await client.start(input.signal, { modelOptionsWaitMs: MODEL_OPTIONS_WAIT_MS })
+    await client.start(input.signal, {})
     const options = channelOptions(client, input.advisor, live.commands)
     log.info(
       `options ready advisor=${input.advisor} models=${options.models.length} modes=${options.modes.length} model=${options.model ?? "none"} sessionImport=${options.sessionImport}`,

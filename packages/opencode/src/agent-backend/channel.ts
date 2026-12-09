@@ -24,7 +24,7 @@ import * as ExternalAttachment from "@/tool/external-attachment"
 import { pickModel, resolveAdvisorConfig } from "@/tool/external-cli"
 import { ToolRegistry } from "@/tool/registry"
 import type { PromptInput } from "@/session/prompt"
-import { AcpAgentClient, MODEL_OPTIONS_WAIT_MS } from "./acp-client"
+import { AcpAgentClient } from "./acp-client"
 import { AcpChannelError } from "./channel-error"
 import { AcpPermission } from "./acp-permission"
 import { AcpTranscript } from "./acp-transcript"
@@ -349,10 +349,7 @@ export const layer = Layer.effect(
       const started = Date.now()
       const result = yield* Effect.exit(
         Effect.promise((interrupted) =>
-          client.start(AbortSignal.any([interrupted, signal]), {
-            resumeSessionID: channel.acpSessionID,
-            modelOptionsWaitMs: MODEL_OPTIONS_WAIT_MS,
-          }),
+          client.start(AbortSignal.any([interrupted, signal]), { resumeSessionID: channel.acpSessionID }),
         ),
       )
       if (Exit.isFailure(result)) {

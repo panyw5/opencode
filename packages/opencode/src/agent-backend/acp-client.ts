@@ -27,8 +27,13 @@ import type { AcpConfig } from "./schema"
 
 const log = Log.create({ service: "agent-backend.acp" })
 
-/** How long startup waits for config_option_update when session/new returns no model options (Kiro loads its model list asynchronously). */
-export const MODEL_OPTIONS_WAIT_MS = 1500
+/**
+ * Kiro can answer session/new before its model list loads, then send the models
+ * in config_option_update. Across 30 real Kiro starts the gap was at most 471ms.
+ */
+const MODEL_OPTIONS_WAIT_MS = 500
+/** Before a prompt, how much longer to wait for options when the requested model could not be selected at startup. */
+const DEFERRED_MODEL_WAIT_MS = 5000
 
 export class AcpAuthenticationRequired extends Error {
   constructor(readonly methods: AuthMethod[]) {
@@ -68,6 +73,9 @@ export class AcpAgentClient {
   private permissionAbort = new AbortController()
   private readonly permissionTools = new AcpPermission.ToolCalls()
   private refreshPromptDeadline?: () => void
+  private readonly optionListeners = new Set<() => void>()
+  /** Requested model held back because the agent had not advertised any models yet. */
+  private pendingModel?: string
   sessionID?: string
   model?: string
   mode?: string
@@ -157,8 +165,6 @@ export class AcpAgentClient {
       /** Stop right after session/load — used by history previews that must not
          select models or fall back to session/new. */
       loadOnly?: boolean
-      /** Allow a model-less session/new response to be followed by config_option_update. */
-      modelOptionsWaitMs?: number
     } = {},
   ) {
     if (signal.aborted) throw new Error("ACP startup aborted")
@@ -173,8 +179,8 @@ export class AcpAgentClient {
       detached: process.platform !== "win32",
     })
     this.child = child
+    // Updates can arrive before session/new returns the session id.
     const pendingOptions = new Map<string, SessionConfigOption[]>()
-    let onOptions: ((options: SessionConfigOption[]) => void) | undefined
     child.on("error", (error) => {
       this.failure = new Error(`ACP process failed: ${error.message}`)
       log.warn(this.failure.message)
@@ -228,10 +234,11 @@ export class AcpAgentClient {
           if (event.sessionId === this.sessionID) this.permissionTools.update(event)
           switch (event.update.sessionUpdate) {
             case "config_option_update":
-              if (options.modelOptionsWaitMs && !this.sessionID) {
-                pendingOptions.set(event.sessionId, event.update.configOptions)
-              } else if (event.sessionId === this.sessionID) {
-                onOptions?.(event.update.configOptions)
+              if (!this.sessionID) pendingOptions.set(event.sessionId, event.update.configOptions)
+              else if (event.sessionId === this.sessionID) {
+                this.configOptions = event.update.configOptions
+                log.info(`config options updated session=${this.sessionID} models=${modelOptions(this).length}`)
+                for (const listener of this.optionListeners) listener()
               }
               break
             case "agent_thought_chunk":
@@ -327,44 +334,13 @@ export class AcpAgentClient {
           log.info(`session ready id=${this.sessionID} resumed=${resumable} mcp=${mcpServers.length}`)
           if (options.loadOnly) return
 
-          const wait = options.modelOptionsWaitMs
-          if (wait && !modelOptions(this).length) {
-            const early = pendingOptions.get(this.sessionID)
-            if (early) this.configOptions = early
-            if (!modelOptions(this).length && this.alive && !signal.aborted) {
-              log.info(`waiting for ACP model options session=${this.sessionID} ms=${wait}`)
-              await new Promise<void>((resolve) => {
-                const done = () => {
-                  clearTimeout(timer)
-                  signal.removeEventListener("abort", done)
-                  child.off("close", done)
-                  onOptions = undefined
-                  resolve()
-                }
-                const timer = setTimeout(done, wait)
-                signal.addEventListener("abort", done, { once: true })
-                child.once("close", done)
-                onOptions = (configOptions) => {
-                  this.configOptions = configOptions
-                  if (modelOptions(this).length) done()
-                }
-              })
-            }
-            log.info(`ACP model option wait ended session=${this.sessionID} models=${modelOptions(this).length}`)
-          }
+          const early = pendingOptions.get(this.sessionID)
           pendingOptions.clear()
+          if (early && !modelOptions(this).length) this.configOptions = early
+          await this.waitForModelOptions(MODEL_OPTIONS_WAIT_MS, signal)
 
           const model = this.options.model ?? this.options.config.model
-          if (model && !(await this.selectConfigOption("model", model))) {
-            if (!this.models?.availableModels.some((item) => item.modelId === model)) {
-              log.warn(
-                `requested model not advertised session=${this.sessionID} model=${model} options=${modelOptions(this).length} waitMs=${wait ?? "none"}`,
-              )
-              throw new Error(`ACP agent does not advertise requested model ${model}`)
-            }
-            if (this.models.currentModelId !== model)
-              await connection.unstable_setSessionModel({ sessionId: this.sessionID, modelId: model })
-          }
+          if (model) await this.applyModel(model, true)
           this.model = model ?? this.defaultModel()
           const mode = this.options.config.mode
           if (mode && !(await this.selectConfigOption("mode", mode))) {
@@ -407,18 +383,53 @@ export class AcpAgentClient {
     return true
   }
 
-  async setModel(model: string) {
-    if (await this.selectConfigOption("model", model)) {
-      this.model = model
-      return
-    }
+  /** Resolves once model options are known, or after `ms`, abort, or process exit. */
+  private waitForModelOptions(ms: number, signal: AbortSignal) {
+    const child = this.child
+    if (modelOptions(this).length || !child || !this.alive || signal.aborted) return Promise.resolve()
+    log.info(`waiting for ACP model options session=${this.sessionID} ms=${ms}`)
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer)
+        signal.removeEventListener("abort", done)
+        child.off("close", done)
+        this.optionListeners.delete(check)
+        resolve()
+      }
+      const check = () => {
+        if (modelOptions(this).length) done()
+      }
+      const timer = setTimeout(done, ms)
+      signal.addEventListener("abort", done, { once: true })
+      child.once("close", done)
+      this.optionListeners.add(check)
+    }).then(() => log.info(`ACP model option wait ended session=${this.sessionID} models=${modelOptions(this).length}`))
+  }
+
+  /** Selects `model`; with `defer`, holds it until the first prompt if the agent has not advertised any models yet. */
+  private async applyModel(model: string, defer: boolean) {
     const connection = this.connection
     if (!connection || !this.sessionID) throw new Error("ACP client is not ready")
-    if (!this.models?.availableModels.some((item) => item.modelId === model))
-      throw new Error(`ACP agent does not advertise requested model ${model}`)
-    if (this.models.currentModelId !== model)
-      await connection.unstable_setSessionModel({ sessionId: this.sessionID, modelId: model })
-    this.models = { ...this.models, currentModelId: model }
+    this.pendingModel = undefined
+    if (await this.selectConfigOption("model", model)) return
+    if (this.models?.availableModels.some((item) => item.modelId === model)) {
+      if (this.models.currentModelId !== model)
+        await connection.unstable_setSessionModel({ sessionId: this.sessionID, modelId: model })
+      this.models = { ...this.models, currentModelId: model }
+      return
+    }
+    const advertised = modelOptions(this).length
+    if (defer && !advertised) {
+      this.pendingModel = model
+      log.warn(`model options not advertised yet; deferring model session=${this.sessionID} model=${model}`)
+      return
+    }
+    log.warn(`requested model not advertised session=${this.sessionID} model=${model} options=${advertised}`)
+    throw new Error(`ACP agent does not advertise requested model ${model}`)
+  }
+
+  async setModel(model: string) {
+    await this.applyModel(model, true)
     this.model = model
   }
 
@@ -445,6 +456,12 @@ export class AcpAgentClient {
     const connection = this.connection
     const sessionId = this.sessionID
     if (!connection || !sessionId) throw new Error("ACP client is not ready")
+    const deferred = this.pendingModel
+    if (deferred) {
+      await this.waitForModelOptions(DEFERRED_MODEL_WAIT_MS, signal)
+      await this.applyModel(deferred, false)
+      log.info(`deferred model applied session=${sessionId} model=${deferred}`)
+    }
     this.permissionTools.clear()
     const blocks: ContentBlock[] = typeof content === "string" ? [{ type: "text", text: content }] : content
     const kinds = blocks.map((block) => block.type).join("+")

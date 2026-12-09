@@ -27,21 +27,38 @@ describe("ACP subprocess backend", () => {
     }
   })
   test("waits for late model options before selecting the requested model", async () => {
-    const late = () => make({ model: "fixture/other", env: { ACP_FIXTURE_CONFIG_OPTIONS: "late" } }).client
-    const eager = late()
+    const { client, live } = make({ model: "fixture/other", env: { ACP_FIXTURE_CONFIG_OPTIONS: "late" } })
     try {
-      await expect(eager.start(signal())).rejects.toThrow("requested model fixture/other")
+      await client.start(signal())
+      expect(client.model).toBe("fixture/other")
+      live.beginTurn("model")
+      await client.prompt("model", signal())
+      expect(live.text).toContain("MODEL=fixture/other")
     } finally {
-      await eager.stop()
-    }
-    const patient = late()
-    try {
-      await patient.start(signal(), { modelOptionsWaitMs: 1500 })
-      expect(patient.model).toBe("fixture/other")
-    } finally {
-      await patient.stop()
+      await client.stop()
     }
   })
+  test("defers the requested model until options arrive after the startup wait", async () => {
+    const { client, live } = make({ model: "fixture/other", env: { ACP_FIXTURE_CONFIG_OPTIONS: "slow" } })
+    try {
+      await client.start(signal())
+      expect(client.configOptions ?? []).toEqual([])
+      live.beginTurn("model")
+      await client.prompt("model", signal())
+      expect(live.text).toContain("MODEL=fixture/other")
+    } finally {
+      await client.stop()
+    }
+  })
+  test("fails the prompt when a deferred model is never advertised", async () => {
+    const { client } = make({ model: "fixture/other", env: { ACP_FIXTURE_CONFIG_OPTIONS: "never" } })
+    try {
+      await client.start(signal())
+      await expect(client.prompt("hello", AbortSignal.timeout(10000))).rejects.toThrow("requested model fixture/other")
+    } finally {
+      await client.stop()
+    }
+  }, 15000)
   test("negotiates capabilities, selects model/mode, streams tools and reuses the session", async () => {
     const { client, live } = make({ model: "fixture/other", mode: "code" })
     try {

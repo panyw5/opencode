@@ -7,6 +7,7 @@ let turn = 0
 let pendingPermission
 let authenticated = false
 let mcpNames = []
+let model = "fixture/default"
 const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n")
 const reply = (id, result) => send({ id, result })
 const update = (value, id = sessionId) => send({ method: "session/update", params: { sessionId: id, update: value } })
@@ -133,6 +134,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       const notification = { sessionUpdate: "config_option_update", configOptions }
       if (timing === "early") update(notification)
       reply(id, { sessionId, configOptions: timing === "1" ? configOptions : [] })
+      // Outlasts the client's startup wait without blocking the request loop.
+      if (timing === "slow") setTimeout(() => update(notification), 800)
       if (timing === "late") {
         await delay(50)
         update(notification, "foreign-session")
@@ -160,8 +163,13 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === "authenticate") {
     authenticated = true
     reply(id, {})
-  } else if (method === "session/set_model" || method === "session/set_mode") reply(id, {})
-  else if (method === "session/set_config_option") reply(id, { configOptions: [] })
+  } else if (method === "session/set_model" || method === "session/set_mode") {
+    if (params.modelId) model = params.modelId
+    reply(id, {})
+  } else if (method === "session/set_config_option") {
+    if (params.configId === "model") model = params.value
+    reply(id, { configOptions: [] })
+  }
   else if (method === "session/cancel") record({ cancelled: true })
   else if (method === "session/prompt") {
     const prompt = params.prompt[0].text
@@ -169,6 +177,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (prompt === "exit") process.exit(3)
     if (prompt === "bad") {
       process.stdout.write("not-json\n")
+      continue
+    }
+    if (prompt === "model") {
+      text(`MODEL=${model}`)
+      reply(id, { stopReason: "end_turn" })
       continue
     }
     if (prompt === "mcp") {
