@@ -140,13 +140,16 @@ export function ModelConfigFields(props: {
   })
 
   return (
-    <div class="mt-2 grid grid-cols-[minmax(90px,0.55fr)_minmax(0,1.45fr)] items-start gap-2 border-t border-border-weak-base pt-2">
+    <div class="mt-2 grid grid-cols-[minmax(90px,0.55fr)_minmax(0,1.45fr)] items-start gap-2 pt-2">
       <For each={props.model.config}>
         {(config, index) => {
           const value = () => preset()?.values[config.key]
           return (
             <Show when={isModelConfigFieldVisible(config.key)}>
-              <div class="min-w-0 break-all rounded-lg bg-background-base px-2.5 py-2 font-mono text-[11px] leading-5 text-text-weak">
+              <div
+                class="flex min-w-0 items-center justify-end break-all text-right font-mono text-[11px] leading-5 text-text-weak"
+                classList={{ "h-10": config.kind !== "json", "h-[37px]": config.kind === "json" }}
+              >
                 {config.key}
               </div>
               <div class="flex min-w-0 items-start gap-2" data-model-config-field={config.key}>

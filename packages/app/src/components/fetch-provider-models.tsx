@@ -157,7 +157,7 @@ export function FetchProviderModels(props: Props) {
                     class="inline-flex h-7 max-w-full items-center gap-1 rounded-full border px-2.5 text-12-medium transition-colors"
                     classList={{
                       "cursor-default border-border-weak-base bg-surface-secondary text-text-weak opacity-50": added(),
-                      "inset-control cursor-pointer border-border-base bg-background-base text-text-base hover:border-border-strong hover:bg-surface-base-hover":
+                      "inset-control cursor-pointer border-border-base bg-background-base text-text-base hover:border-border-strong-base hover:bg-surface-inset-base":
                         !added(),
                     }}
                     onClick={() => !added() && props.onAdd(model.id, model.name)}
