@@ -147,7 +147,7 @@ export function ModelConfigFields(props: {
           return (
             <Show when={isModelConfigFieldVisible(config.key)}>
               <div
-                class="flex min-w-0 items-center justify-end break-all text-right font-mono text-[11px] leading-5 text-text-weak"
+                class="flex min-w-0 items-center justify-start break-all pl-1 text-left font-mono text-[11px] leading-5 text-text-weak"
                 classList={{ "h-10": config.kind !== "json", "h-[37px]": config.kind === "json" }}
               >
                 {config.key}
