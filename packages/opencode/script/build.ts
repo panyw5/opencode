@@ -205,7 +205,16 @@ const allTargets: {
   },
 ]
 
-const targets = singleFlag
+// --target=darwin-x64[,linux-x64-baseline-musl,...]: build only the named
+// targets (dist folder names without the "opencode-" prefix).
+const targetFlag = process.argv.find((arg) => arg.startsWith("--target="))?.slice("--target=".length)
+const targetName = (item: (typeof allTargets)[number]) =>
+  [item.os === "win32" ? "windows" : item.os, item.arch, item.avx2 === false ? "baseline" : undefined, item.abi]
+    .filter(Boolean)
+    .join("-")
+const targets = targetFlag
+  ? allTargets.filter((item) => targetFlag.split(",").includes(targetName(item)))
+  : singleFlag
   ? allTargets.filter((item) => {
       if (item.os !== process.platform || item.arch !== process.arch) {
         return false
