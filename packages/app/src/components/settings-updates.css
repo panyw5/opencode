@@ -1,0 +1,8 @@
+[data-update-notes] [data-component="markdown"] {
+  --font-size-base: var(--font-size-small);
+  line-height: var(--line-height-large);
+
+  :is(pre, code, small, big) {
+    font-size: inherit;
+  }
+}
