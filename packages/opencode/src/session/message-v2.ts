@@ -30,7 +30,6 @@ import { NonNegativeInt } from "@opencode-ai/core/schema"
 import * as EffectLogger from "@opencode-ai/core/effect/logger"
 import { MessageError } from "./message-error"
 import { AuthError, OutputLengthError } from "./message-error"
-import { CONSULT_MENTION_GUIDANCE_KIND } from "@/tool/consult-mention"
 export { AuthError, OutputLengthError } from "./message-error"
 
 const log = EffectLogger.create({ service: "session.message-v2" })
@@ -822,16 +821,6 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
     if (msg.parts.length === 0) continue
 
     if (msg.info.role === "user") {
-      const directGptProTurn = msg.parts.some((part) => part.type === "agent" && part.name === "gpt-pro")
-      if (directGptProTurn) {
-        const files = msg.parts.filter((part): part is FilePart => part.type === "file")
-        yield* log.info("direct GPT-Pro files summarized for primary model history", {
-          phase: "history-serialize",
-          messageID: msg.info.id,
-          count: files.length,
-          partIDs: files.map((part) => part.id),
-        })
-      }
       const userMessage: UIMessage = {
         id: msg.info.id,
         role: "user",
@@ -839,23 +828,11 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
       }
       for (const part of msg.parts) {
         // User message parts should never be empty
-        if (
-          part.type === "text" &&
-          !part.ignored &&
-          part.text !== "" &&
-          (!directGptProTurn || !part.synthetic || part.metadata?.kind === CONSULT_MENTION_GUIDANCE_KIND)
-        )
+        if (part.type === "text" && !part.ignored && part.text !== "")
           userMessage.parts.push({
             type: "text",
             text: part.text,
           })
-        if (directGptProTurn && part.type === "file") {
-          userMessage.parts.push({
-            type: "text",
-            text: `[GPT-Pro attachment: ${part.filename ?? "file"} (${part.mime})]`,
-          })
-          continue
-        }
         // text/plain and directory files are converted into text parts, ignore them
         if (part.type === "file" && part.mime !== "text/plain" && part.mime !== "application/x-directory") {
           if (options?.stripMedia && isMedia(part.mime)) {
@@ -1465,14 +1442,10 @@ export const filterCompactedEffect = Effect.fnUntraced(function* (sessionID: Ses
 // position is not chronological. Message IDs are not a reliable clock either:
 // the 48-bit timestamp*4096 encoding wrapped on 2026-08-14, so a later user
 // message can have a smaller id than an earlier assistant. Order by
-// time.created, then id. tasks are compaction/subtask/consult parts attached
+// time.created, then id. tasks are compaction/subtask parts attached
 // to user messages newer than the latest finished assistant.
-export type ConsultTask = {
-  type: "consult"
-  name: "gpt-pro"
-}
 
-export type PendingTask = CompactionPart | SubtaskPart | ConsultTask
+export type PendingTask = CompactionPart | SubtaskPart
 
 export function compareMessageInfo(
   a: { id: string; time?: { created?: number } },
@@ -1503,10 +1476,7 @@ export function latest(msgs: WithParts[]) {
     if (finished && compareMessageInfo(m.info, finished) <= 0) return []
     return m.parts.flatMap((p): PendingTask[] => {
       if (p.type === "compaction" || p.type === "subtask") return [p]
-      // Browser-based GPT-Pro is a distinct direct flow; CLI/ACP mentions are model guidance.
-      if (p.type === "agent" && p.name === "gpt-pro") {
-        return [{ type: "consult", name: p.name }]
-      }
+      // External advisor mentions, including @gpt-pro, are model guidance rather than queued tasks.
       return []
     })
   })

@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test"
+import { pathToFileURL } from "url"
 import {
-  buildConsultFollowupSynthetic,
   buildConsultMentionGuidance,
-  buildConsultPromptFromParts,
   consultMentionFor,
+  gptProBackgroundChoice,
+  gptProMentionFiles,
   CONSULT_MENTION_IDS,
   isConsultMention,
   isConsultTool,
@@ -11,15 +12,57 @@ import {
 
 describe("consult-mention", () => {
   test("guidance maps each external mention once and tells the current agent to compose the prompt", () => {
-    const guidance = buildConsultMentionGuidance(["codex", "claude", "codex", "explore", "gpt-pro"])
+    const guidance = buildConsultMentionGuidance(["codex", "claude", "codex", "explore"])
     expect(guidance.match(/codex_consult/g)).toHaveLength(1)
     expect(guidance).toContain("claude_consult")
     expect(guidance).not.toContain("explore")
     expect(guidance).not.toContain("gpt_pro_consult")
     expect(guidance).toContain("in your own words")
-    expect(buildConsultMentionGuidance(["explore", "gpt-pro"])).toBe("")
+    expect(buildConsultMentionGuidance(["explore"])).toBe("")
   })
-
+  test("@gpt-pro produces call guidance instead of forwarding the user's message", () => {
+    const guidance = buildConsultMentionGuidance(["gpt-pro"], {
+      gptProFiles: { paths: ["/repo/Refs/a.md", "/repo/b.pdf"], pasted: ["pasted image.png"] },
+      gptProBackground: true,
+    })
+    expect(guidance).toContain("call the gpt_pro_consult tool with action=consult")
+    expect(guidance).toContain("Do not forward the user's message verbatim")
+    expect(guidance).toContain("- /repo/Refs/a.md\n- /repo/b.pdf")
+    expect(guidance).toContain("files parameter")
+    expect(guidance).toContain("pasted image.png")
+    expect(guidance).toContain("background=true")
+    expect(guidance).toContain("do not start a replacement consultation")
+  })
+  test("@gpt-pro guidance omits optional lines when nothing was attached or chosen", () => {
+    const guidance = buildConsultMentionGuidance(["gpt-pro"])
+    expect(guidance).toContain("gpt_pro_consult")
+    expect(guidance).not.toContain("background=")
+    expect(guidance).not.toContain("Pasted attachments")
+  })
+  test("@gpt-pro respects tool exposure and the current advisor", () => {
+    expect(buildConsultMentionGuidance(["gpt-pro"], { availableTools: new Set(["codex_consult"]) })).toContain(
+      "gpt_pro_consult, which is not exposed",
+    )
+    expect(buildConsultMentionGuidance(["gpt-pro"], { currentAdvisor: "gpt-pro" })).toContain(
+      "refers to the current agent",
+    )
+  })
+  test("gptProMentionFiles separates local paths from pasted attachments", () => {
+    const local = pathToFileURL("/repo/Refs/[Li] notes.md").href
+    expect(
+      gptProMentionFiles([
+        { type: "text" },
+        { type: "file", url: local, filename: "[Li] notes.md" },
+        { type: "file", url: `${local}?start=1&end=3`, filename: "[Li] notes.md" },
+        { type: "file", url: "data:image/png;base64,AAAA", filename: "pasted image.png" },
+        { type: "file", url: "data:text/plain;base64,AAAA" },
+      ]),
+    ).toEqual({ paths: ["/repo/Refs/[Li] notes.md"], pasted: ["pasted image.png", "attachment"] })
+  })
+  test("gptProBackgroundChoice reads the composer toggle only when set", () => {
+    expect(gptProBackgroundChoice([{ type: "text", metadata: { gptProBackground: false } }])).toBe(false)
+    expect(gptProBackgroundChoice([{ type: "text" }, { type: "agent" }])).toBeUndefined()
+  })
   test("recognizes reserved consult ids only", () => {
     for (const id of CONSULT_MENTION_IDS) {
       expect(isConsultMention(id)).toBe(true)
@@ -58,51 +101,6 @@ describe("consult-mention", () => {
     expect(isConsultTool("antigravity_consult")).toBe(true)
     expect(isConsultTool("devin_consult")).toBe(true)
     expect(isConsultTool("task")).toBe(false)
-  })
-
-  test("buildConsultPromptFromParts uses user text and file paths", () => {
-    const prompt = buildConsultPromptFromParts([
-      { type: "text", text: "  Review the auth race  ", synthetic: false },
-      { type: "text", text: "ignored synthetic", synthetic: true },
-      { type: "file", filename: "auth.ts", source: { path: "/repo/src/auth.ts" } },
-      { type: "agent", name: "codex" },
-    ])
-    expect(prompt).toContain("Review the auth race")
-    expect(prompt).toContain("/repo/src/auth.ts")
-    expect(prompt).not.toContain("ignored synthetic")
-  })
-
-  test("buildConsultPromptFromParts falls back to files only", () => {
-    const prompt = buildConsultPromptFromParts([{ type: "file", filename: "a.ts", source: { path: "/a.ts" } }])
-    expect(prompt).toBe("Referenced files:\n- /a.ts")
-  })
-
-  test("direct Pro prompts can omit path references because files are passed separately", () => {
-    expect(
-      buildConsultPromptFromParts(
-        [
-          { type: "text", text: "Review this" },
-          { type: "file", filename: "auth.ts", source: { path: "/repo/src/auth.ts" } },
-        ],
-        false,
-      ),
-    ).toBe("Review this")
-  })
-
-  test("follow-up synthetic mentions advisors and forbids re-invoke", () => {
-    const text = buildConsultFollowupSynthetic(["codex", "claude"])
-    expect(text).toContain("Codex")
-    expect(text).toContain("Claude")
-    expect(text).toContain("Do not re-invoke")
-    expect(text).toContain("task_transcript")
-    expect(text).toContain("read_before_summary")
-  })
-
-  test("GPT-Pro guidance does not use the CLI child-session handoff", () => {
-    const text = buildConsultFollowupSynthetic(["gpt-pro"])
-    expect(text).toContain("consultation_id")
-    expect(text).not.toContain("external_consultation")
-    expect(text).not.toContain("task_transcript")
   })
 
   test("each CLI consultation describes the shared handoff and transcript-reading contract", async () => {

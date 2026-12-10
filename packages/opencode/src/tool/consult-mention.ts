@@ -1,3 +1,5 @@
+import { fileURLToPath } from "url"
+
 /** Reserved @-mention names that route to external CLI consult tools (not task/subagent). */
 export type ConsultMentionID =
   | "codex"
@@ -85,91 +87,84 @@ export function consultMentionFor(name: string) {
 
 export const CONSULT_MENTION_GUIDANCE_KIND = "consult-mention-guidance"
 
+/** Files the user attached to a message that mentions @gpt-pro. */
+export type GptProMentionFiles = {
+  /** Local paths the agent may pass to gpt_pro_consult `files`. */
+  paths: readonly string[]
+  /** Pasted attachments without a local path; visible to the agent only. */
+  pasted: readonly string[]
+}
+
+/** Split a user message's file parts into attachable local paths and pasted-only names. */
+export function gptProMentionFiles(
+  parts: readonly { type: string; url?: string; filename?: string }[],
+): GptProMentionFiles {
+  const paths: string[] = []
+  const pasted: string[] = []
+  for (const part of parts) {
+    if (part.type !== "file" || !part.url) continue
+    if (part.url.startsWith("file:")) {
+      const url = new URL(part.url)
+      url.search = ""
+      paths.push(fileURLToPath(url))
+      continue
+    }
+    pasted.push(part.filename || "attachment")
+  }
+  return { paths: [...new Set(paths)], pasted }
+}
+
+/** The composer's GPT-Pro foreground/background toggle, carried on the user text part. */
+export function gptProBackgroundChoice(parts: readonly { type: string; metadata?: Record<string, unknown> }[]) {
+  const value = parts.find((part) => part.type === "text" && typeof part.metadata?.gptProBackground === "boolean")
+    ?.metadata?.gptProBackground
+  return typeof value === "boolean" ? value : undefined
+}
+
+function gptProGuidance(options?: { gptProFiles?: GptProMentionFiles; gptProBackground?: boolean }) {
+  const files = options?.gptProFiles
+  return [
+    "For @gpt-pro, call the gpt_pro_consult tool with action=consult. Write the consultation prompt yourself: state the question, the relevant context and findings so far, and the kind of answer you need. Do not forward the user's message verbatim.",
+    files?.paths.length
+      ? [
+          "Files the user attached to this message. Pass the ones GPT-Pro needs through the files parameter:",
+          ...files.paths.map((file) => `- ${file}`),
+        ].join("\n")
+      : "Pass any local files GPT-Pro needs through the files parameter.",
+    files?.pasted.length
+      ? `Pasted attachments without a local path (${files.pasted.join(", ")}) cannot be passed through files; put what GPT-Pro needs from them into the prompt.`
+      : undefined,
+    options?.gptProBackground === undefined
+      ? undefined
+      : `The user chose background=${options.gptProBackground} for this consultation; pass that value.`,
+    "Call gpt_pro_consult once for this request. If it pauses or fails, follow the tool's instructions; do not start a replacement consultation.",
+  ].filter((line): line is string => Boolean(line))
+}
+
 export function buildConsultMentionGuidance(
   names: Iterable<string>,
-  options?: { currentAdvisor?: string; availableTools?: ReadonlySet<string> },
+  options?: {
+    currentAdvisor?: string
+    availableTools?: ReadonlySet<string>
+    gptProFiles?: GptProMentionFiles
+    gptProBackground?: boolean
+  },
 ) {
   const instructions = [...new Set(names)].flatMap((name) => {
     const mention = consultMentionFor(name)
-    // GPT-Pro uses a separate browser flow with its own attachment consent.
-    if (!mention || name === "gpt-pro") return []
+    if (!mention) return []
     if (name === options?.currentAdvisor)
       return [`@${name} refers to the current agent; do not start a separate consultation for it.`]
     if (options?.availableTools && !options.availableTools.has(mention.tool))
       return [`@${name} requested ${mention.tool}, which is not exposed in this session. Explain that limitation; do not route around it.`]
+    if (name === "gpt-pro") return gptProGuidance(options)
     return [`For @${name}, use the ${mention.tool} tool if available for the requested consultation.`]
   })
   if (!instructions.length) return ""
   return [
     "External agent mentions in this user message are consultation requests, not direct forwards or subagent tasks.",
     ...instructions,
-    "Compose a self-contained prompt for each tool call in your own words. Include only the relevant goal, constraints, and necessary context or file references. Do not relay the user's message, conversation history, sensitive data, or attachments wholesale.",
+    "Compose a self-contained prompt for each tool call in your own words. Include only the relevant goal, constraints, and necessary context or file references. Do not relay the user's message, conversation history, or sensitive data wholesale, and attach only the files the advisor needs.",
     "If the requested tool is unavailable or denied, explain that to the user. Do not invoke the CLI or ACP adapter directly, substitute another advisor, or repeat a consultation that already ran for this request.",
   ].join("\n")
-}
-
-/**
- * Build the consult CLI prompt from the user's current turn.
- * Prefer user text + @file paths; do not rely on the main agent to rephrase.
- */
-export function buildConsultPromptFromParts(parts: readonly unknown[], includeFileReferences = true): string {
-  const texts: string[] = []
-  const files: string[] = []
-  const mentionTokens: string[] = []
-
-  for (const raw of parts) {
-    const part = raw as {
-      type?: string
-      text?: string
-      synthetic?: boolean
-      ignored?: boolean
-      filename?: string
-      source?: { path?: string; value?: string }
-    }
-    if (part.type === "agent" && part.source?.value?.trim()) mentionTokens.push(part.source.value)
-    if (part.type === "text" && !part.synthetic && !part.ignored) {
-      const text = part.text?.trim()
-      if (text) texts.push(text)
-    }
-    if (includeFileReferences && part.type === "file") {
-      const path = part.source?.path?.trim() || part.filename?.trim()
-      if (path) files.push(path)
-    }
-  }
-
-  // Mention parts already carry the routing target; strip the literal "@name"
-  // tokens so the external agent sees only the question itself.
-  const stripped = texts.map((text) => {
-    let result = text
-    for (const token of mentionTokens) result = result.split(token).join("")
-    return result
-      .split("\n")
-      .map((line) => line.trimEnd())
-      .join("\n")
-      .trim()
-  })
-
-  const body = stripped.filter(Boolean).join("\n\n").trim()
-  if (files.length === 0) return body
-  const fileBlock = ["Referenced files:", ...files.map((path) => `- ${path}`)].join("\n")
-  return body ? `${body}\n\n${fileBlock}` : fileBlock
-}
-
-/** Synthetic note for the main agent after a direct consult finishes (optional follow-up turn). */
-export function buildConsultFollowupSynthetic(names: string[]): string {
-  const labels = names.map((name) => consultMentionFor(name)?.label ?? name).filter(Boolean)
-  const list = labels.length ? labels.join(", ") : "the external advisor"
-  return [
-    `The user invoked ${list} via @-mention.`,
-    "The consultation tool result is already in this conversation.",
-    names.some((name) => isConsultMention(name) && name !== "gpt-pro")
-      ? "For external CLI results, inspect the external_consultation handoff. It supplies the child task_id, summary previews, and user_intervened/read_before_summary flags. If read_before_summary is true, call task_transcript with read_transcript.arguments and inspect relevant earlier pages before summarizing. Do not use the final intervention reply alone as the original consultation result."
-      : undefined,
-    "Summarize the advisor output for the user and continue only if further action is needed.",
-    names.includes("gpt-pro")
-      ? "If GPT-Pro is running with background=true, continue independent exploration: progress and completion arrive automatically. Do not sleep, poll or resend. For a foreground unfinished consultation, use status with consultation_id. Never treat partial output as final."
-      : "Do not re-invoke the same consult tool unless the user asks for another consultation.",
-  ]
-    .filter(Boolean)
-    .join(" ")
 }

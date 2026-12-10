@@ -316,44 +316,37 @@ describe("session.message-v2.toModelMessage", () => {
     ])
   })
 
-  test("keeps direct GPT-Pro attachment bytes and legacy synthetic read output out of primary model history", async () => {
-    const messageID = "m-direct-gpt-pro"
-    const secret = "PRIVATE_FILE_CONTENT_MUST_NOT_REACH_MODEL"
-    const legacyReadSecret = "LEGACY_SYNTHETIC_READ_BODY_MUST_NOT_REACH_MODEL"
+  test("@gpt-pro turns keep attachments and consult guidance in primary model history", async () => {
+    const messageID = "m-gpt-pro-mention"
+    const fileBody = "ATTACHED_FILE_CONTENT_FOR_AGENT"
     const input: MessageV2.WithParts[] = [
       {
         info: userInfo(messageID),
         parts: [
-          { ...basePart(messageID, "direct-text"), type: "text", text: "Review the attachment" },
+          { ...basePart(messageID, "mention-text"), type: "text", text: "Review the attachment" },
           {
-            ...basePart(messageID, "legacy-read-output"),
+            ...basePart(messageID, "mention-guidance"),
             type: "text",
-            text: legacyReadSecret,
+            text: "For @gpt-pro, call the gpt_pro_consult tool with action=consult.",
             synthetic: true,
           },
-          { ...basePart(messageID, "direct-agent"), type: "agent", name: "gpt-pro" },
+          { ...basePart(messageID, "mention-agent"), type: "agent", name: "gpt-pro" },
           {
-            ...basePart(messageID, "direct-file"),
+            ...basePart(messageID, "mention-file"),
             type: "file",
             mime: "application/pdf",
-            filename: "private-report.pdf",
-            url: `data:application/pdf;base64,${Buffer.from(secret).toString("base64")}`,
+            filename: "report.pdf",
+            url: `data:application/pdf;base64,${Buffer.from(fileBody).toString("base64")}`,
           },
         ] as MessageV2.Part[],
       },
     ]
-
-    const converted = await MessageV2.toModelMessages(input, model)
-    const serialized = JSON.stringify(converted)
-    expect(serialized).toContain("private-report.pdf")
-    expect(serialized).toContain("application/pdf")
+    const serialized = JSON.stringify(await MessageV2.toModelMessages(input, model))
     expect(serialized).toContain("Review the attachment")
-    expect(serialized).not.toContain(secret)
-    expect(serialized).not.toContain(legacyReadSecret)
-    expect(serialized).not.toContain("data:application/pdf")
-    expect(serialized).not.toContain(Buffer.from(secret).toString("base64"))
+    expect(serialized).toContain("gpt_pro_consult")
+    expect(serialized).toContain(Buffer.from(fileBody).toString("base64"))
+    expect(serialized).not.toContain("[GPT-Pro attachment:")
   })
-
   test("converts assistant tool completion into tool-call + tool-result messages with attachments", async () => {
     const userID = "m-user"
     const assistantID = "m-assistant"
@@ -2057,7 +2050,7 @@ describe("session.message-v2.latest", () => {
     expect(MessageV2.compareMessageInfo(state.user!, state.assistant!)).toBe(1)
   })
 
-  test("browser GPT-Pro still uses its dedicated direct flow", () => {
+  test("@gpt-pro mentions are agent guidance and enqueue no direct consult task", () => {
     const consultUser: MessageV2.WithParts = {
       info: userInfo(CONTINUE_USER),
       parts: [
@@ -2075,6 +2068,6 @@ describe("session.message-v2.latest", () => {
     }
 
     const state = MessageV2.latest([consultUser])
-    expect(state.tasks).toEqual([{ type: "consult", name: "gpt-pro" }])
+    expect(state.tasks).toEqual([])
   })
 })

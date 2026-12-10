@@ -62,9 +62,14 @@ import { Cause, Effect, Exit, Latch, Layer, Option, Scope, Context, Schema, Type
 import * as EffectLogger from "@opencode-ai/core/effect/logger"
 import { InstanceState } from "@/effect/instance-state"
 import { TaskTool, type TaskPromptOps } from "@/tool/task"
-import { buildConsultMentionGuidance, CONSULT_MENTION_GUIDANCE_KIND, isConsultMention } from "@/tool/consult-mention"
+import {
+  buildConsultMentionGuidance,
+  CONSULT_MENTION_GUIDANCE_KIND,
+  gptProBackgroundChoice,
+  gptProMentionFiles,
+  isConsultMention,
+} from "@/tool/consult-mention"
 import { SessionChannel } from "@/agent-backend/channel"
-import { ConsultMentions } from "./consult-mentions"
 import { SessionRunState } from "./run-state"
 import { SessionHistory } from "./history"
 import { RuntimeFlags } from "@/effect/runtime-flags"
@@ -439,7 +444,7 @@ export const layer = Layer.effect(
 
           const info = yield* fsys.stat(filepath).pipe(Effect.option)
           if (Option.isNone(info)) {
-            if (isConsultMention(name) && name !== "gpt-pro") {
+            if (isConsultMention(name)) {
               parts.push({ type: "agent", name, source: mentionSource(match) })
               return
             }
@@ -934,41 +939,6 @@ export const layer = Layer.effect(
       } satisfies MessageV2.TextPart)
     })
 
-    /** Browser GPT-Pro has a separate direct flow for attachment consent. */
-    const handleDirectGptPro = Effect.fn("SessionPrompt.handleDirectGptPro")(function* (input: {
-      model: Provider.Model
-      lastUser: MessageV2.User
-      sessionID: SessionID
-      session: Session.Info
-      msgs: MessageV2.WithParts[]
-      lastUserParts: MessageV2.Part[]
-    }) {
-      const { model, lastUser, session, msgs, lastUserParts } = input
-      const ctx = yield* InstanceState.context
-      const agent = yield* agents.get(lastUser.agent)
-      if (!agent) {
-        const available = (yield* agents.list()).filter((a) => !a.hidden).map((a) => a.name)
-        const hint = available.length ? ` Available agents: ${available.join(", ")}` : ""
-        const error = new NamedError.Unknown({ message: `Agent not found: "${lastUser.agent}".${hint}` })
-        yield* bus.publish(Session.Event.Error, { sessionID: input.sessionID, error: error.toObject() })
-        throw error
-      }
-
-      yield* ConsultMentions.runConsultMentions(
-        { sessions, registry, permission, plugin, directory: ctx.directory, worktree: ctx.worktree },
-        {
-          session,
-          lastUser,
-          msgs,
-          lastUserParts,
-          names: ["gpt-pro"],
-          agent: { name: agent.name, permission: agent.permission },
-          model: { id: model.id, providerID: model.providerID },
-          mode: "native",
-        },
-      )
-    })
-
     const shellImpl = Effect.fn("SessionPrompt.shellImpl")(function* (input: ShellInput, ready?: Latch.Latch) {
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
@@ -1344,25 +1314,11 @@ export const layer = Layer.effect(
         })
       })
 
-      const directGptProTurn = input.parts.some((part) => part.type === "agent" && part.name === "gpt-pro")
-      if (directGptProTurn) {
-        const files = input.parts.filter((part) => part.type === "file")
-        log.info("direct GPT-Pro file resolution bypassed", {
-          phase: "resolve-input",
-          sessionID: input.sessionID,
-          messageID: info.id,
-          count: files.length,
-          partIDs: files.flatMap((part) => (part.id ? [part.id] : [])),
-        })
-      }
 
       const resolvePart: (part: PromptInput["parts"][number]) => Effect.Effect<Draft<MessageV2.Part>[]> = Effect.fn(
         "SessionPrompt.resolveUserPart",
       )(function* (part) {
         if (part.type === "file") {
-          if (directGptProTurn) {
-            return [{ ...part, messageID: info.id, sessionID: input.sessionID }]
-          }
           if (part.source?.type === "resource") {
             const { clientName, uri } = part.source
             log.info("mcp resource", { clientName, uri, mime: part.mime })
@@ -1683,11 +1639,20 @@ export const layer = Layer.effect(
       const resolvedParts = yield* Effect.forEach(input.parts, resolvePart, { concurrency: "unbounded" }).pipe(
         Effect.map((x) => x.flat().map(assign)),
       )
-      const consultGuidance = buildConsultMentionGuidance(
-        resolvedParts.flatMap((part) => (part.type === "agent" ? [part.name] : [])),
-      )
+      const mentionNames = resolvedParts.flatMap((part) => (part.type === "agent" ? [part.name] : []))
+      const gptProMentioned = mentionNames.includes("gpt-pro")
+      const gptProFiles = gptProMentioned ? gptProMentionFiles(input.parts) : undefined
+      const gptProBackground = gptProMentioned ? gptProBackgroundChoice(input.parts) : undefined
+      const consultGuidance = buildConsultMentionGuidance(mentionNames, { gptProFiles, gptProBackground })
       if (consultGuidance) {
-        log.info("injecting external consult guidance", { sessionID: input.sessionID, messageID: info.id })
+        log.info("injecting external consult guidance", {
+          sessionID: input.sessionID,
+          messageID: info.id,
+          mentions: mentionNames.join(","),
+          gptProFiles: gptProFiles?.paths.length ?? 0,
+          gptProPasted: gptProFiles?.pasted.length ?? 0,
+          gptProBackground: gptProBackground ?? "unset",
+        })
         resolvedParts.push(
           assign({
             type: "text",
@@ -1699,19 +1664,6 @@ export const layer = Layer.effect(
           }),
         )
       }
-      const directGptProFileIDs = directGptProTurn
-        ? new Set(resolvedParts.flatMap((part) => (part.type === "file" ? [part.id] : [])))
-        : undefined
-      if (directGptProFileIDs?.size) {
-        log.info("direct GPT-Pro image normalization bypassed", {
-          phase: "post-hook-normalize",
-          sessionID: input.sessionID,
-          messageID: info.id,
-          count: directGptProFileIDs.size,
-          partIDs: [...directGptProFileIDs],
-        })
-      }
-
       const beforeChatMessageHook = structuredClone(resolvedParts)
       yield* plugin.trigger(
         "chat.message",
@@ -1727,7 +1679,7 @@ export const layer = Layer.effect(
       const hookSeparatedParts = separateHookInjectedText(beforeChatMessageHook, resolvedParts).map(assign)
 
       const parts = yield* Effect.forEach(hookSeparatedParts, (part) =>
-        part.type === "file" && !directGptProFileIDs?.has(part.id) && part.mime.startsWith("image/")
+        part.type === "file" && part.mime.startsWith("image/")
           ? image.normalize(part).pipe(
               Effect.catchIf(
                 (error) => error instanceof Image.ResizerUnavailableError,
@@ -2497,18 +2449,6 @@ export const layer = Layer.effect(
             continue
           }
 
-          if (task?.type === "consult") {
-            const lastUserMsg = msgs.find((m) => m.info.id === lastUser.id)
-            yield* handleDirectGptPro({
-              model,
-              lastUser,
-              sessionID,
-              session,
-              msgs,
-              lastUserParts: lastUserMsg?.parts ?? [],
-            })
-            continue
-          }
 
           if (task?.type === "compaction") {
             if (compactRetries >= MAX_COMPACTION_RETRIES) {

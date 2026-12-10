@@ -12,14 +12,13 @@ import { Plugin } from "@/plugin"
 import { LocationLifecycle } from "@/project/location-lifecycle"
 import { ModelID, ProviderID } from "@/provider/schema"
 import type { ChannelOptions, SessionChannel as SessionChannelInfo } from "@/session/channel-schema"
-import { ConsultMentions } from "@/session/consult-mentions"
 import type { Advisor } from "@/session/external-schema"
 import { MessageV2 } from "@/session/message-v2"
 import { MessageID, PartID, SessionID } from "@/session/schema"
 import { Session } from "@/session/session"
 import { SessionStatus } from "@/session/status"
 import { makeTranscriptProjector } from "@/session/transcript-projector"
-import { buildConsultMentionGuidance } from "@/tool/consult-mention"
+import { buildConsultMentionGuidance, gptProBackgroundChoice, gptProMentionFiles } from "@/tool/consult-mention"
 import * as ExternalAttachment from "@/tool/external-attachment"
 import { pickModel, resolveAdvisorConfig } from "@/tool/external-cli"
 import { ToolRegistry } from "@/tool/registry"
@@ -490,27 +489,19 @@ export const layer = Layer.effect(
       }
 
       const names = input.parts.flatMap((part) => (part.type === "agent" ? [part.name] : []))
-      let context = ""
-      if (names.includes("gpt-pro")) {
-        const result = yield* ConsultMentions.runConsultMentions(
-          { sessions, registry, permission, plugin, directory: session.directory, worktree: session.directory },
-          {
-            session,
-            lastUser: user,
-            msgs: yield* sessions.messages({ sessionID: session.id }).pipe(Effect.orDie),
-            lastUserParts: input.parts as unknown as MessageV2.Part[],
-            names: ["gpt-pro"],
-            agent: { name: channel.advisor, permission: session.permission ?? [] },
-            model: { id: modelID, providerID },
-            mode: "channel",
-          },
-        )
-        context = consultContext(result)
-      }
+      const gptProMentioned = names.includes("gpt-pro")
+      const gptProFiles = gptProMentioned ? gptProMentionFiles(input.parts) : undefined
+      const gptProBackground = gptProMentioned ? gptProBackgroundChoice(input.parts) : undefined
       const consultGuidance = buildConsultMentionGuidance(names, {
         currentAdvisor: channel.advisor,
         availableTools: entry.consultTools,
+        gptProFiles,
+        gptProBackground,
       })
+      if (gptProMentioned)
+        log.info(
+          `gpt-pro mention guidance session=${session.id} advisor=${channel.advisor} exposed=${entry.consultTools.has("gpt_pro_consult")} files=${gptProFiles?.paths.length ?? 0} pasted=${gptProFiles?.pasted.length ?? 0} background=${gptProBackground ?? "unset"}`,
+        )
 
       const live = new AcpTranscript()
       live.beginTurn(text)
@@ -535,7 +526,7 @@ export const layer = Layer.effect(
       const questionGuidance = entry.consultTools.has("question")
         ? "When you need the user to choose between options, use the question tool from the opencode-tools MCP server instead of your native ask_question tool or a numbered list in chat. Continue based on the tool result."
         : undefined
-      const prompt = [text || "Continue.", consultGuidance, questionGuidance, context].filter(Boolean).join("\n\n")
+      const prompt = [text || "Continue.", consultGuidance, questionGuidance].filter(Boolean).join("\n\n")
       const supportsImage = Boolean(entry.client.capabilities?.promptCapabilities?.image)
       const blocks = yield* promptBlocks(input.parts, prompt, supportsImage)
       const timeout = info.agent_channels?.timeout_ms
@@ -843,16 +834,6 @@ function promptBlocks(parts: PromptInput["parts"], text: string, supportsImage: 
       ),
     ),
   )
-}
-
-function consultContext(result: ConsultMentions.Result) {
-  if (!result.names.length) return ""
-  const blocks = result.outcomes.map((outcome) =>
-    outcome.returned && outcome.output
-      ? `<consultation advisor="${outcome.name}">\n${outcome.output}\n</consultation>`
-      : `<consultation advisor="${outcome.name}" status="failed">${outcome.error ?? "no result"}</consultation>`,
-  )
-  return [...blocks, result.summary].filter(Boolean).join("\n\n")
 }
 
 export * as SessionChannel from "./channel"

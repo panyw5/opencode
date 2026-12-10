@@ -525,7 +525,7 @@ it.instance("an explicit consult call sends the model's curated prompt to the co
 )
 
 directMentionIt.instance(
-  "direct @gpt-pro passes local and pasted files as named, short-lived attachments",
+  "@gpt-pro gives the agent call guidance and never forwards the user's message to the browser",
   () =>
     Effect.gen(function* () {
       directGptProCalls.length = 0
@@ -533,245 +533,42 @@ directMentionIt.instance(
       const prompt = yield* SessionPrompt.Service
       const sessions = yield* Session.Service
       const chat = yield* sessions.create({
-        title: "Direct GPT-Pro attachments",
+        title: "GPT-Pro mention guidance",
         permission: [{ permission: "*", pattern: "*", action: "allow" }],
       })
       const localFile = path.join(dir, "local-note.txt")
-      yield* writeText(localFile, "local source file")
-      yield* llm.push(reply().text("Summarize the attached review.").stop())
-      const photon = yield* Effect.promise(() => import("@silvia-odwyer/photon-node"))
-      const source = new photon.PhotonImage(new Uint8Array([255, 255, 255, 255]), 1, 1)
-      const png = Buffer.from(source.get_bytes())
-      source.free()
-      const markdown = Buffer.from("# pasted markdown\n")
-      const pdf = Buffer.from("%PDF-1.4\nminimal fixture\n")
+      yield* writeText(localFile, "LOCAL_FILE_MARKER")
+      const original = "@gpt-pro Review the note. Keep USER_ONLY_MARKER in this conversation."
+      yield* llm.push(reply().text("Planning the consultation.").stop())
       yield* prompt.prompt({
         sessionID: chat.id,
         agent: "build",
+        model: ref,
         parts: [
-          { type: "text", text: "Review these files" },
-          { type: "agent", name: "gpt-pro" },
-          {
-            type: "file",
-            mime: "text/plain",
-            filename: "local-note.txt",
-            url: pathToFileURL(localFile).href,
-          },
-          {
-            type: "file",
-            mime: "image/png",
-            filename: "pasted image.png",
-            url: `data:image/png;base64,${png.toString("base64")}`,
-          },
-          {
-            type: "file",
-            mime: "text/markdown",
-            filename: "pasted.md",
-            url: `data:text/markdown;base64,${markdown.toString("base64")}`,
-          },
-          {
-            type: "file",
-            mime: "application/pdf",
-            filename: "pasted.pdf",
-            url: `data:application/pdf;base64,${pdf.toString("base64")}`,
-          },
+          { type: "text", text: original, metadata: { gptProBackground: true } },
+          { type: "agent", name: "gpt-pro", source: { value: "@gpt-pro", start: 0, end: 8 } },
+          { type: "file", mime: "text/plain", filename: "local-note.txt", url: pathToFileURL(localFile).href },
+          { type: "file", mime: "text/markdown", filename: "pasted.md", url: `data:text/markdown;base64,${Buffer.from("# pasted\n").toString("base64")}` },
         ],
       })
-      const consult = directGptProCalls.find((call) => call.action === "consult")
-      expect(consult?.attachments?.map(({ name, mime }) => ({ name, mime }))).toEqual([
-        { name: "local-note.txt", mime: "text/plain" },
-        { name: "pasted image.png", mime: "image/png" },
-        { name: "pasted.md", mime: "text/markdown" },
-        { name: "pasted.pdf", mime: "application/pdf" },
-      ])
-      const pastedPath = consult?.attachments?.[1]?.path
-      expect(yield* Effect.promise(() => Bun.file(pastedPath!).exists())).toBe(false)
-      expect(yield* Effect.promise(() => Bun.file(localFile).text())).toBe("local source file")
+      expect(directGptProCalls).toHaveLength(0)
+      expect(yield* llm.calls).toBe(1)
+      const input = JSON.stringify((yield* llm.inputs)[0]?.messages)
+      expect(input).toContain("USER_ONLY_MARKER")
+      expect(input).toContain("LOCAL_FILE_MARKER")
+      expect(input).toContain("call the gpt_pro_consult tool with action=consult")
+      expect(input).toContain(JSON.stringify(`- ${localFile}`).slice(1, -1))
+      expect(input).toContain("Pasted attachments without a local path (pasted.md)")
+      expect(input).toContain("background=true")
       const messages = yield* sessions.messages({ sessionID: chat.id })
-      const user = messages.find(
-        (message) =>
-          message.info.role === "user" &&
-          message.parts.some((part) => part.type === "agent" && part.name === "gpt-pro"),
-      )
-      const fileParts = user?.parts.filter((part): part is MessageV2.FilePart => part.type === "file") ?? []
-      expect(fileParts.map((part) => ({ filename: part.filename, mime: part.mime, url: part.url }))).toEqual([
-        { filename: "local-note.txt", mime: "text/plain", url: pathToFileURL(localFile).href },
-        { filename: "pasted image.png", mime: "image/png", url: `data:image/png;base64,${png.toString("base64")}` },
-        {
-          filename: "pasted.md",
-          mime: "text/markdown",
-          url: `data:text/markdown;base64,${markdown.toString("base64")}`,
-        },
-        {
-          filename: "pasted.pdf",
-          mime: "application/pdf",
-          url: `data:application/pdf;base64,${pdf.toString("base64")}`,
-        },
-      ])
-      expect(user?.parts.some((part) => part.type === "text" && part.text.startsWith("Called the Read tool"))).toBe(
-        false,
-      )
-      const consultPart = messages
-        .flatMap((message) => message.parts)
-        .find((part) => part.type === "tool" && part.tool === "gpt_pro_consult")
-      expect(consultPart?.type).toBe("tool")
-      if (consultPart?.type === "tool") {
-        expect(consultPart.state.input).not.toHaveProperty("files")
-        expect(JSON.stringify(consultPart.state.input)).not.toContain(localFile)
-      }
+      expect(messages.map((message) => message.info.role)).toEqual(["user", "assistant"])
+      expect(messages.flatMap((message) => message.parts).some((part) => part.type === "tool")).toBe(false)
     }),
   { config: cfg },
 )
 
 directMentionIt.instance(
-  "direct @gpt-pro does not dispatch when an explicitly attached file disappears before resolution",
-  () =>
-    Effect.gen(function* () {
-      directGptProCalls.length = 0
-      const { dir, llm } = yield* useServerConfig(providerCfg)
-      const prompt = yield* SessionPrompt.Service
-      const sessions = yield* Session.Service
-      const chat = yield* sessions.create({ title: "Missing direct GPT-Pro attachment" })
-      const existing = path.join(dir, "available-file.txt")
-      const missing = path.join(dir, "vanishing-file.txt")
-      yield* writeText(existing, "available content")
-      yield* llm.push(reply().text("Continue without the rejected attachment.").stop())
-      yield* prompt.prompt({
-        sessionID: chat.id,
-        agent: "build",
-        parts: [
-          { type: "text", text: "Review this file" },
-          { type: "agent", name: "gpt-pro" },
-          {
-            type: "file",
-            mime: "text/plain",
-            filename: "available-file.txt",
-            url: pathToFileURL(existing).href,
-          },
-          {
-            type: "file",
-            mime: "text/plain",
-            filename: "vanishing-file.txt",
-            url: pathToFileURL(missing).href,
-          },
-        ],
-      })
-      expect(directGptProCalls).toHaveLength(0)
-      const parts = (yield* sessions.messages({ sessionID: chat.id })).flatMap((message) => message.parts)
-      const failed = parts.find((part) => part.type === "tool" && part.tool === "gpt_pro_consult")
-      const followup = parts.find(
-        (part) => part.type === "text" && part.synthetic && part.text.includes("GPT-Pro consultation failed"),
-      )
-      expect(failed?.type).toBe("tool")
-      expect(followup?.type).toBe("text")
-      if (failed?.type === "tool") {
-        expect(failed.state.status).toBe("error")
-        if (failed.state.status === "error") {
-          expect(failed.state.error).toContain("GPT-Pro attachment not found: vanishing-file.txt")
-        }
-      }
-      if (followup?.type === "text") {
-        expect(followup.text).toContain("No advisor answer was returned")
-        expect(followup.text).not.toContain("tool result is already in this conversation")
-        expect(followup.text).toContain("Do not automatically retry or resend the request")
-        expect(followup.text).toContain("do not upload only the remaining files")
-        expect(followup.text).toContain("do not replace the consultation with a local Read")
-      }
-    }),
-  { config: cfg },
-)
-
-directMentionIt.instance(
-  "direct @gpt-pro allows attachment text that mentions the read-failure message",
-  () =>
-    Effect.gen(function* () {
-      directGptProCalls.length = 0
-      const { dir, llm } = yield* useServerConfig(providerCfg)
-      const prompt = yield* SessionPrompt.Service
-      const sessions = yield* Session.Service
-      const chat = yield* sessions.create({ title: "Read-failure phrase in attachment" })
-      const localFile = path.join(dir, "quoted-error.txt")
-      yield* writeText(localFile, "Read tool failed to read is just quoted text.")
-      yield* llm.push(reply().text("The file is readable.").stop())
-      yield* prompt.prompt({
-        sessionID: chat.id,
-        agent: "build",
-        parts: [
-          { type: "text", text: "Review this file" },
-          { type: "agent", name: "gpt-pro" },
-          { type: "file", mime: "text/plain", filename: "quoted-error.txt", url: pathToFileURL(localFile).href },
-        ],
-      })
-      const consult = directGptProCalls.find((call) => call.action === "consult")
-      expect(consult?.attachments?.map((attachment) => attachment.name)).toEqual(["quoted-error.txt"])
-    }),
-  { config: cfg },
-)
-
-directMentionIt.instance(
-  "direct @gpt-pro allows a question without attachments",
-  () =>
-    Effect.gen(function* () {
-      directGptProCalls.length = 0
-      const { llm } = yield* useServerConfig(providerCfg)
-      const prompt = yield* SessionPrompt.Service
-      const sessions = yield* Session.Service
-      const chat = yield* sessions.create({ title: "Direct GPT-Pro without attachments" })
-      yield* llm.push(reply().text("No file attachments were provided.").stop())
-      yield* prompt.prompt({
-        sessionID: chat.id,
-        agent: "build",
-        parts: [
-          { type: "text", text: "What is the main risk here?" },
-          { type: "agent", name: "gpt-pro" },
-        ],
-      })
-      const consult = directGptProCalls.find((call) => call.action === "consult")
-      expect(consult).toBeDefined()
-      expect(consult?.attachments ?? []).toEqual([])
-    }),
-  { config: cfg },
-)
-
-directMentionIt.instance(
-  "direct @gpt-pro records malformed attachments as a tool error without calling the browser",
-  () =>
-    Effect.gen(function* () {
-      directGptProCalls.length = 0
-      const { llm } = yield* useServerConfig(providerCfg)
-      const prompt = yield* SessionPrompt.Service
-      const sessions = yield* Session.Service
-      const chat = yield* sessions.create({ title: "Malformed direct GPT-Pro attachment" })
-      yield* llm.push(reply().text("Continue without the rejected attachment.").stop())
-      yield* prompt.prompt({
-        sessionID: chat.id,
-        agent: "build",
-        parts: [
-          { type: "text", text: "Review this" },
-          { type: "agent", name: "gpt-pro" },
-          {
-            type: "file",
-            mime: "text/plain",
-            filename: "remote.txt",
-            url: "https://example.invalid/remote.txt",
-          },
-        ],
-      })
-      expect(directGptProCalls).toHaveLength(0)
-      const parts = (yield* sessions.messages({ sessionID: chat.id })).flatMap((message) => message.parts)
-      const failed = parts.find((part) => part.type === "tool" && part.tool === "gpt_pro_consult")
-      expect(failed?.type).toBe("tool")
-      if (failed?.type === "tool") {
-        expect(failed.state.status).toBe("error")
-        if (failed.state.status === "error")
-          expect(failed.state.error).toContain("GPT-Pro attachment source is unsupported: remote.txt")
-      }
-    }),
-  { config: cfg },
-)
-
-directMentionIt.instance(
-  "direct @gpt-pro permission denial records an error and dispatches no browser command",
+  "@gpt-pro consults only through the agent's own gpt_pro_consult call",
   () =>
     Effect.gen(function* () {
       directGptProCalls.length = 0
@@ -779,28 +576,41 @@ directMentionIt.instance(
       const prompt = yield* SessionPrompt.Service
       const sessions = yield* Session.Service
       const chat = yield* sessions.create({
-        title: "Denied direct GPT-Pro attachment",
-        permission: [{ permission: "*", pattern: "*", action: "deny" }],
+        title: "GPT-Pro curated consultation",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
       })
-      const localFile = path.join(dir, "denied.txt")
-      yield* writeText(localFile, "must not be read")
-      yield* llm.push(reply().text("Continue without the denied attachment.").stop())
+      const localFile = path.join(dir, "notes.md")
+      yield* writeText(localFile, "# notes\n")
+      const curated = "Given the attached notes, what is the main risk? Answer in two sentences."
+      yield* llm.push(
+        reply().tool("gpt_pro_consult", { action: "consult", prompt: curated, files: [localFile] }).stop(),
+        reply().text("GPT-Pro answered.").stop(),
+      )
       yield* prompt.prompt({
         sessionID: chat.id,
         agent: "build",
+        model: ref,
         parts: [
-          { type: "text", text: "Review this" },
-          { type: "agent", name: "gpt-pro" },
-          { type: "file", mime: "text/plain", filename: "denied.txt", url: pathToFileURL(localFile).href },
+          { type: "text", text: "@gpt-pro USER_ONLY_MARKER what is the risk?" },
+          { type: "agent", name: "gpt-pro", source: { value: "@gpt-pro", start: 0, end: 8 } },
+          { type: "file", mime: "text/plain", filename: "notes.md", url: pathToFileURL(localFile).href },
         ],
       })
-      expect(directGptProCalls).toHaveLength(0)
-      const parts = (yield* sessions.messages({ sessionID: chat.id })).flatMap((message) => message.parts)
-      const failed = parts.find((part) => part.type === "tool" && part.tool === "gpt_pro_consult")
-      expect(failed?.type).toBe("tool")
-      if (failed?.type === "tool") expect(failed.state.status).toBe("error")
+      const consults = directGptProCalls.filter((call) => call.action === "consult")
+      expect(consults).toHaveLength(1)
+      expect(consults[0]?.prompt).toContain(curated)
+      expect(consults[0]?.prompt).not.toContain("USER_ONLY_MARKER")
+      expect(consults[0]?.attachments?.map((attachment) => attachment.name)).toEqual(["notes.md"])
     }),
   { config: cfg },
+)
+
+it.instance("text @gpt-pro mentions resolve to the advisor mention", () =>
+  Effect.gen(function* () {
+    const prompt = yield* SessionPrompt.Service
+    const parts = yield* prompt.resolvePromptParts("@gpt-pro Review this fixture")
+    expect(parts.filter((part) => part.type === "agent").map((part) => part.name)).toEqual(["gpt-pro"])
+  }),
 )
 
 const writeText = Effect.fn("test.writeText")(function* (file: string, text: string) {
