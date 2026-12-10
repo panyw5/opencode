@@ -475,9 +475,7 @@ function SessionProviders(props: ParentProps) {
   return (
     <TerminalProvider>
       <FileProvider>
-        <PromptProvider>
-          <CommentsProvider>{props.children}</CommentsProvider>
-        </PromptProvider>
+        <CommentsProvider>{props.children}</CommentsProvider>
       </FileProvider>
     </TerminalProvider>
   )
@@ -485,12 +483,14 @@ function SessionProviders(props: ParentProps) {
 
 function RouterRoot(props: ParentProps<{ appChildren?: JSX.Element }>) {
   return (
-    <AppShellProviders>
-      <Suspense fallback={<Loading />}>
-        {props.appChildren}
-        {props.children}
-      </Suspense>
-    </AppShellProviders>
+    <PromptProvider>
+      <AppShellProviders>
+        <Suspense fallback={<Loading />}>
+          {props.appChildren}
+          {props.children}
+        </Suspense>
+      </AppShellProviders>
+    </PromptProvider>
   )
 }
 

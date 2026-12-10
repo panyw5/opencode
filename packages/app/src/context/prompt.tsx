@@ -1,7 +1,7 @@
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import { checksum } from "@opencode-ai/core/util/encode"
 import { useParams } from "@solidjs/router"
-import { batch, createMemo, createRoot, getOwner, onCleanup } from "solid-js"
+import { batch, createMemo, createRoot, getOwner, onCleanup, untrack } from "solid-js"
 import { createStore, type SetStoreFunction } from "solid-js/store"
 import type { FileSelection } from "@/context/file"
 import { Persist, persisted } from "@/utils/persist"
@@ -176,7 +176,6 @@ function isCommentItem(item: ContextItem | (ContextItem & { key: string })) {
   return item.type === "file" && !!item.comment?.trim()
 }
 
-const WORKSPACE_KEY = "__workspace__"
 const MAX_PROMPT_SESSIONS = 20
 
 const decodeRouteDirectory = (value: string | undefined) => decode64(value) ?? value ?? ""
@@ -296,17 +295,20 @@ export const { use: usePrompt, provider: PromptProvider } = createSimpleContext(
 
     const owner = getOwner()
     const load = (dir: string, id: string | undefined) => {
-      const key = `${Path.identity(dir, pathContext(dir))}:${id ?? WORKSPACE_KEY}`
+      const context = pathContext(dir)
+      const key = JSON.stringify([Path.identity(dir, context), id])
       const existing = cache.get(key)
       if (existing) {
         cache.delete(key)
         cache.set(key, existing)
+        if (import.meta.env.DEV) console.debug(`[prompt-draft] cache hit ready=${untrack(existing.value.ready)}`)
         return existing.value
       }
 
+      if (import.meta.env.DEV) console.debug("[prompt-draft] cache miss; loading persisted prompt")
       const entry = createRoot(
         (dispose) => ({
-          value: createPromptSession(dir, id, pathContext(dir)),
+          value: createPromptSession(dir, id, context),
           dispose,
         }),
         owner,
@@ -317,7 +319,15 @@ export const { use: usePrompt, provider: PromptProvider } = createSimpleContext(
       return entry.value
     }
 
-    const session = createMemo(() => load(decodeRouteDirectory(params.dir), params.id ?? params.draftID))
+    // Pages can remount while desktop writes are still queued. Keep one live
+    // prompt per scope across navigation instead of re-reading an older value.
+    const active = createMemo(() => {
+      const dir = params.dir
+      const id = params.id ?? params.draftID
+      if (!dir || !id) return
+      return load(decodeRouteDirectory(dir), id)
+    })
+    const session = () => active() ?? load(decodeRouteDirectory(params.dir), undefined)
     const pick = (scope?: Scope) => (scope ? load(decodeRouteDirectory(scope.dir), scope.id) : session())
 
     return {
