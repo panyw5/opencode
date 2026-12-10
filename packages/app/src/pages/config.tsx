@@ -3587,58 +3587,52 @@ function CustomEditor(props: {
               </div>
             </div>
 
-            <div data-config-surface="group" class="rounded-xl border border-border-weak-base bg-background-base p-4">
-              <div class="mb-3">
-                <FetchProviderModels
-                  title={language.t("config.custom.models.title")}
-                  baseURL={resolveProviderBaseURL(props.form.baseURL, props.form.npm, props.form.autoV1)}
-                  apiKey={props.form.apiKey}
-                  npm={props.form.npm}
-                  headers={props.form.headers}
-                  existingModelIDs={new Set(props.form.models.map((m) => m.id.trim()).filter(Boolean))}
-                  onAdd={props.onAddFetchedModel}
-                  searchQuery={modelSearchQuery()}
-                  onSearchQueryChange={setModelSearchQuery}
-                />
-              </div>
-              <div class="config-custom-model-list mb-3 flex flex-col gap-3">
-                {/*
+            <div class="space-y-2">
+              <FetchProviderModels
+                title={language.t("config.custom.models.title")}
+                baseURL={resolveProviderBaseURL(props.form.baseURL, props.form.npm, props.form.autoV1)}
+                apiKey={props.form.apiKey}
+                npm={props.form.npm}
+                headers={props.form.headers}
+                existingModelIDs={new Set(props.form.models.map((m) => m.id.trim()).filter(Boolean))}
+                onAdd={props.onAddFetchedModel}
+                searchQuery={modelSearchQuery()}
+                onSearchQueryChange={setModelSearchQuery}
+              />
+              {/*
                   5-col grid shared with each row so header labels line up with
                   the id / title fields (test button has its own fixed column).
                   Icon slots are 24px to match default IconButton size.
                 */}
-                <div class="hidden gap-2 p-2 md:grid md:grid-cols-[24px_minmax(0,1fr)_5.5rem_minmax(0,1fr)_auto_24px]">
-                  <div aria-hidden="true" />
-                  <div class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 pl-3">
-                    <span class="text-12-medium text-text-weak">{language.t("config.custom.models.id")}</span>
-                    <span class="text-11-regular text-text-weak/70">{language.t("config.custom.models.id.hint")}</span>
-                  </div>
-                  <div aria-hidden="true" />
-                  <div class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 pl-3">
-                    <span class="text-12-medium text-text-weak">{language.t("config.custom.models.name")}</span>
-                    <span class="text-11-regular text-text-weak/70">
-                      {language.t("config.custom.models.name.hint")}
-                    </span>
-                  </div>
-                  <div aria-hidden="true" />
-                  <div aria-hidden="true" />
+              <div class="hidden gap-2 px-2 md:grid md:grid-cols-[24px_minmax(0,1fr)_5.5rem_minmax(0,1fr)_auto_24px]">
+                <div aria-hidden="true" />
+                <div class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 pl-3">
+                  <span class="text-12-medium text-text-weak">{language.t("config.custom.models.id")}</span>
+                  <span class="text-11-regular text-text-weak/70">{language.t("config.custom.models.id.hint")}</span>
                 </div>
+                <div aria-hidden="true" />
+                <div class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 pl-3">
+                  <span class="text-12-medium text-text-weak">{language.t("config.custom.models.name")}</span>
+                  <span class="text-11-regular text-text-weak/70">{language.t("config.custom.models.name.hint")}</span>
+                </div>
+                <div aria-hidden="true" />
+                <div aria-hidden="true" />
+              </div>
+              <div
+                data-config-surface="row"
+                class="flex flex-col overflow-hidden rounded-xl border border-border-weak-base"
+              >
                 <For each={visibleModels()}>
                   {(entry) => {
                     const item = entry.model
                     const modelIndex = entry.index
                     return (
-                      <div
-                        data-config-surface="row"
-                        class="rounded-xl border border-border-weak-base bg-surface-base/60 p-2"
-                        data-row={item.row}
-                      >
-                        <div class="config-custom-model-summary grid gap-2 md:grid-cols-[24px_minmax(0,1fr)_5.5rem_minmax(0,1fr)_auto_24px]">
+                      <div class="border-t border-border-weak-base p-2 first:border-t-0" data-row={item.row}>
+                        <div class="config-custom-model-summary grid items-center gap-2 md:grid-cols-[24px_minmax(0,1fr)_5.5rem_minmax(0,1fr)_auto_24px]">
                           <IconButton
                             type="button"
                             icon={item.expanded ? "chevron-down" : "chevron-right"}
                             variant="ghost"
-                            class="mt-1.5"
                             onClick={() => props.onToggleModelConfig(modelIndex)}
                             aria-label={
                               item.expanded
@@ -3647,6 +3641,7 @@ function CustomEditor(props: {
                             }
                           />
                           <TextField
+                            variant="plain"
                             label={language.t("config.custom.models.id")}
                             hideLabel
                             placeholder="模型 ID (如: gpt-4o, claude-3-opus)"
@@ -3664,6 +3659,7 @@ function CustomEditor(props: {
                             headers={props.form.headers}
                           />
                           <TextField
+                            variant="plain"
                             label={language.t("config.custom.models.name")}
                             hideLabel
                             placeholder="显示名称 (如: GPT-4o, Claude 3 Opus)"
@@ -3681,7 +3677,6 @@ function CustomEditor(props: {
                             type="button"
                             icon="trash"
                             variant="ghost"
-                            class="mt-1.5"
                             onClick={() => props.onRemoveModel(modelIndex)}
                             disabled={props.form.models.length <= 1}
                             aria-label={language.t("config.custom.models.remove")}
@@ -3699,11 +3694,9 @@ function CustomEditor(props: {
                   }}
                 </For>
               </div>
-              <div>
-                <Button size="large" variant="ghost" icon="plus-small" onClick={props.onAddModel}>
-                  {language.t("config.custom.models.add")}
-                </Button>
-              </div>
+              <Button size="large" variant="ghost" icon="plus-small" onClick={props.onAddModel}>
+                {language.t("config.custom.models.add")}
+              </Button>
             </div>
 
             <div data-config-surface="group" class="rounded-xl border border-border-weak-base bg-background-base p-4">

@@ -43,7 +43,8 @@
     }
   }
 
-  &[data-variant="normal"] {
+  &[data-variant="normal"],
+  &[data-variant="plain"] {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
@@ -132,6 +133,28 @@
       font-weight: var(--font-weight-medium);
       line-height: 18px; /* 150% */
       letter-spacing: var(--letter-spacing-normal);
+    }
+  }
+  &[data-variant="plain"] {
+    [data-slot="input-wrapper"] {
+      background: transparent;
+      border-color: transparent;
+      cursor: pointer;
+      transition: background-color 150ms ease;
+      &:hover:not(:has([data-invalid])) {
+        background: var(--surface-base-hover);
+      }
+      &:focus-within:not(:has([data-readonly])):not(:has([data-invalid])) {
+        background: var(--input-base);
+        border-color: transparent;
+        cursor: text;
+      }
+    }
+    [data-slot="input-input"] {
+      cursor: pointer;
+      &:focus {
+        cursor: text;
+      }
     }
   }
 }

@@ -144,7 +144,7 @@ export function FetchProviderModels(props: Props) {
         <div class="flex flex-col gap-2">
           <div
             class="flex flex-wrap gap-1.5 rounded-lg border border-border-base p-2"
-            style="background: var(--yuzu-dark-alpha-3);"
+            style="background: var(--surface-base);"
           >
             <For each={filteredModels()}>
               {(model) => {
