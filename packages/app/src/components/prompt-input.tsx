@@ -14,6 +14,7 @@ import {
   createSignal,
   createUniqueId,
   For,
+  untrack,
 } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
@@ -502,7 +503,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const [channelState, setChannelState] = createStore<{
     config?: Parameters<typeof readyChannels>[0]
     pending: boolean
-  }>({ pending: false })
+    // True once this directory's GET /config answered; cached seeds are not authoritative.
+    fresh: boolean
+  }>({ pending: false, fresh: false })
   const channelChoices = createMemo(() => readyChannels(channelState.config))
   let editorRef!: HTMLDivElement
   let fileInputRef: HTMLInputElement | undefined
@@ -1167,19 +1170,28 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     const directory = sdk.directory
     let cancelled = false
     let request = 0
-    const loading = window.setTimeout(() => setChannelState("pending", true), 150)
-    setChannelState({ config: undefined, pending: false })
+    // Seed from the directory store's cached config so the channel row renders
+    // immediately; GET /config can queue behind background provider refreshes
+    // right after a provider save.
+    const cached = untrack(() => sync.data.config)
+    const seeded = cached && Object.keys(cached).length > 0 ? cached : undefined
+    const loading = seeded ? undefined : window.setTimeout(() => setChannelState("pending", true), 150)
+    setChannelState({ config: seeded, pending: false, fresh: false })
+    console.debug(
+      `[agent-backend] channel config seed directory=${directory} cached=${String(!!seeded)} acp=${Object.values(seeded?.agent_backends ?? {}).filter((item) => item?.type === "acp").length}`,
+    )
     const refresh = async () => {
       const id = ++request
+      const started = performance.now()
       const config = await client.config
         .get()
         .then((result) => result.data)
         .catch(() => undefined)
       if (cancelled || id !== request) return
       window.clearTimeout(loading)
-      setChannelState((state) => ({ pending: false, config: config ?? state.config }))
+      setChannelState((state) => ({ pending: false, fresh: state.fresh || !!config, config: config ?? state.config }))
       console.debug(
-        `[agent-backend] loading consult mentions directory=${directory} acp=${Object.values(config?.agent_backends ?? {}).filter((item) => item?.type === "acp").length}`,
+        `[agent-backend] loading consult mentions directory=${directory} ms=${(performance.now() - started).toFixed(0)} acp=${Object.values(config?.agent_backends ?? {}).filter((item) => item?.type === "acp").length}`,
       )
       void loadReadyConsultMentions(api, platform.gptPro, config).then((items) => {
         if (!cancelled && id === request) setReadyConsults(items)
@@ -1198,7 +1210,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   createEffect(() => {
     const config = channelState.config
     const current = local.channel.current()
-    if (!config || !current || params.id) return
+    if (!config || !channelState.fresh || !current || params.id) return
     if (readyChannels(config).some((item) => item.id === current.advisor)) return
     console.debug(`[channel] draft channel no longer ready, clearing advisor=${current.advisor}`)
     local.channel.set(undefined)

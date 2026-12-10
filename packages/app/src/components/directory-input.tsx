@@ -32,6 +32,8 @@ export function DirectoryInput(props: {
   disabled?: boolean
   hideLabel?: boolean
   home?: string
+  /** SSH target: list completions on this remote host instead of the local FS */
+  remote?: string
   absolute?: boolean
   suffix?: string
   /** "default" matches TextField styling (40px); "large" keeps the taller launcher look (44px). */
@@ -58,12 +60,21 @@ export function DirectoryInput(props: {
     browseError: "",
   })
   const home = () => props.home ?? sync.data.path.home
-  const open = () => state.open && !props.disabled && !!platform.listLocalDirectory
+  const open = () =>
+    state.open && !props.disabled && !!(props.remote ? platform.listRemoteDirectory : platform.listLocalDirectory)
   const browsePath = createMemo(() => displayToAbsolute(directoryBrowsePath(state.query), home(), home()))
+  const source = createMemo(() => (open() ? { remote: props.remote, directory: browsePath() } : false))
   const entries = createConfigLocalLoader(
-    () => (open() ? browsePath() : false),
-    async (directory) => {
-      const list = await platform.listLocalDirectory!(directory)
+    source,
+    async ({ remote, directory }) => {
+      const started = performance.now()
+      const list = remote
+        ? await platform.listRemoteDirectory!(remote, directory)
+        : await platform.listLocalDirectory!(directory)
+      if (remote)
+        console.debug(
+          `[directory-input] remote list target=${remote} dir=${directory} entries=${list.length} ms=${(performance.now() - started).toFixed(0)}`,
+        )
       return list
         .filter((entry) => entry.kind === "directory")
         .map((entry) => ({

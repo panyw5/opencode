@@ -1,19 +1,10 @@
 import { spawn } from "node:child_process"
-import { randomUUID } from "node:crypto"
 import { createServer } from "node:net"
-import { app } from "electron"
 import { checkHealth } from "../server"
 import { startWithPortRetry } from "../startup-retry"
-import {
-  type SshCommandLine,
-  type SshTarget,
-  parseSshTarget,
-  resolveRemoteOpencode,
-  runSsh,
-  shellEscape,
-  sshArgs,
-  summarize,
-} from "./exec"
+import type { SshRemoteInfo } from "../../preload/types"
+import { type SshCommandLine, type SshTarget, parseSshTarget, runSsh, sshArgs, summarize, withServerOptions } from "./exec"
+import { type LocalBinarySource, type RemoteServe, ensureRemoteServe } from "./remote-daemon"
 
 export type SshSidecar = {
   listener: {
@@ -23,136 +14,120 @@ export type SshSidecar = {
   url: string
   username: string | null
   password: string
+  remote?: SshRemoteInfo
 }
 
 export type SpawnSshSidecarOptions = {
-  onLine?: (line: SshCommandLine) => void
+  onLine?: (line: SshCommandLine & { source?: string }) => void
+  onLog?: (message: string, meta?: Record<string, unknown>) => void
+  /** Install/start progress: daemon | ensure | download | upload | start | forward */
+  onProgress?: (detail: string) => void
   healthTimeoutMs?: number
+  identityFile?: string | null
+  sshOptions?: string[]
+  /** Desktop version; the host runs the same OpenCode build */
+  version: string
+  /** Single-line JSON exported to the remote serve as OPENCODE_AUTH_CONTENT */
+  authContent?: string | null
+  /** Single-line JSON exported to the remote serve as OPENCODE_CONFIG_CONTENT */
+  configContent?: string | null
+  binary: LocalBinarySource
+  idleHours?: number
 }
 
-export async function spawnSshSidecar(target: string, opts: SpawnSshSidecarOptions = {}): Promise<SshSidecar> {
-  const parsed = parseSshTarget(target)
-  if (!parsed) throw new Error(`Invalid SSH target: ${target}`)
-
+/**
+ * Connect to the host's persistent OpenCode (started by opencode-remote) and
+ * forward it to a local port. Stopping the sidecar only drops the forward;
+ * the remote serve keeps running so sessions survive disconnects.
+ */
+export async function spawnSshSidecar(target: string, opts: SpawnSshSidecarOptions): Promise<SshSidecar> {
+  const raw = parseSshTarget(target)
+  if (!raw) throw new Error(`Invalid SSH target: ${target}`)
+  const parsed = withServerOptions(raw, opts)
+  const remote = await ensureRemoteServe(parsed, {
+    version: opts.version,
+    authContent: opts.authContent,
+    configContent: opts.configContent,
+    binary: opts.binary,
+    idleHours: opts.idleHours,
+    onProgress: opts.onProgress,
+    log: opts.onLog,
+  })
+  opts.onProgress?.("forward")
   return startWithPortRetry({
-    component: `SSH sidecar for ${target}`,
+    component: `SSH forward for ${target}`,
     allocatePort,
-    start: (port) => spawnSshSidecarOnPort(parsed, port, opts),
+    start: (port) => forwardRemoteServe(parsed, port, remote, opts),
   })
 }
 
-async function spawnSshSidecarOnPort(
+async function forwardRemoteServe(
   target: SshTarget,
   port: number,
+  remote: RemoteServe,
   opts: SpawnSshSidecarOptions,
 ): Promise<SshSidecar> {
-  const opencode = await resolveRemoteOpencode(target)
-  if (!opencode) {
-    throw new Error(`OpenCode is not installed on ${target.raw}; install it from the SSH servers settings`)
-  }
-
-  const password = randomUUID()
-  const username = "opencode"
-  // The remote shell owns the serve process: when the ssh session tears down
-  // (graceful stop, client crash, network drop), the trap kills serve so no
-  // orphans linger on the remote host. A pkill by exact port on stop covers
-  // the residual cases where even the shell is SIGKILLed remotely.
-  const serveScript = [
-    `export OPENCODE_SERVER_USERNAME=${shellEscape(username)}`,
-    `export OPENCODE_SERVER_PASSWORD=${shellEscape(password)}`,
-    "export OPENCODE_CLIENT=desktop",
-    'export XDG_STATE_HOME="$HOME/.local/state"',
-    // The remote server binds loopback only; all traffic flows through the
-    // local forward below.
-    `${shellEscape(opencode)} --print-logs --log-level ${app.isPackaged ? "WARN" : "INFO"} serve --hostname 127.0.0.1 --port ${port} &`,
-    "SERVE_PID=$!",
-    "trap 'kill $SERVE_PID 2>/dev/null' INT TERM HUP EXIT",
-    "wait $SERVE_PID",
-  ].join("\n")
-
-  const serve = spawn("ssh", sshArgs(target, serveScript), {
-    stdio: ["ignore", "pipe", "pipe"],
-  })
   const forward = spawn(
     "ssh",
-    sshArgs(target, null, ["-o", "ExitOnForwardFailure=yes", "-N", "-L", `127.0.0.1:${port}:127.0.0.1:${port}`]),
-    {
-      stdio: ["ignore", "pipe", "pipe"],
-    },
+    sshArgs(target, null, ["-o", "ExitOnForwardFailure=yes", "-N", "-L", `127.0.0.1:${port}:127.0.0.1:${remote.port}`]),
+    { stdio: ["ignore", "pipe", "pipe"] },
   )
+  opts.onLog?.("ssh forward spawned", { target: target.raw, local: port, remote: remote.port, pid: remote.pid })
 
   const recentOutput: string[] = []
-  const emit = (line: SshCommandLine, source: string) => {
+  const emit = (line: SshCommandLine) => {
     if (!line.text.trim()) return
-    recentOutput.push(`[${source}/${line.stream}] ${line.text}`)
+    recentOutput.push(`[forward/${line.stream}] ${line.text}`)
     if (recentOutput.length > 12) recentOutput.shift()
-    opts.onLine?.(line)
+    opts.onLine?.({ ...line, source: "forward" })
   }
-  forwardLines(serve.stdout, "stdout", (line) => emit(line, "serve"))
-  forwardLines(serve.stderr, "stderr", (line) => emit(line, "serve"))
-  forwardLines(forward.stdout, "stdout", (line) => emit(line, "forward"))
-  forwardLines(forward.stderr, "stderr", (line) => emit(line, "forward"))
+  forwardLines(forward.stdout, "stdout", emit)
+  forwardLines(forward.stderr, "stderr", emit)
 
+  let stopped = false
   let exitNotified = false
   const exitListeners = new Set<(code: number | null, signal: NodeJS.Signals | null) => void>()
+  const kill = () => {
+    try {
+      forward.kill()
+    } catch {
+      /* ignore */
+    }
+  }
   const onFirstExit = (code: number | null, signal: NodeJS.Signals | null) => {
     if (exitNotified) return
     exitNotified = true
+    if (!stopped) opts.onLog?.("ssh forward unexpected exit", { target: target.raw, local: port, code, signal })
+    kill()
     for (const listener of exitListeners) listener(code, signal)
   }
-  serve.once("exit", (code, signal) => onFirstExit(code, signal))
   forward.once("exit", (code, signal) => onFirstExit(code, signal))
 
-  const killAll = () => {
-    for (const child of [forward, serve]) {
-      try {
-        child.kill()
-      } catch {
-        /* ignore */
-      }
-    }
-  }
-
-  // Best-effort remote cleanup, scoped to this sidecar's exact serve port so
-  // it can never match an unrelated opencode process. Covers the case where
-  // the remote shell was SIGKILLed and the trap never ran.
-  const cleanupRemote = () => {
-    void runSsh(target, `pkill -f ${shellEscape(`serve --hostname 127.0.0.1 --port ${port}`)} 2>/dev/null || true`, {
-      timeoutMs: 10_000,
-    }).catch(() => undefined)
-  }
-
-  const startupFailure = (code: number | null, signal: NodeJS.Signals | null) => {
-    const suffix = recentOutput.length ? `\n${recentOutput.join("\n")}` : ""
-    return new Error(
-      `SSH sidecar for ${target.raw} exited before becoming healthy (code=${code ?? "null"} signal=${signal ?? "null"})${suffix}`,
-    )
-  }
-
   const exit = new Promise<never>((_, reject) => {
-    exitListeners.add((code, signal) => reject(startupFailure(code, signal)))
+    exitListeners.add((code, signal) => {
+      const suffix = recentOutput.length ? `\n${recentOutput.join("\n")}` : ""
+      reject(new Error(`SSH forward for ${target.raw} exited (code=${code ?? "null"} signal=${signal ?? "null"})${suffix}`))
+    })
   })
 
   const url = `http://127.0.0.1:${port}`
   const startup = new AbortController()
   const healthTimeoutMs = opts.healthTimeoutMs ?? 30_000
   const timeout = setTimeout(() => {
-    const message = `SSH sidecar for ${target.raw} health check timed out after ${healthTimeoutMs}ms`
-    recentOutput.push(`[health] ${message}`)
+    recentOutput.push(`[health] timed out after ${healthTimeoutMs}ms`)
     onFirstExit(null, null)
   }, healthTimeoutMs)
 
   try {
-    await Promise.race([pollHealth(() => checkHealth(url, password), startup.signal), exit])
+    await Promise.race([pollHealth(() => checkHealth(url, remote.password), startup.signal), exit])
   } catch (error) {
     clearTimeout(timeout)
     startup.abort()
-    killAll()
-    // A remote port collision surfaces as a serve exit; classify it so
-    // startWithPortRetry allocates a fresh port and tries again.
+    stopped = true
+    kill()
     const message = error instanceof Error ? error.message : String(error)
-    if (/address already in use|eaddrinuse/i.test(message)) {
-      throw new Error(`SSH sidecar for ${target.raw}: ${summarize(message)}`)
+    if (/address already in use|eaddrinuse|cannot listen/i.test(message)) {
+      throw new Error(`SSH forward for ${target.raw}: address already in use: ${summarize(message)}`)
     }
     if (/administratively prohibited/i.test(message)) {
       throw new Error(`${message}\nRemote sshd refuses TCP forwarding (AllowTcpForwarding) — enable it for this host`)
@@ -161,18 +136,20 @@ async function spawnSshSidecarOnPort(
   }
   clearTimeout(timeout)
   startup.abort()
+  opts.onLog?.("ssh forward ready", { target: target.raw, url, remoteVersion: remote.version, started: remote.started })
 
   return {
     listener: {
       stop: () => {
-        killAll()
-        cleanupRemote()
+        stopped = true
+        kill()
       },
       onExit: (cb) => exitListeners.add(cb),
     },
     url,
-    username,
-    password,
+    username: "opencode",
+    password: remote.password,
+    remote: { version: remote.version, pid: remote.pid, started: remote.started, secretsStale: remote.secretsStale },
   }
 }
 

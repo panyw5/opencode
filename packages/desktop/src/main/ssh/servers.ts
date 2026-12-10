@@ -1,9 +1,11 @@
 import type {
+  SshConnectionTest,
   SshDirectoryEntry,
   SshHostProbe,
   SshJob,
   SshOpencodeCheck,
   SshServerConfig,
+  SshServerInput,
   SshServerItem,
   SshServerRuntime,
   SshServersEvent,
@@ -17,22 +19,32 @@ import {
   listRemoteDirectory as execListRemoteDirectory,
   parseSshTarget,
   probeSshHost,
+  readRemoteHome,
   readRemoteOpencodeVersion,
   resolveRemoteOpencode,
   summarize,
   validateRemoteDirectory as execValidateRemoteDirectory,
+  normalizeSshOptions,
+  withServerOptions,
 } from "./exec"
 import type { SshSidecar } from "./sidecar"
+import { stopRemoteServe } from "./remote-daemon"
 
-type SpawnSidecar = (target: string) => Promise<SshSidecar>
+type SpawnSidecar = (
+  target: string,
+  config?: SshServerConfig,
+  hooks?: { onProgress?: (detail: NonNullable<Extract<SshServerRuntime, { kind: "starting" }>["detail"]>) => void },
+) => Promise<SshSidecar>
 
 type ControllerLogger = {
-  log: (message: string, meta?: unknown) => void
-  error: (message: string, meta?: unknown) => void
+  log: (message: string, meta?: Record<string, unknown>) => void
+  error: (message: string, meta?: Record<string, unknown>) => void
 }
 
 type SshServersControllerOptions = {
   logger?: ControllerLogger
+  /** Backoff before each automatic reconnect after an unexpected exit */
+  reconnectDelaysMs?: number[]
   readServers?: () => SshServerConfig[]
   writeServers?: (servers: SshServerConfig[]) => void
   resolveOpencode?: (target: string, opts?: RunSshOptions) => Promise<string | null>
@@ -43,6 +55,8 @@ type SshServersControllerOptions = {
     version: string,
     opts?: RunSshOptions,
   ) => Promise<{ code: number | null; stdout: string; stderr: string }>
+  /** Stop the host's persistent OpenCode (default: opencode-remote stop) */
+  stopRemote?: (target: string) => Promise<void>
 }
 
 export type SshServersController = ReturnType<typeof createSshServersController>
@@ -66,22 +80,6 @@ export function expectRemoteOpencodeVersion(installed: string | null, expected: 
   )
 }
 
-function defaultResolveOpencode(target: string, opts?: RunSshOptions) {
-  return resolveRemoteOpencode(requireTarget(target), opts)
-}
-
-function defaultReadCommandVersion(target: string, path: string, opts?: RunSshOptions) {
-  return readRemoteOpencodeVersion(requireTarget(target), path, opts)
-}
-
-function defaultProbeHost(target: string, opts?: RunSshOptions) {
-  return probeSshHost(requireTarget(target), opts)
-}
-
-function defaultInstallOpencode(target: string, version: string, opts?: RunSshOptions) {
-  return installRemoteOpencode(requireTarget(target), version, opts)
-}
-
 export function createSshServersController(
   appVersion: string,
   spawnSidecar: SpawnSidecar,
@@ -93,12 +91,31 @@ export function createSshServersController(
   const startAttempts = new Map<string, number>()
   let jobAbort: AbortController | undefined
   const logger = options?.logger
+  const reconnectDelays = options?.reconnectDelaysMs ?? [2_000, 5_000, 15_000, 30_000]
   const readServers = options?.readServers ?? readPersistedServers
   const writeServers = options?.writeServers ?? writePersistedServers
-  const resolveOpencode = options?.resolveOpencode ?? defaultResolveOpencode
-  const readCommandVersion = options?.readCommandVersion ?? defaultReadCommandVersion
-  const probeHostFn = options?.probeHost ?? defaultProbeHost
-  const installOpencodeFn = options?.installOpencode ?? defaultInstallOpencode
+  // Draft key/options from connection tests that are not saved yet.
+  const drafts = new Map<string, SshServerConfig>()
+  // Saved servers win; a draft only applies to targets that are not persisted.
+  const resolveTarget = (target: string) => {
+    const saved = state.servers.find((item) => item.config.target === target)?.config
+    return withServerOptions(requireTarget(target), saved ?? drafts.get(target))
+  }
+  const resolveOpencode =
+    options?.resolveOpencode ??
+    ((target: string, opts?: RunSshOptions) => resolveRemoteOpencode(resolveTarget(target), opts, appVersion))
+  const stopRemoteFn = options?.stopRemote ?? ((target: string) => stopRemoteServe(resolveTarget(target), logger?.log))
+  const readCommandVersion =
+    options?.readCommandVersion ??
+    ((target: string, path: string, opts?: RunSshOptions) =>
+      readRemoteOpencodeVersion(resolveTarget(target), path, opts))
+  const probeHostFn =
+    options?.probeHost ?? ((target: string, opts?: RunSshOptions) => probeSshHost(resolveTarget(target), opts))
+  const installOpencodeFn =
+    options?.installOpencode ??
+    ((target: string, version: string, opts?: RunSshOptions) =>
+      installRemoteOpencode(resolveTarget(target), version, opts))
+  const readHomeFn = (target: string, opts?: RunSshOptions) => readRemoteHome(resolveTarget(target), opts)
 
   const emit = () => {
     for (const listener of listeners) listener({ type: "state", state })
@@ -209,7 +226,36 @@ export function createSshServersController(
     return startAttempts.get(id) === attempt && state.servers.some((item) => item.config.id === id)
   }
 
-  const startServer = async (id: string) => {
+  // Unexpected exits (network drop, remote restart) reconnect with backoff.
+  // Counters reset once a start succeeds; manual stop/remove/start cancel.
+  const reconnects = new Map<string, { count: number; timer?: ReturnType<typeof setTimeout> }>()
+  const cancelReconnect = (id: string) => {
+    const entry = reconnects.get(id)
+    if (entry?.timer) clearTimeout(entry.timer)
+    reconnects.delete(id)
+  }
+  const scheduleReconnect = (id: string, attempt: number) => {
+    const entry = reconnects.get(id) ?? { count: 0 }
+    if (entry.count >= reconnectDelays.length) {
+      logger?.error("ssh reconnect gave up", { id, attempts: entry.count })
+      reconnects.delete(id)
+      return
+    }
+    const delay = reconnectDelays[entry.count]
+    entry.count++
+    logger?.log("ssh reconnect scheduled", { id, attempt: entry.count, delayMs: delay })
+    entry.timer = setTimeout(() => {
+      entry.timer = undefined
+      // A manual start/stop/remove since the exit wins.
+      if (!isCurrentStartAttempt(id, attempt)) return
+      logger?.log("ssh reconnect starting", { id, attempt: entry.count })
+      void startServer(id, true)
+    }, delay)
+    reconnects.set(id, entry)
+  }
+
+  const startServer = async (id: string, fromReconnect = false) => {
+    if (!fromReconnect) cancelReconnect(id)
     const item = state.servers.find((x) => x.config.id === id)
     if (!item) return
     const attempt = nextStartAttempt(id)
@@ -223,7 +269,13 @@ export function createSshServersController(
         throw new Error(probe.error ?? `Cannot connect to ${item.config.target}`)
       }
       if (!isCurrentStartAttempt(id, attempt)) return
-      const sidecar = await spawnSidecar(item.config.target)
+      const sidecar = await spawnSidecar(item.config.target, item.config, {
+        onProgress: (detail) => {
+          if (!isCurrentStartAttempt(id, attempt)) return
+          logger?.log("ssh sidecar progress", { id, detail })
+          setRuntime(id, { kind: "starting", detail })
+        },
+      })
       if (!isCurrentStartAttempt(id, attempt)) {
         try {
           sidecar.listener.stop()
@@ -238,6 +290,7 @@ export function createSshServersController(
         url: sidecar.url,
         username: sidecar.username,
         password: sidecar.password,
+        ...(sidecar.remote ? { remote: sidecar.remote } : {}),
       })
       sidecar.listener.onExit((code, signal) => {
         if (sidecars.get(id) !== sidecar) return
@@ -245,13 +298,20 @@ export function createSshServersController(
         const message = `SSH server exited (code=${code ?? "null"} signal=${signal ?? "null"})`
         setRuntime(id, { kind: "failed", message })
         logger?.error("ssh sidecar exited", { id, target: item.config.target, code, signal })
+        scheduleReconnect(id, attempt)
       })
+      reconnects.delete(id)
       logger?.log("ssh sidecar ready", { id, target: item.config.target, url: sidecar.url })
+      // The daemon may have just installed the matching build; refresh what the UI shows.
+      void refreshOpencodeCheckFor(item.config.target).catch((error) =>
+        logger?.error("ssh opencode check failed", { id, message: error instanceof Error ? error.message : String(error) }),
+      )
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       if (!isCurrentStartAttempt(id, attempt)) return
       setRuntime(id, { kind: "failed", message })
       logger?.error("ssh sidecar failed to start", { id, target: item.config.target, message })
+      if (reconnects.has(id)) scheduleReconnect(id, attempt)
     }
   }
 
@@ -311,40 +371,160 @@ export function createSshServersController(
       })
     },
 
+    // The daemon installs the matching build on connect; "install" == (re)connect.
     async installOpencode(target: string) {
-      await runJob({ kind: "install-opencode", target, startedAt: Date.now() }, async (abort) => {
-        const result = await installOpencodeFn(target, appVersion, { signal: abort.signal })
-        if (result.code !== 0) {
-          throw new Error(summarize(result.stderr || result.stdout) || "OpenCode installation failed")
-        }
-        await refreshOpencodeCheckFor(target, { signal: abort.signal })
-        expectRemoteOpencodeVersion(state.opencodeChecks[target]?.version ?? null, appVersion, target)
+      await runJob({ kind: "install-opencode", target, startedAt: Date.now() }, async () => {
         const id = sshServerIdToRestart(state.servers, target)
-        if (id) await startServer(id)
+        if (!id) throw new Error(`${target} is not saved yet`)
+        await startServer(id)
+        await refreshOpencodeCheckFor(target)
+        const runtime = state.servers.find((item) => item.config.id === id)?.runtime
+        if (runtime?.kind === "failed") throw new Error(runtime.message)
       })
     },
 
-    async addServer(target: string, autoStart = true): Promise<SshServerConfig> {
-      const normalized = requireTarget(target).raw
-      const id = sshServerIdForTarget(normalized)
-      if (state.servers.some((item) => item.config.id === id)) {
-        throw new Error(`${normalized} is already added`)
+    async testConnection(input: SshServerInput): Promise<SshConnectionTest> {
+      const config = toConfig(input)
+      const startedAt = Date.now()
+      drafts.set(config.target, config)
+      logger?.log("ssh test connection start", {
+        target: config.target,
+        identityFile: config.identityFile ?? null,
+        sshOptions: config.sshOptions ?? [],
+      })
+      try {
+        const saved = state.servers.find((item) => item.config.target === config.target)?.config
+        // Test exactly what the user typed, even when editing a saved server.
+        const target = withServerOptions(requireTarget(config.target), config)
+        const probe = await probeSshHost(target)
+        logger?.log("ssh test connection probe", {
+          target: config.target,
+          ...probe,
+          savedIdentity: saved?.identityFile ?? null,
+        })
+        if (!probe.reachable) {
+          return {
+            target: config.target,
+            reachable: false,
+            error: probe.error,
+            home: null,
+            opencode: null,
+            durationMs: Date.now() - startedAt,
+          }
+        }
+        const home = await readRemoteHome(target).catch(() => null)
+        const resolved = await resolveRemoteOpencode(target).catch(() => null)
+        const version = resolved ? await readRemoteOpencodeVersion(target, resolved).catch(() => null) : null
+        const check = opencodeCheck(config.target, resolved, version, appVersion)
+        setOpencodeCheck(config.target, check)
+        logger?.log("ssh test connection done", { target: config.target, home, resolved, version })
+        return {
+          target: config.target,
+          reachable: true,
+          error: null,
+          home,
+          opencode: check,
+          durationMs: Date.now() - startedAt,
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        logger?.error("ssh test connection failed", { target: config.target, message })
+        return {
+          target: config.target,
+          reachable: false,
+          error: message,
+          home: null,
+          opencode: null,
+          durationMs: Date.now() - startedAt,
+        }
       }
-      const config: SshServerConfig = {
-        id,
-        target: normalized,
-        autoStart,
+    },
+
+    async addServer(input: SshServerInput | string, autoStart = true): Promise<SshServerConfig> {
+      const base = typeof input === "string" ? { target: input, autoStart } : input
+      const config = toConfig(base)
+      if (state.servers.some((item) => item.config.id === config.id)) {
+        throw new Error(`${config.target} is already added`)
       }
+      drafts.delete(config.target)
       persistServers([...readServers(), config])
       setState({
-        servers: [...state.servers, { config, runtime: { kind: "starting" } }],
+        servers: [...state.servers, { config, runtime: config.autoStart ? { kind: "starting" } : { kind: "stopped" } }],
       })
-      void startServer(id)
+      logger?.log("ssh server added", { id: config.id, target: config.target, autoStart: config.autoStart })
+      if (config.autoStart) void startServer(config.id)
       return config
+    },
+
+    async updateServer(id: string, input: SshServerInput): Promise<SshServerConfig> {
+      const existing = state.servers.find((item) => item.config.id === id)
+      if (!existing) throw new Error(`SSH server ${id} not found`)
+      const config = toConfig(input)
+      if (config.id !== id && state.servers.some((item) => item.config.id === config.id)) {
+        throw new Error(`${config.target} is already added`)
+      }
+      drafts.delete(config.target)
+      // Only connection-relevant changes need a sidecar restart.
+      const reconnect =
+        existing.runtime.kind !== "stopped" &&
+        (existing.config.target !== config.target ||
+          existing.config.identityFile !== config.identityFile ||
+          (existing.config.sshOptions ?? []).join(" ") !== (config.sshOptions ?? []).join(" ") ||
+          existing.config.injectAuth !== config.injectAuth)
+      invalidateStartAttempt(id)
+      if (reconnect || config.id !== id) await stopServerInternal(id)
+      persistServers(readServers().map((item) => (item.id === id ? config : item)))
+      setState({
+        servers: state.servers.map((item) =>
+          item.config.id === id
+            ? { config, runtime: reconnect || config.id !== id ? { kind: "stopped" } : item.runtime }
+            : item,
+        ),
+      })
+      logger?.log("ssh server updated", { from: id, to: config.id, reconnect })
+      if (reconnect) void startServer(config.id)
+      return config
+    },
+
+    async stopRemote(id: string) {
+      const item = state.servers.find((entry) => entry.config.id === id)
+      if (!item) return
+      cancelReconnect(id)
+      invalidateStartAttempt(id)
+      await stopServerInternal(id)
+      setRuntime(id, { kind: "stopped" })
+      try {
+        await stopRemoteFn(item.config.target)
+        logger?.log("ssh remote stopped", { id })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        logger?.error("ssh remote stop failed", { id, message })
+        setRuntime(id, { kind: "failed", message })
+        throw error
+      }
+    },
+
+    async restartRemote(id: string) {
+      logger?.log("ssh remote restart", { id })
+      await this.stopRemote(id)
+      await startServer(id)
+    },
+
+    async stopServer(id: string) {
+      cancelReconnect(id)
+      invalidateStartAttempt(id)
+      await stopServerInternal(id)
+      setRuntime(id, { kind: "stopped" })
+      logger?.log("ssh server stopped", { id })
+    },
+
+    async homeDirectory(target: string): Promise<string> {
+      return readHomeFn(target)
     },
 
     async removeServer(id: string) {
       const target = state.servers.find((item) => item.config.id === id)?.config.target
+      cancelReconnect(id)
       invalidateStartAttempt(id)
       await stopServerInternal(id)
       const remaining = readServers().filter((item) => item.id !== id)
@@ -365,7 +545,10 @@ export function createSshServersController(
     startServer,
 
     stopAll() {
-      for (const item of state.servers) invalidateStartAttempt(item.config.id)
+      for (const item of state.servers) {
+        cancelReconnect(item.config.id)
+        invalidateStartAttempt(item.config.id)
+      }
       for (const existing of sidecars.values()) {
         try {
           existing.listener.stop()
@@ -377,13 +560,12 @@ export function createSshServersController(
     },
 
     async listRemoteDirectory(target: string, path: string): Promise<SshDirectoryEntry[]> {
-      const parsed = requireTarget(target)
-      const entries = await execListRemoteDirectory(parsed, path)
+      const entries = await execListRemoteDirectory(resolveTarget(target), path)
       return entries.map((entry) => ({ path: entry.path, kind: entry.kind }))
     },
 
     async validateRemoteDirectory(target: string, path: string): Promise<string | null> {
-      return execValidateRemoteDirectory(requireTarget(target), path)
+      return execValidateRemoteDirectory(resolveTarget(target), path)
     },
   }
 }
@@ -401,6 +583,22 @@ function requireTarget(target: string) {
   const parsed = parseSshTarget(target)
   if (!parsed) throw new Error(`Invalid SSH target: ${target}`)
   return parsed
+}
+
+export function toConfig(input: SshServerInput): SshServerConfig {
+  const target = requireTarget(input.target).raw
+  const name = input.name?.trim()
+  const identityFile = input.identityFile?.trim()
+  const sshOptions = normalizeSshOptions(input.sshOptions)
+  return {
+    id: sshServerIdForTarget(target),
+    target,
+    autoStart: input.autoStart ?? true,
+    ...(name ? { name } : {}),
+    ...(identityFile ? { identityFile } : {}),
+    ...(sshOptions.length ? { sshOptions } : {}),
+    injectAuth: input.injectAuth ?? true,
+  }
 }
 
 function opencodeCheck(
@@ -460,11 +658,27 @@ function normalizePersistedServer(value: unknown): SshServerConfig[] {
   const target = typeof record.target === "string" && record.target.trim().length > 0 ? record.target.trim() : null
   if (!target) return []
   const id = typeof record.id === "string" && record.id.length > 0 ? record.id : sshServerIdForTarget(target)
+  const name = typeof record.name === "string" && record.name.trim() ? record.name.trim() : undefined
+  const identityFile =
+    typeof record.identityFile === "string" && record.identityFile.trim() ? record.identityFile.trim() : undefined
+  const sshOptions = (() => {
+    try {
+      return Array.isArray(record.sshOptions)
+        ? normalizeSshOptions(record.sshOptions.filter((item): item is string => typeof item === "string"))
+        : []
+    } catch {
+      return []
+    }
+  })()
   return [
     {
       id,
       target,
       autoStart: record.autoStart === undefined ? true : record.autoStart === true,
+      ...(name ? { name } : {}),
+      ...(identityFile ? { identityFile } : {}),
+      ...(sshOptions.length ? { sshOptions } : {}),
+      injectAuth: record.injectAuth !== false,
     },
   ]
 }

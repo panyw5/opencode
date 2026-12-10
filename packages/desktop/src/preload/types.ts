@@ -36,9 +36,12 @@ export type {
   SshHostProbe,
   SshJob,
   SshOpencodeCheck,
+  SshConnectionTest,
   SshServerConfig,
+  SshServerInput,
   SshServerItem,
   SshServerRuntime,
+  SshRemoteInfo,
   SshServersEvent,
   SshServersState,
 } from "@opencode-ai/app/ssh/types"

@@ -271,7 +271,12 @@ export const SidebarContent = (props: {
               data-slot="sidebar-rail-projects"
               class="h-full w-full flex flex-col items-center px-2 py-3 overflow-y-auto no-scrollbar"
             >
-              <SortableProvider ids={props.projects().map((p) => p.worktree)}>
+              <SortableProvider
+                ids={props
+                  .projects()
+                  .filter((p) => !p.railServer || p.railServer.active)
+                  .map((p) => p.worktree)}
+              >
                 <For each={props.projects()}>{(project) => props.renderProject(project)}</For>
               </SortableProvider>
               <div class="py-1.5">

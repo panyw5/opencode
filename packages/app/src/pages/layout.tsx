@@ -103,7 +103,7 @@ import { QuickAssistant } from "@/components/quick-assistant"
 import { resolveDropComposer } from "@/components/prompt-input/composer-boundary"
 import { Titlebar } from "@/components/titlebar"
 import { Spinner } from "@opencode-ai/ui/spinner"
-import { ServerConnection, useServer } from "@/context/server"
+import { projectsKey, ServerConnection, useServer } from "@/context/server"
 import { useLanguage, type Locale } from "@/context/language"
 import { dict as enDict } from "@/i18n/en"
 import {
@@ -141,6 +141,7 @@ import {
   extraAgentDir,
   extraAgentLabelKey,
   extraAgentProject,
+  isExtraAgentDirectory,
   mainDomain,
   sidebarExtraAgents,
 } from "./layout/extra-agents"
@@ -159,7 +160,15 @@ import {
   WorkspaceDragOverlay,
   type WorkspaceSidebarContext,
 } from "./layout/sidebar-workspace"
-import { ProjectDragOverlay, SortableProject, type ProjectSidebarContext } from "./layout/sidebar-project"
+import {
+  ProjectDragOverlay,
+  RemoteServerProject,
+  SortableProject,
+  type ProjectSidebarContext,
+} from "./layout/sidebar-project"
+import { mergeRailProjects, type RailServerGroup } from "./layout/rail-servers"
+import { createSshServersState, waitForSshServerReady } from "@/ssh/state"
+import { sshConnectionKey, sshServerLabel } from "@/ssh/target"
 import { SidebarContent } from "./layout/sidebar-shell"
 import { ScoopJoin } from "./layout/scoop-join"
 import { ProjectTaskDetailDialog, ProjectTasksPanel, type ProjectTaskEditorStash } from "./layout/project-tasks-panel"
@@ -4083,6 +4092,47 @@ export default function Layout(props: ParentProps) {
     return result
   })
 
+  /** Rail click on a project of another server: connect if needed, switch, then open. */
+  async function openProjectOnServer(key: ServerConnection.Key, directory: string) {
+    const request = ++sidebarDomainRequest
+    const label = railGroups().find((group) => group.key === key)?.label ?? key
+    console.debug(`[project-switch] other-server request=${request} from=${server.key} to=${key} directory=${directory}`)
+    try {
+      const ssh = platform.sshServers
+      if (ssh && key.startsWith("ssh:")) {
+        const item = (await ssh.getState()).servers.find((entry) => sshConnectionKey(entry.config.target) === key)
+        if (item && item.runtime.kind !== "ready") {
+          console.debug(`[project-switch] other-server connecting id=${item.config.id} runtime=${item.runtime.kind}`)
+          showToast({ title: language.t("home.quickAdd.connecting"), description: label })
+          await waitForSshServerReady(ssh, item.config.id)
+        }
+      }
+      // The server context repairs an active key that has no connection, so
+      // wait for the connection to appear before activating it.
+      const listed = await waitForMatch(
+        () => server.list.some((conn) => ServerConnection.key(conn) === key),
+        (value) => value,
+        { tries: 100, delay: 50 },
+      )
+      if (!listed) throw new Error(`connection ${key} is not available`)
+      if (request !== sidebarDomainRequest) {
+        console.debug(`[project-switch] other-server stale request=${request} current=${sidebarDomainRequest}`)
+        return
+      }
+      server.setActive(key)
+      if (!(await waitServer(key))) throw new Error(`could not activate ${key}`)
+      console.debug(`[project-switch] other-server active=${server.key} directory=${directory}`)
+      await navigateToProject(directory, { sidebarDomainRequest: request })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.warn(`[project-switch] other-server failed server=${key} directory=${directory} message=${message}`)
+      showToast({
+        variant: "error",
+        title: language.t("home.quickAdd.sshStartFailed", { name: label, error: message }),
+      })
+    }
+  }
+
   function selectSidebarProject(directory: string, options?: { navigateWhenNoSession?: boolean }) {
     const request = ++sidebarDomainRequest
     sessionTabs.cancelNavigation("project-selected")
@@ -4317,6 +4367,11 @@ export default function Layout(props: ParentProps) {
     sidebarReduced,
     consumeProjectClick,
     selectSidebarProject,
+    openProjectOnServer: (key, directory) => void openProjectOnServer(key as ServerConnection.Key, directory),
+    closeProjectOnServer: (key, directory) => {
+      console.debug(`[project-close] other-server server=${key} directory=${directory}`)
+      server.projects.closeFor(key as ServerConnection.Key, directory)
+    },
     closeProject,
     showEditProjectDialog,
     toggleProjectWorkspaces,
@@ -4798,13 +4853,66 @@ export default function Layout(props: ParentProps) {
   // Use the dedicated project rail source. This keeps the normal OpenCode
   // project rail decoupled from extra-agent entry rendering while still
   // preserving rail visibility when browsing extra-agent domains.
+  // Projects of every known server (this computer plus each SSH server) share
+  // the rail; tiles of inactive servers switch the active server on click.
+  const sshServers = createSshServersState(platform.sshServers)
+  const railGroups = createMemo<RailServerGroup[]>(() => {
+    const items = sshServers()?.servers ?? []
+    if (items.length === 0) return []
+    return [
+      { key: "sidecar", bucket: projectsKey("sidecar"), label: language.t("home.quickAdd.serverLocal"), ssh: false },
+      ...items.map((item) => {
+        const key = sshConnectionKey(item.config.target)
+        return { key, bucket: projectsKey(key), label: sshServerLabel(item.config), ssh: true }
+      }),
+    ]
+  })
+  // IM channel folders are hidden using the active server's config; remember
+  // them per server so they stay hidden while another server is active.
+  const [railHidden, setRailHidden] = createStore<Record<string, string[]>>({})
+  createEffect(() => {
+    const channels = globalSync.data.config.channels
+    const configDir = globalSync.data.path.config || ""
+    const home = globalSync.data.path.home || ""
+    const bucket = projectsKey(server.key)
+    if (!bucket || server.domain !== mainDomain) return
+    const hidden = layout.projects
+      .rail()
+      .filter((project) => findImChannelByDirectory(project.worktree, channels, configDir, home))
+      .map((project) => workspaceKey(project.worktree))
+    if (hidden.join("\n") === (railHidden[bucket] ?? []).join("\n")) return
+    console.debug(`[project-rail] hidden bucket=${bucket} dirs=${hidden.join("|") || "none"}`)
+    setRailHidden(bucket, hidden)
+  })
   const projects = createMemo(() => {
     const channels = globalSync.data.config.channels
     const configDir = globalSync.data.path.config || ""
     const home = globalSync.data.path.home || ""
-    return layout.projects
+    const live = layout.projects
       .rail()
       .filter((project) => !findImChannelByDirectory(project.worktree, channels, configDir, home))
+    const groups = railGroups()
+    if (groups.length === 0 || server.domain !== mainDomain) return live
+    return mergeRailProjects({
+      activeBucket: projectsKey(server.key),
+      groups,
+      live,
+      stored: (bucket) =>
+        server.projects
+          .listFor(groups.find((group) => group.bucket === bucket)!.key as ServerConnection.Key)
+          .filter(
+            (project) =>
+              !isExtraAgentDirectory(project.worktree) &&
+              !(railHidden[bucket] ?? []).includes(workspaceKey(project.worktree)),
+          ),
+      cached: (bucket) => layout.projects.railCache(bucket),
+    })
+  })
+  createEffect(() => {
+    const list = projects()
+    console.debug(
+      `[project-rail] merged active=${server.key} tiles=${list.map((p) => `${p.railServer?.key ?? "-"}${p.railServer?.active === false ? "*" : ""}:${p.worktree}`).join("|")}`,
+    )
   })
   const projectOverlay = () => <ProjectDragOverlay projects={projects} activeProject={() => store.activeProject} />
   const sidebarContent = (mobile?: boolean) => (
@@ -4829,7 +4937,13 @@ export default function Layout(props: ParentProps) {
         })
       }}
       projects={projects}
-      renderProject={(project) => <SortableProject ctx={projectSidebarCtx} project={project} mobile={mobile} />}
+      renderProject={(project) =>
+        project.railServer && !project.railServer.active ? (
+          <RemoteServerProject ctx={projectSidebarCtx} project={project} mobile={mobile} />
+        ) : (
+          <SortableProject ctx={projectSidebarCtx} project={project} mobile={mobile} />
+        )
+      }
       handleDragStart={handleDragStart}
       handleDragOver={handleDragOver}
       handleDragEnd={handleDragEnd}

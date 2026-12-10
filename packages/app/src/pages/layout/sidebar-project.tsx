@@ -15,6 +15,7 @@ import { ProjectIcon } from "./sidebar-items"
 import { displayName } from "./helpers"
 import { projectSelected } from "./sidebar-project-helpers"
 import { RailTooltip } from "./rail-tooltip"
+import { railProjectId } from "./rail-servers"
 
 // Stable 1..6 hash from project path; consumed by Arc theme via [data-rail-hue].
 // Inert on other themes (no selector reads the attribute).
@@ -30,6 +31,10 @@ export type ProjectSidebarContext = {
   sidebarReduced: Accessor<boolean>
   consumeProjectClick: () => boolean
   selectSidebarProject: (directory: string) => void
+  /** Switch to another server, then open the project there */
+  openProjectOnServer: (serverKey: string, directory: string) => void
+  /** Remove a project from an inactive server's list */
+  closeProjectOnServer: (serverKey: string, directory: string) => void
   closeProject: (directory: string) => void
   showEditProjectDialog: (project: LocalProject) => void
   toggleProjectWorkspaces: (project: LocalProject) => void
@@ -362,7 +367,111 @@ export const SortableProject = (props: {
       }}
       classList={{ "opacity-30": sortable.isActiveDraggable }}
     >
-      {tile()}
+      <div class="relative">
+        {tile()}
+        <RailServerBadge project={props.project} />
+      </div>
+    </div>
+  )
+}
+
+/** Small corner mark naming the SSH server a tile belongs to. */
+const RailServerBadge = (props: { project: LocalProject }): JSX.Element => (
+  <Show when={props.project.railServer?.ssh ? props.project.railServer : undefined}>
+    {(server) => (
+      <span
+        aria-hidden="true"
+        data-slot="rail-server-badge"
+        data-server={server().key}
+        class="pointer-events-none absolute -bottom-0.5 -right-0.5 z-20 flex size-4 items-center justify-center rounded-full border border-background-base bg-surface-raised-base text-[9px] font-semibold uppercase leading-none text-text-strong"
+      >
+        {Array.from(server().label.trim())[0] ?? "S"}
+      </span>
+    )}
+  </Show>
+)
+
+/**
+ * Tile for a project on a server that is not active. Clicking switches the
+ * active server first; only server-independent actions are offered.
+ */
+export const RemoteServerProject = (props: {
+  project: LocalProject
+  mobile?: boolean
+  ctx: ProjectSidebarContext
+}): JSX.Element | null => {
+  const server = () => props.project.railServer
+  if (!props.project?.worktree || !server()) return null
+  const language = useLanguage()
+  const name = () => displayName(props.project)
+  const open = () => {
+    const key = server()!.key
+    console.debug(`[sidebar-project] open-on-server server=${key} root=${props.project.worktree}`)
+    props.ctx.openProjectOnServer(key, props.project.worktree)
+  }
+  const copyPath = () => {
+    void navigator.clipboard?.writeText(props.project.worktree).catch((err: unknown) => {
+      console.debug(`[sidebar-project] copy path failed dir=${props.project.worktree} err=${String(err)}`)
+    })
+  }
+  return (
+    <div class="flex w-full justify-center py-1.5" data-rail-id={railProjectId(props.project)}>
+      <div class="relative">
+        <RailTooltip mobile={props.mobile} title={`${name()} · ${server()!.label}`}>
+          <ContextMenu modal>
+            <ContextMenu.Trigger
+              as="button"
+              type="button"
+              aria-label={`${name()} · ${server()!.label}`}
+              data-action="project-switch-server"
+              data-server={server()!.key}
+              data-project={base64Encode(props.project.worktree)}
+              data-rail-hue={railHue(props.project.worktree)}
+              class="flex items-center justify-center size-10 p-1 rounded-full overflow-hidden cursor-pointer bg-transparent border border-transparent opacity-70 transition-all duration-150 hover:opacity-100 hover:bg-surface-base-hover hover:border-border-base"
+              onPointerDown={(event) => {
+                if (event.button !== 2 && !(event.button === 0 && event.ctrlKey)) return
+                event.preventDefault()
+              }}
+              onClick={open}
+            >
+              <ProjectIcon project={props.project} />
+            </ContextMenu.Trigger>
+            <ContextMenu.Portal>
+              <ContextMenu.Content>
+                <ContextMenu.Item onSelect={open}>
+                  <ContextMenu.Icon>
+                    <span class="flex shrink-0 text-icon-base">
+                      <Icon name="server" size="small" />
+                    </span>
+                  </ContextMenu.Icon>
+                  <ContextMenu.ItemLabel>{language.t("sidebar.project.openOnServer", { server: server()!.label })}</ContextMenu.ItemLabel>
+                </ContextMenu.Item>
+                <ContextMenu.Item onSelect={copyPath}>
+                  <ContextMenu.Icon>
+                    <span class="flex shrink-0 text-icon-base">
+                      <Icon name="copy" size="small" />
+                    </span>
+                  </ContextMenu.Icon>
+                  <ContextMenu.ItemLabel>{language.t("command.project.copyPath")}</ContextMenu.ItemLabel>
+                </ContextMenu.Item>
+                <ContextMenu.Separator />
+                <ContextMenu.Item
+                  data-action="project-close-menu"
+                  onSelect={() => props.ctx.closeProjectOnServer(server()!.key, props.project.worktree)}
+                >
+                  <ContextMenu.Icon>
+                    <span class="flex shrink-0 text-icon-base">
+                      <Icon name="close-small" size="small" />
+                    </span>
+                  </ContextMenu.Icon>
+                  <ContextMenu.ItemLabel>{language.t("common.close")}</ContextMenu.ItemLabel>
+                </ContextMenu.Item>
+              </ContextMenu.Content>
+            </ContextMenu.Portal>
+          </ContextMenu>
+        </RailTooltip>
+        <RailServerBadge project={props.project} />
+      </div>
     </div>
   )
 }

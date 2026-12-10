@@ -335,6 +335,24 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             } satisfies SessionHistoryMeta)
           })
         },
+        /**
+         * Drop a client-only session (e.g. the optimistic placeholder whose id the
+         * server did not honour). Nothing is sent to the server.
+         */
+        discard(input: { directory?: string; sessionID: string }) {
+          const [store, setStore] = target(input.directory)
+          const found = Binary.search(store.session, input.sessionID, (s) => s.id).found
+          console.debug(
+            `[session-sync] discard placeholder directory=${input.directory ?? sdk.directory} session=${input.sessionID} found=${found}`,
+          )
+          setStore(
+            produce((draft: any) => {
+              const match = Binary.search(draft.session as Session[], input.sessionID, (s) => s.id)
+              if (match.found) draft.session.splice(match.index, 1)
+              dropSessionCaches(draft, [input.sessionID])
+            }),
+          )
+        },
         optimistic: {
           add(input: { directory?: string; sessionID: string; message: Message; parts: Part[] }) {
             const directory = input.directory ?? sdk.directory

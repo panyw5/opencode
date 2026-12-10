@@ -1077,6 +1077,18 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             advisor: created?.channel?.advisor,
           })
           if (created) {
+            // Older servers (e.g. official builds on an SSH host) ignore the
+            // client-minted id. The early-navigated placeholder would then
+            // linger as a second, never-answered session: drop it and its
+            // busy status; the draft transition below retargets the tab.
+            if (navigatedEarly && firstSessionID && created.id !== firstSessionID) {
+              console.warn(
+                `[submit] server ignored client session id requested=${firstSessionID} created=${created.id} directory=${sessionDirectory}`,
+              )
+              if (firstMessageID) setSessionStatusPending(sessionDirectory, firstSessionID, false, firstMessageID)
+              globalSync.session.status.set(sessionDirectory, firstSessionID, { type: "idle" })
+              sync.session.discard({ directory: sessionDirectory, sessionID: firstSessionID })
+            }
             batch(() => {
               if (attempt) pendingSessionSubmissions.promote(submissionKey, sessionDirectory, created.id)
               sync.session.created({ directory: sessionDirectory, info: created })

@@ -107,6 +107,21 @@ function createGlobalSync() {
   // In-memory only: the server answers these with 404 DirectoryNotFound, and a
   // remounted cloud drive should work again on the next app launch.
   const unavailableDirectories = new Set<string>()
+  // Availability is per server: an SSH project path is "not found" on this
+  // computer, so a verdict from one server must not block another.
+  createEffect(
+    on(
+      () => server.key,
+      (next, previous) => {
+        if (unavailableDirectories.size === 0) return
+        console.debug(
+          `[global-sync] server changed from=${previous ?? "none"} to=${next} clearing-unavailable=${[...unavailableDirectories].join("|")}`,
+        )
+        unavailableDirectories.clear()
+      },
+      { defer: true },
+    ),
+  )
 
   const currentDomain = () => server.domain
   let clearSessionControllers = (_directory: string) => {}
@@ -809,6 +824,57 @@ function createGlobalSync() {
     return promise
   }
 
+  // Per-directory provider lists are refreshed in the background after a config write.
+  // Each GET /provider can take seconds once config caches are invalidated, so an
+  // unbounded fan-out occupies every browser connection to the sidecar and starves
+  // unrelated requests (e.g. the new-session composer's GET /config). Keep it to a
+  // small worker pool and coalesce overlapping refreshes into one trailing pass.
+  const childProviderRefreshes = new Map<DomainId, { again: boolean }>()
+  const CHILD_PROVIDER_REFRESH_CONCURRENCY = 2
+
+  function refreshChildProviders(domain: DomainId) {
+    const running = childProviderRefreshes.get(domain)
+    if (running) {
+      running.again = true
+      console.info(`[config-perf] child provider refresh coalesced domain=${domain}`)
+      return
+    }
+    const manager = managers.get(domain)
+    if (!manager) return
+    const state = { again: false }
+    childProviderRefreshes.set(domain, state)
+    const started = performance.now()
+    const pending = Object.keys(manager.children).filter((directory) => !isolated(directory))
+    const total = pending.length
+    console.info(`[config-perf] child provider refresh start domain=${domain} directories=${String(total)}`)
+    const worker = async () => {
+      for (let directory = pending.shift(); directory !== undefined; directory = pending.shift()) {
+        const child = manager.children[directory]
+        if (!child) continue
+        const ok = guard(directory, child, { manager, label: "refreshProviders" })
+        const next = await sdkFor(directory)
+          .provider.list()
+          .catch((err: unknown) => {
+            console.error(
+              `[config-perf] child provider refresh failed directory=${directory} error=${err instanceof Error ? err.message : String(err)}`,
+            )
+            return undefined
+          })
+        if (!next || !ok()) continue
+        child[1]("provider", normalizeProviderList(next.data!))
+      }
+    }
+    void Promise.all(Array.from({ length: Math.min(CHILD_PROVIDER_REFRESH_CONCURRENCY, total) }, worker)).finally(
+      () => {
+        childProviderRefreshes.delete(domain)
+        console.info(
+          `[config-perf] child provider refresh done domain=${domain} directories=${String(total)} totalMs=${(performance.now() - started).toFixed(1)} again=${String(state.again)}`,
+        )
+        if (state.again) refreshChildProviders(domain)
+      },
+    )
+  }
+
   async function refreshProviders(domain = currentDomain()) {
     const pending = providerRefreshes.get(domain)
     if (pending) return pending
@@ -829,20 +895,7 @@ function createGlobalSync() {
         `[config-perf] provider refresh listed all=${String(data.all.length)} connected=${String(data.connected.length)} listMs=${(listedAt - started).toFixed(1)} totalMs=${(performance.now() - started).toFixed(1)}`,
       )
 
-      const manager = managers.get(domain)
-      if (manager) {
-        void Promise.allSettled(
-          Object.keys(manager.children).map(async (childDirectory) => {
-            if (isolated(childDirectory)) return
-            const child = manager.children[childDirectory]
-            if (!child) return
-            const ok = guard(childDirectory, child, { manager, label: "refreshProviders" })
-            const next = await sdkFor(childDirectory).provider.list()
-            if (!ok()) return
-            child[1]("provider", normalizeProviderList(next.data!))
-          }),
-        )
-      }
+      refreshChildProviders(domain)
 
       return data
     })()

@@ -11,7 +11,7 @@ import {
 import { showToast } from "@opencode-ai/ui/toast"
 import { useGlobalSync } from "./global-sync"
 import { useGlobalSDK } from "./global-sdk"
-import { useServer } from "./server"
+import { projectsKey, ServerConnection, useServer } from "./server"
 import { usePlatform } from "./platform"
 import { Project } from "@opencode-ai/sdk/v2"
 import { Persist, persisted, removePersisted } from "@/utils/persist"
@@ -183,7 +183,12 @@ type TabHandoff = {
   draftDir?: string
 }
 
-export type LocalProject = Partial<Project> & { worktree: string; expanded: boolean }
+export type LocalProject = Partial<Project> & {
+  worktree: string
+  expanded: boolean
+  /** Rail only: which server the tile belongs to when several servers are merged */
+  railServer?: { key: string; label: string; ssh: boolean; active: boolean }
+}
 
 export function resolveRailProjects<T>(input: { current: boolean; main: boolean; live: T[]; cached: T[] }) {
   // The live list is authoritative in the main OpenCode domain. Using the
@@ -197,6 +202,8 @@ export type ReviewDiffStyle = "unified" | "split"
 // The project rail should survive OpenClaw toggles even when server-backed contexts hot-swap.
 const [rail, setRail] = createStore({
   projects: [] as LocalProject[],
+  /** Last enriched rail per server bucket, shown for servers that are not active */
+  byBucket: {} as Record<string, LocalProject[]>,
 })
 
 export function ensureSessionKey(key: string, touch: (key: string) => void, seed: (key: string) => void) {
@@ -823,6 +830,8 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       // a colour fallback inside list() and the colour-assignment effect below.
       const before = rail.projects.length
       setRail("projects", projects)
+      const bucket = projectsKey(ServerConnection.key(current))
+      if (bucket) setRail("byBucket", bucket, projects)
       if (before !== projects.length) {
         console.debug(
           `[project-rail] cache-sync before=${before} after=${projects.length} worktrees=${projects.map((p) => p.worktree).join("|")}`,
@@ -1055,6 +1064,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       projects: {
         list,
         rail: railProjects,
+        railCache: (bucket: string) => rail.byBucket[bucket] ?? [],
         visible: createMemo(() => {
           // Deprecated alias. Prefer rail() for the normal OpenCode project rail,
           // and keep list() for the plain filtered project collection.

@@ -1,4 +1,9 @@
-import { spawn } from "node:child_process"
+import { type ChildProcessByStdio, spawn } from "node:child_process"
+import type { Readable, Writable } from "node:stream"
+import { createHash } from "node:crypto"
+import { mkdirSync } from "node:fs"
+import { homedir, userInfo } from "node:os"
+import { join } from "node:path"
 
 export type SshTarget = {
   /** Raw target string as configured by the user. */
@@ -6,6 +11,10 @@ export type SshTarget = {
   user: string | null
   host: string
   port: number | null
+  /** Local private key path for `ssh -i` */
+  identityFile?: string | null
+  /** Extra `-o Key=Value` options, e.g. `IPQoS=none` */
+  sshOptions?: string[]
 }
 
 export type SshCommandLine = {
@@ -22,6 +31,8 @@ export type SshCommandResult = {
 
 export type RunSshOptions = {
   signal?: AbortSignal
+  /** Data written to the remote command's stdin (secrets, scripts, binaries) */
+  input?: string | Buffer | NodeJS.ReadableStream
   /**
    * Ceiling on how long we wait for the ssh process to exit. Every invocation
    * must be bounded: an unreachable host with BatchMode=yes fails fast, but a
@@ -61,6 +72,74 @@ export function parseSshTarget(raw: string): SshTarget | null {
   return { raw: value, user: null, host: value, port: null }
 }
 
+const SSH_OPTION_PATTERN = /^[A-Za-z][A-Za-z0-9]*=\S+$/
+
+/**
+ * Accepts `Key=Value` or `-oKey=Value` / `-o Key=Value` tokens. Returns the
+ * normalized `Key=Value` list, or throws naming the first invalid token.
+ */
+export function normalizeSshOptions(input?: readonly string[] | string | null): string[] {
+  const tokens = (typeof input === "string" ? input.split(/\s+/) : (input ?? []).flatMap((item) => item.split(/\s+/)))
+    .map((token) => token.trim())
+    .filter(Boolean)
+  const result: string[] = []
+  for (let index = 0; index < tokens.length; index++) {
+    let token = tokens[index]
+    if (token === "-o") {
+      token = tokens[++index] ?? ""
+    } else if (token.startsWith("-o")) {
+      token = token.slice(2)
+    }
+    if (!SSH_OPTION_PATTERN.test(token)) throw new Error(`Invalid SSH option: ${token || "-o"} (use Key=Value)`)
+    result.push(token)
+  }
+  return result
+}
+
+export function withServerOptions(
+  target: SshTarget,
+  config?: { identityFile?: string | null; sshOptions?: readonly string[] | null },
+): SshTarget {
+  const identityFile = config?.identityFile?.trim()
+  const sshOptions = normalizeSshOptions(config?.sshOptions)
+  return {
+    ...target,
+    ...(identityFile ? { identityFile } : {}),
+    ...(sshOptions.length ? { sshOptions } : {}),
+  }
+}
+
+export function expandLocalHome(path: string) {
+  if (path === "~") return homedir()
+  if (path.startsWith("~/")) return join(homedir(), path.slice(2))
+  return path
+}
+
+/**
+ * Directory for ControlMaster sockets. Kept short because macOS caps unix
+ * socket paths at 104 bytes; %C expands to a 40-char hash.
+ */
+let controlDir: string | undefined
+export function sshControlDir() {
+  if (controlDir) return controlDir
+  const dir = `/tmp/opencode-ssh-${userInfo().uid}`
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  controlDir = dir
+  return dir
+}
+
+/**
+ * Short-lived commands (probe, ls, validate) share one master connection so
+ * remote path completion costs a channel open instead of a full handshake.
+ */
+export function sshMultiplexArgs(target?: SshTarget) {
+  // %C only hashes host/user/port; suffix the connection-affecting settings so
+  // editing the key or options never reuses a master opened with old ones.
+  const extra = [target?.identityFile ?? "", ...(target?.sshOptions ?? [])].join("\n")
+  const suffix = extra.trim() ? `-${createHash("sha1").update(extra).digest("hex").slice(0, 8)}` : ""
+  return ["-o", "ControlMaster=auto", "-o", `ControlPath=${sshControlDir()}/%C${suffix}`, "-o", "ControlPersist=120"]
+}
+
 export function sshDestination(target: SshTarget) {
   return target.user ? `${target.user}@${target.host}` : target.host
 }
@@ -73,6 +152,9 @@ export function sshDestination(target: SshTarget) {
  */
 export function sshArgs(target: SshTarget, remoteScript?: string | null, extraArgs: string[] = []) {
   return [
+    // ssh keeps the first value it sees for an option, so user options go
+    // first and override the defaults below (and ~/.ssh/config).
+    ...(target.sshOptions ?? []).flatMap((option) => ["-o", option]),
     "-o",
     "BatchMode=yes",
     "-o",
@@ -81,6 +163,10 @@ export function sshArgs(target: SshTarget, remoteScript?: string | null, extraAr
     "ServerAliveInterval=15",
     "-o",
     "ServerAliveCountMax=4",
+    // Trust-on-first-use: unknown hosts are recorded, changed keys still fail.
+    "-o",
+    "StrictHostKeyChecking=accept-new",
+    ...(target.identityFile ? ["-i", expandLocalHome(target.identityFile), "-o", "IdentitiesOnly=yes"] : []),
     ...extraArgs,
     ...(target.port ? ["-p", String(target.port)] : []),
     "--",
@@ -105,17 +191,23 @@ export function remotePath(path: string) {
 export function runSsh(
   target: SshTarget,
   remoteScript: string | null,
-  opts: RunSshOptions & { extraArgs?: string[] } = {},
+  opts: RunSshOptions & { extraArgs?: string[]; multiplex?: boolean } = {},
 ): Promise<SshCommandResult> {
-  return runCommand("ssh", sshArgs(target, remoteScript, opts.extraArgs ?? []), opts)
+  const mux = opts.multiplex === false ? [] : sshMultiplexArgs(target)
+  return runCommand("ssh", sshArgs(target, remoteScript, [...mux, ...(opts.extraArgs ?? [])]), opts)
 }
 
 function runCommand(command: string, args: string[], opts: RunSshOptions): Promise<SshCommandResult> {
   return new Promise<SshCommandResult>((resolve, reject) => {
     const child = spawn(command, args, {
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [opts.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       signal: opts.signal,
-    })
+    }) as ChildProcessByStdio<Writable | null, Readable, Readable>
+    if (opts.input !== undefined && child.stdin) {
+      child.stdin.on("error", () => undefined)
+      if (typeof opts.input === "string" || Buffer.isBuffer(opts.input)) child.stdin.end(opts.input)
+      else opts.input.pipe(child.stdin)
+    }
 
     const timeoutMs = opts.timeoutMs ?? DEFAULT_SSH_TIMEOUT_MS
     const timeoutId = setTimeout(() => {
@@ -176,6 +268,13 @@ export async function probeSshHost(
   }
 }
 
+export async function readRemoteHome(target: SshTarget, opts?: RunSshOptions): Promise<string> {
+  const result = await runSsh(target, 'printf "%s\\n" "$HOME"', opts)
+  const home = result.code === 0 ? firstLine(result.stdout) : null
+  if (!home) throw new Error(summarize(result.stderr) || `Failed to read $HOME on ${target.raw}`)
+  return home
+}
+
 const OPENCODE_LOOKUP_SCRIPT = `
 for candidate in "$HOME/.opencode/bin/opencode" "$HOME/.local/bin/opencode" "/usr/local/bin/opencode" "/opt/homebrew/bin/opencode"; do
   if [ -x "$candidate" ]; then
@@ -190,8 +289,16 @@ fi
 exit 1
 `.trim()
 
-export async function resolveRemoteOpencode(target: SshTarget, opts?: RunSshOptions): Promise<string | null> {
-  const result = await runSsh(target, OPENCODE_LOOKUP_SCRIPT, opts)
+export async function resolveRemoteOpencode(
+  target: SshTarget,
+  opts?: RunSshOptions,
+  desktopVersion?: string,
+): Promise<string | null> {
+  // The build opencode-remote installed for this desktop version wins.
+  const managed = desktopVersion
+    ? `f=${remotePath(`~/.opencode-desktop/versions/${desktopVersion}/opencode`)}; if [ -x "$f" ]; then printf "%s\\n" "$f"; exit 0; fi\n`
+    : ""
+  const result = await runSsh(target, managed + OPENCODE_LOOKUP_SCRIPT, opts)
   return result.code === 0 ? firstLine(result.stdout) : null
 }
 
