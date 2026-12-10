@@ -84,14 +84,17 @@ export class GptProSessionCoordinator {
       !source ||
       source.generation !== this.state.generation ||
       !current ||
-      current.loading ||
       current.authRedirectLoop ||
       stamp(current) !== `${source.pageID}:${source.epoch}:${source.documentEpoch}:${source.url}`
-    )
+    ) {
+      this.log(
+        `session promotion rejected profile=${this.profileID} evidencePhase=${evidence.phase} currentPhase=${auth.phase} pageOpen=${!!current} redirectLoop=${current?.authRedirectLoop ?? false} generationMatch=${source?.generation === this.state.generation}`,
+      )
       throw new GptProOperationError(
         "page_changed",
         "Verified login evidence changed before profile promotion. No execution authority was migrated.",
       )
+    }
   }
   private publish() {
     this.state.revision++
@@ -204,12 +207,14 @@ export class GptProSessionCoordinator {
           return { phase: "unverified", checkedAt: this.now() }
         view = next
       }
-      if (view.loading) {
+      if (view.loading)
+        // Electron's isLoading() also covers subframe and resource loads that ChatGPT keeps issuing on a
+        // settled document. A real navigation bumps documentEpoch, which the post-check stamp comparison
+        // rejects, so a long-lived spinner is no reason to refuse a live check.
         this.log(
-          `session authentication loading did not settle profile=${this.profileID} pageID=${pageID(view)}; no session request dispatched`,
+          `session authentication loading did not settle profile=${this.profileID} pageID=${pageID(view)} documentEpoch=${view.documentEpoch ?? 0}; checking the current document anyway`,
         )
-        return { phase: "unverified", checkedAt: this.now() }
-      }
+      else this.log(`session authentication loading settled profile=${this.profileID} pageID=${pageID(view)}`)
     }
     const key = stamp(view)
     if (this.pending) {
@@ -227,6 +232,20 @@ export class GptProSessionCoordinator {
     } finally {
       if (this.pending?.task === task) this.pending = undefined
     }
+  }
+  /**
+   * Evidence belongs to one exact document. Loading state alone never invalidates it: Electron reports
+   * subframe/resource loads as loading, while real navigations bump documentEpoch or change the URL.
+   */
+  private staleReason(view: ViewState, generation: number, importVerification: boolean) {
+    if (this.importing && !importVerification) return "importing"
+    if (generation !== this.state.generation) return "generation"
+    const current = this.views().find((current) => pageID(current) === pageID(view))
+    if (!current) return "closed"
+    if (current.epoch !== view.epoch) return "epoch"
+    if ((current.documentEpoch ?? 0) !== (view.documentEpoch ?? 0)) return "document"
+    if (current.url !== view.url) return "url"
+    return undefined
   }
   private async inspect(view: ViewState, generation: number, importVerification = false): Promise<Authentication> {
     // A queued check may not have started when reconnect invalidates its generation.
@@ -263,15 +282,11 @@ export class GptProSessionCoordinator {
       else if (!isGptProOrigin(metadata.url) || isGptProLoginUrl(metadata.url))
         result = { phase: "unverified", checkedAt: this.now(), source }
       else {
-        const current = this.views().find((current) => pageID(current) === pageID(view))
-        if (
-          !current ||
-          current.loading ||
-          stamp(current) !== stamp(view) ||
-          generation !== this.state.generation ||
-          (this.importing && !importVerification)
-        ) {
-          this.log(`session authentication metadata stale profile=${this.profileID}; no session request dispatched`)
+        const stale = this.staleReason(view, generation, importVerification)
+        if (stale) {
+          this.log(
+            `session authentication metadata stale profile=${this.profileID} reason=${stale}; no session request dispatched`,
+          )
           return discard()
         }
         const auth = await readGptProAuthentication(cdp, this.log)
@@ -295,19 +310,17 @@ export class GptProSessionCoordinator {
     } catch {
       result.retryAt = this.now() + Math.min(60_000, 1000 * 2 ** Math.min(this.failures++, 6))
     }
-    const current = this.views().find((current) => pageID(current) === pageID(view))
-    if (
-      (this.importing && !importVerification) ||
-      generation !== this.state.generation ||
-      !current ||
-      current.loading ||
-      stamp(current) !== stamp(view)
-    ) {
+    const stale = this.staleReason(view, generation, importVerification)
+    if (stale) {
       this.log(
-        `session authentication discarded profile=${this.profileID} staleDocumentOrGeneration=true durationMs=${(performance.now() - start).toFixed(2)}`,
+        `session authentication discarded profile=${this.profileID} reason=${stale} resultPhase=${result.phase} durationMs=${(performance.now() - start).toFixed(2)}`,
       )
       return discard()
     }
+    const loading = this.views().find((current) => pageID(current) === pageID(view))?.loading ?? false
+    this.log(
+      `session authentication evidence accepted profile=${this.profileID} pageID=${pageID(view)} documentEpoch=${view.documentEpoch ?? 0} loading=${loading}`,
+    )
     if (result.phase === "authenticated") {
       this.failures = 0
       if (this.state.import.phase === "pending_verification") this.state.import = { phase: "verified" }
