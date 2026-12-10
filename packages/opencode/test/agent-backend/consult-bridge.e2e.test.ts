@@ -143,10 +143,12 @@ test("an ACP session agent can consult and ask the user through the real MCP bri
       }
     }
 
-    // A bridge call without a live projector must close its own message.
-    for (const [name, args, status] of [
-      ["task_list", {}, "completed"],
-      ["task_transcript", { task_id: "ses_missing" }, "error"],
+    // A channel session's bridge call outside an open turn is refused before
+    // any tool runs or any message is written.
+    const before = await request(`/session/${id}/message`)
+    for (const [name, args] of [
+      ["task_list", {}],
+      ["task_transcript", { task_id: "ses_missing" }],
     ] as const) {
       const call = await request("/agent-backend/bridge/call", {
         advisor: "codex",
@@ -154,13 +156,10 @@ test("an ACP session agent can consult and ask the user through the real MCP bri
         name,
         arguments: args,
       })
-      expect(call.isError).toBe(status === "error")
-      const messages = await request(`/session/${id}/message`)
-      const latest = messages.at(-1)
-      expect(latest.info).toMatchObject({ role: "assistant", finish: "stop", time: { completed: expect.any(Number) } })
-      expect(latest.parts).toHaveLength(1)
-      expect(latest.parts[0]).toMatchObject({ type: "tool", tool: name, state: { status } })
+      expect(call.isError).toBe(true)
+      expect(call.text).toContain("turn has ended")
     }
+    expect(await request(`/session/${id}/message`)).toHaveLength(before.length)
   } finally {
     clearTimeout(timeout)
     server.kill("SIGKILL")

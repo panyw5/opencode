@@ -10,6 +10,7 @@ type Target = {
   sessionID: string
   directory: string
   depth: number
+  connection?: string
   authorization?: string
 }
 
@@ -27,6 +28,7 @@ function target(env: NodeJS.ProcessEnv): Target {
     sessionID,
     directory,
     depth: Number(env[BRIDGE_ENV.depth] ?? 0) || 0,
+    ...(env[BRIDGE_ENV.connection] ? { connection: env[BRIDGE_ENV.connection] } : {}),
     ...(password ? { authorization: `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}` } : {}),
   }
 }
@@ -87,6 +89,7 @@ export async function serveToolBridge(env: NodeJS.ProcessEnv = process.env): Pro
           advisor: to.advisor,
           sessionID: to.sessionID,
           depth: to.depth,
+          ...(to.connection ? { connection: to.connection } : {}),
           name: request.params.name,
           arguments: request.params.arguments ?? {},
         },

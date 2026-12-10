@@ -2154,6 +2154,7 @@ export const layer = Layer.effect(
       }
       if (existing.channel) {
         yield* requireSessionOwner(input.sessionID, "channel-prompt")
+        yield* ensureBackgroundProSubscription()
         yield* elog.info("prompt routed to external channel", {
           sessionID: input.sessionID,
           advisor: existing.channel.advisor,

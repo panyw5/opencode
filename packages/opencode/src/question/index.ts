@@ -710,48 +710,72 @@ export const layer = Layer.effect(
       }
       const entry: PendingEntry = { info, deferred, phase: "registering" }
       pending.set(id, entry)
-      const persisted = yield* persistRequest({ request: info, waitForPart: false }).pipe(locked)
-      const supersededAtRegistration = yield* isSuperseded(info)
-      log.info("question registered", {
-        id,
-        sessionID: input.sessionID,
-        messageID: input.tool?.messageID,
-        persisted,
-        supersededAtRegistration,
-        expiresAt: info.expiresAt,
+      let asked = false
+      // The asker going away (turn closed, Stop, fiber interrupt) withdraws the
+      // question exactly once: settleRequest claims it, clears the persisted
+      // request from the tool part and publishes Rejected; a racing reply or
+      // timeout that claimed it first wins and this becomes a no-op.
+      const withdraw = Effect.gen(function* () {
+        if (pending.get(id) !== entry) return
+        if (!asked) {
+          pending.delete(id)
+          yield* clearPersistedRequest(info)
+          log.info("question withdrawn before asked", { id, sessionID: input.sessionID })
+          return
+        }
+        const settled = yield* settleRequest({ requestID: id, source: "withdrawn" }).pipe(
+          Effect.as(true),
+          Effect.catchTag("Question.NotFoundError", () => Effect.succeed(false)),
+        )
+        log.info("question withdrawn", { id, sessionID: input.sessionID, settled })
       })
-      if (supersededAtRegistration) {
-        if (pending.get(id) === entry) pending.delete(id)
-        yield* clearPersistedRequest(info)
-        log.info("rejecting question superseded before registration", {
+      return yield* Effect.gen(function* () {
+        const persisted = yield* persistRequest({ request: info, waitForPart: false }).pipe(locked)
+        const supersededAtRegistration = yield* isSuperseded(info)
+        log.info("question registered", {
           id,
           sessionID: input.sessionID,
           messageID: input.tool?.messageID,
+          persisted,
+          supersededAtRegistration,
+          expiresAt: info.expiresAt,
         })
-        return yield* new RejectedError()
-      }
-      yield* bus.publish(Event.Asked, info)
-      if (pending.get(id) === entry) {
-        entry.phase = "active"
-        // Close the narrow window where a newer message is written after the
-        // registration check but before Asked is published. Active entries are
-        // rejected through the normal event path, preserving Asked -> Rejected.
-        yield* expireSuperseded({ sessionID: input.sessionID })
-      }
-      if (!persisted && info.tool) yield* persistRequest({ request: info, waitForPart: true }).pipe(locked)
+        if (supersededAtRegistration) {
+          if (pending.get(id) === entry) pending.delete(id)
+          yield* clearPersistedRequest(info)
+          log.info("rejecting question superseded before registration", {
+            id,
+            sessionID: input.sessionID,
+            messageID: input.tool?.messageID,
+          })
+          return yield* new RejectedError()
+        }
+        yield* bus.publish(Event.Asked, info)
+        asked = true
+        if (pending.get(id) === entry) {
+          entry.phase = "active"
+          // Close the narrow window where a newer message is written after the
+          // registration check but before Asked is published. Active entries are
+          // rejected through the normal event path, preserving Asked -> Rejected.
+          yield* expireSuperseded({ sessionID: input.sessionID })
+        }
+        if (!persisted && info.tool) yield* persistRequest({ request: info, waitForPart: true }).pipe(locked)
 
-      return yield* Effect.ensuring(
-        Deferred.await(deferred),
-        Effect.sync(() => {
-          pending.delete(id)
-        }),
+        return yield* Deferred.await(deferred)
+      }).pipe(
+        Effect.onInterrupt(() => withdraw),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (pending.get(id) === entry) pending.delete(id)
+          }),
+        ),
       )
     })
 
     const settleRequest = Effect.fn("Question.settleRequest")(
       function* (input: {
         requestID: QuestionID
-        source: "reply" | "reject" | "timeout" | "superseded"
+        source: "reply" | "reject" | "timeout" | "superseded" | "withdrawn"
         answers?: ReadonlyArray<Answer>
         request?: Request
       }) {

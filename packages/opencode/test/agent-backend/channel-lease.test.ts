@@ -149,12 +149,54 @@ describe("SessionChannel location lease", () => {
           "ACP channel turn did not enter busy state",
         )
         yield* expectLeases(lifecycle, ctx.location.id, 1)
+        yield* channel.recover(session.id)
+        expect((yield* status.get(session.id)).type).toBe("busy")
 
         yield* channel.cancel(session.id)
         yield* Fiber.join(promptFiber)
 
         yield* expectLeases(lifecycle, ctx.location.id, 0)
         yield* channel.dispose(session.id)
+      }),
+    { git: true, config: fixtureConfig },
+    { timeout: 30000 },
+  )
+
+  it.instance(
+    "recovers a persisted unfinished reply without replaying the prompt, and can send a new turn",
+    () =>
+      Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const channel = yield* SessionChannel.Service
+
+        for (const action of ["read", "stop"] as const) {
+          const session = yield* sessions.create({ channel: { kind: "acp", advisor: "antigravity" } })
+          const first = yield* channel.prompt({ sessionID: session.id, parts: [{ type: "text", text: "first" }] })
+          if (first.info.role !== "assistant") throw new Error("Expected an ACP assistant reply")
+          yield* channel.dispose(session.id)
+          // A sidecar killed mid-stream leaves this persisted shape without an owner.
+          yield* sessions.updateMessage({ ...first.info, time: { created: first.info.time.created } })
+          if (action === "read") yield* channel.recover(session.id)
+          else {
+            yield* channel.options(session.id) // The UI may have loaded an idle client already.
+            yield* channel.cancel(session.id)
+          }
+
+          const recovered = yield* sessions.messages({ sessionID: session.id })
+          expect(recovered).toHaveLength(2)
+          const reply = recovered.find((item) => item.info.id === first.info.id)
+          if (reply?.info.role !== "assistant") throw new Error("Expected the original ACP reply")
+          expect(reply.info.error?.name).toBe("MessageAbortedError")
+          expect(reply.info.time.completed).toBeNumber()
+          expect(reply.parts).toEqual(first.parts)
+
+          const next = yield* channel.prompt({ sessionID: session.id, parts: [{ type: "text", text: "loaded" }] })
+          expect(next.info.id).not.toBe(first.info.id)
+          const acpSessionID = (yield* sessions.get(session.id)).channel?.acpSessionID
+          expect(acpSessionID).toBeString()
+          expect(next.parts.some((part) => part.type === "text" && part.text === `SESSION=${acpSessionID}`)).toBe(true)
+          yield* channel.dispose(session.id)
+        }
       }),
     { git: true, config: fixtureConfig },
     { timeout: 30000 },

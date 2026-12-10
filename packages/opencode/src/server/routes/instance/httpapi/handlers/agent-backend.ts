@@ -186,6 +186,7 @@ export const agentBackendHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent
           depth: ctx.payload.depth ?? 0,
           name: ctx.payload.name,
           arguments: ctx.payload.arguments,
+          connection: ctx.payload.connection,
         }).pipe(Effect.mapError(mapped)),
       )
   }),

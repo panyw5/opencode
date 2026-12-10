@@ -942,6 +942,15 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       return yield* summary.diff({ sessionID: ctx.params.sessionID, messageID: ctx.query.messageID })
     })
 
+    const recoverBeforeHistoryRead = Effect.fn("SessionHttpApi.recoverBeforeHistoryRead")(function* (current: Session.Info) {
+      if (current.external) return yield* external.control(current, "status").pipe(Effect.orDie)
+      if (current.channel) return yield* channelSvc.recover(current.id)
+      if ((yield* statusSvc.get(current.id)).type !== "idle") return
+      yield* session.finalizeOrphanedAssistant(current.id, {
+        staleAfterMs: Session.ORPHANED_ASSISTANT_STALE_AFTER_MS,
+      })
+    })
+
     const messages = Effect.fn("SessionHttpApi.messages")(function* (ctx: {
       params: { sessionID: SessionID }
       query: typeof MessagesQuery.Type
@@ -956,13 +965,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       }
       const current = yield* requireSession(ctx.params.sessionID)
       if (!current.external) yield* summary.repair(ctx.params.sessionID)
-      if (current.external) {
-        yield* external.control(current, "status").pipe(Effect.orDie)
-      } else if ((yield* statusSvc.get(ctx.params.sessionID)).type === "idle") {
-        yield* session.finalizeOrphanedAssistant(ctx.params.sessionID, {
-          staleAfterMs: Session.ORPHANED_ASSISTANT_STALE_AFTER_MS,
-        })
-      }
+      yield* recoverBeforeHistoryRead(current)
       if (ctx.query.limit === undefined || ctx.query.limit === 0) {
         return yield* SessionError.mapStorageNotFound(session.messages({ sessionID: ctx.params.sessionID }))
       }
@@ -1015,13 +1018,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     }) {
       const current = yield* requireSession(ctx.params.sessionID)
       if (!current.external) yield* summary.repair(ctx.params.sessionID)
-      if (current.external) {
-        yield* external.control(current, "status").pipe(Effect.orDie)
-      } else if ((yield* statusSvc.get(ctx.params.sessionID)).type === "idle") {
-        yield* session.finalizeOrphanedAssistant(ctx.params.sessionID, {
-          staleAfterMs: Session.ORPHANED_ASSISTANT_STALE_AFTER_MS,
-        })
-      }
+      yield* recoverBeforeHistoryRead(current)
 
       const limit = ctx.query.limit === undefined || ctx.query.limit === 0 ? undefined : ctx.query.limit
       const [pageResult, childList, todoList, userIndex] = yield* Effect.all(

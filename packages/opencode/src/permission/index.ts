@@ -286,8 +286,13 @@ export const layer = Layer.effect(
       yield* bus.publish(Event.Asked, info)
       return yield* Effect.ensuring(
         Deferred.await(deferred),
-        Effect.sync(() => {
-          pending.delete(id)
+        Effect.gen(function* () {
+          // reply() removes the entry before publishing, so a remaining entry
+          // means the asker went away (interrupt/cancel) without an answer.
+          // Map.delete is the single claim point, so the event fires once.
+          if (!pending.delete(id)) return
+          log.info("withdrawn", { id, sessionID: info.sessionID, permission: info.permission })
+          yield* bus.publish(Event.Replied, { sessionID: info.sessionID, requestID: id, reply: "reject" })
         }),
       )
     })

@@ -306,3 +306,42 @@ describe("transcript projector chunk closure", () => {
       }),
   )
 })
+
+describe("transcript projector unconfirmed tools", () => {
+  it.instance("never shows an agent tool completed unless the agent confirmed it", () =>
+    Effect.gen(function* () {
+      const session = yield* SessionNs.Service
+      const info = yield* session.create({})
+      const projector = makeTranscriptProjector({
+        sessions: session,
+        statuses,
+        session: info,
+        agent: "antigravity",
+        model: ref,
+        initialText: "question",
+        userItems: "ignore",
+        finalIdle: false,
+      })
+      const items = [
+        { id: "1:tool:open", kind: "tool", title: "edit", status: "running" },
+        { id: "1:tool:queued", kind: "tool", title: "read", status: "pending" },
+        { id: "1:tool:failed", kind: "tool", title: "ls", status: "error", text: "denied" },
+        { id: "1:tool:done", kind: "tool", title: "grep", status: "completed", text: "ok" },
+      ]
+      yield* projector.apply(items)
+      let parts = toolParts(yield* session.messages({ sessionID: info.id }))
+      expect(parts.map((part) => part.state.status)).toEqual(["running", "running", "error", "completed"])
+
+      // Turn ends (Stop/timeout) before the agent confirmed the open calls.
+      yield* projector.apply(items, true)
+      parts = toolParts(yield* session.messages({ sessionID: info.id }))
+      expect(parts.map((part) => part.state.status)).toEqual(["error", "error", "error", "completed"])
+      const open = parts[0]!.state
+      expect(open.status === "error" && open.error).toContain("before the agent confirmed")
+      const failed = parts[2]!.state
+      expect(failed.status === "error" && failed.error).toBe("denied")
+
+      yield* session.remove(info.id)
+    }),
+  )
+})

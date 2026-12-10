@@ -8,7 +8,7 @@ import { PermissionID } from "../../src/permission/schema"
 import { InstanceBootstrap } from "../../src/project/bootstrap-service"
 import { InstanceStore } from "../../src/project/instance-store"
 import { TestInstance, tmpdirScoped } from "../fixture/fixture"
-import { testEffect } from "../lib/effect"
+import { pollWithTimeout, testEffect } from "../lib/effect"
 import { MessageID, SessionID } from "../../src/session/schema"
 import { ScheduledTaskUnattended } from "../../src/scheduled-task/unattended"
 import { InstanceState } from "../../src/effect/instance-state"
@@ -1290,6 +1290,84 @@ it.instance(
       const exit = yield* Fiber.await(fiber)
       expect(Exit.isFailure(exit)).toBe(true)
       if (Exit.isFailure(exit)) expect(Cause.squash(exit.cause)).toBeInstanceOf(Permission.RejectedError)
+    }),
+  { git: true },
+)
+
+// Bus callbacks run asynchronously in publish order; a sentinel published
+// after the action proves every earlier event has already been delivered.
+const drainReplied = (seen: ReadonlyArray<{ requestID: PermissionID }>) =>
+  Effect.gen(function* () {
+    const bus = yield* Bus.Service
+    const marker = PermissionID.make("per_sentinel")
+    yield* bus.publish(Permission.Event.Replied, {
+      sessionID: SessionID.make("session_sentinel"),
+      requestID: marker,
+      reply: "reject",
+    })
+    yield* pollWithTimeout(
+      Effect.sync(() => (seen.some((item) => item.requestID === marker) ? true : undefined)),
+      "sentinel replied event was not delivered",
+    )
+    return seen.filter((item) => item.requestID !== marker)
+  })
+
+it.instance(
+  "withdrawing an unanswered ask publishes exactly one replied event and blocks late replies",
+  () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const seen: Array<{ requestID: PermissionID; reply: Permission.Reply }> = []
+      const unsub = yield* bus.subscribeCallback(Permission.Event.Replied, (event) => {
+        seen.push({ requestID: event.properties.requestID, reply: event.properties.reply })
+      })
+      yield* Effect.addFinalizer(() => Effect.sync(unsub))
+
+      const fiber = yield* ask({
+        id: PermissionID.make("per_withdraw"),
+        sessionID: SessionID.make("session_withdraw"),
+        permission: "bash",
+        patterns: ["ls"],
+        metadata: {},
+        always: [],
+        ruleset: [],
+      }).pipe(Effect.forkScoped)
+      yield* waitForPending(1)
+
+      yield* Fiber.interrupt(fiber)
+      expect(yield* list()).toHaveLength(0)
+      const late = yield* reply({ requestID: PermissionID.make("per_withdraw"), reply: "once" }).pipe(Effect.exit)
+      expect(Exit.isFailure(late)).toBe(true)
+      expect(yield* drainReplied(seen)).toEqual([{ requestID: PermissionID.make("per_withdraw"), reply: "reject" }])
+    }),
+  { git: true },
+)
+
+it.instance(
+  "an answered ask that is later interrupted does not publish a second replied event",
+  () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const seen: Array<{ requestID: PermissionID; reply: Permission.Reply }> = []
+      const unsub = yield* bus.subscribeCallback(Permission.Event.Replied, (event) => {
+        seen.push({ requestID: event.properties.requestID, reply: event.properties.reply })
+      })
+      yield* Effect.addFinalizer(() => Effect.sync(unsub))
+
+      const fiber = yield* ask({
+        id: PermissionID.make("per_answered"),
+        sessionID: SessionID.make("session_answered"),
+        permission: "bash",
+        patterns: ["ls"],
+        metadata: {},
+        always: [],
+        ruleset: [],
+      }).pipe(Effect.forkScoped)
+      yield* waitForPending(1)
+
+      yield* reply({ requestID: PermissionID.make("per_answered"), reply: "once" })
+      yield* Fiber.interrupt(fiber)
+      expect(yield* drainReplied(seen)).toEqual([{ requestID: PermissionID.make("per_answered"), reply: "once" }])
     }),
   { git: true },
 )

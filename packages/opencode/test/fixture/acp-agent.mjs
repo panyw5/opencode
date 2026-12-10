@@ -5,6 +5,10 @@ import { setTimeout as delay } from "node:timers/promises"
 let sessionId = `acp-fixture-${process.pid}`
 let turn = 0
 let pendingPermission
+/** A prompt left open by the "stall-*" scenarios; answered on cancel (ack) or only when the next prompt arrives (ignore). */
+let stalled
+/** Spec-compliant "hang": answers session/prompt only after session/cancel. */
+let hanging
 let authenticated = false
 let mcpNames = []
 let model = "fixture/default"
@@ -170,10 +174,40 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (params.configId === "model") model = params.value
     reply(id, { configOptions: [] })
   }
-  else if (method === "session/cancel") record({ cancelled: true })
+  else if (method === "session/cancel") {
+    record({ cancelled: true })
+    if (hanging !== undefined) {
+      reply(hanging, { stopReason: "cancelled" })
+      hanging = undefined
+    }
+    if (stalled?.mode === "ack") {
+      const pending = stalled
+      stalled = undefined
+      setTimeout(() => {
+        text("OLD_A_LATE")
+        reply(pending.id, { stopReason: "cancelled" })
+      }, 150)
+    }
+  }
   else if (method === "session/prompt") {
     const prompt = params.prompt[0].text
     turn++
+    if (stalled) {
+      // Reproduces an agent that only finishes the cancelled prompt once the next one arrives.
+      text("OLD_A_LATE")
+      reply(stalled.id, { stopReason: "cancelled" })
+      stalled = undefined
+    }
+    if (prompt === "stall-ack" || prompt === "stall-ignore") {
+      stalled = { id, mode: prompt === "stall-ack" ? "ack" : "ignore" }
+      text(`OLD_A_START pid=${process.pid}`)
+      continue
+    }
+    if (prompt === "pid") {
+      text(`PID=${process.pid}`)
+      reply(id, { stopReason: "end_turn" })
+      continue
+    }
     if (prompt === "exit") process.exit(3)
     if (prompt === "bad") {
       process.stdout.write("not-json\n")
@@ -255,7 +289,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (process.env.ACP_FIXTURE_SESSION_TITLE) {
       update({ sessionUpdate: "session_info_update", title: process.env.ACP_FIXTURE_SESSION_TITLE })
     }
-    if (prompt === "hang") continue
+    if (prompt === "hang") {
+      hanging = id
+      continue
+    }
     update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "FOREIGN" } }, "foreign")
     text(`ACP_REPLY_${turn}: `)
     update({

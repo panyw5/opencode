@@ -1,4 +1,4 @@
-import { Cause, Effect } from "effect"
+import { Cause, Effect, Exit } from "effect"
 import { ulid } from "ulid"
 import * as Log from "@opencode-ai/core/util/log"
 import { Agent } from "@/agent/agent"
@@ -13,6 +13,7 @@ import { ToolRegistry } from "@/tool/registry"
 import { ToolJsonSchema } from "@/tool/json-schema"
 import type { Tool } from "@/tool/tool"
 import { ToolExposure } from "./tool-exposure"
+import { AcpTurn } from "./turn"
 
 const log = Log.create({ service: "agent-backend.tool-host" })
 
@@ -117,13 +118,56 @@ function images(attachments: Tool.ExecuteResult["attachments"]) {
   return out
 }
 
-export const call = Effect.fn("AgentToolHost.call")(function* (input: {
+type CallInput = {
   advisor: string
   sessionID: SessionID
   depth: number
   name: string
   arguments: unknown
-}) {
+  /** Bridge process token; matches the channel connection that spawned the bridge. */
+  connection?: string
+}
+
+/**
+ * Entry point for opencode-tools bridge calls. Calls for a session bound to an
+ * ACP channel run only inside that session's open turn and are interrupted
+ * when the turn closes, even if the agent never cancels its MCP request.
+ * Other sessions (external consults) keep the standalone path.
+ */
+export const call = Effect.fn("AgentToolHost.call")(function* (input: CallInput) {
+  const sessions = yield* Session.Service
+  const session = yield* sessions.get(input.sessionID)
+  if (!session.channel) return yield* execute(input, sinks.get(input.sessionID))
+  const admission = AcpTurn.admit(input.sessionID, input.connection)
+  if (!("turn" in admission)) {
+    log.warn("call refused: no open turn", {
+      advisor: input.advisor,
+      sessionID: input.sessionID,
+      tool: input.name,
+      reason: admission.reason,
+      connection: input.connection === undefined ? "unknown" : "present",
+    })
+    return failure(
+      admission.reason === "foreign-connection"
+        ? "This tool call came from a retired agent connection and was not run."
+        : "The OpenCode turn has ended; this tool call was not run.",
+    )
+  }
+  const turn = admission.turn
+  log.info("call admitted", { sessionID: input.sessionID, turn: turn.id, tool: input.name })
+  const exit = yield* AcpTurn.track(turn, execute(input, turn.sink))
+  if (Exit.isSuccess(exit)) return exit.value
+  if (Cause.hasInterruptsOnly(exit.cause)) {
+    log.info("call interrupted by turn close", { sessionID: input.sessionID, turn: turn.id, tool: input.name })
+    return failure("The OpenCode turn ended before this tool returned a result.")
+  }
+  return yield* Effect.failCause(exit.cause)
+})
+
+const execute = Effect.fn("AgentToolHost.execute")(function* (
+  input: CallInput,
+  sink: (() => Effect.Effect<MessageID>) | undefined,
+) {
   const registry = yield* ToolRegistry.Service
   const sessions = yield* Session.Service
   const permission = yield* Permission.Service
@@ -145,7 +189,6 @@ export const call = Effect.fn("AgentToolHost.call")(function* (input: {
   const args =
     input.arguments && typeof input.arguments === "object" ? (input.arguments as Record<string, unknown>) : {}
 
-  const sink = sinks.get(input.sessionID)
   const messageID = sink
     ? yield* sink()
     : (yield* Effect.acquireRelease(

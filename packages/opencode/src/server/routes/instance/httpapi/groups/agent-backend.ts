@@ -158,7 +158,12 @@ export const AgentBackendApi = HttpApi.make("agent-backend").add(
       ),
       HttpApiEndpoint.post("bridgeCall", "/agent-backend/bridge/call", {
         query: WorkspaceRoutingQuery,
-        payload: Schema.Struct({ ...BridgeTarget.fields, name: Schema.String, arguments: Schema.Unknown }),
+        payload: Schema.Struct({
+          ...BridgeTarget.fields,
+          connection: Schema.optional(Schema.String),
+          name: Schema.String,
+          arguments: Schema.Unknown,
+        }),
         success: BridgeResult,
         error: errors,
       }).annotateMerge(

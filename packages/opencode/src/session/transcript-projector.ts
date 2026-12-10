@@ -177,7 +177,12 @@ export function makeTranscriptProjector(input: {
             // Agent titles can carry multi-line payloads (e.g. agy puts the whole
             // command body in the tool title) — keep the display line short.
             const title = (item.title ?? item.kind).split("\n", 1)[0].slice(0, 160)
-            const running = !final && (item.status === "running" || item.status === "pending")
+            const open = item.status === "running" || item.status === "pending"
+            const running = !final && open
+            // The agent never confirmed this call before the turn ended (Stop,
+            // timeout, crash), or reported it failed: never show it completed.
+            const unconfirmed = final && open
+            const failed = unconfirmed || item.status === "error"
             const metadata = { external: true, title, status: item.status }
             const end = ref.end ?? Date.now()
             yield* sessions.updatePart({
@@ -193,14 +198,24 @@ export function makeTranscriptProjector(input: {
                     metadata: { ...metadata, output: item.text ?? "" },
                     time: { start: ref.start },
                   }
-                : {
-                    status: "completed",
-                    input: {},
-                    title,
-                    output: item.text ?? "",
-                    metadata,
-                    time: { start: ref.start, end },
-                  },
+                : failed
+                  ? {
+                      status: "error",
+                      input: {},
+                      error: unconfirmed
+                        ? "The turn ended before the agent confirmed this tool call"
+                        : item.text || "Tool call failed",
+                      metadata: { ...metadata, ...(unconfirmed ? { unconfirmed: true } : {}), output: item.text ?? "" },
+                      time: { start: ref.start, end },
+                    }
+                  : {
+                      status: "completed",
+                      input: {},
+                      title,
+                      output: item.text ?? "",
+                      metadata,
+                      time: { start: ref.start, end },
+                    },
             })
             if (backgroundShells && item.kind === "command") {
               if (backgrounded) observedShells.add(key)
@@ -213,7 +228,7 @@ export function makeTranscriptProjector(input: {
                   command: title,
                   cwd: session.directory,
                   description: title,
-                  status: running ? "running" : item.status === "error" ? "error" : "completed",
+                  status: running ? "running" : failed ? "error" : "completed",
                   startedAt: ref.start,
                   ...(running ? {} : { endedAt: end }),
                   outputTail: item.text ?? "",
