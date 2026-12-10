@@ -83,6 +83,7 @@ packages/opencode/bin/.opencode
 .workbuddy/
 .playwright-mcp/
 .zcode/
+.kiro/
 opencode.db
 sidecar.js
 
