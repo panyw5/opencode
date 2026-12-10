@@ -459,3 +459,41 @@
     transition: none;
   }
 }
+
+.home-agent-quota-grid {
+  column-width: 17rem;
+  column-gap: 0.75rem;
+}
+
+.home-agent-quota-card {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.375rem;
+  margin-bottom: 0.75rem;
+  break-inside: avoid;
+  padding: 0.75rem;
+  border: 1px solid var(--home-border);
+  border-radius: 0.75rem;
+}
+
+.home-dashboard-columns > [aria-labelledby="home-agent-quota"] {
+  grid-column: 1 / -1;
+  order: 2;
+}
+
+@container (min-width: 1440px) {
+  .home-dashboard-columns > [aria-labelledby="home-agent-quota"] {
+    grid-row: 3;
+    order: 0;
+  }
+
+  .home-session-stack {
+    grid-row: 4;
+  }
+
+  [aria-labelledby="home-recent-project-tasks"],
+  [aria-labelledby="home-upcoming-tasks"] {
+    grid-row: 4;
+  }
+}

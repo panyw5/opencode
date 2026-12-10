@@ -32,6 +32,7 @@ import { usePlatform } from "@/context/platform"
 import { useServer } from "@/context/server"
 import { sessionTabsTargetHref, useSessionTabs } from "@/context/session-tabs"
 import { HomePathInput } from "@/pages/home-path-input"
+import HomeAgentQuota from "@/pages/home-agent-quota"
 import HomeResourceUsage from "@/pages/home-resource-usage"
 import { ProjectTaskDetailDialog } from "@/pages/layout/project-tasks-panel"
 import { newSessionProjectLabel } from "@/pages/layout/helpers"
@@ -685,6 +686,7 @@ export default function Home() {
         </section>
 
         <div class="home-dashboard-columns mt-6">
+          <HomeAgentQuota />
           <div class="home-dashboard-column">
             <div class="home-session-stack">
               <Show when={dashboard.favoritesLoading || dashboard.favoritesError || dashboard.favorites.length > 0}>

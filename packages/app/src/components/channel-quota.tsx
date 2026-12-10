@@ -122,8 +122,8 @@ export function fetchChannelQuota(sdk: QuotaClient, advisor: string, options?: {
 }
 
 /** Reactive access + background polling for one or more ACP advisors' account quota. */
-export function useChannelQuotas(advisors: () => readonly string[]) {
-  const sdk = useSDK()
+export function useChannelQuotas(advisors: () => readonly string[], source?: QuotaClient) {
+  const sdk = source ?? useSDK()
 
   const supported = createMemo(() => {
     const seen = new Set<string>()
