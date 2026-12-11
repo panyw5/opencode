@@ -18,6 +18,7 @@ import {
 import { createMediaQuery } from "@solid-primitives/media"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { useLocal } from "@/context/local"
+import { useSessionTabs } from "@/context/session-tabs"
 import { focusCommandScope } from "@/context/command-focus"
 import { selectionFromLines, useFile, type FileSelection, type SelectedLineRange } from "@/context/file"
 import { createStore } from "solid-js/store"
@@ -220,6 +221,7 @@ export default function Page() {
   const terminal = useTerminal()
   const [searchParams, setSearchParams] = useSearchParams<{ prompt?: string }>()
   const { params, sessionKey, tabs, view } = useSessionLayout()
+  const sessionTabs = useSessionTabs()
   useComponentMountProfile(() => ({
     name: "SessionPage",
     session: params.id,
@@ -894,7 +896,20 @@ export default function Page() {
     onCleanup(() => document.removeEventListener("visibilitychange", resume))
   })
   onCleanup(cancelUserMessageIndex)
-  const sessionRenderOverlayStatus = () => sessionRenderState().overlay
+  // A tab click highlights its target and paints one frame before the router commits. A cold target then mounts
+  // its timeline in the same synchronous task as the overlay, so show the overlay in that pre-commit frame instead.
+  const pendingSwitchOverlay = createMemo(() => {
+    const target = sessionTabs.pendingTarget()
+    if (target?.type !== "session" || target.id === params.id) return false
+    const key = `${base64Encode(target.directory)}/${target.id}`
+    const resumable = !!keepAlive?.laidOut(key)
+    console.debug(
+      `[session-render] pending-switch target=${target.id} from=${params.id ?? "none"} resumable=${String(resumable)}`,
+    )
+    if (!resumable && params.id) markSessionProfile(params.id, "pending-switch-overlay", `target=${target.id}`)
+    return !resumable
+  })
+  const sessionRenderOverlayStatus = () => (pendingSwitchOverlay() ? "showing" : sessionRenderState().overlay)
   const historyMore = createMemo(() => {
     const id = params.id
     if (!id) return false
