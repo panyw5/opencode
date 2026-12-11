@@ -105,7 +105,7 @@ test("an ACP session agent can consult and ask the user through the real MCP bri
         parts: [{ type: "text", text: action === "reply" ? "ACP_QUESTION_FIXTURE" : "ACP_QUESTION_FIXTURE_REJECT" }],
       })
       try {
-        let pending: { id: string; sessionID: string; questions: unknown[] } | undefined
+        let pending: { id: string; sessionID: string; questions: unknown[]; expiresAt: number } | undefined
         await Promise.race([
           turn.then(() => { throw new Error("ACP turn ended without waiting for the user") }),
           (async () => {
@@ -120,6 +120,14 @@ test("an ACP session agent can consult and ask the user through the real MCP bri
         ])
         if (!pending) throw new Error("Missing pending question")
         expect(pending.questions).toContainEqual(expect.objectContaining({ question: "Which check should run next?" }))
+        if (action === "reply") {
+          const paused = await request(`/question/${pending.id}/focus`, { focused: true })
+          expect(paused.timeoutPause?.remaining).toBeGreaterThan(0)
+          expect(paused.expiresAt).toBeGreaterThan(pending.expiresAt)
+          // Cross the original deadline with the same MCP call still pending.
+          await Bun.sleep(Math.max(0, pending.expiresAt - Date.now()) + 100)
+          expect(await request("/question")).toContainEqual(expect.objectContaining({ id: pending.id }))
+        }
         await request(
           `/question/${pending.id}/${action}`,
           action === "reply" ? { answers: [["Review changes"]] } : undefined,
