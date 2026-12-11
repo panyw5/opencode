@@ -4,6 +4,7 @@ import { Button } from "@opencode-ai/ui/button"
 import { Icon } from "@opencode-ai/ui/icon"
 import { Switch } from "@opencode-ai/ui/switch"
 import { TextField } from "@opencode-ai/ui/text-field"
+import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { showToast } from "@opencode-ai/ui/toast"
 import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
@@ -262,11 +263,19 @@ export const SettingsSsh: Component = () => {
               <Switch checked={form().autoStart} onChange={(autoStart) => patch({ autoStart })}>
                 {language.t("settings.ssh.field.autoStart")}
               </Switch>
-              <div class="flex flex-col gap-1">
+              <div class="flex items-center gap-1.5">
                 <Switch checked={form().injectAuth} onChange={(injectAuth) => patch({ injectAuth })}>
                   {language.t("settings.ssh.field.injectAuth")}
                 </Switch>
-                <span class="text-12-regular text-text-weak">{language.t("settings.ssh.field.injectAuthHint")}</span>
+                <Tooltip value={language.t("settings.ssh.field.injectAuthHint")} placement="top">
+                  <span
+                    data-slot="ssh-inject-auth-help"
+                    class="flex text-text-weak"
+                    aria-label={language.t("settings.ssh.field.injectAuthHint")}
+                  >
+                    <Icon name="help" size="small" />
+                  </span>
+                </Tooltip>
               </div>
             </div>
             <p class="text-12-regular text-text-weak">
