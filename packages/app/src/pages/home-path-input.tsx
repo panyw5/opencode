@@ -177,6 +177,8 @@ export function HomePathInput(props: { home: string; onOpen: (directory: string)
   return (
     <div data-component="home-path-input" class="home-path-launcher relative">
       <div class="home-path-controls flex flex-col gap-2 sm:flex-row">
+        {/* Server picker and path field always share one 44px row. */}
+        <div data-slot="home-path-field-row" class="flex min-w-0 flex-1 items-center gap-2">
         <Show when={ssh}>
           <Select
             options={options()}
@@ -186,7 +188,7 @@ export function HomePathInput(props: { home: string; onOpen: (directory: string)
             onSelect={choose}
             variant="secondary"
             size="large"
-            triggerClass="home-path-server !h-11 max-w-48 shrink-0"
+            triggerClass="home-path-server !h-11 max-w-48 shrink-0 !rounded-lg"
             triggerProps={{ "aria-label": language.t("home.quickAdd.server"), "data-slot": "home-path-server" }}
             disabled={state.selecting}
           >
@@ -224,6 +226,7 @@ export function HomePathInput(props: { home: string; onOpen: (directory: string)
           onSubmit={(path) => void submit(path)}
           onBrowse={browse}
         />
+        </div>
         <Button
           size="large"
           variant="primary"
