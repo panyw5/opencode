@@ -35,7 +35,13 @@ import {
   type MessageProps,
   type UserActions,
 } from "@opencode-ai/ui/message-part"
-import { hydrateCachedViewportTools, markToolHydrationScrollActivity } from "./deferred-tool-helpers"
+import {
+  hydrateCachedViewportTools,
+  markToolHydrationScrollActivity,
+  markToolPartHydrated,
+  releaseToolPartHydration,
+  toolHydrationKey,
+} from "./deferred-tool-helpers"
 import { DeferredMessagePart } from "./deferred-tool-part"
 import { SessionRetry } from "@opencode-ai/ui/session-retry"
 import { ScrollView } from "@opencode-ai/ui/scroll-view"
@@ -2011,6 +2017,15 @@ export function MessageTimeline(props: {
       console.debug(
         `[tool-group] toggle sid=${sessionID()} key=${TimelineRow.key(input.item())} open=${value} virtualDetails=${refs().length}`,
       )
+      // An explicit expand already says "show these cards": mark the detail
+      // parts before their rows mount so they render as real cards instead of
+      // skeletons waiting for IntersectionObserver + per-frame hydration.
+      const hydrationSessionID = sessionID() ?? input.item().userMessageID
+      for (const ref of refs()) {
+        const key = toolHydrationKey(hydrationSessionID, ref.partID)
+        if (value) markToolPartHydrated(key, "group")
+        else releaseToolPartHydration(key, "group")
+      }
       setExpandedToolGroups(TimelineRow.key(input.item()), value)
     }
 
