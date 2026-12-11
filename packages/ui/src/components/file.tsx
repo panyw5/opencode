@@ -23,6 +23,7 @@ import {
   createMemo,
   createSignal,
   type JSX,
+  mergeProps,
   on,
   onCleanup,
   onMount,
@@ -1183,6 +1184,7 @@ function SourceViewer<T>(props: SourceProps<T>) {
     const isVirtual = virtual()
 
     const virtualizer = virtuals.get()
+    console.debug(`[file-viewer] full-render name=${local.file.name} bytes=${String(text().length)}`)
 
     renderViewer({
       viewer,
@@ -1316,7 +1318,9 @@ function TextViewer<T>(props: TextFileProps<T>) {
           </>
         </FloatingFileActions>
       )
-    return SourceViewer<T>({ ...props, head: sourceBar })
+    // Object spread would snapshot every prop getter: the viewer would miss content updates, and the eager
+    // reads would subscribe the caller's scope so each new content object rebuilt this whole viewer.
+    return SourceViewer<T>(mergeProps(props, { head: sourceBar }))
   }
 
   const [mode, setMode] = createSignal<"preview" | "source">("preview")
@@ -1754,17 +1758,29 @@ export function File<T>(props: FileProps<T>) {
     if (mediaKindFromPath(props.file.name) === "svg") {
       return TextViewer(props)
     }
+    // TextViewer picks its markdown or source layout once at setup, so rebuild it only when that choice flips.
+    // Building it untracked keeps setup reads (props.file, props.media) from rebuilding it on every content load.
+    const markdown = createMemo(() => markdownFile(props.file.name))
     return (
-      <FileMedia
-        media={props.media}
-        fallback={() => TextViewer(props)}
-        openFolder={props.openFolder}
-        openWith={props.openWith}
-        copyPath={props.copyPath}
-        copyContent={props.copyContent}
-        copyPathCopied={props.copyPathCopied}
-        copyContentCopied={props.copyContentCopied}
-      />
+      <Show when={markdown() ? "markdown" : "source"} keyed>
+        {(layout) => (
+          <FileMedia
+            media={props.media}
+            fallback={() =>
+              untrack(() => {
+                console.debug(`[file-viewer] text-viewer-build name=${props.file.name} layout=${layout}`)
+                return TextViewer(props)
+              })
+            }
+            openFolder={props.openFolder}
+            openWith={props.openWith}
+            copyPath={props.copyPath}
+            copyContent={props.copyContent}
+            copyPathCopied={props.copyPathCopied}
+            copyContentCopied={props.copyContentCopied}
+          />
+        )}
+      </Show>
     )
   }
 
