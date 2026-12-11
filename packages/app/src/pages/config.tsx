@@ -3491,8 +3491,8 @@ function CustomEditor(props: {
         </div>
 
         <div class="config-scrollbar min-h-0 flex-1 overflow-y-auto p-4">
-          <div class="mx-auto flex max-w-[920px] flex-col gap-6">
-            <div class="grid gap-4 lg:grid-cols-2">
+          <div class="@container mx-auto flex max-w-[920px] flex-col gap-6">
+            <div class="config-provider-fields grid gap-4 @min-[36rem]:grid-cols-2">
               <TextField
                 autofocus={props.form.mode === "create"}
                 label={language.t("config.custom.field.providerID")}
@@ -3503,29 +3503,6 @@ function CustomEditor(props: {
                 validationState={props.form.err.providerID ? "invalid" : undefined}
                 error={props.form.err.providerID}
               />
-              <div class="flex w-full flex-col items-start gap-2">
-                <label class="text-12-medium text-text-weak">{language.t("config.custom.field.npm")}</label>
-                <Select
-                  options={npmOptions()}
-                  current={npmOptions().find((option) => option === selectedNpm())}
-                  onSelect={(value) => value && props.onField("npm", value)}
-                  variant="secondary"
-                  size="large"
-                  valueClass="font-mono text-13-regular"
-                  contentStyle={{
-                    "--select-list-max-height":
-                      "min(32rem, calc(var(--kb-popper-content-available-height, 100dvh) - 10px))",
-                  }}
-                  onOpenChange={(open) => {
-                    if (open)
-                      console.info(`[config] provider SDK menu opened options=${npmOptions().length} maxHeight=32rem`)
-                  }}
-                  triggerStyle={{ width: "100%", "justify-content": "space-between", transform: "none" }}
-                  triggerProps={{ "aria-label": language.t("config.custom.field.npm") }}
-                >
-                  {(option) => <span class="font-mono text-12-medium">{option}</span>}
-                </Select>
-              </div>
               <TextField
                 label={language.t("config.custom.field.name")}
                 placeholder={language.t("config.custom.field.namePlaceholder")}
@@ -3547,6 +3524,30 @@ function CustomEditor(props: {
                 validationState={props.form.err.baseURL ? "invalid" : undefined}
                 error={props.form.err.baseURL}
               />
+              <div class="flex min-w-0 flex-col gap-2">
+                <span data-slot="input-label">{language.t("config.custom.field.npm")}</span>
+                <Select
+                  options={npmOptions()}
+                  current={npmOptions().find((option) => option === selectedNpm())}
+                  onSelect={(value) => value && props.onField("npm", value)}
+                  variant="secondary"
+                  size="large"
+                  triggerClass="config-provider-port-trigger"
+                  valueClass="config-provider-port-value"
+                  contentStyle={{
+                    "--select-list-max-height":
+                      "min(32rem, calc(var(--kb-popper-content-available-height, 100dvh) - 10px))",
+                  }}
+                  onOpenChange={(open) => {
+                    if (open)
+                      console.info(`[config] provider SDK menu opened options=${npmOptions().length} maxHeight=32rem`)
+                  }}
+                  triggerStyle={{ width: "100%", "justify-content": "space-between", transform: "none" }}
+                  triggerProps={{ "aria-label": language.t("config.custom.field.npm") }}
+                >
+                  {(option) => <span class="config-provider-port-value">{option}</span>}
+                </Select>
+              </div>
             </div>
 
             <div class="space-y-2">

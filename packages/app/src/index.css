@@ -160,6 +160,19 @@
       padding-right: 4px;
     }
 
+    .config-provider-fields & [data-component="input"][data-variant="normal"] {
+      [data-slot="input-wrapper"] {
+        width: 100%;
+        max-width: none;
+      }
+
+      [data-slot="input-input"] {
+        field-sizing: fixed;
+        min-width: 0;
+        flex: 1;
+      }
+    }
+
     [data-slot="input-suffix"] {
       display: flex;
       padding-right: 4px;
@@ -245,8 +258,20 @@
     background-color: color-mix(in srgb, var(--text-base) 62%, transparent);
   }
 
-  [data-component="config-page"] [data-component="input"][data-variant="normal"] [data-slot="input-wrapper"] {
+  [data-component="config-page"] [data-component="input"][data-variant="normal"] [data-slot="input-wrapper"],
+  [data-component="config-page"] [data-component="button"].config-provider-port-trigger {
     min-height: 40px;
+  }
+
+  .config-provider-port-value {
+    font-family: var(--font-family-sans);
+    font-size: var(--font-size-base);
+    font-weight: var(--font-weight-regular);
+    line-height: var(--line-height-large);
+    letter-spacing: var(--letter-spacing-normal);
+  }
+
+  [data-component="config-page"] [data-component="input"][data-variant="normal"] [data-slot="input-wrapper"] {
     border-color: var(--border-weak-base);
     border-radius: var(--radius-xl);
     background-color: var(--background-base);

@@ -2914,7 +2914,7 @@ export const dict = {
   "config.custom.savingProvider": "正在保存",
   "config.custom.deleteStillConfigured": "提供商 {{provider}} 仍由项目配置或外部配置文件定义，无法在此处删除。",
   "config.custom.field.providerID": "提供商 ID",
-  "config.custom.field.npm": "NPM 包",
+  "config.custom.field.npm": "端口类型",
   "config.custom.field.name": "名称",
   "config.custom.field.namePlaceholder": "我的提供商",
   "config.custom.field.baseURL": "基础 URL",

@@ -3032,7 +3032,7 @@ export const dict = {
   "config.custom.deleteStillConfigured":
     "Provider {{provider}} is still defined by a project or external config file and could not be deleted here.",
   "config.custom.field.providerID": "provider id",
-  "config.custom.field.npm": "npm",
+  "config.custom.field.npm": "Port type",
   "config.custom.field.name": "name",
   "config.custom.field.namePlaceholder": "My Provider",
   "config.custom.field.baseURL": "baseURL",
