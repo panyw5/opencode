@@ -14,7 +14,7 @@ import {
 } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Dynamic } from "solid-js/web"
-import type { FileSearchHandle, FileScrollControl, FileScrollHandle } from "@opencode-ai/ui/file"
+import type { FileSearchHandle, FileScrollControl, FileScrollHandle, TextFileProps } from "@opencode-ai/ui/file"
 import { useFileComponent } from "@opencode-ai/ui/context/file"
 import {
   fileViewerTabKey,
@@ -25,7 +25,7 @@ import {
 } from "@opencode-ai/ui/file-viewer-registry"
 import { Icon } from "@opencode-ai/ui/icon"
 import { showToast } from "@opencode-ai/ui/toast"
-import { cloneSelectedLineRange, previewSelectedLines } from "@opencode-ai/ui/pierre/selection-bridge"
+import { cloneSelectedLineRange, lineInSelectedRange, previewSelectedLines } from "@opencode-ai/ui/pierre/selection-bridge"
 import { createLineCommentController } from "@opencode-ai/ui/line-comment-annotations"
 import { DropdownMenu } from "@opencode-ai/ui/dropdown-menu"
 import { IconButton } from "@opencode-ai/ui/icon-button"
@@ -135,7 +135,6 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
     if (!p) return
     return file.get(p)
   })
-  const md = createMemo(() => /\.(md|markdown|mdx)$/i.test(path() ?? ""))
   const pdf = createMemo(() => /\.pdf$/i.test(path() ?? ""))
   const contents = createMemo(() => state()?.content?.content ?? "")
   const fullPath = createMemo(() => {
@@ -582,6 +581,52 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
     ),
   })
 
+  const lineNumberActions: NonNullable<TextFileProps["lineNumberActions"]> = (line) => {
+    const p = path()
+    if (!p) return []
+    const selected = activeSelection()
+    const range =
+      selected && lineInSelectedRange(selected, line) ? cloneSelectedLineRange(selected) : { start: line, end: line }
+    const selection = selectionFromLines(range)
+    const { startLine, endLine } = selection
+    const copy = async (text: string) => {
+      try {
+        await navigator.clipboard.writeText(text)
+      } catch (error) {
+        console.warn(`[file-preview] copy lines failed path=${p} lines=${startLine}-${endLine}`, error)
+        showToast({ variant: "error", title: language.t("common.requestFailed") })
+      }
+    }
+
+    return [
+      {
+        label: language.t("session.selection.copyContent"),
+        icon: "copy-content",
+        onSelect: () => void copy(contents().split("\n").slice(startLine - 1, endLine).join("\n").replace(/\r$/, "")),
+      },
+      {
+        label: language.t("session.selection.copyLineNumber"),
+        icon: "code-lines",
+        onSelect: () => void copy(startLine === endLine ? String(startLine) : `${startLine}-${endLine}`),
+      },
+      {
+        label: language.t("session.selection.toPrompt"),
+        icon: "arrow-up",
+        onSelect: () => {
+          attachments.add(
+            { kind: "selection", path: p, selection, preview: selectionPreview(contents(), selection) },
+            { source: "file-line-menu" },
+          )
+        },
+      },
+      {
+        label: language.t("session.selection.commentToPrompt"),
+        icon: "comment",
+        onSelect: () => commentsUi.note.openDraft(range),
+      },
+    ]
+  }
+
   createEffect(() => {
     if (typeof window === "undefined") return
 
@@ -820,25 +865,17 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
           contents: contents(),
           cacheKey: cacheKey(),
         }}
-        enableLineSelection={!md()}
-        enableHoverUtility={!md()}
+        enableLineSelection
         selectedLines={activeSelection()}
-        commentedLines={md() ? [] : commentedLines()}
+        commentedLines={commentedLines()}
         onRendered={() => {
           queueRestore()
         }}
-        annotations={md() ? [] : commentsUi.annotations()}
-        renderAnnotation={md() ? undefined : commentsUi.renderAnnotation}
-        renderHoverUtility={md() ? undefined : commentsUi.renderHoverUtility}
-        onLineSelected={(range: SelectedLineRange | null) => {
-          if (md()) return
-          commentsUi.onLineSelected(range)
-        }}
-        onLineNumberSelectionEnd={commentsUi.onLineNumberSelectionEnd}
-        onLineSelectionEnd={(range: SelectedLineRange | null) => {
-          if (md()) return
-          commentsUi.onLineSelectionEnd(range)
-        }}
+        annotations={commentsUi.annotations()}
+        renderAnnotation={commentsUi.renderAnnotation}
+        onLineSelected={commentsUi.onLineSelected}
+        onLineSelectionEnd={commentsUi.onLineSelectionEnd}
+        lineNumberActions={lineNumberActions}
         search={search}
         scrollControl={scrollControl}
         class="select-text"
