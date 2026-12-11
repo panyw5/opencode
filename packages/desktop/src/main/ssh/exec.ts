@@ -299,6 +299,8 @@ export async function resolveRemoteOpencode(
     ? `f=${remotePath(`~/.opencode-desktop/versions/${desktopVersion}/opencode`)}; if [ -x "$f" ]; then printf "%s\\n" "$f"; exit 0; fi\n`
     : ""
   const result = await runSsh(target, managed + OPENCODE_LOOKUP_SCRIPT, opts)
+  // 255 = ssh itself failed (unreachable, auth): unknown, not "not installed".
+  if (result.code === 255) throw new Error(summarize(result.stderr) || `Cannot connect to ${target.raw}`)
   return result.code === 0 ? firstLine(result.stdout) : null
 }
 
