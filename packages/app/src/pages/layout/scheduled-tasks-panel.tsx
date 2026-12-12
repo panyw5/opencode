@@ -29,6 +29,7 @@ import {
 } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { CronExpressionField } from "@/components/cron-expression-field"
+import { boundFields, parseBounds, ScheduleBounds, scheduleLabel } from "@/components/schedule-bounds"
 import { TimezoneSelectField } from "@/components/timezone-select-field"
 import { MarkdownEditorField } from "@/components/markdown-editor-field"
 import { useGlobalSDK } from "@/context/global-sdk"
@@ -48,17 +49,6 @@ import {
 } from "./scheduled-tasks-panel-scope"
 
 const formatDate = (value?: number) => (value ? new Date(value).toLocaleString() : "-")
-
-function scheduleLabel(
-  schedule: ScheduledTaskSchedule,
-  t: (key: string, vars?: Record<string, string | number>) => string,
-) {
-  if (schedule.kind === "at") return formatDate(schedule.at)
-  if (schedule.kind === "every") {
-    return t("scheduled.schedule.every.interval", { count: Math.round(schedule.interval / 60_000) })
-  }
-  return `${schedule.expression}${schedule.timezone ? ` · ${schedule.timezone}` : ""}`
-}
 
 function statusTone(status?: ScheduledTask["lastStatus"] | ScheduledTaskRun["status"]) {
   if (status === "ok") return "text-text-success"
@@ -166,6 +156,8 @@ export type ScheduledTaskFormSnapshot = {
   sessionID: string
   scheduleKind: ScheduleKind
   at: string
+  startAt: string
+  endAt: string
   intervalMinutes: string
   cron: string
   timezone: string
@@ -193,6 +185,8 @@ function formSnapshot(state: {
   sessionID: string
   scheduleKind: ScheduleKind
   at: string
+  startAt: string
+  endAt: string
   intervalMinutes: string
   cron: string
   timezone: string
@@ -210,6 +204,8 @@ function formSnapshot(state: {
     sessionID: state.sessionID,
     scheduleKind: state.scheduleKind,
     at: state.at,
+    startAt: state.startAt,
+    endAt: state.endAt,
     intervalMinutes: state.intervalMinutes,
     cron: state.cron,
     timezone: state.timezone,
@@ -248,6 +244,7 @@ export function ScheduledTaskFormDialog(props: {
     executionMode: restored?.executionMode ?? task?.executionMode ?? ("automatic_session" as ExecutionMode),
     sessionID: restored?.sessionID ?? task?.sessionID ?? "",
     scheduleKind: restored?.scheduleKind ?? task?.schedule.kind ?? ("every" as ScheduleKind),
+    ...(restored ? { startAt: restored.startAt, endAt: restored.endAt } : boundFields(task?.schedule)),
     at:
       restored?.at ??
       (task?.schedule.kind === "at"
@@ -514,12 +511,14 @@ export function ScheduledTaskFormDialog(props: {
       const at = parseDateTimeLocal(state.at, timezone)
       return Number.isFinite(at) ? { kind: "at", at, timezone } : undefined
     }
+    const bounds = parseBounds(state)
+    if (!bounds) return
     if (state.scheduleKind === "every") {
       const interval = Number(state.intervalMinutes) * 60_000
-      return Number.isSafeInteger(interval) && interval > 0 ? { kind: "every", interval } : undefined
+      return Number.isSafeInteger(interval) && interval > 0 ? { kind: "every", interval, ...bounds } : undefined
     }
     if (!state.cron.trim()) return
-    return { kind: "cron", expression: state.cron.trim(), timezone: state.timezone.trim() || undefined }
+    return { kind: "cron", expression: state.cron.trim(), timezone: state.timezone.trim() || undefined, ...bounds }
   }
 
   async function save(event: SubmitEvent) {
@@ -815,6 +814,9 @@ export function ScheduledTaskFormDialog(props: {
                       onChange={(value) => setState("timezone", value)}
                     />
                   </Show>
+                  <Show when={state.scheduleKind !== "at"}>
+                    <ScheduleBounds fields={state} onChange={(key, value) => setState(key, value)} />
+                  </Show>
                 </div>
               </section>
 
@@ -921,7 +923,11 @@ export function ScheduledTaskFormDialog(props: {
               <Button type="button" variant="ghost" onClick={() => dialog.close()}>
                 {language.t("common.cancel")}
               </Button>
-              <Button type="submit" variant="primary" disabled={state.saving || state.pendingAction}>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={state.saving || state.pendingAction || (state.scheduleKind !== "at" && !parseBounds(state))}
+              >
                 {state.saving ? language.t("common.saving") : language.t("common.save")}
               </Button>
             </div>

@@ -44,6 +44,39 @@ beforeEach(() =>
 )
 
 describe("ScheduledTask service startup", () => {
+  it.live("does not launch a recently due occurrence after its end time", () =>
+    Effect.gen(function* () {
+      const now = Date.now()
+      const projectID = ProjectID.make(`scheduled-task-expired-${crypto.randomUUID()}`)
+      Database.use((db) =>
+        db
+          .insert(ProjectTable)
+          .values({ id: projectID, worktree: "/tmp", sandboxes: [], time_created: now, time_updated: now })
+          .run(),
+      )
+      const task = yield* ScheduledTaskRepository.create(
+        {
+          projectID,
+          directory: "/tmp",
+          name: "Expired",
+          prompt: "Expired",
+          schedule: { kind: "every", interval: 60_000, startAt: now - 1000, endAt: now },
+          agent: "build",
+          model: { providerID: "test", modelID: "test" },
+          unattended: true,
+        },
+        now - 2000,
+      )
+      yield* Layer.build(ScheduledTask.layer.pipe(Layer.provide(dependencies)))
+      const run = yield* pollWithTimeout(
+        ScheduledTaskRepository.listRuns(task.id, 1).pipe(Effect.map((runs) => runs[0])),
+        "expired occurrence was not recorded",
+      )
+      expect(run.status).toBe("missed")
+      expect((yield* ScheduledTaskRepository.get(task.id))?.enabled).toBe(false)
+    }),
+  )
+
   it.live("runs an occurrence that becomes due at startup exactly once", () =>
     Effect.gen(function* () {
       const now = Date.now()

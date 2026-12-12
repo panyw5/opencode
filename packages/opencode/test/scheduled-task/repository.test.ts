@@ -82,6 +82,24 @@ beforeEach(() => {
 })
 
 describe("ScheduledTaskRepository", () => {
+  test("persists, exhausts and clears recurrence bounds", async () => {
+    const task = await create(project("bounds"))
+    const schedule = { kind: "every", interval: 5000, startAt: now + 1000, endAt: now + 6000 } as const
+    const updated = await Effect.runPromise(ScheduledTaskRepository.update(task.id, { schedule }, now))
+    if (!updated) throw new Error("missing task")
+    expect(updated.schedule).toEqual(schedule)
+    expect(updated.nextRunAt).toBe(schedule.startAt)
+    await Effect.runPromise(ScheduledTaskRepository.advance(updated, schedule.startAt, schedule.startAt))
+    const done = await Effect.runPromise(ScheduledTaskRepository.get(task.id))
+    expect(done?.enabled).toBe(false)
+    expect(done?.nextRunAt).toBeUndefined()
+    const reset = await Effect.runPromise(
+      ScheduledTaskRepository.update(task.id, { schedule: { kind: "every", interval: 1000 }, enabled: true }, now),
+    )
+    expect(reset?.schedule).toEqual({ kind: "every", interval: 1000 })
+    expect(reset?.nextRunAt).toBe(now + 1000)
+  })
+
   test("persists the timezone for one-time schedules", async () => {
     const task = await create(project("one-time-timezone"), { timezone: "Asia/Shanghai" })
 

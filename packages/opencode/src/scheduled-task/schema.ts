@@ -20,6 +20,11 @@ export const ScheduledTaskRunID = runID.pipe(
   })),
 )
 
+const bounds = {
+  startAt: optionalOmitUndefined(NonNegativeInt),
+  endAt: optionalOmitUndefined(NonNegativeInt),
+}
+
 export const Schedule = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("at"),
@@ -29,11 +34,13 @@ export const Schedule = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("every"),
     interval: PositiveInt,
+    ...bounds,
   }),
   Schema.Struct({
     kind: Schema.Literal("cron"),
     expression: Schema.String,
     timezone: optionalOmitUndefined(Schema.String),
+    ...bounds,
   }),
 ]).annotate({ identifier: "ScheduledTaskSchedule" })
 export type Schedule = Types.DeepMutable<Schema.Schema.Type<typeof Schedule>>

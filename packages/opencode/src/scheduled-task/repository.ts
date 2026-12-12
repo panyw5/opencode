@@ -43,7 +43,7 @@ export function create(input: CreateInput & { locationID?: LocationID }, now = D
       session_id: input.sessionID,
       agent: input.agent,
       model: input.model,
-      enabled: input.enabled ?? true,
+      enabled: nextRunAt !== undefined,
       unattended: true,
       next_run_at: nextRunAt,
       time_created: now,
@@ -112,7 +112,10 @@ export function update(id: ScheduledTaskID, input: UpdateInput, now = Date.now()
         time_updated: now,
       }
       if (input.schedule) Object.assign(values, scheduleToRow(input.schedule))
-      if (reschedule) values.next_run_at = enabled ? ScheduledTaskSchedule.next(schedule, now) : null
+      if (reschedule) {
+        values.next_run_at = enabled ? (ScheduledTaskSchedule.next(schedule, now) ?? null) : null
+        values.enabled = values.next_run_at !== null
+      }
       const clean = Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined))
       db.update(ScheduledTaskTable).set(clean).where(eq(ScheduledTaskTable.id, id)).run()
       const row = db.select().from(ScheduledTaskTable).where(eq(ScheduledTaskTable.id, id)).get()
@@ -539,7 +542,7 @@ export function advance(task: Info, scheduledAt: number, now = Date.now()): Effe
       db
         .update(ScheduledTaskTable)
         .set({
-          enabled: task.schedule.kind === "at" ? false : task.enabled,
+          enabled: task.enabled && nextRunAt !== undefined,
           next_run_at: nextRunAt ?? null,
           time_updated: now,
         })
@@ -630,29 +633,45 @@ function runFromRow(row: RunRow): Run {
 }
 
 function scheduleToRow(schedule: Schedule) {
+  const bounds = {
+    schedule_start_at: schedule.kind === "at" ? null : (schedule.startAt ?? null),
+    schedule_end_at: schedule.kind === "at" ? null : (schedule.endAt ?? null),
+  }
   if (schedule.kind === "at") {
     return {
+      ...bounds,
       schedule_kind: schedule.kind,
       schedule_value: String(schedule.at),
       schedule_timezone: schedule.timezone ?? null,
     }
   }
   if (schedule.kind === "every") {
-    return { schedule_kind: schedule.kind, schedule_value: String(schedule.interval), schedule_timezone: null }
+    return {
+      ...bounds,
+      schedule_kind: schedule.kind,
+      schedule_value: String(schedule.interval),
+      schedule_timezone: null,
+    }
   }
   return {
+    ...bounds,
     schedule_kind: schedule.kind,
     schedule_value: schedule.expression,
     schedule_timezone: schedule.timezone ?? null,
   }
 }
 
-function scheduleFromRow(row: Pick<TaskRow, "schedule_kind" | "schedule_value" | "schedule_timezone">): Schedule {
+function scheduleFromRow(row: TaskRow): Schedule {
   if (row.schedule_kind === "at") {
     return { kind: "at", at: Number(row.schedule_value), timezone: row.schedule_timezone ?? undefined }
   }
-  if (row.schedule_kind === "every") return { kind: "every", interval: Number(row.schedule_value) }
+  const bounds = {
+    startAt: row.schedule_start_at ?? undefined,
+    endAt: row.schedule_end_at ?? undefined,
+  }
+  if (row.schedule_kind === "every") return { kind: "every", interval: Number(row.schedule_value), ...bounds }
   return {
+    ...bounds,
     kind: "cron",
     expression: row.schedule_value,
     timezone: row.schedule_timezone ?? undefined,

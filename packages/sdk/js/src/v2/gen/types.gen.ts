@@ -1197,11 +1197,15 @@ export type ScheduledTaskSchedule =
   | {
       kind: "every"
       interval: number
+      startAt?: number
+      endAt?: number
     }
   | {
       kind: "cron"
       expression: string
       timezone?: string
+      startAt?: number
+      endAt?: number
     }
 
 export type ScheduledTask = {

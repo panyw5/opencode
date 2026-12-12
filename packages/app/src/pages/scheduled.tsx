@@ -26,6 +26,7 @@ import { useModels } from "@/context/models"
 import { usePlatform } from "@/context/platform"
 import { decode64 } from "@/utils/base64"
 import { CronExpressionField } from "@/components/cron-expression-field"
+import { boundFields, parseBounds, ScheduleBounds, scheduleLabel } from "@/components/schedule-bounds"
 import { TimezoneSelectField } from "@/components/timezone-select-field"
 import { MarkdownEditorField } from "@/components/markdown-editor-field"
 import { projectOwner, workspaceKey } from "@/pages/layout/helpers"
@@ -51,17 +52,6 @@ type ModelOption = {
 }
 
 const formatDate = (value?: number) => (value ? new Date(value).toLocaleString() : "-")
-
-function scheduleLabel(
-  schedule: ScheduledTaskSchedule,
-  t: (key: string, vars?: Record<string, string | number>) => string,
-) {
-  if (schedule.kind === "at") return formatDate(schedule.at)
-  if (schedule.kind === "every") {
-    return t("scheduled.schedule.every.interval", { count: Math.round(schedule.interval / 60_000) })
-  }
-  return `${schedule.expression}${schedule.timezone ? ` · ${schedule.timezone}` : ""}`
-}
 
 function FieldLabel(props: { label: string; children: JSX.Element }): JSX.Element {
   return (
@@ -115,6 +105,7 @@ export default function Scheduled() {
     executionMode: "automatic_session" as ExecutionMode,
     sessionID: "",
     scheduleKind: "every" as ScheduleKind,
+    ...boundFields(),
     at: "",
     intervalMinutes: "60",
     cron: "0 9 * * 1-5",
@@ -228,6 +219,8 @@ export default function Scheduled() {
       state.executionMode,
       state.sessionID,
       state.scheduleKind,
+      state.startAt,
+      state.endAt,
       state.at,
       state.intervalMinutes,
       state.cron,
@@ -299,6 +292,7 @@ export default function Scheduled() {
       executionMode: task?.executionMode ?? "automatic_session",
       sessionID: task?.sessionID ?? "",
       scheduleKind: task?.schedule.kind ?? "every",
+      ...boundFields(task?.schedule),
       at:
         task?.schedule.kind === "at"
           ? formatDateTimeLocal(
@@ -343,13 +337,15 @@ export default function Scheduled() {
       if (!Number.isFinite(at)) return
       return { kind: "at", at, timezone }
     }
+    const bounds = parseBounds(state)
+    if (!bounds) return
     if (state.scheduleKind === "every") {
       const interval = Number(state.intervalMinutes) * 60_000
       if (!Number.isSafeInteger(interval) || interval <= 0) return
-      return { kind: "every", interval }
+      return { kind: "every", interval, ...bounds }
     }
     if (!state.cron.trim()) return
-    return { kind: "cron", expression: state.cron.trim(), timezone: state.timezone.trim() || undefined }
+    return { kind: "cron", expression: state.cron.trim(), timezone: state.timezone.trim() || undefined, ...bounds }
   }
 
   async function save(event: SubmitEvent) {
@@ -774,6 +770,9 @@ export default function Scheduled() {
                           onChange={(value) => setState("timezone", value)}
                         />
                       </Show>
+                      <Show when={state.scheduleKind !== "at"}>
+                        <ScheduleBounds fields={state} onChange={(key, value) => setState(key, value)} />
+                      </Show>
                     </div>
                   </section>
 
@@ -805,7 +804,11 @@ export default function Scheduled() {
                   >
                     {state.editing ? language.t("scheduled.discard") : language.t("common.cancel")}
                   </Button>
-                  <Button type="submit" variant="primary" disabled={!dirty() || state.saving}>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    disabled={!dirty() || state.saving || (state.scheduleKind !== "at" && !parseBounds(state))}
+                  >
                     {state.saving ? language.t("common.saving") : language.t("common.save")}
                   </Button>
                 </div>
