@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { formatPresentationSize, presentationRequestIsCurrent, readPresentationMetadata } from "./presentation-card"
+import {
+  formatPresentationSize,
+  pendingPresentationItems,
+  presentationRequestIsCurrent,
+  readPresentationGroup,
+  readPresentationMetadata,
+} from "./presentation-card"
 
 describe("presentation metadata", () => {
   test("reads the nested tool metadata contract", () => {
@@ -56,5 +62,55 @@ describe("presentation metadata", () => {
     expect(presentationRequestIsCurrent({ aborted: false, requestedArtifactID: "b", currentArtifactID: "b" })).toBe(
       true,
     )
+  })
+})
+
+describe("presentation group metadata", () => {
+  const item = (id: string, caption?: string) => ({
+    artifactID: id,
+    mime: "image/png",
+    filename: `${id}.png`,
+    sourcePath: `/tmp/${id}.png`,
+    purpose: "result" as const,
+    ...(caption ? { caption } : {}),
+  })
+
+  test("reads presentations in order with per-item captions and the group caption", () => {
+    const group = readPresentationGroup({
+      presentation: item("a"),
+      presentations: [item("b", "second"), item("a", "first")],
+      layout: "row",
+      caption: "group",
+    })
+    expect(group?.layout).toBe("row")
+    expect(group?.caption).toBe("group")
+    expect(group?.items.map((value) => [value.artifactID, value.caption])).toEqual([
+      ["b", "second"],
+      ["a", "first"],
+    ])
+  })
+
+  test("treats legacy single metadata as a single card", () => {
+    expect(readPresentationGroup({ presentation: item("a") })).toBeUndefined()
+    expect(readPresentationGroup({ presentations: [] })).toBeUndefined()
+    expect(readPresentationMetadata({ presentation: item("a") })?.artifactID).toBe("a")
+  })
+
+  test("drops malformed group items and keeps the valid ones", () => {
+    const group = readPresentationGroup({
+      presentations: [{ artifactID: "x", mime: "text/html" }, item("ok"), null],
+    })
+    expect(group?.items.map((value) => value.artifactID)).toEqual(["ok"])
+  })
+
+  test("derives pending group entries from the tool input", () => {
+    expect(pendingPresentationItems({ filePath: "a.png" })).toBeUndefined()
+    expect(pendingPresentationItems({ files: [] })).toBeUndefined()
+    expect(
+      pendingPresentationItems({ files: [{ filePath: "dir/a.png", caption: "x" }, { filePath: "b.png" }] }),
+    ).toEqual([
+      { filename: "a.png", caption: "x" },
+      { filename: "b.png", caption: undefined },
+    ])
   })
 })

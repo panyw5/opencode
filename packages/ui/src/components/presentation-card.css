@@ -30,11 +30,15 @@
   outline-offset: -3px;
   border-radius: var(--radius-lg);
 }
-.presentation-card__zoom {
+.presentation-card__tools {
   position: absolute;
   top: 18px;
   right: 18px;
   z-index: 2;
+  display: flex;
+  gap: 6px;
+}
+.presentation-card__tools > * {
   box-shadow: var(--shadow-xxs-border);
 }
 
@@ -130,7 +134,54 @@
   color: var(--text-weak);
 }
 
+/* Multi-image present_file: one adaptive row; narrow widths scroll horizontally. */
+[data-component="presentation-group"] {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-sizing: border-box;
+  contain: layout paint;
+}
+.presentation-group__caption {
+  height: 20px;
+  line-height: 20px;
+  font-size: 13px;
+  color: var(--text-weak);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.presentation-group__row {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 8px;
+  height: 334px;
+  padding-bottom: 10px;
+  box-sizing: border-box;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+}
+.presentation-group__item {
+  flex: 1 1 0;
+  min-width: 240px;
+  max-width: 560px;
+  scroll-snap-align: start;
+}
+.presentation-group__item > [data-component="presentation-card"] {
+  width: 100%;
+}
+
 @media (max-width: 560px) {
+  .presentation-group__row {
+    height: 286px;
+  }
+  .presentation-group__item {
+    min-width: 200px;
+  }
   [data-component="presentation-card"] {
     height: 276px;
     grid-template-rows: 176px minmax(0, 1fr);

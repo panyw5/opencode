@@ -1030,3 +1030,31 @@ test("diagram metadata changes invalidate its row measurement", () => {
   } as ToolPart
   expect(partMeasurementKey(changed)).not.toBe(partMeasurementKey(part))
 })
+
+test("present_file group measurement key tracks item order, count and group caption", () => {
+  const item = (id: string, caption?: string) => ({ artifactID: id, mime: "image/png", filename: `${id}.png`, caption })
+  const part = (presentations: unknown[], caption?: string) =>
+    ({
+      id: "prt_group",
+      sessionID: "ses_test",
+      messageID: "msg_test",
+      type: "tool",
+      tool: "present_file",
+      callID: "call_group",
+      state: {
+        status: "completed",
+        input: {},
+        output: "presented",
+        title: "2 images",
+        metadata: { presentation: presentations[0], presentations, layout: "row", caption },
+        time: { start: 1, end: 2 },
+      },
+    }) as unknown as ToolPart
+  const base = partMeasurementKey(part([item("a"), item("b")]))
+  expect(base).toContain(":group:row:")
+  expect(partMeasurementKey(part([item("b"), item("a")]))).not.toBe(base)
+  expect(partMeasurementKey(part([item("a"), item("b"), item("c")]))).not.toBe(base)
+  expect(partMeasurementKey(part([item("a"), item("b")], "caption"))).not.toBe(base)
+  expect(partMeasurementKey(part([item("a", "x"), item("b")]))).not.toBe(base)
+  expect(partMeasurementKey(part([item("a"), item("b")]))).toBe(base)
+})

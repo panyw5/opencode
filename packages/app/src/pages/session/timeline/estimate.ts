@@ -69,6 +69,10 @@ export const PRESENT_FILE_BODY_HEIGHT = 80
 export const PRESENT_FILE_WRAPPER_HEIGHT = 20
 export const PRESENT_FILE_DESKTOP_HEIGHT = 324
 export const PRESENT_FILE_MOBILE_HEIGHT = 276
+/** Multi-image row: card height plus the reserved horizontal-scrollbar gutter. */
+export const PRESENT_FILE_GROUP_SCROLL_GUTTER = 10
+/** One-line group caption (20px) plus the 6px gap above the row. */
+export const PRESENT_FILE_GROUP_CAPTION_HEIGHT = 26
 export const PRESENT_DIAGRAM_DESKTOP_HEIGHT = 560
 export const PRESENT_DIAGRAM_MOBILE_HEIGHT = 440
 /** Presented task card: header/metrics/footer plus a clamped excerpt. */
@@ -260,11 +264,27 @@ export function presentFilePresentation(part: ToolPart): PresentationMetadata | 
   return presentation as PresentationMetadata
 }
 
+/** Group shape of a multi-image present_file part, from metadata or (while pending) its input. */
+export function presentFileGroup(part: ToolPart): { count: number; caption: boolean } | undefined {
+  if (part.tool !== "present_file") return undefined
+  const metadata =
+    part.state.status === "pending" ? undefined : (part.state.metadata as Record<string, unknown> | undefined)
+  const input = part.state.input as Record<string, unknown> | undefined
+  const list = Array.isArray(metadata?.presentations) ? metadata.presentations : input?.files
+  if (!Array.isArray(list) || list.length === 0) return undefined
+  const caption = metadata?.presentations ? metadata.caption : input?.caption
+  return { count: list.length, caption: typeof caption === "string" && caption.length > 0 }
+}
+
 function estimatePresentFileHeight(part: ToolPart, width: number, options: EstimateRowHeightOptions) {
   const mobile = (options.viewportWidth ?? width) <= PRESENT_FILE_MOBILE_BREAKPOINT
   // Caption text is clamped inside the fixed body; it must never change the
   // virtual row height after the preview loads.
-  return mobile ? PRESENT_FILE_MOBILE_HEIGHT : PRESENT_FILE_DESKTOP_HEIGHT
+  const card = mobile ? PRESENT_FILE_MOBILE_HEIGHT : PRESENT_FILE_DESKTOP_HEIGHT
+  const group = presentFileGroup(part)
+  if (!group) return card
+  // The group never wraps: extra images scroll horizontally inside one fixed-height row.
+  return card + PRESENT_FILE_GROUP_SCROLL_GUTTER + (group.caption ? PRESENT_FILE_GROUP_CAPTION_HEIGHT : 0)
 }
 
 /** Presented task payload, or undefined while pending / when it cannot be read. */

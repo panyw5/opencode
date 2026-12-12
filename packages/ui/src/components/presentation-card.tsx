@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, Index, onCleanup, onMount, Show } from "solid-js"
 import type { JSX } from "solid-js"
 import type { PresentationVariant } from "../context/data"
 import { useData } from "../context"
@@ -22,9 +22,19 @@ export type PresentationMetadata = {
   caption?: string
 }
 
+export type PresentationGroup = {
+  items: PresentationMetadata[]
+  layout: "row"
+  caption?: string
+}
+
 export interface PresentationCardProps {
   sessionID: string
-  metadata?: Partial<PresentationMetadata> & { presentation?: Partial<PresentationMetadata> }
+  metadata?: Partial<PresentationMetadata> & {
+    presentation?: Partial<PresentationMetadata>
+    presentations?: readonly unknown[]
+    layout?: string
+  }
   input?: Record<string, unknown>
   status?: string
   error?: string
@@ -41,10 +51,42 @@ export function formatPresentationSize(bytes: number | undefined, locale: string
   return `${new Intl.NumberFormat(locale, { maximumFractionDigits: value < 10 ? 1 : 0 }).format(value)} ${units[index]}`
 }
 
-function pendingFilename(input: PresentationCardProps["input"]): string | undefined {
-  const value = input?.filename ?? input?.filePath
+function basename(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined
   return value.split(/[\\/]/).filter(Boolean).at(-1)
+}
+
+function pendingFilename(input: PresentationCardProps["input"]): string | undefined {
+  return basename(input?.filename ?? input?.filePath)
+}
+
+/** Pending group entries from the tool input, so the row keeps its shape before metadata arrives. */
+export function pendingPresentationItems(input: PresentationCardProps["input"]) {
+  const files = input?.files
+  if (!Array.isArray(files) || files.length === 0) return undefined
+  return files.map((file) => {
+    const value = file && typeof file === "object" ? (file as Record<string, unknown>) : {}
+    return {
+      filename: basename(value.filePath),
+      caption: typeof value.caption === "string" ? value.caption : undefined,
+    }
+  })
+}
+
+/** Reads a multi-image present_file result; single-image metadata returns undefined. */
+export function readPresentationGroup(metadata: PresentationCardProps["metadata"]): PresentationGroup | undefined {
+  const list = metadata?.presentations
+  if (!Array.isArray(list) || list.length === 0) return undefined
+  const items = list.flatMap((item) => {
+    const parsed = readPresentationMetadata(item && typeof item === "object" ? { presentation: item } : undefined)
+    return parsed ? [parsed] : []
+  })
+  if (items.length === 0) return undefined
+  return {
+    items,
+    layout: "row",
+    caption: typeof metadata?.caption === "string" && metadata.caption ? metadata.caption : undefined,
+  }
 }
 
 export function presentationRequestIsCurrent(input: {
@@ -130,15 +172,27 @@ function OriginalPreview(props: { sessionID: string; metadata: PresentationMetad
   )
 }
 
-export function PresentationCard(props: PresentationCardProps): JSX.Element {
+type PresentationItemProps = {
+  sessionID: string
+  item?: PresentationMetadata
+  pendingName?: string
+  pendingCaption?: string
+  status?: string
+  error?: string
+  index?: number
+}
+
+function PresentationItem(props: PresentationItemProps): JSX.Element {
   const data = useData()
   const dialog = useDialog()
   const i18n = useI18n()
   const [url, setUrl] = createSignal<string>()
   const [loadError, setLoadError] = createSignal<string>()
+  const [saveError, setSaveError] = createSignal<string>()
+  const [saving, setSaving] = createSignal(false)
   const [loading, setLoading] = createSignal(false)
   const [loadedVariant, setLoadedVariant] = createSignal<PresentationVariant>()
-  const metadata = () => readPresentationMetadata(props.metadata)
+  const metadata = () => props.item
   let controller: AbortController | undefined
   let rootRef: HTMLElement | undefined
   let activeArtifactID: string | undefined
@@ -204,6 +258,7 @@ export function PresentationCard(props: PresentationCardProps): JSX.Element {
       setUrl(undefined)
       setLoadedVariant(undefined)
       setLoadError(undefined)
+      setSaveError(undefined)
       setLoading(false)
       activeArtifactID = artifactID
     }
@@ -238,6 +293,40 @@ export function PresentationCard(props: PresentationCardProps): JSX.Element {
     dialog.show(() => <OriginalPreview sessionID={props.sessionID} metadata={value} />)
   }
 
+  const save = async () => {
+    const value = metadata()
+    if (!value || !data.loadPresentation || saving()) return
+    setSaving(true)
+    setSaveError(undefined)
+    console.debug(`[presentation] save start session=${props.sessionID} artifact=${value.artifactID}`)
+    try {
+      const blob = await data.loadPresentation({
+        sessionID: props.sessionID,
+        artifactID: value.artifactID,
+        variant: "original",
+      })
+      const href = URL.createObjectURL(blob)
+      const link = document.createElement("a")
+      link.href = href
+      link.download = value.filename
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      setTimeout(() => URL.revokeObjectURL(href), 60_000)
+      console.debug(
+        `[presentation] save success session=${props.sessionID} artifact=${value.artifactID} bytes=${blob.size}`,
+      )
+    } catch (error) {
+      const message = error instanceof Error ? error.message : i18n.t("ui.presentation.saveError")
+      console.warn(
+        `[presentation] save failed session=${props.sessionID} artifact=${value.artifactID} error=${message}`,
+      )
+      setSaveError(message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
   const openSource = () => {
     const value = metadata()
     if (!value?.sourcePath) return
@@ -255,6 +344,9 @@ export function PresentationCard(props: PresentationCardProps): JSX.Element {
     if (!value?.width || !value.height) return "16 / 9"
     return `${Math.max(1, Math.min(4, value.width / value.height))}`
   }
+  const label = () => metadata()?.filename ?? i18n.t("ui.presentation.file")
+  const caption = () => metadata()?.caption ?? props.pendingCaption
+  const errorText = () => loadError() ?? saveError() ?? props.error
 
   return (
     <article
@@ -263,12 +355,13 @@ export function PresentationCard(props: PresentationCardProps): JSX.Element {
       data-component="presentation-card"
       data-presentation-artifact={metadata()?.artifactID}
       data-presentation-state={state()}
+      data-presentation-index={props.index}
     >
       <Show when={metadata()?.sourcePath && !!data.openPresentationSource}>
         <button
           type="button"
           class="presentation-card__open"
-          aria-label={`${i18n.t("ui.presentation.openPreview")} ${metadata()?.filename ?? i18n.t("ui.presentation.file")}`}
+          aria-label={`${i18n.t("ui.presentation.openPreview")} ${label()}`}
           onClick={openSource}
         />
       </Show>
@@ -289,30 +382,44 @@ export function PresentationCard(props: PresentationCardProps): JSX.Element {
           {(src) => <img src={src()} alt={metadata()?.filename ?? "Presented file"} loading="lazy" decoding="async" />}
         </Show>
       </div>
-      <Show when={state() === "ready" && !!url()}>
-        <IconButton
-          icon="expand"
-          class="presentation-card__zoom"
-          variant="secondary"
-          aria-label={`${i18n.t("ui.presentation.zoom")} ${metadata()?.filename ?? i18n.t("ui.presentation.file")}`}
-          onClick={openPreview}
-        />
+      <Show when={state() === "ready" && !!metadata() && !!data.loadPresentation}>
+        <div class="presentation-card__tools">
+          <IconButton
+            icon="download"
+            class="presentation-card__save"
+            variant="secondary"
+            disabled={saving()}
+            aria-label={`${i18n.t("ui.presentation.save")} ${label()}`}
+            onClick={() => void save()}
+          />
+          <Show when={!!url()}>
+            <IconButton
+              icon="expand"
+              class="presentation-card__zoom"
+              variant="secondary"
+              aria-label={`${i18n.t("ui.presentation.zoom")} ${label()}`}
+              onClick={openPreview}
+            />
+          </Show>
+        </div>
       </Show>
       <div class="presentation-card__body">
         <div class="presentation-card__heading">
           <div class="presentation-card__file-line">
             <strong title={metadata()?.filename}>
-              {metadata()?.filename ?? pendingFilename(props.input) ?? i18n.t("ui.presentation.file")}
+              {metadata()?.filename ?? props.pendingName ?? i18n.t("ui.presentation.file")}
             </strong>
             <Show when={formatPresentationSize(metadata()?.size, i18n.locale())}>
               {(size) => <span class="presentation-card__size">{size()}</span>}
             </Show>
           </div>
-          <Show when={metadata()?.caption}>
-            <span class="presentation-card__caption">{metadata()!.caption}</span>
+          <Show when={caption()}>
+            <span class="presentation-card__caption" title={caption()}>
+              {caption()}
+            </span>
           </Show>
-          <Show when={loadError() || props.error}>
-            <span class="presentation-card__error">{loadError() ?? props.error}</span>
+          <Show when={errorText()}>
+            <span class="presentation-card__error">{errorText()}</span>
           </Show>
         </div>
         <div class="presentation-card__actions">
@@ -324,5 +431,81 @@ export function PresentationCard(props: PresentationCardProps): JSX.Element {
         </div>
       </div>
     </article>
+  )
+}
+
+export function PresentationCard(props: PresentationCardProps): JSX.Element {
+  const i18n = useI18n()
+  const group = createMemo(() => readPresentationGroup(props.metadata))
+  const pending = createMemo(() => (group() ? undefined : pendingPresentationItems(props.input)))
+  const single = createMemo(() => (group() ? undefined : readPresentationMetadata(props.metadata)))
+  const caption = () =>
+    group()?.caption ??
+    (typeof props.input?.caption === "string" && props.input.caption ? props.input.caption : undefined)
+
+  return (
+    <Show
+      when={group() || pending()}
+      fallback={
+        <PresentationItem
+          sessionID={props.sessionID}
+          item={single()}
+          pendingName={pendingFilename(props.input)}
+          status={props.status}
+          error={props.error}
+        />
+      }
+    >
+      <section
+        class="presentation-group"
+        data-component="presentation-group"
+        data-presentation-layout={group()?.layout ?? "row"}
+        data-presentation-count={group()?.items.length ?? pending()?.length}
+        aria-label={caption() ?? i18n.t("ui.presentation.group")}
+      >
+        <Show when={caption()}>
+          <div class="presentation-group__caption" title={caption()}>
+            {caption()}
+          </div>
+        </Show>
+        <div class="presentation-group__row" role="list" tabIndex={0}>
+          <Show
+            when={group()}
+            fallback={
+              <For each={pending()}>
+                {(entry, index) => (
+                  <div class="presentation-group__item" role="listitem">
+                    <PresentationItem
+                      sessionID={props.sessionID}
+                      pendingName={entry.filename}
+                      pendingCaption={entry.caption}
+                      status={props.status}
+                      error={index() === 0 ? props.error : undefined}
+                      index={index()}
+                    />
+                  </div>
+                )}
+              </For>
+            }
+          >
+            {(value) => (
+              <Index each={value().items}>
+                {(item, index) => (
+                  <div class="presentation-group__item" role="listitem">
+                    <PresentationItem
+                      sessionID={props.sessionID}
+                      item={item()}
+                      status={props.status}
+                      error={props.error}
+                      index={index}
+                    />
+                  </div>
+                )}
+              </Index>
+            )}
+          </Show>
+        </div>
+      </section>
+    </Show>
   )
 }

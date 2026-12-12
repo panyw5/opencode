@@ -29,6 +29,8 @@ import {
   TURN_GAP_HEIGHT,
   PRESENT_FILE_DESKTOP_HEIGHT,
   PRESENT_FILE_MOBILE_HEIGHT,
+  PRESENT_FILE_GROUP_CAPTION_HEIGHT,
+  PRESENT_FILE_GROUP_SCROLL_GUTTER,
   PRESENT_DIAGRAM_DESKTOP_HEIGHT,
   PRESENT_DIAGRAM_MOBILE_HEIGHT,
   PRESENT_TASK_CHROME_HEIGHT,
@@ -117,6 +119,51 @@ describe("estimateRowHeight fixed-height rows", () => {
     const diagram = { ...part, tool: "present_diagram" } as ToolPart
     expect(estimateRowHeight(row, WIDTH, { ...base, parts: lookup(diagram) })).toBe(PRESENT_DIAGRAM_DESKTOP_HEIGHT)
     expect(estimateRowHeight(row, 500, { ...base, parts: lookup(diagram) })).toBe(PRESENT_DIAGRAM_MOBILE_HEIGHT)
+  })
+  test("sizes a present_file group as one fixed row regardless of image count", () => {
+    const item = (id: string) => ({
+      artifactID: id,
+      mime: "image/png",
+      filename: `${id}.png`,
+      caption: "x ".repeat(80),
+    })
+    const group = (count: number, caption?: string) =>
+      ({
+        ...presentFilePart(),
+        state: {
+          ...presentFilePart().state,
+          metadata: {
+            presentation: item("a0"),
+            presentations: Array.from({ length: count }, (_, i) => item(`a${i}`)),
+            layout: "row",
+            ...(caption ? { caption } : {}),
+          },
+        },
+      }) as ToolPart
+    const row = {
+      _tag: "AssistantPart",
+      group: { type: "part" as const, ref: { messageID: "msg_1", partID: "prt_present" } },
+    }
+    const rowHeight = PRESENT_FILE_DESKTOP_HEIGHT + PRESENT_FILE_GROUP_SCROLL_GUTTER
+    expect(estimateRowHeight(row, WIDTH, { ...base, parts: lookup(group(2)) })).toBe(rowHeight)
+    expect(estimateRowHeight(row, WIDTH, { ...base, parts: lookup(group(8)) })).toBe(rowHeight)
+    expect(estimateRowHeight(row, WIDTH, { ...base, parts: lookup(group(3, "group")) })).toBe(
+      rowHeight + PRESENT_FILE_GROUP_CAPTION_HEIGHT,
+    )
+    expect(estimateRowHeight(row, 500, { ...base, parts: lookup(group(3)) })).toBe(
+      PRESENT_FILE_MOBILE_HEIGHT + PRESENT_FILE_GROUP_SCROLL_GUTTER,
+    )
+    const pending = {
+      ...presentFilePart(),
+      state: {
+        status: "pending",
+        input: { files: [{ filePath: "a.png" }, { filePath: "b.png" }], caption: "g" },
+        raw: "",
+      },
+    } as unknown as ToolPart
+    expect(estimateRowHeight(row, WIDTH, { ...base, parts: lookup(pending) })).toBe(
+      rowHeight + PRESENT_FILE_GROUP_CAPTION_HEIGHT,
+    )
   })
   test("sizes the presented task card by whether its payload carries an excerpt", () => {
     const withExcerpt = presentTaskPart({ presentedTask: { kind: "project_task", id: "ptask_1", prdExcerpt: "notes" } })

@@ -2,4 +2,8 @@ Present an image file in the chat UI as a durable visual result. Use this tool b
 
 Allowed file types: PNG, JPEG, GIF, WebP, SVG.
 
+Single image: pass `filePath` and an optional `caption`.
+
+Several related images (for example before/after, or one screenshot per viewport): pass `files` as a nonempty array of `{ filePath, caption? }` instead of `filePath` (up to 8 images). They are shown together in one horizontal row in the given order, each with its own caption. The optional top-level `caption` then describes the whole group, and `layout` may be set to "row". Do not pass both `filePath` and `files`.
+
 This tool does not replace a proper test.

@@ -446,6 +446,21 @@ export function partMeasurementKey(part: Part | undefined, complete = false) {
       part.tool === "present_file" && metadata && typeof metadata === "object"
         ? (metadata as { presentation?: unknown }).presentation
         : undefined
+    const presentations =
+      part.tool === "present_file" && metadata && typeof metadata === "object"
+        ? (metadata as { presentations?: unknown }).presentations
+        : undefined
+    if (Array.isArray(presentations) && presentations.length > 0) {
+      const group = metadata as Record<string, unknown>
+      // Group geometry depends on item count, order and the group caption; item fields mirror the single card key.
+      const items = presentations
+        .map((item) => {
+          const value = (item && typeof item === "object" ? item : {}) as Record<string, unknown>
+          return `${String(value.artifactID ?? "")}:${String(value.mime ?? "")}:${String(value.width ?? "")}:${String(value.height ?? "")}:${String(value.filename ?? "")}:${String(value.caption ?? "")}`
+        })
+        .join("|")
+      return `tool:${part.tool}:${state.status}:group:${String(group.layout ?? "row")}:${String(group.caption ?? "")}:${presentations.length}:${items}`
+    }
     if (presentation && typeof presentation === "object") {
       const value = presentation as Record<string, unknown>
       // Include every field that can alter the media card's geometry or label.
