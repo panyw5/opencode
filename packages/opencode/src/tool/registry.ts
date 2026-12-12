@@ -59,6 +59,7 @@ import { PresentFileTool } from "./present_file"
 import { PresentDiagramTool } from "./present_diagram"
 import { PresentTaskTool } from "./present_task"
 import { GenerateImageTool } from "./generate_image"
+import { AttachmentExportTool } from "./attachment_export"
 import { Glob } from "@opencode-ai/core/util/glob"
 import path from "path"
 import { pathToFileURL } from "url"
@@ -203,6 +204,7 @@ const BUILTINS = {
   present_diagram: PresentDiagramTool,
   present_task: PresentTaskTool,
   generate_image: GenerateImageTool,
+  attachment_export: AttachmentExportTool,
   browser_navigate: BrowserNavigateTool,
   browser_read: BrowserReadTool,
   browser_click: BrowserClickTool,

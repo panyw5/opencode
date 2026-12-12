@@ -262,6 +262,13 @@ describe("tool.registry", () => {
     }),
   )
 
+  it.instance("exposes attachment_export", () =>
+    Effect.gen(function* () {
+      const registry = yield* ToolRegistry.Service
+      expect(yield* registry.ids()).toContain("attachment_export")
+    }),
+  )
+
   it.instance("shows session_transcript for reading any session", () =>
     Effect.gen(function* () {
       const registry = yield* ToolRegistry.Service

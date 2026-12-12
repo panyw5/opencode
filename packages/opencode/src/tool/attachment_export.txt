@@ -1,0 +1,10 @@
+List or export image attachments from the user message that started the current turn, so local tools (for example pixel editing scripts run through bash) can open the original file.
+
+- action "list": omit part_id. Lists up to 50 file attachments with part_id, sanitized name, MIME type, and a candidate flag based only on the MIME type and data URL prefix. A candidate can still fail validation on export.
+- action "export": supply one part_id from "list". Validates the selected PNG, saves or reuses a copy in a private temporary directory, and returns its absolute path, byte count, dimensions, and SHA-256 digest.
+
+Limits:
+- Only PNG attachments embedded in that user message can be exported. Attachments from earlier messages, other sessions, or subagent sessions are rejected.
+- Paths and URLs are not accepted; only part_id values reported by "list".
+- Later exports clean up copies whose last export was over one hour ago. Reusing a copy through this tool refreshes that window. Normal server exit cleans up copies; after a crash, copies may remain until OS or manual cleanup. Write edited results to the workspace or another durable location.
+- The original attachment in the conversation is never modified.
