@@ -14,6 +14,80 @@
     background-color: var(--config-list-bg);
   }
 
+  /* Form selects keep their field sizing and validation states. */
+  :is([data-component="button"], [data-component="icon-button"]):not([data-slot="select-select-trigger"]) {
+    border-radius: 8px;
+    box-shadow: none;
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease,
+      color 120ms ease;
+
+    &:is(:hover, :active, :focus-visible) {
+      transform: none;
+      box-shadow: none;
+    }
+
+    &:focus-visible:not(:disabled) {
+      outline: 2px solid var(--border-focus);
+      outline-offset: 2px;
+    }
+
+    &:disabled {
+      cursor: not-allowed;
+    }
+
+    &:active,
+    &[aria-expanded="true"] {
+      transition-duration: 0s;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+    }
+  }
+
+  [data-component="button"]:not([data-slot="select-select-trigger"]) {
+    gap: 6px;
+    height: 30px;
+    padding: 0 10px;
+    line-height: 1.25;
+
+    &[data-size="small"] {
+      height: 28px;
+      padding-inline: 8px;
+      border-radius: 7px;
+    }
+
+    &:is([data-size="large"], .config-toolbar *) {
+      height: 34px;
+      padding-inline: 12px;
+      font-size: 14px;
+      font-weight: var(--font-weight-medium);
+    }
+
+    &[data-variant="secondary"]:not(.config-save-button) {
+      border-color: var(--border-weak-base);
+      background-color: var(--config-group-bg);
+
+      &:hover:not(:disabled) {
+        border-color: var(--border-base);
+        background-color: var(--config-control-bg);
+      }
+
+      &:is(:active, [aria-expanded="true"]):not(:disabled) {
+        border-color: var(--border-strong-base);
+        background-color: color-mix(in srgb, var(--text-strong) 16%, var(--background-base));
+      }
+
+      &:disabled {
+        background-color: var(--surface-disabled);
+        border-color: var(--border-disabled);
+        color: var(--text-weak);
+      }
+    }
+  }
+
   .config-category {
     display: none;
     @media (width >= 80rem) {
@@ -79,5 +153,19 @@
     :is(input, textarea).bg-background-base {
       background-color: var(--config-control-bg);
     }
+  }
+}
+
+/* Dropdown portals render outside the config page. */
+[data-component="dropdown-menu-content"]:is([data-config-create-menu], [data-config-install-menu]) {
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--background-stronger);
+  box-shadow: none;
+
+  [data-slot="dropdown-menu-item"] {
+    padding: 8px 10px;
+    gap: 8px;
+    border-radius: 7px;
   }
 }

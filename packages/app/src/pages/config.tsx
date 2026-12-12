@@ -8731,7 +8731,7 @@ export default function ConfigPage() {
             onMouseDown={() => clearKeyboardFocus("middle")}
           >
             <div class="config-scrollbar flex h-full min-h-0 flex-col overflow-y-auto lg:overflow-hidden">
-              <div class="config-scrollbar relative shrink-0 p-4 lg:max-h-[70%] lg:overflow-y-auto">
+              <div class="config-toolbar config-scrollbar relative shrink-0 p-4 lg:max-h-[70%] lg:overflow-y-auto">
                 <Switch>
                   <Match when={state.section === "agents-md"}>
                     <ConfigPaneTitle
@@ -8761,21 +8761,14 @@ export default function ConfigPage() {
                       description={t("config.providers.header")}
                       icon={sectionIcon("providers")}
                     />
-                    <div class="mt-4 flex items-center gap-2">
-                      <Button
-                        size="large"
-                        variant="ghost"
-                        icon="plus-small"
-                        class="inset-control border border-border-weak-base bg-background-base shadow-none hover:border-border-base hover:bg-surface-base-hover"
-                        onClick={createCustomProvider}
-                      >
+                    <div class="mt-4 flex flex-wrap items-center gap-2">
+                      <Button size="large" variant="secondary" icon="plus-small" onClick={createCustomProvider}>
                         {t("config.custom.new")}
                       </Button>
                       <Button
                         size="large"
-                        variant="ghost"
+                        variant="secondary"
                         icon="arrow-sync"
-                        class="inset-control border border-border-weak-base bg-background-base shadow-none hover:border-border-base hover:bg-surface-base-hover"
                         disabled={refreshing()}
                         aria-label={t("settings.providers.refresh")}
                         onClick={() => void refreshProviders()}
@@ -8799,10 +8792,9 @@ export default function ConfigPage() {
                     />
                     <div class="mt-4 flex flex-wrap items-center gap-2">
                       <Button
-                        size="small"
-                        variant="ghost"
+                        size="large"
+                        variant="secondary"
                         icon="folder-add-left"
-                        class="inset-control h-8 rounded-lg border border-border-weak-base bg-background-base px-2.5 pr-3 text-12-medium text-text-base shadow-none transition-colors hover:border-border-strong hover:bg-surface-base-hover active:border-border-base active:bg-surface-base-active focus-visible:border-border-strong focus-visible:bg-surface-base-hover disabled:border-border-weak-base disabled:bg-background-base disabled:text-text-weaker"
                         onClick={() => createAgent()}
                         disabled={!space()?.agentsRoot || !platform.createLocalFile}
                       >
@@ -10787,7 +10779,7 @@ function SkillMarketProjectInstallMenu(props: {
         {label()}
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content class="min-w-64">
+        <DropdownMenu.Content class="min-w-64" data-config-install-menu>
           <DropdownMenu.Group>
             <DropdownMenu.GroupLabel>{language.t("config.skills.market.projects")}</DropdownMenu.GroupLabel>
             <For each={props.targets}>
