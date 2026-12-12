@@ -1405,6 +1405,8 @@ export const dict = {
   "home.resourceUsage": "资源占用",
   "home.resourceUsage.memory": "内存",
   "home.resourceUsage.cpu": "CPU",
+  "home.resourceUsage.sessionDatabase": "会话数据库大小",
+  "home.resourceUsage.sessionDatabase.desc": "本地会话数据库及其 SQLite 日志和共享内存文件的总大小。",
   "home.resourceUsage.target.opencode-cache": "OpenCode 缓存",
   "home.resourceUsage.target.opencode-logs": "会话日志",
   "home.resourceUsage.target.desktop-cache": "应用缓存",

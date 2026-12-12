@@ -157,7 +157,7 @@ export default function HomeResourceUsage() {
           {language.t("home.resourceUsage")}
         </h2>
       </div>
-      <div class="grid grid-cols-2 gap-3">
+      <div class="home-resource-metrics grid grid-cols-2 gap-3">
         <div class="home-resource-metric flex min-w-0 flex-col gap-1">
           <div class="truncate text-11-regular text-text-weak">{language.t("home.resourceUsage.memory")}</div>
           <div class="home-resource-value truncate text-text-strong tabular-nums">
@@ -171,6 +171,20 @@ export default function HomeResourceUsage() {
           <div class="home-resource-value truncate text-text-strong tabular-nums">
             <Show when={usage()} fallback={<ValueLoading />}>
               {(data) => formatPercent(data().cpuPercent)}
+            </Show>
+          </div>
+        </div>
+        <div class="home-resource-metric home-resource-database col-span-2 flex min-w-0 gap-1">
+          <div class="flex min-w-0 items-center gap-1 text-11-regular text-text-weak">
+            <span>{language.t("home.resourceUsage.sessionDatabase")}</span>
+            <InfoMark title={language.t("home.resourceUsage.sessionDatabase.desc")} />
+          </div>
+          <div class="home-resource-value shrink-0 text-text-strong tabular-nums">
+            <Show when={usage()} fallback={<ValueLoading />}>
+              {(data) => {
+                const bytes = data().sessionDatabaseBytes
+                return bytes == null ? "—" : formatBytes(bytes)
+              }}
             </Show>
           </div>
         </div>

@@ -3,6 +3,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { app, session } from "electron"
 import { sidecarDataHome } from "./server-env"
+import { sessionDatabaseSize } from "./session-database-size"
 
 export type ResourceUsageTarget = {
   id: ResourceUsageTargetId
@@ -17,6 +18,7 @@ export type ResourceUsage = {
   memoryBytes: number
   /** Summed CPU usage percent across all app processes (can exceed 100). */
   cpuPercent: number
+  sessionDatabaseBytes: number | null
   targets: ResourceUsageTarget[]
 }
 
@@ -100,7 +102,11 @@ async function measureTargets(): Promise<ResourceUsageTarget[]> {
 }
 
 export async function getResourceUsage(): Promise<ResourceUsage> {
-  return { ...appMetrics(), targets: await measureTargets() }
+  const [targets, sessionDatabaseBytes] = await Promise.all([
+    measureTargets(),
+    sessionDatabaseSize(sidecarDataHome({ userDataPath: app.getPath("userData") }), process.env.OPENCODE_DB),
+  ])
+  return { ...appMetrics(), sessionDatabaseBytes, targets }
 }
 
 export async function cleanResourceTarget(id: string): Promise<ResourceUsage | null> {

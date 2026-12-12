@@ -1478,6 +1478,8 @@ export const dict = {
   "home.resourceUsage": "Resource usage",
   "home.resourceUsage.memory": "Memory",
   "home.resourceUsage.cpu": "CPU",
+  "home.resourceUsage.sessionDatabase": "Session database size",
+  "home.resourceUsage.sessionDatabase.desc": "Total size of the local session database and its SQLite log and shared-memory files.",
   "home.resourceUsage.target.opencode-cache": "OpenCode cache",
   "home.resourceUsage.target.opencode-logs": "Session logs",
   "home.resourceUsage.target.desktop-cache": "App cache",
