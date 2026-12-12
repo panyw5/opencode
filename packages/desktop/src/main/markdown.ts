@@ -1,10 +1,12 @@
-import { marked, type Tokens } from "marked"
+import { marked } from "marked"
 
 const renderer = new marked.Renderer()
 
-renderer.link = ({ href, title, text }: Tokens.Link) => {
-  const titleAttr = title ? ` title="${title}"` : ""
-  return `<a href="${href}"${titleAttr} class="external-link" target="_blank" rel="noopener noreferrer">${text}</a>`
+renderer.link = function (token) {
+  return marked.Renderer.prototype.link.call(this, token).replace(
+    /^(<a [^>]*?)>/,
+    '$1 class="external-link" target="_blank" rel="noopener noreferrer">',
+  )
 }
 
 export function parseMarkdown(input: string) {

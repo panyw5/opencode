@@ -1,4 +1,4 @@
-import { Marked, type Token } from "marked"
+import { Marked, Renderer, type MarkedExtension, type Token } from "marked"
 import markedKatex from "marked-katex-extension"
 import markedShiki from "marked-shiki"
 import katex from "katex"
@@ -79,6 +79,26 @@ export function normalizeAutolink(href: string, text: string) {
     text: textTrimmed.slice(0, length),
   }
 }
+
+export const markdownLinkRenderer = {
+  renderer: {
+    link(token) {
+      const normalized = token.href && normalizeAutolink(token.href, token.text)
+      return Renderer.prototype.link
+        .call(
+          this,
+          normalized
+            ? {
+                ...token,
+                href: normalized.href,
+                tokens: [{ type: "text", raw: normalized.text, text: normalized.text }],
+              }
+            : token,
+        )
+        .replace(/^(<a [^>]*?)>/, '$1 class="external-link" target="_blank" rel="noopener noreferrer">')
+    },
+  },
+} satisfies MarkedExtension
 
 registerCustomTheme("OpenCode", () => {
   return Promise.resolve({
@@ -1250,21 +1270,9 @@ export const { use: useMarked, provider: MarkedProvider } = createSimpleContext(
       }
     }
 
-    const linkRenderer = {
-      renderer: {
-        link({ href, title, text }: { href: string; title?: string | null; text: string }) {
-          const normalized = href ? normalizeAutolink(href, text) : undefined
-          const safeHref = normalized?.href ?? href
-          const safeText = normalized?.text ?? text
-          const titleAttr = title ? ` title="${title}"` : ""
-          return `<a href="${safeHref}"${titleAttr} class="external-link" target="_blank" rel="noopener noreferrer">${safeText}</a>`
-        },
-      },
-    }
-
-    const liteParser = new Marked(linkRenderer)
+    const liteParser = new Marked(markdownLinkRenderer)
     const noMathParser = new Marked(
-      linkRenderer,
+      markdownLinkRenderer,
       markedShiki({
         async highlight(code, lang) {
           return highlight(code, lang)
@@ -1274,7 +1282,7 @@ export const { use: useMarked, provider: MarkedProvider } = createSimpleContext(
 
     // Full parser with shiki highlighting — used for final render
     const fullParser = new Marked(
-      linkRenderer,
+      markdownLinkRenderer,
       markedKatex({
         ...katexOptions({ output }),
         output,
@@ -1289,7 +1297,7 @@ export const { use: useMarked, provider: MarkedProvider } = createSimpleContext(
 
     // Fast parser skips both shiki and KaTeX so first paint stays cheap.
     // The renderer upgrades to the full parser later when needed.
-    const fastParser = new Marked(linkRenderer)
+    const fastParser = new Marked(markdownLinkRenderer)
 
     const parseAnchored = (markdown: string, options: { mode: "full" | "fast" | "lite"; math: "full" | "defer" }) => {
       const parser =
