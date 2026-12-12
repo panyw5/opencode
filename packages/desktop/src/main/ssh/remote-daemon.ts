@@ -113,7 +113,8 @@ export function readRemoteConfigContent(configDir: string, log?: Log): string | 
 }
 
 async function daemonCall(target: SshTarget, command: string, opts: RunSshOptions = {}) {
-  const result = await runSsh(target, `sh ${remotePath(REMOTE_SCRIPT)} ${command}`, opts)
+  const isolated = target.onceId ? `OPENCODE_REMOTE_ROOT=${remotePath(`${REMOTE_ROOT}/once/${target.onceId}`)} ` : ""
+  const result = await runSsh(target, `${isolated}sh ${remotePath(REMOTE_SCRIPT)} ${command}`, opts)
   const parsed = parseRemoteDaemonOutput(result.stdout)
   if (!parsed) {
     throw new Error(
@@ -219,13 +220,14 @@ export async function obtainLocalBinary(
 
 /** Stream a local binary to the host, then let the daemon verify and install it. */
 export async function uploadRemoteBinary(target: SshTarget, version: string, file: string, log?: Log) {
-  const tmp = `${REMOTE_ROOT}/versions/.upload-${randomUUID().slice(0, 8)}`
+  const root = target.onceId ? `${REMOTE_ROOT}/once/${target.onceId}` : REMOTE_ROOT
+  const tmp = `${root}/versions/.upload-${randomUUID().slice(0, 8)}`
   const bytes = statSync(file).size
   log?.("ssh binary upload start", { target: target.raw, file, bytes })
   const started = Date.now()
   const upload = await runSsh(
     target,
-    `umask 077 && mkdir -p ${remotePath(`${REMOTE_ROOT}/versions`)} && cat > ${remotePath(tmp)}`,
+    `umask 077 && mkdir -p ${remotePath(`${root}/versions`)} && cat > ${remotePath(tmp)}`,
     { input: createReadStream(file), timeoutMs: 30 * 60_000 },
   )
   if (upload.code !== 0) throw new Error(summarize(upload.stderr) || `Upload to ${target.raw} failed`)
@@ -272,10 +274,10 @@ export async function ensureRemoteServe(target: SshTarget, opts: EnsureRemoteSer
   throw new Error(`OpenCode did not start on ${target.raw}`)
 }
 
-export async function stopRemoteServe(target: SshTarget, log?: Log) {
+export async function stopRemoteServe(target: SshTarget, log?: Log, timeoutMs = 30_000) {
   log?.("ssh daemon stop", { target: target.raw })
-  await ensureRemoteDaemonScript(target, log)
-  await daemonCall(target, "stop", { timeoutMs: 30_000 })
+  if (!target.onceId) await ensureRemoteDaemonScript(target, log)
+  await daemonCall(target, "stop", { timeoutMs })
 }
 
 export async function remoteServeStatus(target: SshTarget) {

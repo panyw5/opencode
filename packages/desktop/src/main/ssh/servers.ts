@@ -29,11 +29,15 @@ import {
 } from "./exec"
 import type { SshSidecar } from "./sidecar"
 import { stopRemoteServe } from "./remote-daemon"
+import { managedKeyId } from "./keys"
+import type { openInteractiveSsh } from "./interactive"
+
+type TemporarySsh = Awaited<ReturnType<typeof openInteractiveSsh>>
 
 type SpawnSidecar = (
   target: string,
   config?: SshServerConfig,
-  hooks?: { onProgress?: (detail: NonNullable<Extract<SshServerRuntime, { kind: "starting" }>["detail"]>) => void },
+  hooks?: { temporary?: TemporarySsh; onProgress?: (detail: NonNullable<Extract<SshServerRuntime, { kind: "starting" }>["detail"]>) => void },
 ) => Promise<SshSidecar>
 
 type ControllerLogger = {
@@ -57,6 +61,7 @@ type SshServersControllerOptions = {
   ) => Promise<{ code: number | null; stdout: string; stderr: string }>
   /** Stop the host's persistent OpenCode (default: opencode-remote stop) */
   stopRemote?: (target: string) => Promise<void>
+  resolveIdentity?: (id: string) => string
 }
 
 export type SshServersController = ReturnType<typeof createSshServersController>
@@ -88,6 +93,7 @@ export function createSshServersController(
   let state: SshServersState = initialState()
   const listeners = new Set<(event: SshServersEvent) => void>()
   const sidecars = new Map<string, SshSidecar>()
+  const temporary = new Map<string, TemporarySsh>()
   const startAttempts = new Map<string, number>()
   let jobAbort: AbortController | undefined
   const logger = options?.logger
@@ -96,10 +102,17 @@ export function createSshServersController(
   const writeServers = options?.writeServers ?? writePersistedServers
   // Draft key/options from connection tests that are not saved yet.
   const drafts = new Map<string, SshServerConfig>()
+  const connectionConfig = (config?: SshServerConfig) => {
+    if (!config?.identityKeyId) return config
+    if (!options?.resolveIdentity) throw new Error("Managed SSH keys unavailable")
+    return { ...config, identityFile: options.resolveIdentity(config.identityKeyId) }
+  }
   // Saved servers win; a draft only applies to targets that are not persisted.
   const resolveTarget = (target: string) => {
+    const once = temporary.get(sshServerIdForTarget(target))
+    if (once) return once.target
     const saved = state.servers.find((item) => item.config.target === target)?.config
-    return withServerOptions(requireTarget(target), saved ?? drafts.get(target))
+    return withServerOptions(requireTarget(target), connectionConfig(saved ?? drafts.get(target)))
   }
   const resolveOpencode =
     options?.resolveOpencode ??
@@ -158,7 +171,7 @@ export function createSshServersController(
         runtime: existing?.runtime ?? { kind: "stopped" },
       }
     })
-    setState({ servers: items })
+    setState({ servers: [...items, ...state.servers.filter((item) => item.ephemeral)] })
   }
 
   const setRuntime = (id: string, runtime: SshServerRuntime) => {
@@ -255,6 +268,7 @@ export function createSshServersController(
   }
 
   const startServer = async (id: string, fromReconnect = false) => {
+    if (temporary.has(id)) return
     if (!fromReconnect) cancelReconnect(id)
     const item = state.servers.find((x) => x.config.id === id)
     if (!item) return
@@ -269,7 +283,7 @@ export function createSshServersController(
         throw new Error(probe.error ?? `Cannot connect to ${item.config.target}`)
       }
       if (!isCurrentStartAttempt(id, attempt)) return
-      const sidecar = await spawnSidecar(item.config.target, item.config, {
+      const sidecar = await spawnSidecar(item.config.target, connectionConfig(item.config), {
         onProgress: (detail) => {
           if (!isCurrentStartAttempt(id, attempt)) return
           logger?.log("ssh sidecar progress", { id, detail })
@@ -326,6 +340,22 @@ export function createSshServersController(
     }
   }
 
+  const closing = new Set<string>()
+  const discardTemporary = async (id: string, master: TemporarySsh, graceful: boolean) => {
+    if (temporary.get(id) !== master || closing.has(id)) return
+    closing.add(id)
+    try {
+      await stopServerInternal(id)
+      if (graceful) await stopRemoteServe(master.target, undefined, 4000).catch(() => undefined)
+    } finally {
+      await master.close().catch(() => undefined)
+      temporary.delete(id)
+      closing.delete(id)
+      setState({ servers: state.servers.filter((item) => item.config.id !== id) })
+      logger?.log("temporary ssh closed", { id })
+    }
+  }
+
   const runJob = async <T>(job: SshJob, runner: (abort: AbortController) => Promise<T>) => {
     const abort = beginJob(job)
     try {
@@ -344,6 +374,33 @@ export function createSshServersController(
   }
 
   return {
+    usesKey(id: string) {
+      return readServers().some((item) => item.identityKeyId === id)
+    },
+    async connectOnce(input: SshServerInput, master: TemporarySsh) {
+      const config = toConfig({ target: input.target, name: input.name, autoStart: false, injectAuth: false })
+      if (state.servers.some((item) => item.config.id === config.id))
+        throw new Error("Remove the saved entry or use a different SSH target before connecting temporarily")
+      const id = config.id
+      temporary.set(id, master)
+      setState({ servers: [...state.servers, { config, runtime: { kind: "starting" }, ephemeral: true }] })
+      master.onExit(() => { void discardTemporary(id, master, false) })
+      try {
+        const sidecar = await spawnSidecar(config.target, config, { temporary: master, onProgress: (detail) => {
+          if (temporary.get(id) === master) setRuntime(id, { kind: "starting", detail })
+        } })
+        if (temporary.get(id) !== master || closing.has(id)) {
+          sidecar.listener.stop()
+          throw new Error("Temporary SSH connection closed")
+        }
+        sidecars.set(id, sidecar)
+        setRuntime(id, { kind: "ready", url: sidecar.url, username: sidecar.username, password: sidecar.password })
+        logger?.log("temporary ssh ready", { id })
+      } catch (error) {
+        await discardTemporary(id, master, true)
+        throw error
+      }
+    },
     getState() {
       return state
     },
@@ -395,7 +452,7 @@ export function createSshServersController(
       try {
         const saved = state.servers.find((item) => item.config.target === config.target)?.config
         // Test exactly what the user typed, even when editing a saved server.
-        const target = withServerOptions(requireTarget(config.target), config)
+        const target = withServerOptions(requireTarget(config.target), connectionConfig(config))
         const probe = await probeSshHost(target)
         logger?.log("ssh test connection probe", {
           target: config.target,
@@ -457,6 +514,7 @@ export function createSshServersController(
     },
 
     async updateServer(id: string, input: SshServerInput): Promise<SshServerConfig> {
+      if (temporary.has(id)) throw new Error("Temporary SSH settings cannot be saved")
       const existing = state.servers.find((item) => item.config.id === id)
       if (!existing) throw new Error(`SSH server ${id} not found`)
       const config = toConfig(input)
@@ -469,6 +527,7 @@ export function createSshServersController(
         existing.runtime.kind !== "stopped" &&
         (existing.config.target !== config.target ||
           existing.config.identityFile !== config.identityFile ||
+          existing.config.identityKeyId !== config.identityKeyId ||
           (existing.config.sshOptions ?? []).join(" ") !== (config.sshOptions ?? []).join(" ") ||
           existing.config.injectAuth !== config.injectAuth)
       invalidateStartAttempt(id)
@@ -487,6 +546,7 @@ export function createSshServersController(
     },
 
     async stopRemote(id: string) {
+      if (temporary.has(id)) throw new Error("Disconnect the temporary SSH session instead")
       const item = state.servers.find((entry) => entry.config.id === id)
       if (!item) return
       cancelReconnect(id)
@@ -511,6 +571,8 @@ export function createSshServersController(
     },
 
     async stopServer(id: string) {
+      const master = temporary.get(id)
+      if (master) return discardTemporary(id, master, true)
       cancelReconnect(id)
       invalidateStartAttempt(id)
       await stopServerInternal(id)
@@ -523,6 +585,8 @@ export function createSshServersController(
     },
 
     async removeServer(id: string) {
+      const master = temporary.get(id)
+      if (master) return discardTemporary(id, master, true)
       const target = state.servers.find((item) => item.config.id === id)?.config.target
       cancelReconnect(id)
       invalidateStartAttempt(id)
@@ -545,6 +609,7 @@ export function createSshServersController(
     startServer,
 
     stopAll() {
+      for (const [id, master] of temporary) void discardTemporary(id, master, false)
       for (const item of state.servers) {
         cancelReconnect(item.config.id)
         invalidateStartAttempt(item.config.id)
@@ -589,6 +654,8 @@ export function toConfig(input: SshServerInput): SshServerConfig {
   const target = requireTarget(input.target).raw
   const name = input.name?.trim()
   const identityFile = input.identityFile?.trim()
+  const identityKeyId = input.identityKeyId?.trim()
+  if (identityKeyId && (!managedKeyId(identityKeyId) || identityFile)) throw new Error("Invalid SSH identity selection")
   const sshOptions = normalizeSshOptions(input.sshOptions)
   return {
     id: sshServerIdForTarget(target),
@@ -596,6 +663,7 @@ export function toConfig(input: SshServerInput): SshServerConfig {
     autoStart: input.autoStart ?? true,
     ...(name ? { name } : {}),
     ...(identityFile ? { identityFile } : {}),
+    ...(identityKeyId ? { identityKeyId } : {}),
     ...(sshOptions.length ? { sshOptions } : {}),
     injectAuth: input.injectAuth ?? true,
   }
@@ -661,6 +729,7 @@ function normalizePersistedServer(value: unknown): SshServerConfig[] {
   const name = typeof record.name === "string" && record.name.trim() ? record.name.trim() : undefined
   const identityFile =
     typeof record.identityFile === "string" && record.identityFile.trim() ? record.identityFile.trim() : undefined
+  const identityKeyId = typeof record.identityKeyId === "string" && managedKeyId(record.identityKeyId) ? record.identityKeyId : undefined
   const sshOptions = (() => {
     try {
       return Array.isArray(record.sshOptions)
@@ -676,7 +745,7 @@ function normalizePersistedServer(value: unknown): SshServerConfig[] {
       target,
       autoStart: record.autoStart === undefined ? true : record.autoStart === true,
       ...(name ? { name } : {}),
-      ...(identityFile ? { identityFile } : {}),
+      ...(identityKeyId ? { identityKeyId } : identityFile ? { identityFile } : {}),
       ...(sshOptions.length ? { sshOptions } : {}),
       injectAuth: record.injectAuth !== false,
     },

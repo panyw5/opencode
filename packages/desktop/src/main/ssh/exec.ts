@@ -15,6 +15,8 @@ export type SshTarget = {
   identityFile?: string | null
   /** Extra `-o Key=Value` options, e.g. `IPQoS=none` */
   sshOptions?: string[]
+  controlPath?: string
+  onceId?: string
 }
 
 export type SshCommandLine = {
@@ -133,6 +135,8 @@ export function sshControlDir() {
  * remote path completion costs a channel open instead of a full handshake.
  */
 export function sshMultiplexArgs(target?: SshTarget) {
+  if (target?.controlPath) return ["-o", "ControlMaster=no", "-S", target.controlPath]
+  if (process.platform === "win32") return []
   // %C only hashes host/user/port; suffix the connection-affecting settings so
   // editing the key or options never reuses a master opened with old ones.
   const extra = [target?.identityFile ?? "", ...(target?.sshOptions ?? [])].join("\n")
@@ -152,6 +156,7 @@ export function sshDestination(target: SshTarget) {
  */
 export function sshArgs(target: SshTarget, remoteScript?: string | null, extraArgs: string[] = []) {
   return [
+    ...(target.controlPath ? ["-F", "/dev/null", "-o", "ProxyCommand=false"] : []),
     // ssh keeps the first value it sees for an option, so user options go
     // first and override the defaults below (and ~/.ssh/config).
     ...(target.sshOptions ?? []).flatMap((option) => ["-o", option]),
@@ -193,7 +198,7 @@ export function runSsh(
   remoteScript: string | null,
   opts: RunSshOptions & { extraArgs?: string[]; multiplex?: boolean } = {},
 ): Promise<SshCommandResult> {
-  const mux = opts.multiplex === false ? [] : sshMultiplexArgs(target)
+  const mux = target.controlPath || opts.multiplex !== false ? sshMultiplexArgs(target) : []
   return runCommand("ssh", sshArgs(target, remoteScript, [...mux, ...(opts.extraArgs ?? [])]), opts)
 }
 

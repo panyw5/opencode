@@ -1,4 +1,4 @@
-import { Component, For, Show, createMemo } from "solid-js"
+import { Component, For, Show, createMemo, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Button } from "@opencode-ai/ui/button"
 import { Icon } from "@opencode-ai/ui/icon"
@@ -10,7 +10,7 @@ import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
 import { createSshServersState } from "@/ssh/state"
 import { composeSshTarget, parseSshOptions, splitSshTarget, sshServerLabel, sshTargetFieldsError } from "@/ssh/target"
-import type { SshConnectionTest, SshServerInput, SshServerItem } from "@/ssh/types"
+import type { SshAuthPrompt, SshConnectionTest, SshManagedKey, SshServerInput, SshServerItem } from "@/ssh/types"
 
 type FormState = {
   /** "new" or the id of the server being edited */
@@ -20,6 +20,7 @@ type FormState = {
   user: string
   port: string
   identityFile: string
+  identityKeyId: string
   sshOptions: string
   autoStart: boolean
   injectAuth: boolean
@@ -32,6 +33,7 @@ const emptyForm = (): FormState => ({
   user: "",
   port: "",
   identityFile: "",
+  identityKeyId: "",
   sshOptions: "",
   autoStart: true,
   injectAuth: true,
@@ -49,6 +51,11 @@ export const SettingsSsh: Component = () => {
     saving: false,
     busy: {} as Record<string, string | undefined>,
     error: "",
+    keys: [] as SshManagedKey[],
+    keyLabel: "",
+    auth: undefined as SshAuthPrompt | undefined,
+    working: false,
+    notice: "",
   })
 
   const servers = createMemo(() => state()?.servers ?? [])
@@ -60,16 +67,21 @@ export const SettingsSsh: Component = () => {
   })
   // Any connection-affecting edit invalidates a previous successful test.
   const signature = createMemo(
-    () => `${formTarget()}\n${store.form?.identityFile.trim() ?? ""}\n${sshOptions().options.join(" ")}`,
+    () => `${formTarget()}\n${store.form?.identityKeyId || store.form?.identityFile.trim() || ""}\n${sshOptions().options.join(" ")}`,
   )
-  const testPassed = createMemo(() => store.test?.reachable === true && store.test.signature === signature())
+  // Existing configurations must remain editable while the host is unreachable.
+  const saveNeedsTest = createMemo(
+    () => store.form?.mode === "new" && !(store.test?.reachable === true && store.test.signature === signature()),
+  )
+  const canSave = createMemo(() => !!store.form && !formError() && !saveNeedsTest() && !store.saving)
 
   const input = (): SshServerInput => {
     const form = store.form!
     return {
       target: formTarget(),
       name: form.name.trim() || undefined,
-      identityFile: form.identityFile.trim() || undefined,
+      identityFile: form.identityKeyId ? undefined : form.identityFile.trim() || undefined,
+      identityKeyId: form.identityKeyId || undefined,
       sshOptions: sshOptions().options,
       autoStart: form.autoStart,
       injectAuth: form.injectAuth,
@@ -82,6 +94,26 @@ export const SettingsSsh: Component = () => {
     setStore("error", message)
   }
 
+  const zh = () => language.t("common.cancel") === "取消"
+  const text = (en: string, cn: string) => zh() ? cn : en
+  const refreshKeys = async () => setStore("keys", await api.listKeys())
+  const work = async (action: () => Promise<void>) => {
+    if (store.working) return
+    setStore({ working: true, error: "", notice: "" })
+    try { await action() } catch (error) { fail(error) } finally { setStore({ working: false, auth: undefined }) }
+  }
+  const answer = (value: string | boolean | null) => {
+    const prompt = store.auth
+    if (!prompt) return
+    setStore("auth", undefined)
+    void api.answerAuthPrompt(prompt.id, value).catch(fail)
+  }
+  onMount(() => {
+    void refreshKeys().catch(fail)
+    const off = api.onAuthPrompt((prompt) => setStore("auth", prompt))
+    onCleanup(() => { off(); if (store.auth) void api.answerAuthPrompt(store.auth.id, null).catch(() => undefined) })
+  })
+
   const openForm = (item?: SshServerItem) => {
     setStore({ test: undefined, error: "" })
     if (!item) {
@@ -93,6 +125,7 @@ export const SettingsSsh: Component = () => {
       name: item.config.name ?? "",
       ...splitSshTarget(item.config.target),
       identityFile: item.config.identityFile ?? "",
+      identityKeyId: item.config.identityKeyId ?? "",
       sshOptions: (item.config.sshOptions ?? []).join(" "),
       autoStart: item.config.autoStart,
       injectAuth: item.config.injectAuth !== false,
@@ -121,12 +154,13 @@ export const SettingsSsh: Component = () => {
 
   const save = async () => {
     const form = store.form
-    if (!form || !testPassed() || store.saving) return
+    if (!form || !canSave()) return
     setStore({ saving: true, error: "" })
     console.debug(`[settings-ssh] save mode=${form.mode} target=${formTarget()}`)
     try {
       if (form.mode === "new") await api.addServer(input())
       else await api.updateServer(form.mode, input())
+      console.debug(`[settings-ssh] save done mode=${form.mode} target=${formTarget()}`)
       setStore({ form: undefined, test: undefined })
       showToast({ title: language.t("settings.ssh.saved") })
     } catch (error) {
@@ -184,6 +218,42 @@ export const SettingsSsh: Component = () => {
         </Show>
       </header>
 
+      <section class="flex flex-col gap-2" data-component="ssh-managed-keys">
+        <h3 class="text-14-medium">{text("Managed SSH keys", "托管 SSH 密钥")}</h3>
+        <p class="text-12-regular text-text-weak">{text("On macOS and Linux. Generated private keys have no passphrase and stay in private local storage. Deleting a local key does not revoke it on the server.", "适用于 macOS 和 Linux。生成的私钥不设口令，仅保存在本机私有目录。删除本地密钥不会撤销远端授权。")}</p>
+        <div class="flex items-end gap-2">
+          <TextField label={text("Key label", "密钥名称")} value={store.keyLabel} onChange={(keyLabel) => setStore("keyLabel", keyLabel)} />
+          <Button data-action="ssh-key-generate" disabled={store.working || !store.keyLabel.trim()} onClick={() => void work(async () => {
+            await api.generateKey(store.keyLabel.trim())
+            setStore("keyLabel", "")
+            await refreshKeys()
+          })}>{text("Generate Ed25519 key", "生成 Ed25519 密钥")}</Button>
+        </div>
+        <For each={store.keys}>{(key) => <div class="flex flex-wrap items-center gap-2 text-13-regular">
+          <span>{key.label}</span><code class="select-text break-all">{key.fingerprint}</code>
+          <Button size="small" onClick={() => void navigator.clipboard.writeText(key.publicKey).catch(fail)}>{text("Copy public key", "复制公钥")}</Button>
+          <Button size="small" disabled={store.working || servers().some((item) => item.config.identityKeyId === key.id)} onClick={() => {
+            if (!window.confirm(text(`Delete local key ${key.label}?`, `删除本地密钥 ${key.label}？`))) return
+            void work(async () => { await api.removeKey(key.id); if (store.form?.identityKeyId === key.id) patch({ identityKeyId: "" }); await refreshKeys() })
+          }}>{text("Delete", "删除")}</Button>
+        </div>}</For>
+      </section>
+
+      <Show when={store.notice}><p role="status">{store.notice}</p></Show>
+      <Show when={store.auth} keyed>{(prompt) => <form class="flex flex-col items-start gap-2 rounded-lg border border-border-base p-4" data-component="ssh-auth-prompt" onSubmit={(event) => {
+        event.preventDefault()
+        const field = event.currentTarget.querySelector("input")
+        const value = field?.value
+        if (field) field.value = ""
+        answer(prompt.kind === "host" ? true : value ?? null)
+      }}>
+        <p>{prompt.target}</p>
+        <Show when={prompt.kind === "host"} fallback={<label>{text("Remote account password (not saved)", "远端账户密码（不保存）")} <input class="rounded border border-border-base bg-surface-base px-2 py-1" type="password" autocomplete="off" required maxLength={4096} ref={(el) => queueMicrotask(() => el.focus())} /></label>}>
+          <p>{text("Verify this host fingerprint independently before trusting it:", "请通过独立渠道核对主机指纹，再确认信任：")} <code class="select-text break-all">{prompt.fingerprint}</code></p>
+        </Show>
+        <div class="flex gap-2"><Button type="button" onClick={() => answer(null)}>{language.t("common.cancel")}</Button><Button type="submit" variant="primary">{prompt.kind === "host" ? text("Trust host", "信任主机") : text("Authenticate", "认证")}</Button></div>
+      </form>}</Show>
+
       <Show when={store.error}>
         <p role="alert" class="select-text whitespace-pre-wrap break-all text-13-regular text-icon-critical-base">
           {store.error}
@@ -233,14 +303,23 @@ export const SettingsSsh: Component = () => {
                 data-field="port"
               />
             </div>
-            <TextField
+            <Show when={store.keys.length || form().identityKeyId}>
+              <label class="flex flex-col gap-1 text-13-regular">{text("SSH identity", "SSH 身份密钥")}
+                <select class="rounded border border-border-base bg-surface-base p-2" value={form().identityKeyId} onChange={(event) => patch({ identityKeyId: event.currentTarget.value })}>
+                  <option value="">{text("SSH agent or private key file", "SSH agent 或私钥文件")}</option>
+                  <Show when={form().identityKeyId && !store.keys.some((key) => key.id === form().identityKeyId)}><option value={form().identityKeyId}>{text("Missing managed key", "托管密钥缺失")}</option></Show>
+                  <For each={store.keys}>{(key) => <option value={key.id}>{key.label}</option>}</For>
+                </select>
+              </label>
+            </Show>
+            <Show when={!form().identityKeyId}><TextField
               label={language.t("settings.ssh.field.identityFile")}
               placeholder="~/.ssh/id_ed25519"
               description={language.t("settings.ssh.field.identityFileHint")}
               value={form().identityFile}
               onChange={(identityFile) => patch({ identityFile })}
               data-field="identityFile"
-            />
+            /></Show>
             <TextField
               label={language.t("settings.ssh.field.sshOptions")}
               placeholder="IPQoS=none ProxyJump=bastion"
@@ -329,6 +408,14 @@ export const SettingsSsh: Component = () => {
             </Show>
 
             <div class="flex flex-wrap justify-end gap-2">
+              <Show when={form().mode === "new"}><Button size="small" data-action="ssh-connect-once" disabled={!!formError() || store.working || store.saving} onClick={() => void work(async () => {
+                await api.connectOnce(input())
+                setStore({ form: undefined, test: undefined, notice: text("Temporary SSH connection is ready", "临时 SSH 连接已就绪") })
+              })}>{text("Connect once with password", "使用密码连接一次")}</Button></Show>
+              <Show when={form().identityKeyId}><Button size="small" data-action="ssh-install-key" disabled={!!formError() || store.working || store.saving} onClick={() => void work(async () => {
+                const result = await api.installKey(input(), form().identityKeyId)
+                setStore("notice", result.verified ? text("Public key verified. You can now test and save the SSH configuration.", "公钥已验证。现在可以测试并保存 SSH 配置。") : text("Public key is installed, but key-only login could not be verified.", "公钥已安装，但未能验证仅用密钥登录。"))
+              })}>{text("Install public key with password", "使用密码安装公钥")}</Button></Show>
               <Button size="small" variant="ghost" onClick={() => setStore({ form: undefined, test: undefined })}>
                 {language.t("common.cancel")}
               </Button>
@@ -345,8 +432,8 @@ export const SettingsSsh: Component = () => {
                 size="small"
                 variant="primary"
                 data-action="ssh-save"
-                disabled={!testPassed() || store.saving}
-                title={testPassed() ? undefined : language.t("settings.ssh.saveNeedsTest")}
+                disabled={!canSave()}
+                title={!formError() && saveNeedsTest() ? language.t("settings.ssh.saveNeedsTest") : undefined}
                 onClick={() => void save()}
               >
                 {language.t("common.save")}

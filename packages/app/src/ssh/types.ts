@@ -7,6 +7,7 @@ export type SshServerConfig = {
   name?: string
   /** Local private key path passed to `ssh -i` */
   identityFile?: string
+  identityKeyId?: string
   /** Extra `ssh -o Key=Value` options, e.g. `IPQoS=none` */
   sshOptions?: string[]
   /** Forward local provider credentials to the remote opencode process (default true) */
@@ -45,7 +46,11 @@ export type SshServerRuntime =
 export type SshServerItem = {
   config: SshServerConfig
   runtime: SshServerRuntime
+  ephemeral?: true
 }
+
+export type SshManagedKey = { id: string; label: string; fingerprint: string; publicKey: string; createdAt: number }
+export type SshAuthPrompt = { id: string; target: string; kind: "host" | "password"; fingerprint?: string }
 
 export type SshHostProbe = {
   target: string
@@ -82,6 +87,13 @@ export type SshDirectoryEntry = {
 }
 
 export type SshServersPlatform = {
+  listKeys(): Promise<SshManagedKey[]>
+  generateKey(label: string): Promise<SshManagedKey>
+  removeKey(id: string): Promise<void>
+  connectOnce(input: SshServerInput): Promise<void>
+  installKey(input: SshServerInput, id: string): Promise<{ added: boolean; verified: boolean }>
+  onAuthPrompt(callback: (prompt: SshAuthPrompt) => void): () => void
+  answerAuthPrompt(id: string, answer: string | boolean | null): Promise<void>
   getState(): Promise<SshServersState>
   subscribe(cb: (event: SshServersEvent) => void): () => void
   probeHost(target: string): Promise<void>

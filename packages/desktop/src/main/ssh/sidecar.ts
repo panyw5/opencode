@@ -33,6 +33,7 @@ export type SpawnSshSidecarOptions = {
   configContent?: string | null
   binary: LocalBinarySource
   idleHours?: number
+  temporary?: { target: SshTarget; onExit(cb: () => void): void }
 }
 
 /**
@@ -43,7 +44,7 @@ export type SpawnSshSidecarOptions = {
 export async function spawnSshSidecar(target: string, opts: SpawnSshSidecarOptions): Promise<SshSidecar> {
   const raw = parseSshTarget(target)
   if (!raw) throw new Error(`Invalid SSH target: ${target}`)
-  const parsed = withServerOptions(raw, opts)
+  const parsed = opts.temporary?.target ?? withServerOptions(raw, opts)
   const remote = await ensureRemoteServe(parsed, {
     version: opts.version,
     authContent: opts.authContent,
@@ -57,8 +58,30 @@ export async function spawnSshSidecar(target: string, opts: SpawnSshSidecarOptio
   return startWithPortRetry({
     component: `SSH forward for ${target}`,
     allocatePort,
-    start: (port) => forwardRemoteServe(parsed, port, remote, opts),
+    start: (port) => opts.temporary ? forwardTemporary(parsed, port, remote, opts.temporary) : forwardRemoteServe(parsed, port, remote, opts),
   })
+}
+
+async function forwardTemporary(target: SshTarget, port: number, remote: RemoteServe, master: NonNullable<SpawnSshSidecarOptions["temporary"]>): Promise<SshSidecar> {
+  const spec = `127.0.0.1:${port}:127.0.0.1:${remote.port}`
+  const control = (command: string) => runSsh(target, null, { extraArgs: ["-O", command, "-L", spec], timeoutMs: 5000 })
+  const result = await control("forward")
+  if (result.code !== 0) throw new Error("Temporary SSH forwarding failed")
+  const stop = () => { void control("cancel").catch(() => undefined) }
+  const health = new AbortController()
+  const timer = setTimeout(() => health.abort(), 30_000)
+  master.onExit(() => health.abort())
+  const url = `http://127.0.0.1:${port}`
+  try {
+    await pollHealth(() => checkHealth(url, remote.password), health.signal)
+    if (health.signal.aborted) throw new Error("Temporary SSH server is unavailable")
+  } catch (error) {
+    stop()
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
+  return { listener: { stop, onExit: (cb) => master.onExit(() => cb(null, null)) }, url, username: "opencode", password: remote.password }
 }
 
 async function forwardRemoteServe(
@@ -186,6 +209,7 @@ async function pollHealth(check: () => Promise<boolean>, signal: AbortSignal, in
 }
 
 function abortableDelay(duration: number, signal: AbortSignal) {
+  if (signal.aborted) return Promise.resolve()
   return new Promise<void>((resolve) => {
     const done = () => {
       clearTimeout(timeout)

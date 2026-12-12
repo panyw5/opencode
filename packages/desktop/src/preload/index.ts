@@ -157,6 +157,17 @@ const api: ElectronAPI = {
     startServer: (id) => ipcRenderer.invoke("wsl-servers-start", id),
   },
   sshServers: {
+    listKeys: () => ipcRenderer.invoke("ssh-keys-list"),
+    generateKey: (label) => ipcRenderer.invoke("ssh-keys-generate", label),
+    removeKey: (id) => ipcRenderer.invoke("ssh-keys-remove", id),
+    connectOnce: (input) => ipcRenderer.invoke("ssh-connect-once", input),
+    installKey: (input, id) => ipcRenderer.invoke("ssh-keys-install", input, id),
+    answerAuthPrompt: (id, answer) => ipcRenderer.invoke("ssh-auth-answer", id, answer),
+    onAuthPrompt: (cb) => {
+      const listener = (_: unknown, prompt: Parameters<typeof cb>[0]) => cb(prompt)
+      ipcRenderer.on("ssh-auth-prompt", listener)
+      return () => { ipcRenderer.removeListener("ssh-auth-prompt", listener) }
+    },
     getState: () => ipcRenderer.invoke("ssh-servers-get-state"),
     subscribe: (cb) => {
       const handler = (_: unknown, event: unknown) => cb(event as any)
