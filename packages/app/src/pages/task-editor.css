@@ -1,0 +1,19 @@
+.task-editor-group {
+  border-radius: var(--radius-2xl);
+}
+
+.task-editor-group,
+.task-editor-markdown > [data-slot="markdown-editor-shell"] {
+  background-color: color-mix(in srgb, var(--text-strong) 4.5%, var(--background-base));
+}
+
+@media (height < 980px) {
+  .scheduled-task-settings,
+  .scheduled-task-settings > .task-editor-group > .grid {
+    gap: 0.75rem;
+  }
+
+  .scheduled-task-settings > .task-editor-group {
+    padding-block: 0.75rem;
+  }
+}

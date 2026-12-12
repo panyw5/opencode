@@ -441,7 +441,7 @@ export const dict = {
   "scheduled.select": "选择一个任务，或新建任务。",
   "scheduled.filter.all": "所有项目",
   "scheduled.project": "项目",
-  "scheduled.name": "名称",
+  "scheduled.name": "任务标题",
   "scheduled.prompt": "任务提示词",
   "scheduled.prompt.placeholder": "描述这个任务需要定时完成的工作...",
   "scheduled.section.basics": "任务设置",

@@ -293,6 +293,7 @@ export function MarkdownEditorField(props: {
         </div>
       </Show>
       <div
+        data-slot="markdown-editor-shell"
         class={`relative flex min-h-0 flex-1 flex-col overflow-hidden ${
           chrome() ? "rounded-xl border border-border-weak-base bg-background-base shadow-xs-border-base" : ""
         }`}

@@ -486,7 +486,7 @@ export const dict = {
   "scheduled.select": "Select a task or create a new one.",
   "scheduled.filter.all": "All projects",
   "scheduled.project": "Project",
-  "scheduled.name": "Name",
+  "scheduled.name": "Task title",
   "scheduled.prompt": "Task prompt",
   "scheduled.prompt.placeholder": "Describe the work this task should perform...",
   "scheduled.section.basics": "Task setup",

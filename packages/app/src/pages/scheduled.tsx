@@ -29,6 +29,8 @@ import { CronExpressionField } from "@/components/cron-expression-field"
 import { boundFields, parseBounds, ScheduleBounds, scheduleLabel } from "@/components/schedule-bounds"
 import { TimezoneSelectField } from "@/components/timezone-select-field"
 import { MarkdownEditorField } from "@/components/markdown-editor-field"
+import { ScheduledModelSelect } from "@/components/scheduled-model-select"
+import "./task-editor.css"
 import { projectOwner, workspaceKey } from "@/pages/layout/helpers"
 import { filterActiveProjects, filterTasksForActiveProjects } from "@/pages/scheduled-utils"
 import { formatDateTimeLocal, parseDateTimeLocal } from "@/utils/time"
@@ -40,15 +42,6 @@ function executionModeKey(mode: ExecutionMode) {
   if (mode === "automatic_session") return "scheduled.execution.automatic" as const
   if (mode === "new_session") return "scheduled.execution.new" as const
   return "scheduled.execution.existing" as const
-}
-
-type ModelOption = {
-  key: string
-  providerID: string
-  modelID: string
-  name: string
-  providerName: string
-  variants?: Record<string, Record<string, unknown>>
 }
 
 const formatDate = (value?: number) => (value ? new Date(value).toLocaleString() : "-")
@@ -135,56 +128,7 @@ export default function Scheduled() {
     return names.length > 0 ? names : state.agent ? [state.agent] : ["build"]
   })
 
-  const modelOptions = createMemo((): ModelOption[] => {
-    const list: ModelOption[] = models
-      .list()
-      .filter((item) => models.visible({ modelID: item.id, providerID: item.provider.id }))
-      .map((item) => ({
-        key: `${item.provider.id}/${item.id}`,
-        providerID: item.provider.id,
-        modelID: item.id,
-        name: item.name,
-        providerName: item.provider.name,
-        variants: item.variants,
-      }))
-
-    if (state.providerID && state.modelID) {
-      const key = `${state.providerID}/${state.modelID}`
-      if (!list.some((item) => item.key === key)) {
-        const found = models.find({ providerID: state.providerID, modelID: state.modelID })
-        list.unshift({
-          key,
-          providerID: state.providerID,
-          modelID: state.modelID,
-          name: found?.name ?? state.modelID,
-          providerName: found?.provider.name ?? state.providerID,
-          variants: found?.variants,
-        })
-      }
-    }
-    return list
-  })
-
-  const currentModel = createMemo(() =>
-    modelOptions().find((item) => item.providerID === state.providerID && item.modelID === state.modelID),
-  )
-
-  const variantOptions = createMemo(() => {
-    const keys = currentModel()?.variants ? Object.keys(currentModel()!.variants!) : []
-    return ["default", ...keys]
-  })
-
-  createEffect(() => {
-    if (!state.formOpen) return
-    if (state.providerID && state.modelID) return
-    const recent = models.recent.list()[0]
-    if (recent) {
-      setState({ providerID: recent.providerID, modelID: recent.modelID })
-      return
-    }
-    const first = modelOptions()[0]
-    if (first) setState({ providerID: first.providerID, modelID: first.modelID })
-  })
+  const variantOptions = createMemo(() => ["default", ...Object.keys(models.find(state)?.variants ?? {})])
 
   createEffect(() => {
     if (!state.formOpen) return
@@ -622,11 +566,11 @@ export default function Scheduled() {
                   preview
                   placeholder={language.t("scheduled.prompt.placeholder")}
                   onInput={(value) => setState("prompt", value)}
-                  class="min-h-[320px] min-w-0 bg-background-base lg:min-h-0"
+                  class="task-editor-markdown min-h-[320px] min-w-0 lg:min-h-0"
                 />
 
                 <div class="config-scrollbar flex min-h-0 min-w-0 flex-col gap-4 overflow-y-auto px-1">
-                  <section class="rounded-xl border border-border-weak-base bg-surface-raised-base p-4">
+                  <section class="task-editor-group border border-border-weak-base p-4">
                     <div class="mb-3 flex items-center gap-2 text-13-medium text-text-strong">
                       <Icon name="settings-gear" size="small" class="text-icon-base" />
                       {language.t("scheduled.section.basics")}
@@ -658,23 +602,7 @@ export default function Scheduled() {
                         />
                       </FieldLabel>
                       <FieldLabel label={language.t("scheduled.model")}>
-                        <Select
-                          options={modelOptions()}
-                          current={currentModel()}
-                          value={(item) => item.key}
-                          label={(item) => `${item.providerName} / ${item.name}`}
-                          groupBy={(item) => item.providerName}
-                          onSelect={(item) => {
-                            if (!item) return
-                            const variants = item.variants ? Object.keys(item.variants) : []
-                            setState({
-                              providerID: item.providerID,
-                              modelID: item.modelID,
-                              variant: state.variant && variants.includes(state.variant) ? state.variant : "",
-                            })
-                          }}
-                          class="max-w-full"
-                        />
+                        <ScheduledModelSelect value={state} onChange={(next) => setState(next)} />
                       </FieldLabel>
                       <Show when={variantOptions().length > 1}>
                         <FieldLabel label={language.t("scheduled.variant")}>
@@ -699,7 +627,7 @@ export default function Scheduled() {
                     </div>
                   </section>
 
-                  <section class="rounded-xl border border-border-weak-base bg-surface-raised-base p-4">
+                  <section class="task-editor-group border border-border-weak-base p-4">
                     <div class="mb-3 flex items-center gap-2 text-13-medium text-text-strong">
                       <Icon name="clock" size="small" class="text-icon-base" />
                       {language.t("scheduled.section.timing")}
@@ -776,7 +704,7 @@ export default function Scheduled() {
                     </div>
                   </section>
 
-                  <section class="rounded-xl border border-border-weak-base bg-surface-raised-base p-4">
+                  <section class="task-editor-group border border-border-weak-base p-4">
                     <Checkbox
                       checked={state.unattended}
                       onChange={(value) => setState("unattended", value)}
