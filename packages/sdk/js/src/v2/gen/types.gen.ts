@@ -3173,7 +3173,7 @@ export type BackgroundShell3 = {
   outputTail?: string
 }
 
-export type Config7 = {
+export type Config8 = {
   agent_backends?: {
     codex?:
       | {
@@ -7733,6 +7733,34 @@ export type ConfigUpdateResponses = {
 }
 
 export type ConfigUpdateResponse = ConfigUpdateResponses[keyof ConfigUpdateResponses]
+
+export type ConfigReloadData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/config/reload"
+}
+
+export type ConfigReloadErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type ConfigReloadError = ConfigReloadErrors[keyof ConfigReloadErrors]
+
+export type ConfigReloadResponses = {
+  /**
+   * Reloaded configuration
+   */
+  200: Config
+}
+
+export type ConfigReloadResponse = ConfigReloadResponses[keyof ConfigReloadResponses]
 
 export type ConfigProvidersData = {
   body?: never

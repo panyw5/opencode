@@ -1,7 +1,7 @@
 import path from "path"
 import { serviceUse } from "@/effect/service-use"
 import { Global } from "@opencode-ai/core/global"
-import { Effect, Layer, Context, Option, Schema } from "effect"
+import { Effect, Layer, Context, Option, Schema, Semaphore } from "effect"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 
 export const Tokens = Schema.Struct({
@@ -33,6 +33,8 @@ const decodeAuthData = Schema.decodeUnknownOption(Schema.Record(Schema.String, E
 type AuthData = Record<string, Entry>
 
 const filepath = path.join(Global.Path.data, "mcp-auth.json")
+// The credential file is shared by all directories and service layers.
+const writes = Semaphore.makeUnsafe(1)
 
 export interface Interface {
   readonly all: () => Effect.Effect<Record<string, Entry>>
@@ -40,6 +42,7 @@ export interface Interface {
   readonly getForUrl: (mcpName: string, serverUrl: string) => Effect.Effect<Entry | undefined>
   readonly set: (mcpName: string, entry: Entry, serverUrl?: string) => Effect.Effect<void>
   readonly remove: (mcpName: string) => Effect.Effect<void>
+  readonly invalidate: (mcpName: string, serverUrl: string, type: "all" | "client" | "tokens") => Effect.Effect<void>
   readonly updateTokens: (mcpName: string, tokens: Tokens, serverUrl?: string) => Effect.Effect<void>
   readonly updateClientInfo: (mcpName: string, clientInfo: ClientInfo, serverUrl?: string) => Effect.Effect<void>
   readonly updateCodeVerifier: (mcpName: string, codeVerifier: string) => Effect.Effect<void>
@@ -79,33 +82,49 @@ export const layer = Layer.effect(
       return entry
     })
 
-    const set = Effect.fn("McpAuth.set")(function* (mcpName: string, entry: Entry, serverUrl?: string) {
-      const data = yield* all()
-      if (serverUrl) entry.serverUrl = serverUrl
-      yield* fs.writeJson(filepath, { ...data, [mcpName]: entry }, 0o600).pipe(Effect.orDie)
-    })
+    const modify = Effect.fnUntraced(
+      function* (mcpName: string, update: (entry: Entry | undefined) => Entry | null | undefined) {
+        const data = yield* all()
+        const entry = update(Object.hasOwn(data, mcpName) ? data[mcpName] : undefined)
+        if (entry === undefined) return
+        if (entry === null) delete data[mcpName]
+        yield* fs.writeJson(filepath, entry === null ? data : { ...data, [mcpName]: entry }, 0o600).pipe(Effect.orDie)
+      },
+      (effect) => writes.withPermit(Effect.uninterruptible(effect)),
+    )
 
-    const remove = Effect.fn("McpAuth.remove")(function* (mcpName: string) {
-      const data = yield* all()
-      delete data[mcpName]
-      yield* fs.writeJson(filepath, data, 0o600).pipe(Effect.orDie)
-    })
+    const set = (name: string, entry: Entry, serverUrl?: string) =>
+      modify(name, () => (serverUrl ? { ...entry, serverUrl } : entry))
+
+    const remove = (name: string) => modify(name, () => null)
+
+    const invalidate: Interface["invalidate"] = (name, serverUrl, type) =>
+      modify(name, (entry) => {
+        if (!entry || entry.serverUrl !== serverUrl) return undefined
+        if (type === "all") return null
+        if (type === "client") delete entry.clientInfo
+        else delete entry.tokens
+        return entry
+      })
 
     const updateField = <K extends keyof Entry>(field: K, spanName: string) =>
-      Effect.fn(`McpAuth.${spanName}`)(function* (mcpName: string, value: NonNullable<Entry[K]>, serverUrl?: string) {
-        const entry = (yield* get(mcpName)) ?? {}
-        entry[field] = value
-        yield* set(mcpName, entry, serverUrl)
-      })
+      Effect.fn(`McpAuth.${spanName}`)((mcpName: string, value: NonNullable<Entry[K]>, serverUrl?: string) =>
+        modify(mcpName, (previous) => {
+          // Never carry fields from another server/credential identity into this entry.
+          const entry = serverUrl && previous?.serverUrl !== serverUrl ? { serverUrl } : (previous ?? {})
+          entry[field] = value
+          return entry
+        }),
+      )
 
     const clearField = (field: keyof Entry, spanName: string) =>
-      Effect.fn(`McpAuth.${spanName}`)(function* (mcpName: string) {
-        const entry = yield* get(mcpName)
-        if (entry) {
+      Effect.fn(`McpAuth.${spanName}`)((mcpName: string) =>
+        modify(mcpName, (entry) => {
+          if (!entry) return undefined
           delete entry[field]
-          yield* set(mcpName, entry)
-        }
-      })
+          return entry
+        }),
+      )
 
     const updateTokens = updateField("tokens", "updateTokens")
     const updateClientInfo = updateField("clientInfo", "updateClientInfo")
@@ -132,6 +151,7 @@ export const layer = Layer.effect(
       getForUrl,
       set,
       remove,
+      invalidate,
       updateTokens,
       updateClientInfo,
       updateCodeVerifier,

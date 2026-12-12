@@ -433,10 +433,11 @@ type State = {
 
 export interface Interface {
   readonly get: () => Effect.Effect<Info>
+  readonly reload: () => Effect.Effect<Info>
   readonly getGlobal: () => Effect.Effect<Info>
   readonly refreshGlobal: () => Effect.Effect<Info>
   readonly getConsoleState: () => Effect.Effect<ConsoleState>
-  readonly update: (config: Info) => Effect.Effect<void>
+  readonly update: (config: Info) => Effect.Effect<Info, ProjectConfigDisabled>
   readonly updateGlobal: (config: Info) => Effect.Effect<{ info: Info; changed: boolean }>
   readonly removeGlobalProvider: (providerID: string) => Effect.Effect<{ info: Info; changed: boolean }>
   readonly invalidate: () => Effect.Effect<void>
@@ -448,6 +449,11 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Co
 
 export const use = serviceUse(Service)
 
+export class ProjectConfigDisabled extends Schema.TaggedErrorClass<ProjectConfigDisabled>()(
+  "ProjectConfigDisabled",
+  {},
+) {}
+
 function globalConfigFile() {
   const candidates = ["opencode.jsonc", "opencode.json", "config.json"].map((file) =>
     path.join(Global.Path.config, file),
@@ -458,14 +464,15 @@ function globalConfigFile() {
   return candidates[0]
 }
 
-function patchJsonc(input: string, patch: unknown, path: string[] = []): string {
+function patchJsonc(input: string, patch: unknown, path: string[] = [], existing?: unknown): string {
   const providerDelete =
     path.length === 2 && path[0] === "provider" && isRecord(patch) && Object.keys(patch).length === 0
   const providerModels = path.length === 3 && path[0] === "provider" && path[2] === "models"
   const providerHeaders = path.length === 4 && path[0] === "provider" && path[2] === "options" && path[3] === "headers"
   const providerApiKey = path.length === 4 && path[0] === "provider" && path[2] === "options" && path[3] === "apiKey"
   const dshDefaults = path.length === 3 && path[0] === "external_agents" && path[1] === "dsh" && path[2] === "defaults"
-  if (!isRecord(patch) || providerDelete || providerModels || providerHeaders || dshDefaults) {
+  const replace = existing !== undefined && !isRecord(existing)
+  if (!isRecord(patch) || replace || providerDelete || providerModels || providerHeaders || dshDefaults) {
     const value =
       providerDelete ||
       (providerHeaders && isRecord(patch) && Object.keys(patch).length === 0) ||
@@ -489,7 +496,10 @@ function patchJsonc(input: string, patch: unknown, path: string[] = []): string 
     return applyEdits(input, edits)
   }
 
-  return Object.entries(patch).reduce((result, [key, value]) => patchJsonc(result, value, [...path, key]), input)
+  return Object.entries(patch).reduce(
+    (result, [key, value]) => patchJsonc(result, value, [...path, key], isRecord(existing) ? existing[key] : undefined),
+    input,
+  )
 }
 
 /** MCP and provider model editors submit complete maps, so omitted entries are deletions rather than merge omissions. */
@@ -1057,6 +1067,15 @@ export const layer = Layer.effect(
       return (yield* InstanceState.getWithConfigTiming(state)).config
     })
 
+    const reload = Effect.fn("Config.reload")(function* () {
+      const directory = yield* InstanceState.directory
+      log.info("project config reload started", { scope: "directory", directory })
+      yield* InstanceState.invalidate(state)
+      const info = yield* get()
+      log.info("project config reload completed", { scope: "directory", directory })
+      return info
+    })
+
     const directories = Effect.fn("Config.directories")(function* () {
       return yield* InstanceState.use(state, (s) => s.directories)
     })
@@ -1072,10 +1091,36 @@ export const layer = Layer.effect(
     })
 
     const update = Effect.fn("Config.update")(function* (config: Info) {
-      const dir = yield* InstanceState.directory
-      const file = path.join(dir, "config.json")
-      const existing = yield* loadFile(file)
-      yield* fs.writeFileString(file, JSON.stringify(mergeWritableConfig(existing, config), null, 2)).pipe(Effect.orDie)
+      const directory = yield* InstanceState.directory
+      if (Flag.OPENCODE_DISABLE_PROJECT_CONFIG) return yield* new ProjectConfigDisabled()
+
+      // Match discovery precedence within this directory. Never write to an ancestor or
+      // merge the old, undiscovered project config.json into an active config.
+      const [json, jsonc] = ConfigPaths.fileInDirectory(directory, "opencode")
+      const jsoncText = yield* readConfigFile(jsonc)
+      const file = jsoncText === undefined ? json : jsonc
+      const text = jsoncText ?? (yield* readConfigFile(json))
+      const before = text?.trim() ? text : "{}"
+      const existing = ConfigParse.jsonc(before, file)
+      if (!isRecord(existing)) {
+        return yield* Effect.die(new Error("Expected a project config object"))
+      }
+
+      // Edit the raw document, not the resolved config, to preserve comments, variable
+      // references, and relative plugin specs. MCP edits replace the file-local map.
+      const { mcp, ...rest } = writable(config)
+      log.info("project config save started", { scope: "directory", directory, file })
+      let after = patchJsonc(before, rest, [], existing)
+      if ("mcp" in config) {
+        after = applyEdits(
+          after,
+          modify(after, ["mcp"], mcp, { formattingOptions: { insertSpaces: true, tabSize: 2 } }),
+        )
+      }
+      const changed = before !== after
+      if (changed) yield* fs.writeFileString(file, after).pipe(Effect.orDie)
+      log.info("project config save completed", { scope: "directory", directory, file, changed })
+      return yield* reload()
     })
 
     const invalidate = Effect.fn("Config.invalidate")(function* () {
@@ -1242,6 +1287,7 @@ export const layer = Layer.effect(
 
     return Service.of({
       get,
+      reload,
       getGlobal,
       refreshGlobal,
       getConsoleState,

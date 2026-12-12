@@ -4140,6 +4140,23 @@ export default function ConfigPage() {
     await platform.writeLocalFile(path, text)
   }
 
+  async function applyMcpConfig(directory: string) {
+    const client = globalSDK.forDomain(mainDomain).createClient({ directory, throwOnError: true })
+    const { data: config } = await client.config.reload()
+    const { data: mcp } = await client.mcp.status()
+    const [, setProject] = globalSync.child(directory, { bootstrap: false })
+    batch(() => {
+      if (config) setProject("config", config)
+      if (mcp) setProject("mcp", mcp)
+    })
+  }
+
+  async function applyGlobalMcpConfig() {
+    await globalSync.refreshConfig(mainDomain)
+    const directory = sync.data.path?.directory
+    if (directory) await applyMcpConfig(directory)
+  }
+
   async function saveMcpServer() {
     const isNew = state.pick === MCP_NEW
     const n = isNew ? state.mcpNewName.trim() : selectedMcpName()
@@ -4169,7 +4186,6 @@ export default function ConfigPage() {
       const current = currentConfig?.mcp ?? {}
       config.codemode = form.codemode
       if (targetDirectory && targetStore) {
-        const client = globalSDK.forDomain(mainDomain).createClient({ directory: targetDirectory, throwOnError: true })
         const records = await loadConfigRecords(targetDirectory, "project")
         if (isNew && declaredMcpEntry(records, n)) throw new Error(`Project MCP server ${n} already exists.`)
         const target = selectProjectMcpConfig(records, n, isNew)
@@ -4183,15 +4199,7 @@ export default function ConfigPage() {
         )
         console.info(`[config] project MCP save target=${target.file.path} name=${n} fields=mcp`)
         await writeConfigRecord(target.file.path, text)
-        await globalSDK
-          .forDomain(mainDomain)
-          .client.instance.dispose({ directory: targetDirectory })
-          .catch(() => undefined)
-        await client.mcp.add({ name: n, config: config as never })
-        const status = await client.mcp.status()
-        if (status.data) targetStore[1]("mcp", status.data)
-        const result = await client.config.get()
-        if (result.data) targetStore[1]("config", result.data)
+        await applyMcpConfig(targetDirectory)
         await refetchProjectMcpRecords()
       } else {
         const records = await loadConfigRecords(null, "global")
@@ -4207,17 +4215,7 @@ export default function ConfigPage() {
         )
         console.info(`[config] global MCP save target=${target.file.path} name=${n} fields=mcp`)
         await writeConfigRecord(target.file.path, text)
-        await globalSync.refreshConfig(mainDomain)
-        const directory = sync.data.path?.directory
-        if (directory) {
-          const domainClient = globalSDK.forDomain(mainDomain)
-          await domainClient.client.instance.dispose({ directory }).catch(() => undefined)
-          const client = domainClient.createClient({ directory, throwOnError: true })
-          const result = await client.config.get()
-          if (result.data) globalSync.child(directory, { bootstrap: false })[1]("config", result.data)
-        } else {
-          await globalSDK.forDomain(mainDomain).client.mcp.add({ name: n, config: config as never })
-        }
+        await applyGlobalMcpConfig()
       }
       setState("mcpDirty", false)
       if (isNew) {
@@ -4245,9 +4243,7 @@ export default function ConfigPage() {
     const n = selectedMcpName()
     if (!n) return
     const targetDirectory = selectedMcpDirectory()
-    const targetStore = targetDirectory ? globalSync.child(targetDirectory, { bootstrap: false }) : undefined
-    if (targetDirectory && targetStore) {
-      const client = globalSDK.forDomain(mainDomain).createClient({ directory: targetDirectory, throwOnError: true })
+    if (targetDirectory) {
       const records = await loadConfigRecords(targetDirectory, "project")
       const declarations = mcpDeclarationRecords(records, n)
       if (declarations.length === 0) throw new Error(`No project config declares MCP server ${n}.`)
@@ -4256,12 +4252,7 @@ export default function ConfigPage() {
         console.info(`[config] project MCP delete target=${target.file.path} name=${n} fields=mcp`)
         await writeConfigRecord(target.file.path, text)
       }
-      await globalSDK
-        .forDomain(mainDomain)
-        .client.instance.dispose({ directory: targetDirectory })
-        .catch(() => undefined)
-      const result = await client.config.get()
-      if (result.data) targetStore[1]("config", result.data)
+      await applyMcpConfig(targetDirectory)
       await refetchProjectMcpRecords()
     } else {
       setState("mcpGlobalDeleting", n, true)
@@ -4274,17 +4265,7 @@ export default function ConfigPage() {
           console.info(`[config] global MCP delete target=${target.file.path} name=${n} fields=mcp`)
           await writeConfigRecord(target.file.path, text)
         }
-        await globalSync.refreshConfig(mainDomain)
-        const directory = sync.data.path?.directory
-        if (directory) {
-          await globalSDK
-            .forDomain(mainDomain)
-            .client.instance.dispose({ directory })
-            .catch(() => undefined)
-          const client = globalSDK.forDomain(mainDomain).createClient({ directory, throwOnError: true })
-          const result = await client.config.get()
-          if (result.data) globalSync.child(directory, { bootstrap: false })[1]("config", result.data)
-        }
+        await applyGlobalMcpConfig()
       } finally {
         setState("mcpGlobalDeleting", n, false)
       }

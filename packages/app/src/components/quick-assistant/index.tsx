@@ -820,9 +820,11 @@ function QuickAssistantWindow(props: {
       if (!patched) return
       return platform.writeLocalFile!(file, patched).then(async () => {
         console.info(`[quick-assistant] config migrated directory=${next}`)
-        await globalSDK.createClient({ directory: next, throwOnError: true }).instance.dispose({ directory: next })
-        console.info(`[quick-assistant] config runtime disposed directory=${next}`)
+        await globalSDK.createClient({ directory: next, throwOnError: true }).config.reload()
+        console.info(`[quick-assistant] project config reloaded directory=${next}`)
       })
+    }).catch((error: unknown) => {
+      console.warn(`[quick-assistant] project config migration failed: ${String(error)}`)
     })
   })
 

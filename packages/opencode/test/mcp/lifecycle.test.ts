@@ -1,7 +1,10 @@
 import { expect, mock, beforeEach } from "bun:test"
-import { Cause, Effect, Exit } from "effect"
+import { Cause, Effect, Exit, Fiber, Layer } from "effect"
+import path from "node:path"
 import type { MCP as MCPNS } from "../../src/mcp/index"
-import { testEffect } from "../lib/effect"
+import type { Config as ConfigNS } from "../../src/config/config"
+import { provideTmpdirInstance, TestInstance } from "../fixture/fixture"
+import { pollWithTimeout, testEffect } from "../lib/effect"
 
 // --- Mock infrastructure ---
 
@@ -11,6 +14,7 @@ interface MockClientState {
   listToolsCalls: number
   requestCalls: number
   callToolSignal?: AbortSignal
+  callToolResult?: Promise<unknown>
   listToolsShouldFail: boolean
   listToolsError: string
   listPromptsShouldFail: boolean
@@ -30,6 +34,7 @@ let connectError = "Mock transport cannot connect"
 let clientCreateCount = 0
 // Tracks how many times transport.close() is called across all mock transports
 let transportCloseCount = 0
+let connectGate: { entered: () => void; release: Promise<void> } | undefined
 
 function getOrCreateClientState(name?: string): MockClientState {
   const key = name ?? "default"
@@ -70,9 +75,16 @@ class MockStdioTransport {
 }
 
 class MockStreamableHTTP {
-  // oxlint-disable-next-line no-useless-constructor
-  constructor(_url: URL, _opts?: any) {}
+  constructor(
+    readonly url: URL,
+    _opts?: unknown,
+  ) {}
   async start() {
+    const gate = connectGate
+    if (gate && this.url.pathname === "/blocked") {
+      gate.entered()
+      await gate.release
+    }
     if (connectShouldHang) return new Promise<void>(() => {}) // never resolves
     if (connectShouldFail) throw new Error(connectError)
   }
@@ -124,11 +136,11 @@ void mock.module("@modelcontextprotocol/sdk/client/index.js", () => ({
       clientCreateCount++
     }
 
-    async connect(transport: { start: () => Promise<void> }) {
+    async connect(transport: { start: () => Promise<void>; url?: URL }) {
       this.transport = transport
       await transport.start()
       // After successful connect, bind to the last-created client name
-      this._state = getOrCreateClientState(lastCreatedClientName)
+      this._state = getOrCreateClientState(lastCreatedClientName ?? transport.url?.pathname)
     }
 
     setNotificationHandler(schema: unknown, handler: (...args: any[]) => any) {
@@ -155,6 +167,7 @@ void mock.module("@modelcontextprotocol/sdk/client/index.js", () => ({
       options: { signal?: AbortSignal },
     ) {
       this._state.callToolSignal = options.signal
+      if (this._state.callToolResult) return this._state.callToolResult
       return new Promise((_resolve, reject) => {
         if (options.signal?.aborted) {
           reject(options.signal.reason)
@@ -192,13 +205,195 @@ beforeEach(() => {
   connectError = "Mock transport cannot connect"
   clientCreateCount = 0
   transportCloseCount = 0
+  connectGate = undefined
 })
 
 // Import after mocks
 const { MCP } = await import("../../src/mcp/index")
 const { McpOAuthCallback } = await import("../../src/mcp/oauth-callback")
+const { Config } = await import("../../src/config/config")
+const { McpAuth } = await import("../../src/mcp/auth")
+const { Bus } = await import("../../src/bus")
+const { CrossSpawnSpawner } = await import("@opencode-ai/core/cross-spawn-spawner")
 
 const it = testEffect(MCP.defaultLayer)
+
+const reloadTest = testEffect(
+  MCP.layer.pipe(
+    Layer.provide(McpAuth.defaultLayer),
+    Layer.provide(Bus.layer),
+    Layer.provide(CrossSpawnSpawner.defaultLayer),
+    Layer.provideMerge(Config.defaultLayer),
+  ),
+)
+
+function remote(name: string) {
+  return { type: "remote" as const, url: `https://example.test/${name}`, oauth: false as const }
+}
+
+const reload = Effect.fnUntraced(function* (mcp: ConfigNS.Info["mcp"]) {
+  const { directory } = yield* TestInstance
+  const config = yield* Config.Service
+  yield* Effect.promise(() => Bun.write(path.join(directory, "opencode.json"), JSON.stringify({ mcp })))
+  yield* config.reload()
+})
+
+function execute(tool: MCPNS.Tool | undefined) {
+  if (!tool?.execute) throw new Error("Missing tool")
+  return Promise.resolve(tool.execute({}, { toolCallId: "test", messages: [] }))
+}
+
+const expectRetired = Effect.fnUntraced(function* (tool: MCPNS.Tool | undefined) {
+  const result = yield* Effect.tryPromise({ try: () => execute(tool), catch: (error) => String(error) }).pipe(
+    Effect.result,
+    Effect.timeout("1 second"),
+  )
+  expect(result._tag).toBe("Failure")
+  if (result._tag === "Failure") expect(result.failure).toContain("no longer available")
+})
+
+reloadTest.instance(
+  "reconciles replacements, disables and removals while preserving other clients",
+  () =>
+    Effect.gen(function* () {
+      const mcp = yield* MCP.Service
+      const stable = yield* mcp.clients()
+      const tools = yield* mcp.tools()
+      yield* mcp.add("runtime", remote("runtime"))
+
+      // A separately opened directory has a same-named server with a different client.
+      const other = yield* provideTmpdirInstance(
+        () =>
+          Effect.gen(function* () {
+            const other = (yield* mcp.clients()).changed
+            expect(other).toBeDefined()
+            expect(other).not.toBe(stable.changed)
+            return other
+          }),
+        { config: { mcp: { changed: remote("other-directory") } } },
+      )
+
+      yield* reload({
+        stable: remote("stable"),
+        changed: remote("new"),
+        disabled: { ...remote("disabled"), enabled: false },
+      })
+      yield* mcp.reconcile()
+      const next = yield* mcp.clients()
+      expect(next.stable).toBe(stable.stable)
+      expect(getOrCreateClientState("/stable").listToolsCalls).toBe(1)
+      expect(next.changed).toBeDefined()
+      expect(next.changed).not.toBe(stable.changed)
+      expect(next.runtime).toBeDefined()
+      expect((yield* mcp.status()).disabled?.status).toBe("disabled")
+      expect((yield* mcp.status()).removed).toBeUndefined()
+      expect(getOrCreateClientState("/other-directory").closed).toBe(false)
+      expect(next.changed).not.toBe(other)
+      for (const name of ["changed", "disabled", "removed"]) {
+        expect(getOrCreateClientState(`/${name}`).closed).toBe(true)
+        yield* expectRetired(tools[`${name}_test_tool`])
+      }
+      yield* mcp.reconcile()
+      expect((yield* mcp.clients()).changed).toBe(next.changed)
+    }),
+  {
+    config: {
+      mcp: Object.fromEntries(["stable", "changed", "disabled", "removed"].map((name) => [name, remote(name)])),
+    },
+  },
+)
+
+reloadTest.instance(
+  "updates the next tool listing after effective config changes without an explicit MCP refresh",
+  () =>
+    Effect.gen(function* () {
+      const mcp = yield* MCP.Service
+      const before = yield* mcp.tools()
+      const stable = (yield* mcp.clients()).stable
+      expect(before.old_test_tool).toBeDefined()
+
+      yield* reload({ stable: remote("stable"), next: remote("next") })
+      const after = yield* mcp.tools()
+      expect(after.old_test_tool).toBeUndefined()
+      expect(after.next_test_tool).toBeDefined()
+      expect((yield* mcp.clients()).stable).toBe(stable)
+      yield* expectRetired(before.old_test_tool)
+    }),
+  { config: { mcp: { old: remote("old"), stable: remote("stable") } } },
+)
+
+reloadTest.instance(
+  "detaches a removed tool while allowing its existing call to finish",
+  () =>
+    Effect.gen(function* () {
+      const mcp = yield* MCP.Service
+      const tool = (yield* mcp.tools()).drain_test_tool
+      const client = getOrCreateClientState("/drain")
+      const call = Promise.withResolvers<unknown>()
+      client.callToolResult = call.promise
+      const execution = execute(tool)
+      yield* reload({})
+
+      const reconcile = yield* mcp.reconcile().pipe(Effect.forkScoped)
+      yield* pollWithTimeout(
+        Effect.map(mcp.clients(), (clients) => (clients.drain ? undefined : true)),
+        "tool not detached",
+      )
+      expect(client.closed).toBe(false)
+      yield* expectRetired(tool)
+      const output = { content: [] }
+      call.resolve(output)
+      expect(yield* Effect.promise(() => execution)).toEqual(output)
+      yield* Fiber.join(reconcile)
+      expect(client.closed).toBe(true)
+    }),
+  { config: { mcp: { drain: remote("drain") } } },
+)
+
+reloadTest.instance(
+  "closes a retired client even if a tool call never finishes draining",
+  () =>
+    Effect.gen(function* () {
+      const mcp = yield* MCP.Service
+      const tool = (yield* mcp.tools()).hung_test_tool
+      const client = getOrCreateClientState("/hung")
+      const call = Promise.withResolvers<unknown>()
+      client.callToolResult = call.promise
+      const execution = execute(tool)
+      yield* Effect.addFinalizer(() => Effect.sync(() => call.resolve({ content: [] })))
+      yield* reload({})
+      yield* mcp.reconcile().pipe(Effect.timeout("4 seconds"))
+      expect(client.closed).toBe(true)
+      yield* expectRetired(tool)
+      call.resolve({ content: [] })
+      yield* Effect.promise(() => execution)
+    }),
+  { config: { mcp: { hung: remote("hung") } } },
+)
+
+reloadTest.instance(
+  "never publishes a replacement superseded during connection",
+  () =>
+    Effect.gen(function* () {
+      const mcp = yield* MCP.Service
+      yield* mcp.clients()
+      const entered = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      connectGate = { entered: entered.resolve, release: release.promise }
+      yield* reload({ rapid: remote("blocked") })
+      const first = yield* mcp.reconcile().pipe(Effect.forkScoped)
+      yield* Effect.promise(() => entered.promise).pipe(Effect.timeout("3 seconds"))
+      yield* reload({ rapid: { ...remote("final"), enabled: false } })
+      const second = yield* mcp.reconcile().pipe(Effect.forkScoped)
+      release.resolve()
+      yield* Fiber.join(first)
+      yield* Fiber.join(second)
+      expect(getOrCreateClientState("/blocked").closed).toBe(true)
+      expect((yield* mcp.clients()).rapid).toBeUndefined()
+      expect((yield* mcp.status()).rapid?.status).toBe("disabled")
+    }),
+  { config: { mcp: { rapid: remote("start") } } },
+)
 
 it.instance("MCP tools retain server identity and runtime Code Mode overrides", () =>
   Effect.gen(function* () {

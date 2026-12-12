@@ -4,7 +4,6 @@ import { lstat, readdir, stat } from "node:fs/promises"
 import { createWrapper } from "@parcel/watcher/wrapper"
 import type ParcelWatcher from "@parcel/watcher"
 import * as Log from "@opencode-ai/core/util/log"
-import { InstanceRuntime } from "@/project/instance-runtime"
 import { Hash } from "@/util/hash"
 import { lazy } from "@/util/lazy"
 import { load, type Loaded } from "./manifest"
@@ -106,12 +105,6 @@ const defaultTargets = async (): Promise<Target[]> =>
     info.enabled && info.source.type === "path" ? [{ id: info.id, dir: info.source.path }] : [],
   )
 
-// Runs before reload: plugin instance finalizers must observe the OLD modules.
-// Failing invalidation aborts the reload so the old runtime stays usable.
-async function defaultInvalidateInstances() {
-  await InstanceRuntime.disposeAllInstances()
-}
-
 function normalizeDirectory(input: string) {
   return input.replaceAll("\\", "/")
 }
@@ -206,7 +199,7 @@ export function createWatcher(options: ExtensionWatcherOptions = {}): ExtensionW
   const onServerChange =
     options.onServerChange ??
     (async (id: ExtensionID) => {
-      await (options.invalidateInstances ?? defaultInvalidateInstances)()
+      await options.invalidateInstances?.()
       await options.reloadExtension?.(id)
     })
 

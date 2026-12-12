@@ -17,6 +17,7 @@ import * as Sse from "effect/unstable/encoding/Sse"
 import { RootHttpApi } from "../api"
 import { GlobalUpgradeInput } from "../groups/global"
 import { isRecord } from "@/util/record"
+import { Agent } from "@/agent/agent"
 
 const log = Log.create({ service: "server" })
 
@@ -88,6 +89,7 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
   Effect.gen(function* () {
     const config = yield* Config.Service
     const command = yield* Command.Service
+    const agent = yield* Agent.Service
     const installation = yield* Installation.Service
     const health = Effect.fn("GlobalHttpApi.health")(function* () {
       return { healthy: true as const, version: InstallationVersion }
@@ -120,6 +122,9 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
         })
       }
       if (result.changed) {
+        if (ctx.payload.agent || ctx.payload.permission || ctx.payload.mode || ctx.payload.tools) {
+          yield* agent.invalidate()
+        }
         GlobalBus.emit("event", {
           directory: "global",
           payload: {
@@ -160,6 +165,7 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
       // Command/MCP/skill listings are cached per-instance from config; drop them so
       // a config refresh also makes newly written command files visible without a restart.
       yield* command.invalidate()
+      yield* agent.invalidate()
       log.info("global config runtime refresh completed", { agentCount: Object.keys(result.agent ?? {}).length })
       GlobalBus.emit("event", {
         directory: "global",

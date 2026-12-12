@@ -210,6 +210,21 @@ mcpTest.instance("state() returns existing state when one is saved", () =>
   }),
 )
 
+mcpTest.instance("updating OAuth credentials for a new endpoint never carries over old fields", () =>
+  Effect.gen(function* () {
+    const auth = yield* McpAuth.Service
+    const name = "test-credential-binding"
+    const oldUrl = "https://old.example/mcp"
+    const newUrl = "https://new.example/mcp"
+    yield* auth.set(name, { tokens: { accessToken: "old-token" }, clientInfo: { clientId: "old-client" } }, oldUrl)
+    yield* auth.updateClientInfo(name, { clientId: "new-client" }, newUrl)
+    expect(yield* auth.getForUrl(name, oldUrl)).toBeUndefined()
+    expect(yield* auth.getForUrl(name, newUrl)).toEqual({ serverUrl: newUrl, clientInfo: { clientId: "new-client" } })
+    yield* auth.invalidate(name, oldUrl, "all")
+    expect((yield* auth.getForUrl(name, newUrl))?.clientInfo?.clientId).toBe("new-client")
+  }),
+)
+
 mcpTest.instance(
   "authenticate() stores a connected client when auth completes without redirect",
   () =>

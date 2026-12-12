@@ -1,7 +1,9 @@
 import { expect, mock, beforeEach } from "bun:test"
 import { EventEmitter } from "events"
-import { Deferred, Effect, Layer, Option } from "effect"
+import { Deferred, Effect, Fiber, Layer, Option } from "effect"
+import path from "node:path"
 import { awaitWithTimeout, testEffect } from "../lib/effect"
+import { TestInstance } from "../fixture/fixture"
 import type { MCP as MCPNS } from "../../src/mcp/index"
 
 // Track open() calls and control failure behavior
@@ -116,7 +118,7 @@ const mcpTest = testEffect(
   MCP.layer.pipe(
     Layer.provide(McpAuth.defaultLayer),
     Layer.provideMerge(Bus.layer),
-    Layer.provide(Config.defaultLayer),
+    Layer.provideMerge(Config.defaultLayer),
     Layer.provide(CrossSpawnSpawner.defaultLayer),
     Layer.provide(AppFileSystem.defaultLayer),
   ),
@@ -160,6 +162,35 @@ const authenticateScoped = (name: string) =>
       Effect.forkScoped,
     )
   })
+
+mcpTest.instance(
+  "reconciling a disabled server cancels its browser flow and rejects the old callback",
+  () =>
+    Effect.gen(function* () {
+      yield* withCallbackStop
+      const mcp = yield* MCP.Service
+      const cfg = yield* Config.Service
+      const { directory } = yield* TestInstance
+      const opened = yield* trackBrowserOpen
+      const name = "reloaded-oauth"
+      const authentication = yield* mcp.authenticate(name).pipe(Effect.forkScoped)
+      yield* awaitWithTimeout(Deferred.await(opened), "Timed out waiting for OAuth browser open", "5 seconds")
+      yield* Effect.promise(() =>
+        Bun.write(
+          path.join(directory, "opencode.json"),
+          JSON.stringify({
+            mcp: { [name]: { ...config(name).mcp[name], enabled: false } },
+          }),
+        ),
+      )
+      yield* cfg.reload()
+      yield* mcp.reconcile()
+      expect((yield* Fiber.join(authentication)).status).toBe("failed")
+      expect((yield* mcp.finishAuth(name, "old-code")).status).toBe("failed")
+      expect((yield* mcp.status())[name]?.status).toBe("disabled")
+    }),
+  { config: config("reloaded-oauth") },
+)
 
 mcpTest.instance(
   "BrowserOpenFailed event is published when open() throws",

@@ -1,4 +1,6 @@
 import { dynamicTool, type Tool as AITool, jsonSchema, type JSONSchema7 } from "ai"
+import { isDeepStrictEqual } from "node:util"
+import { createHash } from "node:crypto"
 import { serviceUse } from "@/effect/service-use"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
@@ -25,7 +27,7 @@ import { McpAuth } from "./auth"
 import { BusEvent } from "../bus/bus-event"
 import { Bus } from "@/bus"
 import open from "open"
-import { Effect, Exit, Layer, Option, Context, Schema, Stream } from "effect"
+import { Effect, Exit, Layer, Option, Context, Schema, Semaphore, Stream } from "effect"
 import { EffectBridge } from "@/effect/bridge"
 import { InstanceState } from "@/effect/instance-state"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
@@ -33,6 +35,8 @@ import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 
 const log = Log.create({ service: "mcp" })
 const DEFAULT_TIMEOUT = 30_000
+const DRAIN_TIMEOUT = 2_000
+const CLOSE_TIMEOUT = 5_000
 
 const TolerantListToolsResultSchema = ListToolsResultSchema.extend({
   tools: ToolSchema.omit({ outputSchema: true }).array(),
@@ -98,9 +102,7 @@ export const Status = Schema.Union([
 ]).annotate({ identifier: "MCPStatus", discriminator: "status" })
 export type Status = Schema.Schema.Type<typeof Status>
 
-// Store transports for OAuth servers to allow finishing auth
 type TransportWithAuth = StreamableHTTPClientTransport | SSEClientTransport
-const pendingOAuthTransports = new Map<string, TransportWithAuth>()
 
 // Prompt cache types
 type PromptInfo = Awaited<ReturnType<MCPClient["listPrompts"]>>["prompts"][number]
@@ -120,6 +122,25 @@ export type Tool = AITool & {
 function remoteURL(key: string, value: string) {
   if (URL.canParse(value)) return new URL(value)
   log.warn("invalid remote mcp url", { key })
+}
+
+function credentialIdentity(config: ConfigMCP.Remote) {
+  const oauth = config.oauth || undefined
+  const headers = Object.entries(config.headers ?? {}).sort(([a], [b]) => a.localeCompare(b))
+  const settings = [
+    oauth?.clientId,
+    oauth?.clientSecret,
+    oauth?.scope,
+    oauth?.callbackPort,
+    oauth?.redirectUri,
+    headers,
+  ]
+  if (!settings.slice(0, -1).some((value) => value !== undefined) && !headers.length) return config.url
+  // Keep the existing URL binding for default OAuth; custom credentials must
+  // not be read back by a different OAuth client or header configuration.
+  return `mcp:v1:${createHash("sha256")
+    .update(JSON.stringify([config.url, ...settings]))
+    .digest("hex")}`
 }
 
 function isOutputSchemaValidationError(error: Error) {
@@ -158,7 +179,7 @@ function listTools(key: string, client: MCPClient, timeout: number) {
 }
 
 // Convert MCP tool definition to AI SDK Tool type
-function convertMcpTool(mcpTool: MCPToolDef, client: MCPClient, timeout?: number): Tool {
+function convertMcpTool(mcpTool: MCPToolDef, live: LiveClient, timeout?: number): Tool {
   const inputSchema = mcpTool.inputSchema
 
   // Spread first, then override type to ensure it's always "object"
@@ -172,20 +193,21 @@ function convertMcpTool(mcpTool: MCPToolDef, client: MCPClient, timeout?: number
   return dynamicTool({
     description: mcpTool.description ?? "",
     inputSchema: jsonSchema(schema),
-    execute: async (args: unknown, options) => {
-      return client.callTool(
-        {
-          name: mcpTool.name,
-          arguments: (args || {}) as Record<string, unknown>,
-        },
-        CallToolResultSchema,
-        {
-          resetTimeoutOnProgress: true,
-          signal: options.abortSignal,
-          timeout,
-        },
-      )
-    },
+    execute: async (args: unknown, options) =>
+      live.run((client) =>
+        client.callTool(
+          {
+            name: mcpTool.name,
+            arguments: (args || {}) as Record<string, unknown>,
+          },
+          CallToolResultSchema,
+          {
+            resetTimeoutOnProgress: true,
+            signal: options.abortSignal,
+            timeout,
+          },
+        ),
+      ),
   })
 }
 
@@ -232,19 +254,61 @@ interface CreateResult {
 interface AuthResult {
   authorizationUrl: string
   oauthState: string
-  client?: MCPClient
 }
+
+// A closure belongs to exactly one client generation. Check and acquire the
+// lease synchronously, before calling into the SDK.
+class LiveClient {
+  private retired = false
+  private active = 0
+  private readonly drained = Promise.withResolvers<void>()
+
+  constructor(
+    readonly client: MCPClient,
+    readonly timeout?: number,
+  ) {}
+
+  async run<A>(use: (client: MCPClient) => Promise<A>): Promise<A> {
+    if (this.retired) throw new Error("MCP client is no longer available; refresh the tool list")
+    this.active++
+    try {
+      return await use(this.client)
+    } finally {
+      if (--this.active === 0 && this.retired) this.drained.resolve()
+    }
+  }
+
+  retire() {
+    this.retired = true
+    if (!this.active) this.drained.resolve()
+    return this.drained.promise
+  }
+}
+
+interface Generation {
+  active: boolean
+  authLock: Semaphore.Semaphore
+  pending?: { transport: StreamableHTTPClientTransport; config: ConfigMCP.Remote; state: string; flow: Generation }
+}
+
+const staleConnection = { status: "failed", error: "MCP configuration changed during connection" } satisfies Status
 
 // --- Effect Service ---
 
 interface State {
   status: Record<string, Status>
-  clients: Record<string, MCPClient>
+  clients: Record<string, LiveClient>
   defs: Record<string, MCPToolDef[]>
   codemode: Map<string, boolean>
+  config: Map<string, ConfigMCP.Info>
+  generations: Map<string, Generation>
+  lock: Semaphore.Semaphore
+  bridge: EffectBridge.Shape
+  disposed: boolean
 }
 
 export interface Interface {
+  readonly reconcile: () => Effect.Effect<void>
   readonly status: () => Effect.Effect<Record<string, Status>>
   readonly clients: () => Effect.Effect<Record<string, MCPClient>>
   readonly tools: () => Effect.Effect<Record<string, Tool>>
@@ -276,6 +340,7 @@ export interface Interface {
 export class Service extends Context.Service<Service, Interface>()("@opencode/MCP") {}
 
 export const use = serviceUse(Service)
+export const reconcile = use.reconcile
 
 export const layer = Layer.effect(
   Service,
@@ -301,14 +366,31 @@ export const layer = Layer.effect(
             },
             catch: (e) => (e instanceof Error ? e : new Error(String(e))),
           }),
-        (t, exit) => (Exit.isFailure(exit) ? Effect.tryPromise(() => t.close()).pipe(Effect.ignore) : Effect.void),
+        (t, exit) => (Exit.isFailure(exit) ? closeTransport(t) : Effect.void),
       )
 
     const DISABLED_RESULT: CreateResult = { status: { status: "disabled" } }
 
+    function providerOptions(generation: Generation, config: ConfigMCP.Remote, state?: string) {
+      return {
+        state,
+        credentialIdentity: credentialIdentity(config),
+        run: <A>(effect: Effect.Effect<A>) =>
+          Effect.runPromise(
+            generation.authLock.withPermit(
+              Effect.suspend(() => {
+                if (!generation.active) return Effect.die(new Error("MCP OAuth flow is no longer active"))
+                return effect
+              }),
+            ),
+          ),
+      }
+    }
+
     const connectRemote = Effect.fn("MCP.connectRemote")(function* (
       key: string,
       mcp: ConfigMCP.Info & { type: "remote" },
+      generation: Generation,
     ) {
       const oauthDisabled = mcp.oauth === false
       const oauthConfig = typeof mcp.oauth === "object" ? mcp.oauth : undefined
@@ -338,6 +420,7 @@ export const layer = Layer.effect(
             },
           },
           auth,
+          providerOptions(generation, mcp),
         )
       }
 
@@ -379,7 +462,6 @@ export const layer = Layer.effect(
                 }
                 return Effect.void
               } else {
-                pendingOAuthTransports.set(key, transport)
                 lastStatus = { status: "needs_auth" as const }
                 return Effect.void
               }
@@ -444,7 +526,7 @@ export const layer = Layer.effect(
       )
     })
 
-    const create = Effect.fn("MCP.create")(function* (key: string, mcp: ConfigMCP.Info) {
+    const create = Effect.fn("MCP.create")(function* (key: string, mcp: ConfigMCP.Info, generation: Generation) {
       if (mcp.enabled === false) {
         log.info("mcp server disabled", { key })
         return DISABLED_RESULT
@@ -453,9 +535,7 @@ export const layer = Layer.effect(
       log.info("found", { key, type: mcp.type })
 
       const { client: mcpClient, status } =
-        mcp.type === "remote"
-          ? yield* connectRemote(key, mcp as ConfigMCP.Info & { type: "remote" })
-          : yield* connectLocal(key, mcp as ConfigMCP.Info & { type: "local" })
+        mcp.type === "remote" ? yield* connectRemote(key, mcp, generation) : yield* connectLocal(key, mcp)
 
       if (!mcpClient) {
         return { status } satisfies CreateResult
@@ -463,7 +543,7 @@ export const layer = Layer.effect(
 
       const listed = yield* defs(key, mcpClient, mcp.timeout)
       if (!listed) {
-        yield* Effect.tryPromise(() => mcpClient.close()).pipe(Effect.ignore)
+        yield* close(mcpClient)
         return { status: { status: "failed", error: "Failed to get tools" } } satisfies CreateResult
       }
 
@@ -496,167 +576,267 @@ export const layer = Layer.effect(
       Effect.catch(() => Effect.succeed([] as number[])),
     )
 
-    function watch(s: State, name: string, client: MCPClient, bridge: EffectBridge.Shape, timeout?: number) {
-      client.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
+    function watch(s: State, name: string, live: LiveClient) {
+      live.client.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
         log.info("tools list changed notification received", { server: name })
-        if (s.clients[name] !== client || s.status[name]?.status !== "connected") return
+        if (s.clients[name] !== live) return
 
-        const listed = await bridge.promise(defs(name, client, timeout))
+        const listed = await s.bridge.promise(defs(name, live.client, live.timeout))
         if (!listed) return
-        if (s.clients[name] !== client || s.status[name]?.status !== "connected") return
+        if (s.clients[name] !== live) return
 
         s.defs[name] = listed
-        await bridge.promise(bus.publish(ToolsChanged, { server: name }).pipe(Effect.ignore))
+        await s.bridge.promise(bus.publish(ToolsChanged, { server: name }).pipe(Effect.ignore))
       })
     }
 
+    const close = Effect.fnUntraced(function* (client: MCPClient) {
+      const pid = client.transport instanceof StdioClientTransport ? client.transport.pid : null
+      if (typeof pid === "number") {
+        const pids = yield* descendants(pid).pipe(
+          Effect.interruptible,
+          Effect.timeoutOrElse({ duration: "1 second", orElse: () => Effect.succeed([]) }),
+        )
+        for (const dpid of pids) {
+          try {
+            process.kill(dpid, "SIGTERM")
+          } catch {}
+        }
+      }
+      yield* closeTransport(client)
+    })
+
+    function closeTransport(transport: { close(): Promise<void> }) {
+      return Effect.tryPromise(() => withTimeout(transport.close(), CLOSE_TIMEOUT)).pipe(Effect.ignore)
+    }
+
+    function dropPending(generation: Generation) {
+      const pending = generation.pending
+      delete generation.pending
+      if (!pending) return Effect.void
+      McpOAuthCallback.cancelPending(pending.state)
+      pending.flow.active = false
+      return Effect.gen(function* () {
+        yield* pending.flow.authLock.withPermit(Effect.void)
+        yield* closeTransport(pending.transport)
+      })
+    }
+
+    // Detach synchronously. Cleanup can then wait without admitting any more calls.
+    function retire(s: State, name: string) {
+      const live = s.clients[name]
+      const generation = s.generations.get(name)
+      delete s.clients[name]
+      delete s.defs[name]
+      delete s.status[name]
+      s.codemode.delete(name)
+      s.generations.delete(name)
+      if (generation) generation.active = false
+      const drained = live?.retire()
+      const closeLive = Effect.gen(function* () {
+        if (live && drained) {
+          yield* Effect.tryPromise(() => withTimeout(drained, DRAIN_TIMEOUT)).pipe(Effect.ignore)
+          yield* close(live.client)
+        }
+      })
+      const pending = generation ? dropPending(generation) : Effect.void
+      const closeAuth = generation ? generation.authLock.withPermit(Effect.void).pipe(Effect.andThen(pending)) : pending
+      return Effect.all([closeLive, closeAuth], { concurrency: "unbounded", discard: true })
+    }
+
+    function begin(s: State, name: string) {
+      const generation: Generation = { active: true, authLock: Semaphore.makeUnsafe(1) }
+      s.generations.set(name, generation)
+      return generation
+    }
+
+    function currentConfig(mcp: McpEntry | undefined) {
+      return mcp && isMcpConfigured(mcp) ? mcp : undefined
+    }
+
+    const install = Effect.fnUntraced(function* (
+      s: State,
+      name: string,
+      mcp: ConfigMCP.Info,
+      expected: ConfigMCP.Info | undefined,
+    ) {
+      if (s.disposed || !isDeepStrictEqual(expected, yield* getMcpConfig(name))) return staleConnection
+      const generation = begin(s, name)
+      const result = yield* create(name, mcp, generation)
+      return yield* publish(s, name, mcp, expected, result)
+    })
+
+    const publish = Effect.fnUntraced(function* (
+      s: State,
+      name: string,
+      mcp: ConfigMCP.Info,
+      expected: ConfigMCP.Info | undefined,
+      result: CreateResult,
+    ) {
+      const cleanup = Effect.suspend(() =>
+        Effect.all([retire(s, name), result.mcpClient ? close(result.mcpClient) : Effect.void], {
+          concurrency: "unbounded",
+          discard: true,
+        }),
+      )
+      const current = yield* getMcpConfig(name).pipe(Effect.onError(() => cleanup))
+      if (s.disposed || !isDeepStrictEqual(expected, current)) {
+        log.info("discarding superseded MCP connection", { name })
+        yield* cleanup
+        return staleConnection
+      }
+      s.status[name] = result.status
+      s.codemode.set(name, mcp.codemode !== false)
+      if (result.mcpClient && result.defs) {
+        const live = new LiveClient(result.mcpClient, mcp.timeout)
+        s.clients[name] = live
+        s.defs[name] = result.defs
+        watch(s, name, live)
+      }
+      return result.status
+    })
+
+    const applyConfig = Effect.fnUntraced(function* (s: State, notify: boolean) {
+      // Validate again on publication. A newer config can be loaded while MCP
+      // is connecting, even though MCP mutations themselves are serialized.
+      while (!s.disposed) {
+        const cfg = yield* cfgSvc.get()
+        const next = new Map(
+          Object.entries(cfg.mcp ?? {}).filter((entry): entry is [string, ConfigMCP.Info] => isMcpConfigured(entry[1])),
+        )
+        const changed = [...new Set([...s.config.keys(), ...next.keys()])].filter(
+          (name) => !isDeepStrictEqual(s.config.get(name), next.get(name)),
+        )
+        if (!changed.length) return
+        // Stop routing to all changed servers before the first asynchronous cleanup.
+        const retired = changed.map((name) => retire(s, name))
+        log.info("reconciling MCP servers", { servers: changed })
+        yield* Effect.forEach(
+          changed,
+          (name, i) =>
+            Effect.gen(function* () {
+              s.config.delete(name)
+              yield* retired[i]
+              const mcp = next.get(name)
+              if (mcp && !s.disposed) {
+                const snapshot = structuredClone(mcp)
+                if ((yield* install(s, name, snapshot, snapshot)) !== staleConnection) s.config.set(name, snapshot)
+              }
+              if (notify && !s.disposed) yield* bus.publish(ToolsChanged, { server: name }).pipe(Effect.ignore)
+            }),
+          { concurrency: "unbounded", discard: true },
+        )
+      }
+    })
+
     const state = yield* InstanceState.make<State>(
       Effect.fn("MCP.state")(function* () {
-        const cfg = yield* cfgSvc.get()
-        const bridge = yield* EffectBridge.make()
-        const config = cfg.mcp ?? {}
         const s: State = {
-          status: {},
-          clients: {},
-          defs: {},
+          status: Object.create(null),
+          clients: Object.create(null),
+          defs: Object.create(null),
           codemode: new Map(),
+          config: new Map(),
+          generations: new Map(),
+          lock: yield* Semaphore.make(1),
+          bridge: yield* EffectBridge.make(),
+          disposed: false,
         }
-
-        yield* Effect.forEach(
-          Object.entries(config),
-          ([key, mcp]) =>
-            Effect.gen(function* () {
-              if (!isMcpConfigured(mcp)) {
-                log.error("Ignoring MCP config entry without type", { key })
-                return
-              }
-              s.codemode.set(key, mcp.codemode !== false)
-
-              if (mcp.enabled === false) {
-                s.status[key] = { status: "disabled" }
-                return
-              }
-
-              const result = yield* create(key, mcp).pipe(Effect.catch(() => Effect.void))
-              if (!result) return
-
-              s.status[key] = result.status
-              if (result.mcpClient) {
-                s.clients[key] = result.mcpClient
-                s.defs[key] = result.defs!
-                watch(s, key, result.mcpClient, bridge, mcp.timeout)
-              }
-            }),
-          { concurrency: "unbounded" },
-        )
-
         yield* Effect.addFinalizer(() =>
-          Effect.gen(function* () {
-            yield* Effect.forEach(
-              Object.values(s.clients),
-              (client) =>
-                Effect.gen(function* () {
-                  const pid = client.transport instanceof StdioClientTransport ? client.transport.pid : null
-                  if (typeof pid === "number") {
-                    const pids = yield* descendants(pid)
-                    for (const dpid of pids) {
-                      try {
-                        process.kill(dpid, "SIGTERM")
-                      } catch {}
-                    }
-                  }
-                  yield* Effect.tryPromise(() => client.close()).pipe(Effect.ignore)
-                }),
-              { concurrency: "unbounded" },
+          Effect.suspend(() => {
+            s.disposed = true
+            return s.lock.withPermit(
+              Effect.suspend(() =>
+                Effect.forEach(
+                  [...s.generations.keys()].map((name) => retire(s, name)),
+                  (cleanup) => cleanup,
+                  { concurrency: "unbounded", discard: true },
+                ),
+              ),
             )
-            pendingOAuthTransports.clear()
           }),
         )
-
+        yield* s.lock.withPermit(Effect.uninterruptible(applyConfig(s, false)))
         return s
       }),
     )
 
-    function closeClient(s: State, name: string) {
-      const client = s.clients[name]
-      delete s.defs[name]
-      if (!client) return Effect.void
-      return Effect.tryPromise(() => client.close()).pipe(Effect.ignore)
+    function mutate<A, E>(f: (s: State) => Effect.Effect<A, E>) {
+      return InstanceState.useEffect(state, (s) =>
+        s.lock.withPermit(
+          Effect.uninterruptible(
+            Effect.suspend(() => {
+              if (s.disposed) return Effect.die(new Error("MCP instance disposed"))
+              return f(s)
+            }),
+          ),
+        ),
+      )
     }
 
-    const storeClient = Effect.fnUntraced(function* (
-      s: State,
-      name: string,
-      client: MCPClient,
-      listed: MCPToolDef[],
-      timeout?: number,
-    ) {
-      const bridge = yield* EffectBridge.make()
-      yield* closeClient(s, name)
-      s.status[name] = { status: "connected" }
-      s.clients[name] = client
-      s.defs[name] = listed
-      watch(s, name, client, bridge, timeout)
-      return s.status[name]
+    const reconcile = Effect.fn("MCP.reconcile")(() => mutate((s) => applyConfig(s, true)))
+
+    // Global edits invalidate effective configuration without creating or
+    // restarting projects. Reconcile at the next use of each loaded project.
+    const currentState = Effect.fnUntraced(function* () {
+      const s = yield* InstanceState.get(state)
+      const cfg = yield* cfgSvc.get()
+      const desired = new Map(Object.entries(cfg.mcp ?? {}).filter(([, entry]) => isMcpConfigured(entry)))
+      if (!isDeepStrictEqual(s.config, desired)) yield* reconcile()
+      return s
     })
 
     const status = Effect.fn("MCP.status")(function* () {
-      const s = yield* InstanceState.get(state)
+      const s = yield* currentState()
 
       const cfg = yield* cfgSvc.get()
       const config = cfg.mcp ?? {}
-      const result: Record<string, Status> = {}
-
-      for (const [key, mcp] of Object.entries(config)) {
-        if (!isMcpConfigured(mcp)) continue
-        result[key] = s.status[key] ?? { status: "disabled" }
-      }
-
-      return result
+      return Object.fromEntries<Status>(
+        Object.entries(config).flatMap(([name, mcp]) =>
+          isMcpConfigured(mcp) ? [[name, s.status[name] ?? { status: "disabled" }]] : [],
+        ),
+      )
     })
 
     const clients = Effect.fn("MCP.clients")(function* () {
       const s = yield* InstanceState.get(state)
-      return s.clients
+      return Object.fromEntries(Object.entries(s.clients).map(([name, live]) => [name, live.client]))
     })
 
-    const createAndStore = Effect.fn("MCP.createAndStore")(function* (name: string, mcp: ConfigMCP.Info) {
-      const s = yield* InstanceState.get(state)
-      s.codemode.set(name, mcp.codemode !== false)
-      const result = yield* create(name, mcp)
+    const add = Effect.fn("MCP.add")((name: string, mcp: ConfigMCP.Info) =>
+      mutate((s) =>
+        Effect.gen(function* () {
+          const expected = structuredClone(yield* getMcpConfig(name))
+          yield* retire(s, name)
+          const status = yield* install(s, name, mcp, expected)
+          return { status: { ...s.status, [name]: status } }
+        }),
+      ),
+    )
 
-      s.status[name] = result.status
-      if (!result.mcpClient) {
-        yield* closeClient(s, name)
-        delete s.clients[name]
-        return result.status
-      }
+    const connect = Effect.fn("MCP.connect")((name: string) =>
+      mutate((s) =>
+        Effect.gen(function* () {
+          const mcp = structuredClone(yield* requireMcpConfig(name))
+          yield* retire(s, name)
+          yield* install(s, name, { ...mcp, enabled: true }, mcp)
+        }),
+      ),
+    )
 
-      return yield* storeClient(s, name, result.mcpClient, result.defs!, mcp.timeout)
-    })
-
-    const add = Effect.fn("MCP.add")(function* (name: string, mcp: ConfigMCP.Info) {
-      yield* createAndStore(name, mcp)
-      const s = yield* InstanceState.get(state)
-      return { status: s.status }
-    })
-
-    const connect = Effect.fn("MCP.connect")(function* (name: string) {
-      const mcp = yield* requireMcpConfig(name)
-      yield* createAndStore(name, { ...mcp, enabled: true })
-    })
-
-    const disconnect = Effect.fn("MCP.disconnect")(function* (name: string) {
-      yield* requireMcpConfig(name)
-      const s = yield* InstanceState.get(state)
-      yield* closeClient(s, name)
-      delete s.clients[name]
-      s.status[name] = { status: "disabled" }
-    })
+    const disconnect = Effect.fn("MCP.disconnect")((name: string) =>
+      mutate((s) =>
+        Effect.gen(function* () {
+          yield* requireMcpConfig(name)
+          yield* retire(s, name)
+          s.status[name] = { status: "disabled" }
+        }),
+      ),
+    )
 
     const tools = Effect.fn("MCP.tools")(function* () {
       const result: Record<string, Tool> = {}
-      const s = yield* InstanceState.get(state)
+      const s = yield* currentState()
 
       const cfg = yield* cfgSvc.get()
       const config = cfg.mcp ?? {}
@@ -668,8 +848,9 @@ export const layer = Layer.effect(
 
       yield* Effect.forEach(
         connectedClients,
-        ([clientName, client]) =>
+        ([clientName, live]) =>
           Effect.gen(function* () {
+            if (s.clients[clientName] !== live) return
             const mcpConfig = config[clientName]
             const entry = mcpConfig && isMcpConfigured(mcpConfig) ? mcpConfig : undefined
 
@@ -679,10 +860,10 @@ export const layer = Layer.effect(
               return
             }
 
-            const timeout = entry?.timeout ?? defaultTimeout
+            const timeout = live.timeout ?? defaultTimeout
             for (const mcpTool of listed) {
               result[sanitize(clientName) + "_" + sanitize(mcpTool.name)] = {
-                ...convertMcpTool(mcpTool, client, timeout),
+                ...convertMcpTool(mcpTool, live, timeout),
                 mcp: {
                   server: clientName,
                   name: mcpTool.name,
@@ -703,8 +884,10 @@ export const layer = Layer.effect(
     ) {
       return Effect.forEach(
         Object.entries(s.clients).filter(([name]) => s.status[name]?.status === "connected"),
-        ([clientName, client]) =>
-          fetchFromClient(clientName, client, listFn, label).pipe(Effect.map((items) => Object.entries(items ?? {}))),
+        ([clientName, live]) =>
+          fetchFromClient(clientName, live.client, () => live.run(listFn), label).pipe(
+            Effect.map((items) => Object.entries(items ?? {})),
+          ),
         { concurrency: "unbounded" },
       ).pipe(Effect.map((results) => Object.fromEntries<T & { client: string }>(results.flat())))
     }
@@ -726,13 +909,13 @@ export const layer = Layer.effect(
       meta?: Record<string, unknown>,
     ) {
       const s = yield* InstanceState.get(state)
-      const client = s.clients[clientName]
-      if (!client) {
+      const live = s.clients[clientName]
+      if (!live) {
         log.warn(`client not found for ${label}`, { clientName })
         return undefined
       }
       return yield* Effect.tryPromise({
-        try: () => fn(client),
+        try: () => live.run(fn),
         catch: (e: any) => {
           log.error(`failed to ${label}`, { clientName, ...meta, error: e?.message })
           return e
@@ -758,9 +941,7 @@ export const layer = Layer.effect(
 
     const getMcpConfig = Effect.fnUntraced(function* (mcpName: string) {
       const cfg = yield* cfgSvc.get()
-      const mcpConfig = cfg.mcp?.[mcpName]
-      if (!mcpConfig || !isMcpConfigured(mcpConfig)) return undefined
-      return mcpConfig
+      return currentConfig(cfg.mcp?.[mcpName])
     })
 
     const requireMcpConfig = Effect.fnUntraced(function* (mcpName: string) {
@@ -769,8 +950,8 @@ export const layer = Layer.effect(
       return mcpConfig
     })
 
-    const startAuth = Effect.fn("MCP.startAuth")(function* (mcpName: string) {
-      const mcpConfig = yield* requireMcpConfig(mcpName)
+    const prepareAuth = Effect.fn("MCP.prepareAuth")(function* (s: State, mcpName: string, wait: boolean) {
+      const mcpConfig = structuredClone(yield* requireMcpConfig(mcpName))
       if (mcpConfig.type !== "remote") throw new Error(`MCP server ${mcpName} is not a remote server`)
       if (mcpConfig.oauth === false) throw new Error(`MCP server ${mcpName} has OAuth explicitly disabled`)
       const url = remoteURL(mcpName, mcpConfig.url)
@@ -790,7 +971,10 @@ export const layer = Layer.effect(
       const oauthState = Array.from(crypto.getRandomValues(new Uint8Array(32)))
         .map((b) => b.toString(16).padStart(2, "0"))
         .join("")
-      yield* auth.updateOAuthState(mcpName, oauthState)
+      const generation = s.generations.get(mcpName) ?? begin(s, mcpName)
+      yield* dropPending(generation)
+      // The browser flow is separate from an already connected client's provider.
+      const flow: Generation = { active: true, authLock: Semaphore.makeUnsafe(1) }
       let capturedUrl: URL | undefined
       const authProvider = new McpOAuthProvider(
         mcpName,
@@ -807,51 +991,76 @@ export const layer = Layer.effect(
           },
         },
         auth,
+        providerOptions(flow, mcpConfig, oauthState),
       )
 
-      const transport = new StreamableHTTPClientTransport(url, { authProvider })
+      const transport = new StreamableHTTPClientTransport(url, {
+        authProvider,
+        requestInit: mcpConfig.headers ? { headers: mcpConfig.headers } : undefined,
+      })
 
-      return yield* Effect.tryPromise({
-        try: () => {
-          const client = new Client({ name: "opencode", version: InstallationVersion })
-          return client
-            .connect(transport)
-            .then(() => ({ authorizationUrl: "", oauthState, client }) satisfies AuthResult)
-        },
-        catch: (error) => error,
-      }).pipe(
-        Effect.catch((error) => {
-          if (error instanceof UnauthorizedError && capturedUrl) {
-            pendingOAuthTransports.set(mcpName, transport)
-            return Effect.succeed({ authorizationUrl: capturedUrl.toString(), oauthState } satisfies AuthResult)
-          }
-          return Effect.die(error)
-        }),
-      )
+      const result = yield* connectTransport(transport, mcpConfig.timeout ?? DEFAULT_TIMEOUT).pipe(Effect.result)
+      const latest = yield* getMcpConfig(mcpName)
+      if (s.disposed || !isDeepStrictEqual(latest, mcpConfig)) {
+        flow.active = false
+        yield* flow.authLock.withPermit(Effect.void)
+        if (result._tag === "Success") yield* close(result.success)
+        return { authorizationUrl: "", oauthState, status: staleConnection } as const
+      }
+      if (result._tag === "Failure") {
+        if (result.failure instanceof UnauthorizedError && capturedUrl) {
+          generation.pending = { transport, config: mcpConfig, state: oauthState, flow }
+          const callback = wait ? McpOAuthCallback.waitForCallback(oauthState) : undefined
+          // Cancellation can happen while the browser opener is still running.
+          void callback?.catch(() => {})
+          return { authorizationUrl: capturedUrl.toString(), oauthState, callback }
+        }
+        flow.active = false
+        yield* flow.authLock.withPermit(Effect.void)
+        return yield* Effect.die(result.failure)
+      }
+
+      if (!wait) {
+        flow.active = false
+        yield* flow.authLock.withPermit(Effect.void)
+        yield* close(result.success)
+        return { authorizationUrl: "", oauthState }
+      }
+      const listed = yield* defs(mcpName, result.success, mcpConfig.timeout)
+      if (!listed) {
+        flow.active = false
+        yield* flow.authLock.withPermit(Effect.void)
+        yield* close(result.success)
+        return {
+          authorizationUrl: "",
+          oauthState,
+          status: { status: "failed", error: "Failed to get tools" } satisfies Status,
+        }
+      }
+      yield* retire(s, mcpName)
+      s.generations.set(mcpName, flow)
+      const status = yield* publish(s, mcpName, mcpConfig, mcpConfig, {
+        status: { status: "connected" },
+        mcpClient: result.success,
+        defs: listed,
+      })
+      return { authorizationUrl: "", oauthState, status }
+    })
+
+    const startAuth = Effect.fn("MCP.startAuth")(function* (mcpName: string) {
+      const { authorizationUrl, oauthState } = yield* mutate((s) => prepareAuth(s, mcpName, false))
+      return { authorizationUrl, oauthState } satisfies AuthResult
     })
 
     const authenticate = Effect.fn("MCP.authenticate")(function* (mcpName: string) {
-      const result = yield* startAuth(mcpName)
-      if (!result.authorizationUrl) {
-        const client = "client" in result ? result.client : undefined
-        const mcpConfig = yield* requireMcpConfig(mcpName).pipe(
-          Effect.tapError(() => Effect.tryPromise(() => client?.close() ?? Promise.resolve()).pipe(Effect.ignore)),
-        )
-
-        const listed = client ? yield* defs(mcpName, client, mcpConfig.timeout) : undefined
-        if (!client || !listed) {
-          yield* Effect.tryPromise(() => client?.close() ?? Promise.resolve()).pipe(Effect.ignore)
-          return { status: "failed", error: "Failed to get tools" } as Status
-        }
-
-        const s = yield* InstanceState.get(state)
-        yield* auth.clearOAuthState(mcpName)
-        return yield* storeClient(s, mcpName, client, listed, mcpConfig.timeout)
-      }
+      const result = yield* mutate((s) => prepareAuth(s, mcpName, true))
+      if ("status" in result && result.status) return result.status
+      if (!("callback" in result) || !result.callback)
+        return { status: "failed", error: "No OAuth callback" } satisfies Status
 
       log.info("opening browser for oauth", { mcpName, url: result.authorizationUrl, state: result.oauthState })
 
-      const callbackPromise = McpOAuthCallback.waitForCallback(result.oauthState, mcpName)
+      const callbackPromise = result.callback
 
       yield* Effect.tryPromise(() => open(result.authorizationUrl)).pipe(
         Effect.flatMap((subprocess) =>
@@ -875,67 +1084,86 @@ export const layer = Layer.effect(
         }),
       )
 
-      const code = yield* Effect.promise(() => callbackPromise)
-
-      const storedState = yield* auth.getOAuthState(mcpName)
-      if (storedState !== result.oauthState) {
-        yield* auth.clearOAuthState(mcpName)
-        throw new Error("OAuth state mismatch - potential CSRF attack")
-      }
-      yield* auth.clearOAuthState(mcpName)
-      return yield* finishAuth(mcpName, code)
+      const code = yield* Effect.tryPromise(() => callbackPromise).pipe(Effect.option)
+      if (Option.isNone(code))
+        return { status: "failed", error: "OAuth callback cancelled or expired" } satisfies Status
+      return yield* finishAuth(mcpName, code.value, result.oauthState)
     })
 
-    const finishAuth = Effect.fn("MCP.finishAuth")(function* (mcpName: string, authorizationCode: string) {
-      yield* requireMcpConfig(mcpName)
-      const transport = pendingOAuthTransports.get(mcpName)
-      if (!transport) throw new Error(`No pending OAuth flow for MCP server: ${mcpName}`)
+    const finishAuth = Effect.fn("MCP.finishAuth")((mcpName: string, authorizationCode: string, oauthState?: string) =>
+      mutate((s) =>
+        Effect.gen(function* () {
+          const mcpConfig = yield* requireMcpConfig(mcpName)
+          const generation = s.generations.get(mcpName)
+          const pending = generation?.pending
+          if (!generation || !pending || (oauthState && pending.state !== oauthState)) {
+            return { status: "failed", error: "No matching pending OAuth flow" } satisfies Status
+          }
+          if (!isDeepStrictEqual(mcpConfig, pending.config)) {
+            yield* dropPending(generation)
+            return staleConnection
+          }
 
-      const result = yield* Effect.tryPromise({
-        try: () => transport.finishAuth(authorizationCode).then(() => true as const),
-        catch: (error) => {
-          log.error("failed to finish oauth", { mcpName, error })
-          return error
-        },
-      }).pipe(Effect.option)
+          const result = yield* Effect.tryPromise({
+            try: () =>
+              withTimeout(pending.transport.finishAuth(authorizationCode), pending.config.timeout ?? DEFAULT_TIMEOUT),
+            catch: (error) => {
+              log.error("failed to finish oauth", { mcpName, error })
+              return error
+            },
+          }).pipe(Effect.option)
+          yield* dropPending(generation)
 
-      if (Option.isNone(result)) {
-        return { status: "failed", error: "OAuth completion failed" } as Status
-      }
+          if (Option.isNone(result)) {
+            return { status: "failed", error: "OAuth completion failed" } as Status
+          }
 
-      yield* auth.clearCodeVerifier(mcpName)
-      pendingOAuthTransports.delete(mcpName)
+          const latest = yield* getMcpConfig(mcpName)
+          if (s.disposed || !isDeepStrictEqual(latest, pending.config)) return staleConnection
+          yield* retire(s, mcpName)
+          return yield* install(s, mcpName, { ...pending.config, enabled: true }, pending.config)
+        }),
+      ),
+    )
 
-      const mcpConfig = yield* requireMcpConfig(mcpName)
-
-      return yield* createAndStore(mcpName, { ...mcpConfig, enabled: true })
-    })
-
-    const removeAuth = Effect.fn("MCP.removeAuth")(function* (mcpName: string) {
-      yield* auth.remove(mcpName)
-      McpOAuthCallback.cancelPending(mcpName)
-      pendingOAuthTransports.delete(mcpName)
-      log.info("removed oauth credentials", { mcpName })
-    })
+    const removeAuth = Effect.fn("MCP.removeAuth")((mcpName: string) =>
+      mutate((s) =>
+        Effect.gen(function* () {
+          const configured = yield* getMcpConfig(mcpName)
+          const hadStatus = Object.hasOwn(s.status, mcpName)
+          yield* retire(s, mcpName)
+          if (hadStatus) s.status[mcpName] = configured ? { status: "disabled" } : { status: "needs_auth" }
+          yield* auth.remove(mcpName)
+          log.info("removed oauth credentials", { mcpName })
+        }),
+      ),
+    )
 
     const supportsOAuth = Effect.fn("MCP.supportsOAuth")(function* (mcpName: string) {
       const mcpConfig = yield* requireMcpConfig(mcpName)
       return mcpConfig.type === "remote" && mcpConfig.oauth !== false
     })
 
+    const currentAuth = Effect.fnUntraced(function* (name: string) {
+      const config = yield* getMcpConfig(name)
+      if (config?.type !== "remote" || config.oauth === false) return undefined
+      return yield* auth.getForUrl(name, credentialIdentity(config))
+    })
+
     const hasStoredTokens = Effect.fn("MCP.hasStoredTokens")(function* (mcpName: string) {
-      const entry = yield* auth.get(mcpName)
+      const entry = yield* currentAuth(mcpName)
       return !!entry?.tokens
     })
 
     const getAuthStatus = Effect.fn("MCP.getAuthStatus")(function* (mcpName: string) {
-      const entry = yield* auth.get(mcpName)
+      const entry = yield* currentAuth(mcpName)
       if (!entry?.tokens) return "not_authenticated" as AuthStatus
-      const expired = yield* auth.isTokenExpired(mcpName)
+      const expired = entry.tokens.expiresAt !== undefined && entry.tokens.expiresAt < Date.now() / 1000
       return (expired ? "expired" : "authenticated") as AuthStatus
     })
 
     return Service.of({
+      reconcile,
       status,
       clients,
       tools,
