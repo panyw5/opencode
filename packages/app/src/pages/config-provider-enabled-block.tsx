@@ -24,27 +24,29 @@ export default function ProviderEnabledBlock(props: {
           {props.items.length}
         </div>
       </div>
-      <For each={props.items}>
-        {(item) => (
-          <ProviderListButton
-            active={props.activePick === `provider:${item.id}`}
-            disabled={props.busyId === item.id}
-            item={item}
-            models={props.modelsBadge(item.models.length)}
-            onClick={() => props.onSelect(item.id)}
-            extra={
-              <Toggle
-                checked={item.custom ? item.allowed : item.connected}
-                disabled={props.busyId === item.id || (!item.custom && item.source === "env")}
-                onChange={(value) => props.onToggle(item, value)}
-                hideLabel
-              >
-                {item.id}
-              </Toggle>
-            }
-          />
-        )}
-      </For>
+      <div class="config-provider-group">
+        <For each={props.items}>
+          {(item) => (
+            <ProviderListButton
+              active={props.activePick === `provider:${item.id}`}
+              disabled={props.busyId === item.id}
+              item={item}
+              models={props.modelsBadge(item.models.length)}
+              onClick={() => props.onSelect(item.id)}
+              extra={
+                <Toggle
+                  checked={item.custom ? item.allowed : item.connected}
+                  disabled={props.busyId === item.id || (!item.custom && item.source === "env")}
+                  onChange={(value) => props.onToggle(item, value)}
+                  hideLabel
+                >
+                  {item.id}
+                </Toggle>
+              }
+            />
+          )}
+        </For>
+      </div>
     </div>
   )
 }

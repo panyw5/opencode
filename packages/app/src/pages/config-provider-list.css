@@ -1,5 +1,18 @@
 [data-config-provider-item] {
-  [data-component="provider-chip"],
+  [data-provider-mark] > :is(img, svg) {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+
+  &:hover:not([aria-disabled="true"]) {
+    background: var(--surface-base-hover);
+  }
+
+  &[aria-pressed="true"] {
+    background: var(--surface-base-active);
+  }
+
   [data-component="switch"] [data-slot="switch-thumb"] {
     box-shadow: none;
   }
