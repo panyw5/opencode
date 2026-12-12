@@ -7461,6 +7461,7 @@ export type AgentBackendBridgeCallData = {
     advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
     sessionID: string
     depth?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    connection?: string
     name: string
     arguments: unknown
   }

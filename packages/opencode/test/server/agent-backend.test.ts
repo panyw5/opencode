@@ -35,7 +35,7 @@ describe("ACP management API", () => {
       const unchanged = yield* request("/agent-backend")
       expect(unchanged.body.adapters).toEqual(status.body.adapters)
       expect(
-        (yield* request("/agent-backend/prepare", { advisor: "codex", version: "latest", action: "install" })).status,
+        (yield* request("/agent-backend/prepare", { advisor: "codex", version: "next", action: "install" })).status,
       ).toBe(400)
       expect((yield* request("/agent-backend/commit", { token: "not-a-confirmation" })).status).toBe(400)
       const probe = yield* request("/agent-backend/probe", {

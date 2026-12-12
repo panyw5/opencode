@@ -1858,6 +1858,7 @@ export class AgentBackend extends HeyApiClient {
         | "kiro"
       sessionID?: string
       depth?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      connection?: string
       name?: string
       arguments?: unknown
     },
@@ -1873,6 +1874,7 @@ export class AgentBackend extends HeyApiClient {
             { in: "body", key: "advisor" },
             { in: "body", key: "sessionID" },
             { in: "body", key: "depth" },
+            { in: "body", key: "connection" },
             { in: "body", key: "name" },
             { in: "body", key: "arguments" },
           ],

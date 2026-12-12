@@ -44,7 +44,7 @@ export const agentBackendHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent
       allowed().pipe(Effect.andThen(Effect.tryPromise({ try: fn, catch: mapped })))
     return handlers
       .handle("status", () => run(() => manager.status()))
-      .handle("prepare", (ctx) => run(async () => manager.prepare(ctx.payload)))
+      .handle("prepare", (ctx) => run((signal) => manager.prepareRequest(ctx.payload, signal)))
       .handle("commit", (ctx) =>
         run((signal) => manager.commit(ctx.payload.token, AbortSignal.any([signal, AbortSignal.timeout(300000)]))),
       )

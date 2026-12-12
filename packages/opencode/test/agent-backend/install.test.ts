@@ -51,6 +51,75 @@ function fakeRunner(calls: string[][], options: { integrity?: string } = {}): Pa
   }
 }
 
+describe("official ACP updates", () => {
+  const integrity = `sha512-${Buffer.alloc(64, 1).toString("base64")}`
+  const latest = { name: recipe.package, version: "3.0.0", dist: { integrity } }
+  const input = { advisor: "claude", version: "latest", action: "install" } as const
+
+  test("pins the registry result at confirmation and preserves offline use and removal across restarts", async () => {
+    await using tmp = await tmpdir()
+    const calls: string[][] = []
+    const manager = new AgentInstallManager(
+      tmp.path,
+      [recipe],
+      fakeRunner(calls, { integrity }),
+      binaries,
+      async (url) => {
+        expect(url).toBe("https://registry.npmjs.org/fixture-adapter/latest")
+        return Response.json(latest)
+      },
+    )
+    const signal = AbortSignal.timeout(5000)
+    expect(() => manager.prepare({ ...input, version: latest.version })).toThrow()
+    const op = await manager.prepareRequest(input, signal)
+    expect(op).toMatchObject({ version: latest.version, integrity })
+    expect(calls).toHaveLength(0)
+    await manager.commit(op.token, signal)
+    expect(calls[1]?.at(-1)).toBe("fixture-adapter@3.0.0")
+    const offline = new AgentInstallManager(tmp.path, [recipe], fakeRunner([]), binaries, async () => {
+      throw new Error("offline")
+    })
+    const adapter = (await offline.status()).adapters[0]!
+    expect(adapter.recommended).toBe("2.0.0")
+    expect(adapter.releases).toContain(latest.version)
+    expect(adapter.installed[0]?.version).toBe(latest.version)
+    const lease = await offline.acquire(input.advisor, latest.version)
+    await lease.release()
+    const removal = await offline.prepareRequest({ ...input, action: "remove", version: latest.version }, signal)
+    expect((await offline.commit(removal.token, signal)).adapters[0]?.releases).not.toContain(latest.version)
+  })
+
+  test("rejects unexpected registry data and mismatched downloads without falling back", async () => {
+    await using tmp = await tmpdir()
+    const signal = AbortSignal.timeout(5000)
+    const calls: string[][] = []
+    const manager = (data: unknown) =>
+      new AgentInstallManager(
+        tmp.path,
+        [recipe],
+        fakeRunner(calls, { integrity: "sha512-wrong" }),
+        binaries,
+        async () => Response.json(data),
+      )
+    for (const override of [
+      { name: "other" },
+      { version: "3.0.0-rc.1" },
+      { version: "../bad" },
+      { version: "2.0.0" },
+      { dist: {} },
+    ]) {
+      await expect(manager({ ...latest, ...override }).prepareRequest(input, signal)).rejects.toBeInstanceOf(
+        AgentInstallError,
+      )
+    }
+    expect(calls).toHaveLength(0)
+    const bad = manager(latest)
+    const op = await bad.prepareRequest(input, signal)
+    await expect(bad.commit(op.token, signal)).rejects.toThrow("confirmed release")
+    expect((await bad.status()).adapters[0]?.installed).toEqual([])
+  })
+})
+
 describe("reviewed ACP installation store", () => {
   test("cancels an actual child process after its readiness marker without leaking it", async () => {
     await using tmp = await tmpdir()

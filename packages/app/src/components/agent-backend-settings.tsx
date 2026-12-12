@@ -17,7 +17,7 @@ import { useGlobalSDK } from "@/context/global-sdk"
 import { useServer } from "@/context/server"
 import { mainDomain } from "@/pages/layout/extra-agents"
 import { parseAcpCommand, parseAcpEnvironment } from "./agent-backend-config"
-import { createAgentBackendStatus, managedAcpUpgrade } from "./agent-backend-status"
+import { createAgentBackendStatus, managedAcpLatest, managedAcpSelection, managedAcpVersions } from "./agent-backend-status"
 import { AgentSettingsCard, AgentSettingsDetails, AgentSettingsField, AgentSettingsGrid } from "./agent-settings-layout"
 import { AgentToolsExposure } from "./agent-tools-exposure"
 import { Link } from "./link"
@@ -90,11 +90,13 @@ export function AgentBackendSettings(props: {
     permission: "deny",
     tools: ((props.config.agent_backends?.[props.advisor] as AcpConfig | undefined)?.tools ?? []) as string[],
     confirmation: undefined as AgentBackendPrepareResponse | undefined,
+    confirmMessage: false,
     result: undefined as AgentBackendProbeResponse | undefined,
     tested: "",
     busy: "",
     busyDetail: "",
     error: "",
+    upgradeNotice: "",
     saved: false,
   })
   let controller: AbortController | undefined
@@ -117,14 +119,11 @@ export function AgentBackendSettings(props: {
   }
   const installed = createMemo(() => recipe()?.installed.find((item) => item.version === state.version))
   const active = () => props.config.agent_backends?.[props.advisor]
-  const upgrade = createMemo(() => {
+  const activeVersion = () => {
     const backend = active()
-    return managedAcpUpgrade(recipe(), backend?.type === "acp" ? backend.managed?.version : undefined)
-  })
-  const installDisabled = () => {
-    const latest = upgrade()
-    return !!state.busy || !recipe() || (latest ? latest.installed && state.version === latest.version : !!installed())
+    return backend?.type === "acp" ? backend.managed?.version : undefined
   }
+  const installDisabled = () => !!state.busy || !!installed() || !recipe()?.releases.includes(state.version)
   const cliType = () => (props.advisor === "pi" ? "native-rpc" : "cli-json")
   const acpInstalled = createMemo(() => (recipe()?.installed.length ?? 0) > 0 || active()?.type === "acp")
   const tabs = createMemo(() => [
@@ -136,11 +135,11 @@ export function AgentBackendSettings(props: {
     { value: "acp", label: t("agentBackend.transportAcp"), installed: acpInstalled() },
   ])
   const managedMode = () =>
-    state.source === "managed" &&
-    (!!recipe() || !status.latest || (active()?.type === "acp" && !!(active() as AcpConfig).managed))
+    state.source === "managed" && (!!recipe() || !status.latest || !!activeVersion())
   const customMode = () => state.source === "custom" || (!!status.latest && !recipe() && !managedMode())
   const invalidate = () => {
-    setState({ tested: "", result: undefined, saved: false, confirmation: undefined, recommendation: "" })
+    setState("confirmMessage", false)
+    setState({ tested: "", result: undefined, saved: false, confirmation: undefined, recommendation: "", upgradeNotice: "" })
   }
   const change = (
     key: "type" | "source" | "version" | "command" | "env" | "model" | "mode" | "permission",
@@ -194,10 +193,14 @@ export function AgentBackendSettings(props: {
         return t("agentBackend.busy.login")
       case "prepare":
         return t("agentBackend.busy.prepare")
+      case "latest":
+        return t("agentBackend.busy.latest")
       case "remove":
         return t("agentBackend.busy.remove")
       case "commit":
         return t("agentBackend.busy.commit")
+      case "uninstall":
+        return t("agentBackend.busy.uninstall")
       default:
         return state.busy
     }
@@ -215,8 +218,10 @@ export function AgentBackendSettings(props: {
     }
   }
   createEffect(() => {
-    const recommended = recipe()?.recommended
-    if (!state.version && recommended) setState("version", recommended)
+    const adapter = recipe()
+    if (!adapter) return
+    const version = managedAcpSelection(adapter, state.version, activeVersion())
+    if (version !== state.version) change("version", version)
   })
   const backendKey = createMemo(() => backendSignature(props.config.agent_backends?.[props.advisor], props.advisor))
   const pendingActivation = createMemo(() => {
@@ -245,6 +250,7 @@ export function AgentBackendSettings(props: {
   const perform = async (name: string, fn: (signal: AbortSignal, current: () => boolean) => Promise<void>) => {
     if (state.busy) return
     const run = ++generation
+    setState("confirmMessage", false)
     const operation = new AbortController()
     const advisor = props.advisor
     const current = () => run === generation && !operation.signal.aborted
@@ -258,7 +264,17 @@ export function AgentBackendSettings(props: {
         `[agent-backend.settings] finished advisor=${advisor} action=${name} run=${run} current=${current()}`,
       )
     } catch (error) {
-      if (run === generation) setState("error", operation.signal.aborted ? t("agentBackend.cancelled") : String(error))
+      const message = error && typeof error === "object" && "message" in error ? error.message : error
+      if (run === generation) {
+        setState(
+          "error",
+          operation.signal.aborted
+            ? t("agentBackend.cancelled")
+            : typeof message === "string" && message.trim()
+              ? message
+              : t("agentBackend.operationFailed"),
+        )
+      }
       console.warn(
         `[agent-backend.settings] failed advisor=${advisor} action=${name} run=${run} cancelled=${operation.signal.aborted}`,
       )
@@ -274,6 +290,7 @@ export function AgentBackendSettings(props: {
         if (initialized?.advisor === advisor && initialized.client === client && initialized.signature === signature)
           return
         initialized = { advisor, client, signature }
+        setState("confirmMessage", false)
         if (submitted?.advisor === advisor && submitted.client === client && submitted.signature === signature) {
           submitted = undefined
           console.info(`[agent-backend.settings] saved baseline accepted advisor=${advisor}`)
@@ -296,6 +313,7 @@ export function AgentBackendSettings(props: {
           tools: backend?.type === "acp" ? [...(backend.tools ?? [])] : [],
           busy: "",
           error: "",
+          upgradeNotice: "",
           confirmation: undefined,
           result: undefined,
           tested: "",
@@ -325,7 +343,8 @@ export function AgentBackendSettings(props: {
       if (!data.list || !data.load) setState("recommendation", t("agentBackend.recommendation.limited"))
     })
   const prepare = (action: "install" | "remove", version = state.version) =>
-    perform(action === "remove" ? "remove" : "prepare", async (signal, current) => {
+    perform(version === "latest" ? "latest" : action === "remove" ? "remove" : "prepare", async (signal, current) => {
+      setState({ confirmation: undefined, upgradeNotice: "" })
       const adapter = recipe()
       if (!adapter) throw new Error(t("agentBackend.customOnly"))
       console.info(`[agent-backend.settings] prepare advisor=${adapter.advisor} action=${action} version=${version}`)
@@ -333,7 +352,48 @@ export function AgentBackendSettings(props: {
         { advisor: adapter.advisor, version, action },
         { signal, throwOnError: true },
       )
-      if (current()) setState("confirmation", result.data)
+      if (!current()) return
+      const confirmation = result.data
+      if (version === "latest") {
+        const currentAdapter = recipe()
+        const decision = currentAdapter ? managedAcpLatest(currentAdapter, confirmation, activeVersion()) : "invalid"
+        console.info(
+          `[agent-backend.settings] latest advisor=${adapter.advisor} version=${confirmation?.version} decision=${decision}`,
+        )
+        if (decision === "invalid") throw new Error(t("agentBackend.invalidLatest"))
+        if (decision === "older") {
+          setState(
+            "upgradeNotice",
+            t("agentBackend.latestOlder", { version: confirmation.version, active: activeVersion() ?? "" }),
+          )
+          return
+        }
+        if (decision === "installed") {
+          if (state.version !== confirmation.version) change("version", confirmation.version)
+          setState("upgradeNotice", t("agentBackend.latestInstalled", { version: confirmation.version }))
+          return
+        }
+      }
+      if (!confirmation?.token) throw new Error(t("agentBackend.operationFailed"))
+      setState("confirmation", confirmation)
+    })
+  const commit = (confirmation: AgentBackendPrepareResponse) =>
+    perform(confirmation.action === "remove" ? "uninstall" : "commit", async (signal, current) => {
+      const { token, action, version, advisor } = confirmation
+      setState("confirmation", undefined)
+      const { data } = await props.client.agentBackend.commit({ token }, { signal, throwOnError: true })
+      if (!current()) return
+      if (!data?.adapters) throw new Error(t("agentBackend.operationFailed"))
+      status.replace(data)
+      if (action === "remove") {
+        setState({ tested: "", result: undefined })
+        return
+      }
+      if (!data.adapters.find((item) => item.advisor === advisor)?.installed.some((item) => item.version === version)) {
+        throw new Error(t("agentBackend.notInstalled"))
+      }
+      change("version", version)
+      setState("upgradeNotice", t("agentBackend.installedSelected", { version }))
     })
   const testConnection = async (
     config: AcpConfig,
@@ -395,13 +455,18 @@ export function AgentBackendSettings(props: {
     { value: "ask", label: t("agentBackend.ask") },
   ])
   const versionOptions = createMemo(() => {
-    if (!recipe()) return [{ value: state.version, label: state.version || t("common.loading") }]
-    return (recipe()?.releases ?? []).map((version) => ({
+    const adapter = recipe()
+    if (!adapter) return [{ value: state.version, label: state.version || t("common.loading") }]
+    return managedAcpVersions(adapter, activeVersion()).map((version) => ({
       value: version,
       label:
         version +
-        (version === recipe()?.recommended ? ` (${t("agentBackend.recommended")})` : "") +
-        (recipe()?.installed.some((item) => item.version === version) ? ` · ${t("agentBackend.installed")}` : ""),
+        (version === adapter.recommended ? ` (${t("agentBackend.recommended")})` : "") +
+        (adapter.installed.some((item) => item.version === version)
+          ? ` · ${t("agentBackend.installed")}`
+          : !adapter.releases.includes(version)
+            ? ` · ${t("agentBackend.versionUnavailable")}`
+            : ""),
     }))
   })
   return (
@@ -491,37 +556,41 @@ export function AgentBackendSettings(props: {
                     triggerVariant="settings"
                     triggerStyle={{ height: "2.25rem" }}
                   />
-                  <div class="flex flex-wrap items-center gap-2">
+                  <div class="flex min-w-0 flex-wrap items-center gap-2">
+                    <Button
+                      size="small"
+                      style={{ height: "2.25rem" }}
+                      variant="secondary"
+                      disabled={!!state.busy || !recipe()}
+                      onClick={() => void prepare("install", "latest")}
+                    >
+                      {t("agentBackend.update")}
+                    </Button>
                     <Button
                       size="small"
                       style={{ height: "2.25rem" }}
                       variant="secondary"
                       disabled={installDisabled()}
-                      onClick={() => {
-                        const latest = upgrade()
-                        if (latest?.installed) {
-                          console.info(`[agent-backend.settings] select installed upgrade advisor=${props.advisor} version=${latest.version}`)
-                          change("version", latest.version)
-                        } else void prepare("install", latest?.version)
-                      }}
+                      onClick={() => void prepare("install")}
                     >
-                      {t(upgrade() ? "agentBackend.update" : "agentBackend.install")}
+                      {t("agentBackend.install")}
                     </Button>
                     <Button
                       size="small"
                       style={{ height: "2.25rem" }}
                       variant="ghost"
-                      disabled={
-                        !!state.busy ||
-                        !installed() ||
-                        (active()?.type === "acp" && (active() as AcpConfig).managed?.version === state.version)
-                      }
+                      disabled={!!state.busy || !installed() || activeVersion() === state.version}
                       onClick={() => void prepare("remove")}
                     >
                       {t("agentBackend.remove")}
                     </Button>
                   </div>
                 </div>
+                <Show when={state.upgradeNotice}>
+                  <p class="text-12-regular text-text-weak break-words" role="status">
+                    {state.upgradeNotice}
+                  </p>
+                </Show>
                 <Show when={status.latest && (!status.latest.node || !status.latest.npm)}>
                   <p class="text-12-regular text-text-danger-base" role="alert">
                     {t("agentBackend.dependencies")}: {!status.latest?.node ? "Node.js " : ""}
@@ -575,7 +644,7 @@ export function AgentBackendSettings(props: {
             advisor={props.advisor}
             client={props.client}
             selected={state.tools}
-            onChange={(next) => setState({ tools: next, saved: false })}
+            onChange={(next) => setState({ tools: next, saved: false, confirmMessage: false })}
           />
         </Show>
         <Show when={state.type === "acp"}>
@@ -660,6 +729,12 @@ export function AgentBackendSettings(props: {
           {(confirmation) => (
             <div
               role="alertdialog"
+              tabIndex={-1}
+              ref={(element) => requestAnimationFrame(() => {
+                if (!element.isConnected) return
+                element.focus({ preventScroll: true })
+                element.scrollIntoView({ block: "nearest" })
+              })}
               aria-label={t("agentBackend.confirmation")}
               class="rounded-lg border border-border-strong-base p-4 text-12-regular break-all flex flex-col gap-2"
             >
@@ -679,17 +754,7 @@ export function AgentBackendSettings(props: {
                   size="small"
                   variant="primary"
                   disabled={!!state.busy}
-                  onClick={() =>
-                    void perform("commit", async (signal, current) => {
-                       const { token, action, version } = confirmation()
-                      setState("confirmation", undefined)
-                      const result = await props.client.agentBackend.commit({ token }, { signal, throwOnError: true })
-                      if (!current()) return
-                       status.replace(result.data)
-                       if (action === "install") setState("version", version)
-                      setState({ confirmation: undefined, tested: "", result: undefined })
-                    })
-                  }
+                  onClick={() => void commit(confirmation())}
                 >
                   {t("agentBackend.confirm")}
                 </Button>
@@ -780,13 +845,29 @@ export function AgentBackendSettings(props: {
           </AgentSettingsCard>
         </Show>
         <Show when={state.type === "acp" || !props.cliSettings}>
+          <Show when={state.confirmMessage && tested() && !state.busy}>
+            <div role="group" aria-label={t("agentBackend.messageTest")} class="flex flex-wrap items-center gap-2">
+              <p class="text-12-regular text-text-warning-base" role="status">{t("agentBackend.messageConsent")}</p>
+              <Button size="small" variant="ghost" onClick={() => setState("confirmMessage", false)}>
+                {t("common.cancel")}
+              </Button>
+              <Button size="small" variant="secondary" onClick={() => {
+                if (state.confirmMessage && tested()) void probe(true)
+              }}>
+                {t("agentBackend.confirmMessage")}
+              </Button>
+            </div>
+          </Show>
           <div class="flex w-full flex-wrap items-center justify-end gap-2 border-t border-border-weak-base pt-3">
             <Button
               size="small"
               variant="ghost"
               icon="refresh"
               disabled={!!state.busy || status.loading}
-              onClick={() => void status.refresh()}
+              onClick={() => {
+                setState({ upgradeNotice: "", confirmMessage: false })
+                void status.refresh()
+              }}
             >
               {t("agentBackend.refresh")}
             </Button>
@@ -804,8 +885,8 @@ export function AgentBackendSettings(props: {
                 size="small"
                 variant="ghost"
                 icon="comment"
-                disabled={!!state.busy || !tested()}
-                onClick={() => void probe(true)}
+                disabled={!!state.busy || !tested() || state.confirmMessage}
+                onClick={() => setState("confirmMessage", true)}
               >
                 {t("agentBackend.messageTest")}
               </Button>

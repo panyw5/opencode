@@ -1,18 +1,56 @@
-import { createEffect, on, onCleanup, type Accessor } from "solid-js"
+import { createEffect, createMemo, on, onCleanup, type Accessor } from "solid-js"
 import { createStore } from "solid-js/store"
-import type { AgentBackendStatusResponse, OpencodeClient } from "@opencode-ai/sdk/v2/client"
+import type { AgentBackendPrepareResponse, AgentBackendStatusResponse, OpencodeClient } from "@opencode-ai/sdk/v2/client"
+import semver from "semver"
 
 const snapshots = new WeakMap<OpencodeClient, AgentBackendStatusResponse>()
 
 type Adapter = AgentBackendStatusResponse["adapters"][number]
 
+/** The sidebar can show known upgrades offline. Only the button resolves npm latest. */
 export function managedAcpUpgrade(adapter: Adapter | undefined, activeVersion?: string) {
-  if (!adapter) return undefined
-  const { recommended: version, releases, installed } = adapter
-  const ready = installed.some((item) => item.version === version)
-  const older = (candidate: string) => releases.indexOf(candidate) > releases.indexOf(version)
-  const outdated = activeVersion ? older(activeVersion) : !ready && installed.some((item) => older(item.version))
-  return outdated ? { version, installed: ready } : undefined
+  if (!adapter) return false
+  const installed = adapter.installed.map((item) => item.version).filter((v) => semver.valid(v))
+  const current = activeVersion ?? semver.rsort(installed)[0]
+  if (!current || !semver.valid(current)) return false
+  return [adapter.recommended, ...installed].some((v) => semver.valid(v) && semver.gt(v, current))
+}
+
+export function managedAcpVersions(adapter: Adapter, activeVersion?: string) {
+  const versions = new Set([...adapter.releases, ...adapter.installed.map((item) => item.version)])
+  if (activeVersion) versions.add(activeVersion)
+  return [...versions]
+}
+
+export function managedAcpSelection(adapter: Adapter, selected: string, activeVersion?: string) {
+  if (managedAcpVersions(adapter, activeVersion).includes(selected)) return selected
+  return activeVersion ?? adapter.recommended
+}
+
+export function managedAcpLatest(
+  adapter: Adapter,
+  confirmation: AgentBackendPrepareResponse | undefined,
+  activeVersion?: string,
+) {
+  const version = confirmation?.version
+  if (
+    !version ||
+    !semver.valid(version) ||
+    !/^\d+\.\d+\.\d+$/.test(version) ||
+    confirmation.action !== "install" ||
+    confirmation.advisor !== adapter.advisor ||
+    confirmation.package !== adapter.package ||
+    !confirmation.token ||
+    !confirmation.source ||
+    !confirmation.integrity
+  ) {
+    return "invalid"
+  }
+  if (activeVersion && activeVersion !== version) {
+    if (!semver.valid(activeVersion)) return "invalid"
+    if (semver.lt(version, activeVersion)) return "older"
+  }
+  return adapter.installed.some((item) => item.version === version) ? "installed" : "confirm"
 }
 
 /** Inspection is local to the connected backend and never clears the form. */
@@ -66,9 +104,10 @@ export function createAgentBackendStatus(client: Accessor<OpencodeClient>, enabl
     return pending
   }
 
+  const inspectionTarget = createMemo(() => (enabled() ? client() : undefined))
   createEffect(
-    on([client, enabled], ([, inspect]) => {
-      if (inspect) void refresh()
+    on(inspectionTarget, (target) => {
+      if (target) void refresh()
     }),
   )
   onCleanup(invalidate)
