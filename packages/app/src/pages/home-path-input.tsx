@@ -1,7 +1,7 @@
 import { Button } from "@opencode-ai/ui/button"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { Select } from "@opencode-ai/ui/select"
-import { createEffect, createMemo, createResource, on, Show } from "solid-js"
+import { createEffect, createMemo, on, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { DirectoryInput } from "@/components/directory-input"
 import { DialogSelectDirectory, displayToAbsolute } from "@/components/dialog-select-directory"
@@ -52,14 +52,31 @@ export function HomePathInput(props: { home: string; onOpen: (directory: string)
   const selected = createMemo(() => options().find((option) => option.id === state.selected) ?? options()[0])
   const remoteTarget = () => selected().item?.config.target
 
-  const [remoteHome] = createResource(remoteTarget, async (target) => {
-    const started = performance.now()
-    const home = await ssh!.homeDirectory(target)
-    console.debug(`[home-ssh] home target=${target} home=${home} ms=${(performance.now() - started).toFixed(0)}`)
-    return home
-  })
-  const home = () => (remoteTarget() ? (remoteHome.latest ?? "") : props.home)
-  const homeError = () => (remoteTarget() && remoteHome.error ? String(remoteHome.error?.message ?? remoteHome.error) : "")
+  // Plain async load, not createResource: reading a pending resource (even
+  // .latest) suspends the router-level Suspense and flashes the whole home page.
+  const [remote, setRemote] = createStore({ target: "", home: "", error: "" })
+  createEffect(
+    on(remoteTarget, (target) => {
+      setRemote({ target: target ?? "", home: "", error: "" })
+      if (!target) return
+      const started = performance.now()
+      ssh!
+        .homeDirectory(target)
+        .then((home) => {
+          if (remote.target !== target) return
+          console.debug(`[home-ssh] home target=${target} home=${home} ms=${(performance.now() - started).toFixed(0)}`)
+          setRemote("home", home)
+        })
+        .catch((error) => {
+          if (remote.target !== target) return
+          const message = error instanceof Error ? error.message : String(error)
+          console.warn(`[home-ssh] home failed target=${target} message=${message}`)
+          setRemote("error", message)
+        })
+    }),
+  )
+  const home = () => (remoteTarget() ? remote.home : props.home)
+  const homeError = () => (remoteTarget() ? remote.error : "")
   const targetPath = createMemo(() => (home() ? displayToAbsolute(state.query, home(), home()) : ""))
 
   createEffect(() => {
@@ -219,7 +236,7 @@ export function HomePathInput(props: { home: string; onOpen: (directory: string)
           size="large"
           home={home()}
           remote={remoteTarget()}
-          disabled={!!remoteTarget() && !remoteHome.latest}
+          disabled={!!remoteTarget() && !remote.home}
           value={state.query}
           placeholder={language.t("home.quickAdd.placeholder")}
           onChange={(query) => setState("query", query)}
