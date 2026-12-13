@@ -1,6 +1,7 @@
 import { createStore, produce } from "solid-js/store"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { batch, createEffect, createMemo, createSignal, onCleanup, onMount, untrack, type Accessor } from "solid-js"
+import type { TabReadingPosition } from "@/pages/session/timeline/measure"
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import {
   disposeFileViewerTabState,
@@ -517,6 +518,17 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       setStore("rightPanel", "active", active)
       console.debug(`[right-panel] switch from=${previous} to=${active}`)
     }
+    // A reading position belongs to an open tab, even when its page or virtual
+    // list is unmounted. Keep scroll updates out of the persisted layout store.
+    const readingPositions = new Map<string, TabReadingPosition>()
+    createEffect(() => {
+      const open = new Set(store.sessionBar?.all?.map(sessionBarKey))
+      for (const id of readingPositions.keys()) {
+        if (open.has(id)) continue
+        readingPositions.delete(id)
+        console.debug(`[session-tabs] forget viewport sid=${id}`)
+      }
+    })
     const browserTabs = createBrowserTabs({
       api: browserApi(),
       reveal: () => setRightPanel("browser"),
@@ -949,6 +961,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
     return {
       ready,
       sessionBar: {
+        readingPositions,
         all: createMemo(() => store.sessionBar?.all ?? []),
         drafts: createMemo(() => store.sessionBar?.drafts ?? []),
         /** Open (or focus) a session tab. Session IDs are globally unique. */

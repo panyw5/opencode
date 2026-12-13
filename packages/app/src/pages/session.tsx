@@ -1239,7 +1239,7 @@ export default function Page() {
   let dockHeight = 0
   const [scroller, setScroller] = createSignal<HTMLDivElement | undefined>()
   const viewportState = {
-    snapshots: new Map<string, number>(),
+    viewport: undefined as MessageTimelineViewport | undefined,
     ownerKey: undefined as string | undefined,
     resumedKey: undefined as string | undefined,
     content: undefined as HTMLDivElement | undefined,
@@ -1251,14 +1251,6 @@ export default function Page() {
     contentReady: undefined as boolean | undefined,
     generation: 0,
     until: 0,
-    remember(key: string, top: number) {
-      this.snapshots.delete(key)
-      this.snapshots.set(key, top)
-      if (this.snapshots.size > 16) {
-        const oldest = this.snapshots.keys().next().value
-        if (oldest !== undefined) this.snapshots.delete(oldest)
-      }
-    },
     clearDeadline() {
       if (this.deadlineTimer !== undefined) window.clearTimeout(this.deadlineTimer)
       this.deadlineTimer = undefined
@@ -2689,7 +2681,11 @@ export default function Page() {
     debug("state:before", el)
     const max = scrollHeight - clientHeight
     const top = geometry?.scrollTop ?? el.scrollTop
-    if (viewportState.ownerKey === sessionKey()) viewportState.remember(viewportState.ownerKey, top)
+    const id = params.id
+    if (id && openTimelineSessions().has(id) && navigationState.sessionKey === sessionKey()) {
+      if (live()) layout.sessionBar.readingPositions.delete(id)
+      else layout.sessionBar.readingPositions.set(id, { top, anchor: viewportState.viewport?.capture(top) })
+    }
     const overflow = max > 1
     const gap = max - top
     const bottom = !overflow || gap <= scrollBottomThreshold
@@ -2832,30 +2828,28 @@ export default function Page() {
         "viewport-remount",
       )
     viewportState.ownerKey = key
+    viewportState.viewport = viewport
     viewportState.resumedKey = resumed && id ? key : undefined
     viewportState.content = viewport.content
     prepareMessageNavigation = viewport.prepareNavigation
     setScroller(el)
+    const saved = id && layout.sessionBar.readingPositions.get(id)
+    if (saved && restoreViewport(key, "reading")) {
+      viewport.restore(saved)
+      console.debug(`[session] viewport-reading-restore key=${key} top=${Math.round(el.scrollTop)} resumed=${resumed}`)
+    }
     if (resumed && id) {
       viewportState.cancelInitial()
       viewportState.until = 0
       const top = el.scrollTop
       const gap = el.scrollHeight - el.clientHeight - top
-      const kind = gap <= scrollBottomThreshold ? "live" : "reading"
-      viewportState.remember(key, top)
-      restoreViewport(key, kind)
+      const kind = saved || gap > scrollBottomThreshold ? "reading" : "live"
+      if (!saved) restoreViewport(key, kind)
       dispatchSessionRender({ type: "keepalive-resume", sessionID: id, sessionKey: key })
       markSessionProfile(id, "keepalive-resume", `intent=${kind}`)
       console.debug(
         `[timeline-keepalive] resume key=${key} intent=${kind} top=${Math.round(top)} gap=${Math.round(gap)}`,
       )
-    } else if (
-      viewportState.snapshots.has(key) &&
-      navigationState.sessionKey === key &&
-      viewportIntent()?.kind === "reading"
-    ) {
-      el.scrollTop = viewportState.snapshots.get(key)!
-      console.debug(`[session] viewport-reading-restore key=${key} top=${Math.round(el.scrollTop)}`)
     }
     debug("scroll-ref", el)
     scheduleScrollState(el)
@@ -2884,6 +2878,7 @@ export default function Page() {
       viewportState.cancelInitial()
       viewportState.resumedKey = undefined
       viewportState.ownerKey = undefined
+      viewportState.viewport = undefined
       viewportState.content = undefined
       setScroller(undefined)
       prepareMessageNavigation = () => {}

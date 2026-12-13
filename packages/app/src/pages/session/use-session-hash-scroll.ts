@@ -190,14 +190,16 @@ export const useSessionHashScroll = (input: {
   let restoredViewport: { key: string; kind: "live" | "reading" } | undefined
   let initialPendingKey: string | undefined
   const restoreViewport = (key: string, kind: "live" | "reading") => {
-    if (location.hash || key !== input.sessionKey()) return
+    if (location.hash || key !== input.sessionKey()) return false
     const state = navigation.state()
     if (state.sessionKey !== key) {
       restoredViewport = { key, kind }
-      return
+      return true
     }
     // Explicit jumps (including pending message links) take precedence.
-    if (state.target?.kind === "live" || state.target?.kind === "reading") request({ kind }, false)
+    if (state.target?.kind !== "live" && state.target?.kind !== "reading") return false
+    request({ kind }, false)
+    return true
   }
   createEffect(
     on(
