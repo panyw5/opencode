@@ -2558,6 +2558,19 @@ export default function Layout(props: ParentProps) {
       const value = error as { status?: unknown; cause?: { status?: unknown }; response?: { status?: unknown } }
       const status = value?.status ?? value?.cause?.status ?? value?.response?.status
       if (status === 404) {
+        // A 404 only proves deletion on the server that owns the session. A
+        // restored route can point at another server's session (e.g. reload
+        // while an SSH tab was active): switch there instead of evicting.
+        const tab = layout.sessionBar.all().find((item) => item.id === id)
+        const owner = tab ? layout.sessionBar.owner(tab) : undefined
+        const main = server.domain === mainDomain ? server.key : server.lastNonExtraAgent
+        if (!extraAgentByDirectory(directory) && (!owner || owner !== main)) {
+          console.debug(
+            `[session-tabs] session miss on non-owner directory=${directory} id=${id} owner=${owner ?? "unknown"} active=${main ?? "none"}`,
+          )
+          if (owner) void activateServer(owner as ServerConnection.Key).catch((err) => serverSwitchFailed(owner, err))
+          return
+        }
         console.debug(`[session-tabs] authoritative session miss directory=${directory} id=${id}`)
         await sessionTabs.remove({ directory, id }, "deleted")
       }
@@ -2586,6 +2599,24 @@ export default function Layout(props: ParentProps) {
       if (!matched) throw new Error(`Timed out selecting server ${key}`)
       return
     }
+    // Session tabs from every server share one bar: opening one owned by
+    // another server switches to it first.
+    const tab =
+      target.type === "session"
+        ? layout.sessionBar.all().find((item) => item.id === target.id)
+        : layout.sessionBar.drafts().find((item) => item.id === target.id)
+    const owner = tab ? layout.sessionBar.owner(tab) : undefined
+    const main = server.domain === mainDomain ? server.key : server.lastNonExtraAgent
+    if (owner && owner !== main) {
+      console.debug(`[session-tabs] prepare switch-server target=${target.type}:${target.id} owner=${owner} active=${main}`)
+      try {
+        await activateServer(owner as ServerConnection.Key)
+      } catch (error) {
+        serverSwitchFailed(owner, error)
+        throw error
+      }
+      return
+    }
     if (server.domain === mainDomain) return
     const key = server.lastNonExtraAgent
     if (!key) throw new Error("Missing main server connection")
@@ -2601,7 +2632,7 @@ export default function Layout(props: ParentProps) {
     store: {
       all: layout.sessionBar.all,
       drafts: layout.sessionBar.drafts,
-      open: (tab) => layout.sessionBar.open(tab.directory, tab.id, tab.title, tab.parentID),
+      open: (tab) => layout.sessionBar.open(tab.directory, tab.id, tab.title, tab.parentID, tab.server),
       closeAll: layout.sessionBar.closeAll,
       openDraft: layout.sessionBar.openDraft,
       closeDraft: layout.sessionBar.closeDraft,
@@ -4092,44 +4123,59 @@ export default function Layout(props: ParentProps) {
     return result
   })
 
-  /** Rail click on a project of another server: connect if needed, switch, then open. */
+  /**
+   * The one way to make another main-domain server active (rail projects and
+   * session tabs both use it): connect an SSH host if needed, wait for its
+   * connection, then switch. Resolves false when superseded by `isStale`.
+   */
+  async function activateServer(key: ServerConnection.Key, isStale: () => boolean = () => false) {
+    if (server.key === key) return true
+    const label = railGroups().find((group) => group.key === key)?.label ?? key
+    console.debug(`[server-switch] request from=${server.key} to=${key}`)
+    const ssh = platform.sshServers
+    if (ssh && key.startsWith("ssh:")) {
+      const item = (await ssh.getState()).servers.find((entry) => sshConnectionKey(entry.config.target) === key)
+      if (!item) throw new Error(`SSH server ${label} is not configured`)
+      if (item.runtime.kind !== "ready") {
+        console.debug(`[server-switch] connecting id=${item.config.id} runtime=${item.runtime.kind}`)
+        showToast({ title: language.t("home.quickAdd.connecting"), description: label })
+        await waitForSshServerReady(ssh, item.config.id)
+      }
+    }
+    // The server context repairs an active key that has no connection, so
+    // wait for the connection to appear before activating it.
+    const listed = await waitForMatch(
+      () => server.list.some((conn) => ServerConnection.key(conn) === key),
+      (value) => value,
+      { tries: 100, delay: 50 },
+    )
+    if (!listed) throw new Error(`connection ${key} is not available`)
+    if (isStale()) {
+      console.debug(`[server-switch] stale to=${key}`)
+      return false
+    }
+    server.setActive(key)
+    if (!(await waitServer(key))) throw new Error(`could not activate ${key}`)
+    console.debug(`[server-switch] active=${server.key}`)
+    return true
+  }
+
+  const serverSwitchFailed = (key: string, error: unknown) => {
+    const label = railGroups().find((group) => group.key === key)?.label ?? key
+    const message = error instanceof Error ? error.message : String(error)
+    console.warn(`[server-switch] failed server=${key} message=${message}`)
+    showToast({ variant: "error", title: language.t("home.quickAdd.sshStartFailed", { name: label, error: message }) })
+  }
+
+  /** Rail click on a project of another server: switch servers, then open it. */
   async function openProjectOnServer(key: ServerConnection.Key, directory: string) {
     const request = ++sidebarDomainRequest
-    const label = railGroups().find((group) => group.key === key)?.label ?? key
-    console.debug(`[project-switch] other-server request=${request} from=${server.key} to=${key} directory=${directory}`)
+    console.debug(`[project-switch] other-server request=${request} to=${key} directory=${directory}`)
     try {
-      const ssh = platform.sshServers
-      if (ssh && key.startsWith("ssh:")) {
-        const item = (await ssh.getState()).servers.find((entry) => sshConnectionKey(entry.config.target) === key)
-        if (item && item.runtime.kind !== "ready") {
-          console.debug(`[project-switch] other-server connecting id=${item.config.id} runtime=${item.runtime.kind}`)
-          showToast({ title: language.t("home.quickAdd.connecting"), description: label })
-          await waitForSshServerReady(ssh, item.config.id)
-        }
-      }
-      // The server context repairs an active key that has no connection, so
-      // wait for the connection to appear before activating it.
-      const listed = await waitForMatch(
-        () => server.list.some((conn) => ServerConnection.key(conn) === key),
-        (value) => value,
-        { tries: 100, delay: 50 },
-      )
-      if (!listed) throw new Error(`connection ${key} is not available`)
-      if (request !== sidebarDomainRequest) {
-        console.debug(`[project-switch] other-server stale request=${request} current=${sidebarDomainRequest}`)
-        return
-      }
-      server.setActive(key)
-      if (!(await waitServer(key))) throw new Error(`could not activate ${key}`)
-      console.debug(`[project-switch] other-server active=${server.key} directory=${directory}`)
+      if (!(await activateServer(key, () => request !== sidebarDomainRequest))) return
       await navigateToProject(directory, { sidebarDomainRequest: request })
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      console.warn(`[project-switch] other-server failed server=${key} directory=${directory} message=${message}`)
-      showToast({
-        variant: "error",
-        title: language.t("home.quickAdd.sshStartFailed", { name: label, error: message }),
-      })
+      serverSwitchFailed(key, error)
     }
   }
 

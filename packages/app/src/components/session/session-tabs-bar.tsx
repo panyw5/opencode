@@ -42,6 +42,8 @@ import { usePermission } from "@/context/permission"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useSettings } from "@/context/settings"
 import { useSessionTabs } from "@/context/session-tabs"
+import { useServer } from "@/context/server"
+import { sessionTabOnServer } from "@/context/session-tab-owner"
 import { pendingSessionSubmissions } from "@/components/prompt-input/pending-session"
 import { ChannelIcon } from "@/components/session-channel-picker"
 import {
@@ -54,7 +56,7 @@ import { closeFocusedBrowserTab } from "@/browser/close-tab"
 import { dict as enDict } from "@/i18n/en"
 import { decode64 } from "@/utils/base64"
 import { ConstrainDragYAxis, getDraggableId } from "@/utils/solid-dnd"
-import { domainFromDirectory, extraAgentByDirectory } from "@/pages/layout/extra-agents"
+import { domainFromDirectory, extraAgentByDirectory, mainDomain } from "@/pages/layout/extra-agents"
 import { projectOwner, sameWorkspacePath, workspaceKey } from "@/pages/layout/helpers"
 import { working } from "@opencode-ai/ui/session-activity"
 import { sessionPermissionRequest } from "@/pages/session/composer/session-request-tree"
@@ -299,6 +301,11 @@ export function SessionTabsBar() {
     }
   })
 
+  const server = useServer()
+  /** Main-domain server whose sessions this window can currently verify. */
+  const activeMainServer = () => (server.domain === mainDomain ? server.key : server.lastNonExtraAgent)
+  /** Only a tab with a known owner may be evicted on 404. */
+  const knownOwner = (tab: SessionBarTab) => !!extraAgentByDirectory(tab.directory) || !!layout.sessionBar.owner(tab)
   // `${marker}\n${workspaceKey}\n${tabKey}`: probe each tab at most once per runtime marker.
   const probed = new Set<string>()
   const probeKey = (marker: string, tab: SessionBarTab) =>
@@ -346,7 +353,7 @@ export function SessionTabsBar() {
               console.debug(
                 `[session-tabs] persisted reconcile probe directory=${tab.directory} id=${tab.id} epoch=${epoch} status=${String(status ?? "unknown")}`,
               )
-              return { tab, state: status === 404 ? ("deleted" as const) : ("unknown" as const) }
+              return { tab, state: status === 404 && knownOwner(tab) ? ("deleted" as const) : ("unknown" as const) }
             }
             return {
               tab: {
@@ -363,7 +370,7 @@ export function SessionTabsBar() {
             console.debug(
               `[session-tabs] persisted reconcile probe directory=${tab.directory} id=${tab.id} epoch=${epoch} status=${String(status ?? "unknown")}`,
             )
-            return { tab, state: status === 404 ? ("deleted" as const) : ("unknown" as const) }
+            return { tab, state: status === 404 && knownOwner(tab) ? ("deleted" as const) : ("unknown" as const) }
           }
         }),
       )
@@ -371,6 +378,13 @@ export function SessionTabsBar() {
         `[session-tabs] persisted reconcile probes complete directory=${directory} epoch=${epoch} states=${entries.map((entry) => entry.state).join(",")}`,
       )
       const committed = await sessionTabs.reconcileDirectory({ directory, epoch, entries })
+      const owner = activeMainServer()
+      if (committed && owner && !extraAgentByDirectory(directory)) {
+        layout.sessionBar.claim(
+          entries.filter((entry) => entry.state === "present").map((entry) => entry.tab.id),
+          owner,
+        )
+      }
       if (committed) {
         for (const entry of entries) {
           if (entry.state === "present") setState("restoredChannels", entry.tab.id, entry.advisor)
@@ -398,7 +412,15 @@ export function SessionTabsBar() {
   createEffect(() => {
     if (!layout.ready()) return
     const byDirectory = new Map<string, { directory: string; tabs: SessionBarTab[] }>()
+    const active = activeMainServer()
+    const skipped: string[] = []
     for (const tab of tabs()) {
+      // A tab owned by another server cannot be verified here: this server
+      // answers 404 for it, which used to evict every other server's tabs.
+      if (!extraAgentByDirectory(tab.directory) && !sessionTabOnServer(layout.sessionBar.owner(tab), active)) {
+        skipped.push(tab.id)
+        continue
+      }
       const key = workspaceKey(tab.directory)
       const found = byDirectory.get(key)
       if (found) found.tabs.push(tab)
@@ -421,6 +443,8 @@ export function SessionTabsBar() {
         }
       }
     }
+    if (skipped.length)
+      console.debug(`[session-tabs] persisted reconcile skip other-server active=${active ?? "none"} tabs=${skipped.join(",")}`)
     if (byDirectory.size === 0) return
     const requestIdle = Reflect.get(window, "requestIdleCallback") as typeof window.requestIdleCallback | undefined
     if (requestIdle) {
@@ -454,8 +478,10 @@ export function SessionTabsBar() {
   }
 
   createEffect(() => {
+    const active = activeMainServer()
     for (const tab of tabs()) {
       if (tab.parentID !== undefined) continue
+      if (!extraAgentByDirectory(tab.directory) && !sessionTabOnServer(layout.sessionBar.owner(tab), active)) continue
       const [child] = globalSync.child(tab.directory, { bootstrap: false })
       const sessionsReady = child.sessions === "ready"
       const session = sessionsReady ? child.session.find((item) => item.id === tab.id) : undefined
