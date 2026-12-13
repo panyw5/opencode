@@ -36,6 +36,16 @@ export function serverName(conn?: ServerConnection.Any, ignoreDisplayName = fals
   return conn.http.url.replace(/^https?:\/\//, "").replace(/\/+$/, "")
 }
 
+/** Buckets that hold one real server's projects (this machine or an SSH host). */
+export function isServerBucket(key: string) {
+  return key === "local" || key.startsWith("ssh:")
+}
+
+/** A server bucket other than the ones being closed in; never scrubbed by alias cleanup. */
+export function isOtherServerBucket(bucket: string, own: ReadonlySet<string>) {
+  return isServerBucket(bucket) && !own.has(bucket)
+}
+
 export function projectsKey(key: string) {
   if (!key) return ""
   if (key === "sidecar") return "local"
@@ -453,7 +463,7 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
       setStore("projects", key, [{ worktree: directory, expanded: true }, ...current])
       // If list() is still pointed at a different bucket (should be rare after
       // origin/active repair), mirror so the rail updates without a reload.
-      if (live && live !== key && domain() === mainDomain) {
+      if (live && live !== key && domain() === mainDomain && !(isServerBucket(live) && isServerBucket(key))) {
         const visible = storedProjects()[live] ?? []
         if (!hasWorktree(visible, directory)) {
           console.debug(`[project-open] mirror write live=${live} from=${key} directory=${directory}`)
@@ -468,8 +478,12 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
       const main = mainOrigin()
       if (live) keys.add(live)
       if (main) keys.add(main)
-      // Also scrub any bucket that still holds an alias (stale origin mirrors).
+      // Also scrub any bucket that still holds an alias (stale origin mirrors),
+      // but never another real server's list: an SSH host often has the same
+      // paths as this machine (same user name), so closing /Users/me here must
+      // not close /Users/me on the host.
       for (const [bucket, items] of Object.entries(storedProjects())) {
+        if (isOtherServerBucket(bucket, keys)) continue
         if (items.some((item) => sameWorkspacePath(item.worktree, directory))) keys.add(bucket)
       }
       let removed = 0
@@ -553,6 +567,8 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
       remove,
       projects: {
         list: projectsList,
+        /** Every server's persisted project list, keyed by bucket (`local`, `ssh:...`, extra agents) */
+        buckets: () => storedProjects(),
         listFor(input?: ServerConnection.Key) {
           return projectsFor(input)
         },
@@ -586,6 +602,8 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
             `[project-close] store-for key=${key} directory=${directory} removed=${result.removed} left=${result.next.length}`,
           )
           setStore("projects", key, result.next)
+          // Closing another server's project must stay on that server's list.
+          if (isServerBucket(key) && key !== origin()) return
           // Also scrub aliases from other buckets so mirrored opens cannot resurrect.
           closeProjectInStore(directory)
         },
