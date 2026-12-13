@@ -1432,6 +1432,19 @@
   }
 }
 
+/* Only the viewport consumes the per-frame overscroll offset. */
+@property --timeline-bottom-offset {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+/* The row already applied the padding. Stop inset updates at the message boundary. */
+[data-timeline-row] > [data-component="session-turn"] {
+  --session-inset-left: initial;
+  --session-inset-right: initial;
+}
+
 [data-component="message-timeline"] > [data-component="scroll-view"] > [data-slot="scroll-view-viewport"] {
   overscroll-behavior-y: none;
 }

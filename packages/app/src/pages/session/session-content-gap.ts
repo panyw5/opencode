@@ -47,7 +47,13 @@ export function createSessionContentGap(
 
   const rowObserver = new ResizeObserver(() => scheduleMeasure())
   const hostObserver = new ResizeObserver(() => scheduleMeasure())
-  const mutations = new MutationObserver(() => scheduleMeasure())
+  const mutations = new MutationObserver((records) => {
+    // Streaming edits inside a column leave its position alone. ResizeObserver
+    // still reports geometry changes, and replacing the column schedules a scan.
+    if (frame !== undefined) return
+    if (row?.isConnected && records.every(({ target }) => target instanceof Element && target.closest(selector))) return
+    scheduleMeasure()
+  })
 
   function measure() {
     if (disposed) return
@@ -57,28 +63,23 @@ export function createSessionContentGap(
     // measurement so switching back does not jump.
     const box = el.getBoundingClientRect()
     if (box.width === 0) return
-    if (row && (!row.isConnected || row.getBoundingClientRect().width === 0)) releaseRow()
+    let rect = row?.isConnected ? row.getBoundingClientRect() : undefined
     // Virtualized scrolling constantly swaps which row is first in the DOM, so
     // re-pick the first *rendered* match whenever the tracked row goes away.
-    let target = row
-    if (!target) {
+    if (!rect?.width) {
+      releaseRow()
       for (const candidate of el.querySelectorAll<HTMLElement>(selector)) {
-        if (candidate.getBoundingClientRect().width > 0) {
-          target = candidate
-          break
-        }
+        rect = candidate.getBoundingClientRect()
+        if (!rect.width) continue
+        row = candidate
+        rowObserver.observe(row)
+        break
       }
     }
-    if (target !== row) {
-      releaseRow()
-      row = target
-      if (row) rowObserver.observe(row)
-    }
-    if (!target) {
+    if (!row || !rect) {
       setGap((prev) => (prev.measured ? { left: 0, right: 0, measured: false } : prev))
       return
     }
-    const rect = target.getBoundingClientRect()
     const left = Math.max(0, rect.left - box.left)
     const right = Math.max(0, box.right - rect.right)
     setGap((prev) => {

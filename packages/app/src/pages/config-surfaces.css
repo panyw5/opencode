@@ -126,7 +126,8 @@
     border-radius: 1rem;
     background: var(--config-group-bg);
 
-    > * + * {
+    /* A universal target under :has() makes Chromium restyle unrelated timelines on DOM changes. */
+    > :where(.config-list-entry) + :where(.config-list-entry) {
       border-top: 1px solid var(--border-weak-base);
     }
   }
