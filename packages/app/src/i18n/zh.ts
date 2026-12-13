@@ -1334,6 +1334,7 @@ export const dict = {
   "quickAssistant.context.disable": "停止注入当前主会话信息",
   "quickAssistant.context.attached": "当前会话上下文",
   "quickAssistant.context.loadFailed": "无法读取当前会话，消息未发送。",
+  "quickAssistant.otherServer": "这个对话保存在 {{server}} 上。切换回去即可继续，或者新开一个窗口。",
   "quickAssistant.access.failed": "无法更新上下文权限，消息未发送。",
   "notification.permission.title": "需要权限",
   "notification.permission.description": "{{sessionTitle}}（{{projectName}}）需要权限",

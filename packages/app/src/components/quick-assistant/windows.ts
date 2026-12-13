@@ -2,6 +2,8 @@ export type AssistantWindow = {
   id: string
   number: number
   session?: string
+  /** Connection key of the server that owns `session` (sessions are per server) */
+  server?: string
   title?: string
   context: boolean
   variant?: string
@@ -13,6 +15,18 @@ export type AssistantWindows = {
   windows: AssistantWindow[]
   active?: string
   next: number
+}
+
+/**
+ * Windows saved before sessions recorded their server were all created on this
+ * machine's sidecar: the quick assistant predates SSH servers.
+ */
+export const LEGACY_SESSION_SERVER = "sidecar"
+
+/** Whether the active main server may load, verify or clear this window's session. */
+export function assistantWindowOwnedBy(item: Pick<AssistantWindow, "session" | "server">, active: string | undefined) {
+  if (!item.session) return true
+  return (item.server ?? LEGACY_SESSION_SERVER) === active
 }
 
 export function newAssistantWindow(id: string, number: number): AssistantWindow {
@@ -46,6 +60,7 @@ export function migrateAssistantWindows(value: unknown): AssistantWindows {
         {
           ...initial.windows[0],
           session: saved.session?.__quick__,
+          server: saved.session?.__quick__ ? LEGACY_SESSION_SERVER : undefined,
           context: saved.context ?? initial.windows[0].context,
           variant: saved.variant,
         },
@@ -53,18 +68,20 @@ export function migrateAssistantWindows(value: unknown): AssistantWindows {
     }
   }
   const ids = new Set<string>()
-  const windows = saved.windows.filter((item) => {
-    if (
-      !item ||
-      typeof item.id !== "string" ||
-      !Number.isSafeInteger(item.number) ||
-      item.number < 1 ||
-      ids.has(item.id)
-    )
-      return false
-    ids.add(item.id)
-    return true
-  })
+  const windows = saved.windows
+    .filter((item) => {
+      if (
+        !item ||
+        typeof item.id !== "string" ||
+        !Number.isSafeInteger(item.number) ||
+        item.number < 1 ||
+        ids.has(item.id)
+      )
+        return false
+      ids.add(item.id)
+      return true
+    })
+    .map((item) => (item.session && !item.server ? { ...item, server: LEGACY_SESSION_SERVER } : item))
   return {
     open: !!saved.open && windows.length > 0,
     maximized: !!saved.maximized,

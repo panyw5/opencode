@@ -71,6 +71,8 @@ import {
   newAssistantWindow,
   openAssistantSession,
   type AssistantWindow,
+  assistantWindowOwnedBy,
+  LEGACY_SESSION_SERVER,
 } from "./windows"
 
 function errorName(err: unknown) {
@@ -251,6 +253,8 @@ function same(a: string, b: string, win: boolean) {
 export function QuickAssistant() {
   const platform = usePlatform()
   if (platform.platform !== "desktop") return null
+  const server = useServer()
+  const mainServer = () => (server.domain === mainDomain ? server.key : server.lastNonExtraAgent)
   const params = useParams()
   const language = useLanguage()
   const settings = useSettings()
@@ -565,7 +569,17 @@ export function QuickAssistant() {
             onClose={() => setSaved("open", false)}
             onNew={add}
             onMaximize={() => setSaved("maximized", !saved.maximized)}
-            onSession={(session) => setSaved("windows", (tab) => tab.id === item.id, "session", session)}
+            onSession={(session) =>
+              setSaved(
+                "windows",
+                (tab) => tab.id === item.id,
+                (tab) => ({
+                  ...tab,
+                  session,
+                  server: session ? mainServer() : undefined,
+                }),
+              )
+            }
             onTitle={(title) => setSaved("windows", (tab) => tab.id === item.id, "title", title)}
             onContext={(context) => setSaved("windows", (tab) => tab.id === item.id, "context", context)}
             onVariant={(variant) => setSaved("windows", (tab) => tab.id === item.id, "variant", variant)}
@@ -607,6 +621,7 @@ function QuickAssistantWindow(props: {
   const globalSDK = useGlobalSDK()
   const globalSync = useGlobalSync()
   const server = useServer()
+  const mainServer = () => (server.domain === mainDomain ? server.key : server.lastNonExtraAgent)
   const language = useLanguage()
   const platform = usePlatform()
   const settings = useSettings()
@@ -643,6 +658,20 @@ function QuickAssistantWindow(props: {
   const data = createMemo(() => child()?.[0])
   const setData = createMemo(() => child()?.[1])
   const sessionID = createMemo(() => saved.session)
+  // Quick-assistant windows are shared by every server, but a session lives on
+  // one server. Another server answers "not found" for it, which must never be
+  // read as "deleted" (that used to wipe every window on an SSH switch).
+  const owned = createMemo(() => assistantWindowOwnedBy(saved, mainServer()))
+  const ownerLabel = () =>
+    (saved.server ?? LEGACY_SESSION_SERVER) === LEGACY_SESSION_SERVER
+      ? language.t("home.quickAdd.serverLocal")
+      : (saved.server ?? "").replace(/^ssh:/, "")
+  createEffect(() => {
+    if (owned()) return
+    console.debug(
+      `[quick-assistant] window on other server window=${saved.id} session=${saved.session} owner=${saved.server ?? LEGACY_SESSION_SERVER} active=${mainServer() ?? "none"}`,
+    )
+  })
   const scroll = createQuickAssistantScroll()
   createEffect(() => scroll.session(JSON.stringify([root(), saved.id, sessionID()])))
   createEffect(() => scroll.visible(props.open && props.active && props.present))
@@ -656,7 +685,7 @@ function QuickAssistantWindow(props: {
   createEffect(() => {
     const current = root()
     const id = sessionID()
-    if (!current || !id) return
+    if (!current || !id || !owned()) return
     console.debug(`[quick-assistant] title metadata load window=${saved.id} session=${id}`)
     void globalSync.session.info
       .ensure(current, id)
@@ -831,6 +860,12 @@ function QuickAssistantWindow(props: {
   const clearSession = () => {
     const id = sessionID()
     if (!id) return
+    if (!owned()) {
+      console.warn(
+        `[quick-assistant] keep session from other server window=${saved.id} session=${id} owner=${saved.server ?? LEGACY_SESSION_SERVER} active=${mainServer() ?? "none"}`,
+      )
+      return
+    }
     const setStore = setData()
     props.onSession(undefined)
     if (!setStore) return
@@ -1082,7 +1117,7 @@ function QuickAssistantWindow(props: {
     const id = sessionID()
     const store = data()
     const setStore = setData()
-    if (!current || !id || !store || !setStore) return
+    if (!current || !id || !store || !setStore || !owned()) return
     if (store.message[id] !== undefined && store.permission[id] !== undefined && store.question[id] !== undefined)
       return
     const client = globalSDK.createClient({ directory: current, throwOnError: true })
@@ -1173,6 +1208,14 @@ function QuickAssistantWindow(props: {
       showToast({
         title: "Quick Assistant",
         description: "Connect a model provider first.",
+      })
+      return
+    }
+    if (!owned()) {
+      console.warn(`[quick-assistant] send blocked other-server window=${saved.id} owner=${saved.server}`)
+      showToast({
+        title: "Quick Assistant",
+        description: language.t("quickAssistant.otherServer", { server: ownerLabel() }),
       })
       return
     }

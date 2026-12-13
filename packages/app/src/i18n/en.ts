@@ -1406,6 +1406,7 @@ export const dict = {
   "quickAssistant.context.disable": "Stop including current session context",
   "quickAssistant.context.attached": "Current session context",
   "quickAssistant.context.loadFailed": "Could not read the current session. Nothing was sent.",
+  "quickAssistant.otherServer": "This conversation lives on {{server}}. Switch back to it to continue, or open a new window.",
   "quickAssistant.access.failed": "Could not update context access. Nothing was sent.",
   "notification.permission.title": "Permission required",
   "notification.permission.description": "{{sessionTitle}} in {{projectName}} needs permission",
