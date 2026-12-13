@@ -8,6 +8,7 @@ export type SessionRenderPhase =
   | "interactive"
 
 export type SessionRenderOverlayStatus = "showing" | "hiding" | "hidden"
+export type SessionViewStatus = "cold" | "cached" | "mounted"
 
 export type SessionRenderState = {
   sessionID?: string
@@ -25,7 +26,7 @@ export type SessionRenderEvent = (
       sessionKey?: string
       cached: boolean
       optimistic?: boolean
-      resumable?: boolean
+      view?: SessionViewStatus
     }
   | { type: "viewport-bound"; sessionID: string; optimistic?: boolean }
   | { type: "keepalive-resume"; sessionID: string; sessionKey: string }
@@ -62,7 +63,7 @@ export function reduceSessionRenderState(state: SessionRenderState, event: Sessi
       }
     }
     const hasContent = event.cached || event.optimistic === true
-    if (event.resumable && event.cached) {
+    if (event.view === "mounted" && event.cached) {
       return {
         sessionID: event.sessionID,
         sessionKey: event.sessionKey ?? event.sessionID,
@@ -77,8 +78,8 @@ export function reduceSessionRenderState(state: SessionRenderState, event: Sessi
       sessionKey: event.sessionKey ?? event.sessionID,
       generation: state.generation + 1,
       phase: hasContent ? "cached-visible" : "fetching",
-      // Prefetch caches data, not the new viewport's Markdown or measured layout.
-      overlay: event.optimistic ? "hidden" : "showing",
+      // A visited tab can rebuild from cached rows without covering the page.
+      overlay: event.optimistic || (event.view === "cached" && event.cached) ? "hidden" : "showing",
       hasContent,
     }
   }
@@ -100,7 +101,8 @@ export function reduceSessionRenderState(state: SessionRenderState, event: Sessi
       ...state,
       generation: state.generation + 1,
       phase: "settling",
-      overlay: event.optimistic ? "hidden" : "showing",
+      overlay:
+        event.optimistic || (state.phase === "cached-visible" && state.overlay === "hidden") ? "hidden" : "showing",
     }
   if (event.type === "warm-ready") {
     if (state.phase === "interactive" && state.overlay === "hidden" && state.hasContent) return state

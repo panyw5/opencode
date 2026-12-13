@@ -14,6 +14,7 @@ import {
 } from "solid-js"
 import { useLocation, useNavigate, useParams } from "@solidjs/router"
 import { useLayout, type LocalProject } from "@/context/layout"
+import { createSessionViews } from "./session/timeline/keepalive"
 import {
   createSessionTabsCoordinator,
   SessionTabsProvider,
@@ -2628,6 +2629,7 @@ export default function Layout(props: ParentProps) {
     if (!matched) throw new Error(`Timed out selecting server ${key}`)
   }
 
+  const views = createSessionViews()
   const sessionTabs = createSessionTabsCoordinator({
     store: {
       all: layout.sessionBar.all,
@@ -2648,7 +2650,11 @@ export default function Layout(props: ParentProps) {
     prepare: prepareSessionTabsTarget,
     // Let the browser paint the optimistic tab highlight before synchronous
     // route/directory teardown and timeline mount take over the main thread.
-    yieldPaint() {
+    yieldPaint(target) {
+      if (target.type === "session" && views.status(target.directory, target.id) !== "cold") {
+        console.debug(`[session-tabs] skip yield-paint cached sid=${target.id}`)
+        return
+      }
       if (typeof requestAnimationFrame !== "function") return Promise.resolve()
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return Promise.resolve()
       const started = performance.now()
@@ -5356,27 +5362,29 @@ export default function Layout(props: ParentProps) {
                     "overflow-y-hidden": onConfigRoute(),
                   }}
                 >
-                  <Show when={autoselectDone()} fallback={<div class="size-full" />}>
-                    <Show
-                      when={!projectContentLoading()}
-                      fallback={
-                        <div
-                          data-component="project-content-loading"
-                          class="size-full flex items-center justify-center bg-background-stronger text-14-regular text-text-weak"
-                        >
-                          <div class="flex items-center gap-2 rounded-lg border border-border-weak-base bg-surface-raised-base/40 px-3 py-2">
-                            <Spinner class="size-4" />
-                            <span>
-                              {language.t("common.loading")}
-                              {language.t("common.loading.ellipsis")}
-                            </span>
+                  <views.Provider>
+                    <Show when={autoselectDone()} fallback={<div class="size-full" />}>
+                      <Show
+                        when={!projectContentLoading()}
+                        fallback={
+                          <div
+                            data-component="project-content-loading"
+                            class="size-full flex items-center justify-center bg-background-stronger text-14-regular text-text-weak"
+                          >
+                            <div class="flex items-center gap-2 rounded-lg border border-border-weak-base bg-surface-raised-base/40 px-3 py-2">
+                              <Spinner class="size-4" />
+                              <span>
+                                {language.t("common.loading")}
+                                {language.t("common.loading.ellipsis")}
+                              </span>
+                            </div>
                           </div>
-                        </div>
-                      }
-                    >
-                      {props.children}
+                        }
+                      >
+                        {props.children}
+                      </Show>
                     </Show>
-                  </Show>
+                  </views.Provider>
                 </main>
                 <Show when={!platform.remoteMode}>
                   <BrowserDock

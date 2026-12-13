@@ -91,7 +91,7 @@ export type SessionTabsPorts = {
   route(): SessionTabsRoute
   parentID(tab: SessionBarTab): string | undefined
   prepare(target: SessionTabsTarget): Promise<void>
-  yieldPaint?(): Promise<void>
+  yieldPaint?(target: SessionTabsTarget): Promise<void> | undefined
   navigate(target: SessionTabsTarget, options?: { replace?: boolean; source?: SessionTabsNavigationSource }): void
   cool(tabs: SessionBarTab[]): void
   markViewed(id: string): void
@@ -500,7 +500,7 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
       }
       const intent = beginNavigation(target, "activate")
       try {
-        const paint = !targetMatchesRoute(target, ports.route()) ? ports.yieldPaint?.() : undefined
+        const paint = !targetMatchesRoute(target, ports.route()) ? ports.yieldPaint?.(target) : undefined
         if (paint) {
           await Promise.all([ports.prepare(target), paint])
         } else {

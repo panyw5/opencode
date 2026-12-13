@@ -93,7 +93,7 @@ import {
   shouldFocusTerminalOnKeyDown,
 } from "@/pages/session/helpers"
 import { MessageTimeline, type MessageTimelineViewport } from "@/pages/session/timeline/message-timeline"
-import { freezeTimelineInput, TimelineKeepAlive, type TimelineKeepAliveApi } from "@/pages/session/timeline/keepalive"
+import { TimelineOutlet, useSessionViews } from "@/pages/session/timeline/keepalive"
 import { PRESENTATION_SOURCE_EVENT, type PresentationSourceRequest } from "@/pages/session/presentation-source"
 import { markdownHeadingLine } from "@/pages/session/markdown-heading-line"
 import { type DiffStyle, SessionReviewTab, type SessionReviewTabProps } from "@/pages/session/review-tab"
@@ -738,16 +738,7 @@ export default function Page() {
   })
   // Draft readiness is not permission to mount a timeline during a route transition.
   const timelineKey = createMemo(() => (params.id && messagesReady() ? sessionKey() : undefined))
-  const openTimelineSessions = createMemo(() => {
-    const directory = directoryKey(sdk.directory, sdk.pathContext)
-    return new Set(
-      layout.sessionBar
-        .all()
-        .filter((tab) => directoryKey(tab.directory, sdk.pathContext) === directory)
-        .map((tab) => tab.id),
-    )
-  })
-  let keepAlive: TimelineKeepAliveApi | undefined
+  const views = useSessionViews()
   const [sessionRenderState, setSessionRenderState] = createSignal(initialSessionRenderState)
   // The session whose first submission is still in flight renders its optimistic message, not a loading overlay.
   // A failed entry has no optimistic message left, so it must not suppress loading states.
@@ -773,10 +764,10 @@ export default function Page() {
     const current = sessionRenderState()
     if (current.sessionID !== id || (id && current.sessionKey !== key)) {
       const optimistic = optimisticSessionEntry()
-      const resumable = !!id && ready && !!keepAlive?.laidOut(key)
+      const status = id && ready ? views.status(sdk.directory, id) : "cold"
       dispatchSessionRender(
-        { type: "session-change", sessionID: id, sessionKey: key, cached: ready, optimistic, resumable },
-        `dataCached=${String(ready)} optimistic=${String(optimistic)} resumable=${String(resumable)}`,
+        { type: "session-change", sessionID: id, sessionKey: key, cached: ready, optimistic, view: status },
+        `dataCached=${ready} optimistic=${optimistic} view=${status}`,
       )
       return
     }
@@ -901,8 +892,7 @@ export default function Page() {
   const pendingSwitchOverlay = createMemo(() => {
     const target = sessionTabs.pendingTarget()
     if (target?.type !== "session" || target.id === params.id) return false
-    const key = `${base64Encode(target.directory)}/${target.id}`
-    const resumable = !!keepAlive?.laidOut(key)
+    const resumable = views.status(target.directory, target.id) !== "cold"
     console.debug(
       `[session-render] pending-switch target=${target.id} from=${params.id ?? "none"} resumable=${String(resumable)}`,
     )
@@ -1710,6 +1700,12 @@ export default function Page() {
   }
 
   const mobileChanges = createMemo(() => !isDesktop() && store.mobileTab === "changes")
+  const timelineTarget = createMemo(() => {
+    const sessionID = params.id
+    const key = timelineKey()
+    if (!sessionID || !key || mobileChanges() || key !== `${params.dir}/${sessionID}`) return
+    return { key, sessionID, directory: sdk.directory }
+  })
   const wantsReview = createMemo(() =>
     isDesktop()
       ? desktopFileTreeOpen() || (desktopReviewOpen() && activeTab() === "review")
@@ -2682,9 +2678,8 @@ export default function Page() {
     const max = scrollHeight - clientHeight
     const top = geometry?.scrollTop ?? el.scrollTop
     const id = params.id
-    if (id && openTimelineSessions().has(id) && navigationState.sessionKey === sessionKey()) {
-      if (live()) layout.sessionBar.readingPositions.delete(id)
-      else layout.sessionBar.readingPositions.set(id, { top, anchor: viewportState.viewport?.capture(top) })
+    if (id && navigationState.sessionKey === sessionKey()) {
+      views.remember(id, live() ? undefined : { top, anchor: viewportState.viewport?.capture(top) })
     }
     const overflow = max > 1
     const gap = max - top
@@ -2833,7 +2828,7 @@ export default function Page() {
     viewportState.content = viewport.content
     prepareMessageNavigation = viewport.prepareNavigation
     setScroller(el)
-    const saved = id && layout.sessionBar.readingPositions.get(id)
+    const saved = id && views.position(id)
     if (saved && restoreViewport(key, "reading")) {
       viewport.restore(saved)
       console.debug(`[session] viewport-reading-restore key=${key} top=${Math.round(el.scrollTop)} resumed=${resumed}`)
@@ -2841,10 +2836,12 @@ export default function Page() {
     if (resumed && id) {
       viewportState.cancelInitial()
       viewportState.until = 0
+      // Reattaching a host can reset its native scrollTop. The tab owns the
+      // reading intent even while the browser has no layout for the element.
+      const kind = saved ? "reading" : "live"
+      if (!saved && restoreViewport(key, kind)) el.scrollTop = el.scrollHeight
       const top = el.scrollTop
       const gap = el.scrollHeight - el.clientHeight - top
-      const kind = saved || gap > scrollBottomThreshold ? "reading" : "live"
-      if (!saved) restoreViewport(key, kind)
       dispatchSessionRender({ type: "keepalive-resume", sessionID: id, sessionKey: key })
       markSessionProfile(id, "keepalive-resume", `intent=${kind}`)
       console.debug(
@@ -3698,97 +3695,69 @@ export default function Page() {
         >
           <div class="relative flex-1 min-h-0">
             <div class="absolute inset-0 overflow-hidden">
-              <TimelineKeepAlive
-                activeKey={mobileChanges() ? undefined : timelineKey()}
-                sessionID={params.id}
-                enabled={platform.platform === "desktop"}
-                open={openTimelineSessions()}
-                busy={(id) => working(sync.session.status.get(id), sync.data.message[id])}
-                ref={(api) => (keepAlive = api)}
-                onRetain={(id) => sync.session.retainMessages(id)}
-              >
-                {(slot, active, markLaidOut) => {
-                  // Also check the live route key so a stale slot cannot capture the
-                  // next route's messages while Solid propagates the switch.
-                  const ownsInputs = () => active() && sessionKey() === slot.key
-                  const userMessages = freezeTimelineInput(ownsInputs, visibleUserMessages)
-                  const navigation = freezeTimelineInput(ownsInputs, () => ({ ...navigationState }))
-                  const scroll = freezeTimelineInput(ownsInputs, () => ({ ...ui.scroll }))
-                  return (
-                    <MessageTimeline
-                      sessionID={slot.sessionID}
-                      sessionKey={slot.key}
-                      active={ownsInputs()}
-                      actions={actions}
-                      onSendQueued={composer.blocked() ? undefined : flushQueued}
-                      onEditQueued={composer.blocked() ? undefined : (id) => void editQueuedMessage(id)}
-                      onCancelQueued={composer.blocked() ? undefined : cancelQueuedMessage}
-                      onBackgroundShell={platform.remoteMode ? undefined : backgroundShell}
-                      onBackgroundTask={backgroundTask}
-                      scroll={scroll()}
-                      onResumeScroll={resumeScroll}
-                      bindViewport={bindViewport}
-                      onScheduleScrollState={scheduleScrollState}
-                      onMarkScrollGesture={markScrollGesture}
-                      onUserScroll={markUserScroll}
-                      onReadingTakeover={takeoverReading}
-                      onSelectionToPrompt={appendSelectionToPromptInput}
-                      onUserMotion={observeUserMotion}
-                      onFindNavigate={scrollToFind}
-                      onFindRelease={(reason) => {
-                        if (reason === "open" || reason === "query" || viewportIntent()?.kind === "find") {
-                          takeoverReading()
-                        }
-                      }}
-                      onHistoryScroll={(scrollTop) => {
-                        if (!scroller() || viewportIntent()?.kind !== "reading") return
-                        const decision = historyEdge.observePosition({ top: scrollTop, cursor: historyCursor() })
-                        if (decision.shouldRequest && !historyInFlight() && historyMore()) {
-                          void loadEarlier().catch(fail)
-                        }
-                      }}
-                      navigationState={navigation}
-                      onNavigationSettled={finishNavigation}
-                      onNavigationFailed={failNavigation}
-                      centered={centered()}
-                      shouldAnimateMessage={(id) => ownsInputs() && consumeUserMessageAnimation(id)}
-                      userMessages={userMessages()}
-                      onReviewTurnDiff={openTurnReviewDiff}
-                      onReviewTurnAll={openTurnReviewAll}
-                      onPreviewDiffFile={previewTurnDiffFile}
-                      onRevealDiffFile={revealTurnDiffFile}
-                      onCopyDiffFilePath={copyTurnDiffFilePath}
-                      canRevealDiffFile={canRevealTurnDiffFile}
-                      anchor={anchor}
-                      onContentReady={(detail) => {
-                        if (detail.sessionKey !== sessionKey()) return
-                        const id = params.id
-                        if (!id) return
-                        markSessionProfile(
-                          id,
-                          "timeline-content-ready",
-                          `rows=${String(detail.rows)} cached=${String(detail.cached)}`,
-                        )
-                        dispatchSessionRender({ type: "content-ready", sessionID: id })
-                      }}
-                      onWarmReady={(key) => {
-                        const id = params.id
-                        if (!id || key !== sessionKey() || viewportState.ownerKey !== key) return
-                        viewportState.cancelInitial()
-                        markSessionProfile(id, "warm-layout-restored", "source=validated-viewport-cache")
-                        dispatchSessionRender(
-                          { type: "warm-ready", sessionID: id, sessionKey: key },
-                          "viewport-cache",
-                        )
-                        const el = scroller()
-                        if (el) scheduleScrollState(el)
-                      }}
-                      onViewportTurnChange={(id) => setRailActiveMessageId(() => id)}
-                      onFirstLayout={markLaidOut}
-                    />
-                  )
+              <TimelineOutlet
+                component={MessageTimeline}
+                target={timelineTarget()}
+                actions={actions}
+                onSendQueued={composer.blocked() ? undefined : flushQueued}
+                onEditQueued={composer.blocked() ? undefined : (id) => void editQueuedMessage(id)}
+                onCancelQueued={composer.blocked() ? undefined : cancelQueuedMessage}
+                onBackgroundShell={platform.remoteMode ? undefined : backgroundShell}
+                onBackgroundTask={backgroundTask}
+                bindViewport={bindViewport}
+                onScheduleScrollState={scheduleScrollState}
+                onMarkScrollGesture={markScrollGesture}
+                onUserScroll={markUserScroll}
+                onReadingTakeover={takeoverReading}
+                onSelectionToPrompt={appendSelectionToPromptInput}
+                onUserMotion={observeUserMotion}
+                onFindNavigate={scrollToFind}
+                onFindRelease={(reason) => {
+                  if (reason === "open" || reason === "query" || viewportIntent()?.kind === "find") {
+                    takeoverReading()
+                  }
                 }}
-              </TimelineKeepAlive>
+                onHistoryScroll={(scrollTop) => {
+                  if (!scroller() || viewportIntent()?.kind !== "reading") return
+                  const decision = historyEdge.observePosition({ top: scrollTop, cursor: historyCursor() })
+                  if (decision.shouldRequest && !historyInFlight() && historyMore()) {
+                    void loadEarlier().catch(fail)
+                  }
+                }}
+                navigationState={() => ({ ...navigationState })}
+                onNavigationSettled={finishNavigation}
+                onNavigationFailed={failNavigation}
+                centered={centered()}
+                shouldAnimateMessage={consumeUserMessageAnimation}
+                userMessages={visibleUserMessages()}
+                onReviewTurnDiff={openTurnReviewDiff}
+                onReviewTurnAll={openTurnReviewAll}
+                onPreviewDiffFile={previewTurnDiffFile}
+                onRevealDiffFile={revealTurnDiffFile}
+                onCopyDiffFilePath={copyTurnDiffFilePath}
+                canRevealDiffFile={canRevealTurnDiffFile}
+                onContentReady={(detail) => {
+                  if (detail.sessionKey !== sessionKey()) return
+                  const id = params.id
+                  if (!id) return
+                  markSessionProfile(
+                    id,
+                    "timeline-content-ready",
+                    `rows=${String(detail.rows)} cached=${String(detail.cached)}`,
+                  )
+                  dispatchSessionRender({ type: "content-ready", sessionID: id })
+                }}
+                onWarmReady={(key) => {
+                  const id = params.id
+                  if (!id || key !== sessionKey() || viewportState.ownerKey !== key) return
+                  viewportState.cancelInitial()
+                  markSessionProfile(id, "warm-layout-restored", "source=validated-viewport-cache")
+                  dispatchSessionRender({ type: "warm-ready", sessionID: id, sessionKey: key }, "viewport-cache")
+                  const el = scroller()
+                  if (el) scheduleScrollState(el)
+                }}
+                onViewportTurnChange={(id) => setRailActiveMessageId(() => id)}
+              />
               <Switch>
                 <Match when={params.id}>
                   <Show when={timelineKey()}>

@@ -74,6 +74,8 @@ import {
   markdownMeasurementPending,
   partMeasurementKey,
   READING_LINE_RATIO,
+  restoreTabPosition,
+  type TabReadingPosition,
   virtualViewportAnchorCorrection,
   rowContentVersion,
   resolveObserverMeasurement,
@@ -344,8 +346,8 @@ function TimelineDiffSummaryRow(props: {
 
 export type MessageTimelineViewport = {
   sessionKey: string
-  capture: (top: number) => { key: string; offset: number } | undefined
-  restore: (position: { top: number; anchor?: { key: string; offset: number } }) => void
+  capture: (top: number) => TabReadingPosition["anchor"]
+  restore: (position: TabReadingPosition) => void
   root: HTMLDivElement
   content: HTMLDivElement
   prepareNavigation: (target: MessageNavigationTarget) => void
@@ -361,8 +363,6 @@ export function MessageTimeline(props: {
   onCancelQueued?: (messageID: string) => void
   onBackgroundShell?: MessageProps["onBackgroundShell"]
   onBackgroundTask?: MessageProps["onBackgroundTask"]
-  scroll: { overflow: boolean; bottom: boolean }
-  onResumeScroll: () => void
   bindViewport: (viewport: MessageTimelineViewport, options: { resumed: boolean }) => () => void
   onScheduleScrollState: (
     el: HTMLDivElement,
@@ -394,6 +394,7 @@ export function MessageTimeline(props: {
   canRevealDiffFile?: () => boolean
   onSelectionToPrompt: (text: string) => void
   onFirstLayout?: () => void
+  revisited?: boolean
 }) {
   const sync = useSync()
   const settings = useSettings()
@@ -1602,10 +1603,9 @@ export function MessageTimeline(props: {
           const item = virtualizer.getVirtualItemForOffset(top)
           if (item) return { key: String(item.key), offset: item.start - top }
         },
-        restore: ({ top, anchor }) => {
+        restore: (position) => {
           content.style.height = `${virtualizer.getTotalSize()}px`
-          const item = anchor && anchorItem(anchor.key)
-          root.scrollTop = item && anchor ? item.start - anchor.offset : top
+          viewportAnchor = restoreTabPosition(root, position, anchorItem)
         },
         prepareNavigation: (target) => {
           if (isCurrent()) prepareMessageNavigation(target)
@@ -1655,6 +1655,12 @@ export function MessageTimeline(props: {
       setVisibleRange({ start: range?.startIndex ?? -1, end: range?.endIndex ?? -1 })
       setViewportReady(true)
     })
+    // updateViewportSize runs before canLayout() becomes true. Flush the
+    // pending width correction even when every visible row hits the cache.
+    if (viewportAnchor) {
+      console.debug(`[timeline] resume measurement sid=${id} pending=${measurementBatchPending}`)
+      queueMeasurementPass()
+    }
     // Initial parent positioning may write without delivering a scroll event.
     const frame = requestAnimationFrame(() => {
       if (!isCurrent()) return
@@ -2719,7 +2725,7 @@ export function MessageTimeline(props: {
             height: `${virtualHeight()}px`,
             position: "relative",
             width: "100%",
-            visibility: firstLayoutSettled() ? undefined : "hidden",
+            visibility: props.revisited || firstLayoutSettled() ? undefined : "hidden",
           }}
         >
           <MarkdownActive.Provider value={canLayout}>

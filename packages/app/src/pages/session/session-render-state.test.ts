@@ -13,6 +13,32 @@ function transition(state: SessionRenderState, ...events: Parameters<typeof redu
 }
 
 describe("session render state", () => {
+  test("returning to a visited tab with cached messages keeps the overlay hidden through remount", () => {
+    const entering = reduceSessionRenderState(initialSessionRenderState, {
+      type: "session-change",
+      sessionID,
+      cached: true,
+      view: "cached",
+    })
+    expect(entering.overlay).toBe("hidden")
+    const bound = reduceSessionRenderState(entering, { type: "viewport-bound", sessionID })
+    expect(bound.phase).toBe("settling")
+    expect(bound.overlay).toBe("hidden")
+    expect(reduceSessionRenderState(bound, { type: "settled", sessionID }).overlay).toBe("hidden")
+  })
+
+  test("a visited tab with evicted messages still covers the fetch and first layout", () => {
+    const fetching = reduceSessionRenderState(initialSessionRenderState, {
+      type: "session-change",
+      sessionID,
+      cached: false,
+      view: "cached",
+    })
+    expect(fetching.overlay).toBe("showing")
+    const bound = transition(fetching, { type: "messages-ready", sessionID }, { type: "viewport-bound", sessionID })
+    expect(bound.overlay).toBe("showing")
+  })
+
   test("keepalive resume immediately exposes only the matching mounted session", () => {
     const entering = reduceSessionRenderState(initialSessionRenderState, {
       type: "session-change",
@@ -262,7 +288,7 @@ describe("session render state", () => {
       sessionID,
       sessionKey: `project/${sessionID}`,
       cached: true,
-      resumable: true,
+      view: "mounted",
     })
     expect(state.phase).toBe("interactive")
     expect(state.overlay).toBe("hidden")
@@ -283,7 +309,7 @@ describe("session render state", () => {
       type: "session-change",
       sessionID,
       cached: false,
-      resumable: true,
+      view: "mounted",
     })
     expect(state.phase).toBe("fetching")
     expect(state.overlay).toBe("showing")
