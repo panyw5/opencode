@@ -74,8 +74,6 @@ import {
   markdownMeasurementPending,
   partMeasurementKey,
   READING_LINE_RATIO,
-  restoreTabPosition,
-  type TabReadingPosition,
   virtualViewportAnchorCorrection,
   rowContentVersion,
   resolveObserverMeasurement,
@@ -346,8 +344,8 @@ function TimelineDiffSummaryRow(props: {
 
 export type MessageTimelineViewport = {
   sessionKey: string
-  capture: (top: number) => TabReadingPosition["anchor"]
-  restore: (position: TabReadingPosition) => void
+  capture: (top: number) => { key: string; offset: number } | undefined
+  restore: (position: { top: number; anchor?: { key: string; offset: number } }) => void
   root: HTMLDivElement
   content: HTMLDivElement
   prepareNavigation: (target: MessageNavigationTarget) => void
@@ -1604,9 +1602,10 @@ export function MessageTimeline(props: {
           const item = virtualizer.getVirtualItemForOffset(top)
           if (item) return { key: String(item.key), offset: item.start - top }
         },
-        restore: (position) => {
+        restore: ({ top, anchor }) => {
           content.style.height = `${virtualizer.getTotalSize()}px`
-          viewportAnchor = restoreTabPosition(root, position, anchorItem)
+          const item = anchor && anchorItem(anchor.key)
+          root.scrollTop = item && anchor ? item.start - anchor.offset : top
         },
         prepareNavigation: (target) => {
           if (isCurrent()) prepareMessageNavigation(target)
