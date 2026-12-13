@@ -15,6 +15,8 @@ import { PermissionV2 } from "@opencode-ai/core/permission"
 import { PermissionID } from "./schema"
 import { ScheduledTaskUnattended } from "@/scheduled-task/unattended"
 import { PermissionScopeTable } from "./scope.sql"
+import * as RunRequest from "@/session/run-request"
+import type { Token } from "@/session/run-owner"
 
 const log = Log.create({ service: "permission" })
 
@@ -169,6 +171,7 @@ export interface Interface {
 
 interface PendingEntry {
   info: Request
+  owner: Token | undefined
   deferred: Deferred.Deferred<void, RejectedError | CorrectedError>
 }
 
@@ -218,8 +221,8 @@ export const layer = Layer.effect(
 
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* () {
-            for (const item of state.pending.values()) {
-              yield* Deferred.fail(item.deferred, new RejectedError())
+            for (const id of state.pending.keys()) {
+              yield* settle(state, id, undefined, true).pipe(Effect.ignore)
             }
             state.pending.clear()
           }),
@@ -230,7 +233,8 @@ export const layer = Layer.effect(
     )
 
     const ask = Effect.fn("Permission.ask")(function* (input: AskInput) {
-      const { approved, pending } = yield* InstanceState.get(state)
+      const current = yield* InstanceState.get(state)
+      const { approved, pending } = current
       const unattended = yield* ScheduledTaskUnattended.ContextRef
       const imSource = yield* ScheduledTaskUnattended.IMContextRef
       log.info("permission execution context", { unattended, imSource, permission: input.permission })
@@ -282,32 +286,49 @@ export const layer = Layer.effect(
       log.info("asking", { id, permission: info.permission, patterns: info.patterns })
 
       const deferred = yield* Deferred.make<void, RejectedError | CorrectedError>()
-      pending.set(id, { info, deferred })
-      yield* bus.publish(Event.Asked, info)
+      const owner = yield* RunRequest.register("permission", { ...info, id: String(id) })
+      pending.set(id, { info, deferred, owner })
       return yield* Effect.ensuring(
-        Deferred.await(deferred),
+        bus
+          .publish(Event.Asked, info)
+          .pipe(
+            Effect.andThen(
+              RunRequest.observe(String(id), owner, Deferred.await(deferred), () =>
+                settle(current, id).pipe(Effect.ignore),
+              ),
+            ),
+          ),
         Effect.gen(function* () {
-          // reply() removes the entry before publishing, so a remaining entry
-          // means the asker went away (interrupt/cancel) without an answer.
-          // Map.delete is the single claim point, so the event fires once.
-          if (!pending.delete(id)) return
-          log.info("withdrawn", { id, sessionID: info.sessionID, permission: info.permission })
-          yield* bus.publish(Event.Replied, { sessionID: info.sessionID, requestID: id, reply: "reject" })
+          if (pending.get(id)?.deferred === deferred) yield* settle(current, id).pipe(Effect.ignore)
+          RunRequest.withdraw(String(id), owner)
         }),
       )
     })
 
-    const reply = Effect.fn("Permission.reply")(function* (input: ReplyInput) {
-      const { approved, pending } = yield* InstanceState.get(state)
-      const existing = pending.get(input.requestID)
-      if (!existing) return yield* new NotFoundError({ requestID: input.requestID })
-
-      pending.delete(input.requestID)
-      yield* bus.publish(Event.Replied, {
-        sessionID: existing.info.sessionID,
-        requestID: existing.info.id,
-        reply: input.reply,
-      })
+    const settle = Effect.fn("Permission.settle")(function* (
+      { approved, pending }: State,
+      requestID: PermissionID,
+      fallback?: ReplyBody,
+      disposing = false,
+    ) {
+      const existing = pending.get(requestID)
+      if (!existing) return yield* new NotFoundError({ requestID })
+      const decision = RunRequest.finish(String(requestID), existing.owner)
+      const input = decision === undefined ? fallback : Schema.decodeUnknownSync(ReplyBody)(decision)
+      pending.delete(requestID)
+      if (!input) {
+        log.info("withdrawn", { requestID, sessionID: existing.info.sessionID })
+        if (!disposing)
+          yield* bus.publish(Event.Replied, { sessionID: existing.info.sessionID, requestID, reply: "reject" })
+        yield* Deferred.fail(existing.deferred, new RejectedError())
+        return
+      }
+      if (!disposing)
+        yield* bus.publish(Event.Replied, {
+          sessionID: existing.info.sessionID,
+          requestID: existing.info.id,
+          reply: input.reply,
+        })
 
       if (input.reply === "reject") {
         yield* Deferred.fail(
@@ -315,8 +336,10 @@ export const layer = Layer.effect(
           input.message ? new CorrectedError({ feedback: input.message }) : new RejectedError(),
         )
 
+        if (disposing) return
         for (const [id, item] of pending.entries()) {
           if (item.info.sessionID !== existing.info.sessionID) continue
+          if (!RunRequest.cascade(String(id), item.owner)) continue
           pending.delete(id)
           yield* bus.publish(Event.Replied, {
             sessionID: item.info.sessionID,
@@ -329,7 +352,7 @@ export const layer = Layer.effect(
       }
 
       yield* Deferred.succeed(existing.deferred, undefined)
-      if (input.reply === "once") return
+      if (disposing || input.reply === "once") return
 
       for (const pattern of existing.info.always) {
         approved.push({
@@ -345,6 +368,7 @@ export const layer = Layer.effect(
           (pattern) => evaluate(item.info.permission, pattern, approved).action === "allow",
         )
         if (!ok) continue
+        if (!RunRequest.cascade(String(id), item.owner)) continue
         pending.delete(id)
         yield* bus.publish(Event.Replied, {
           sessionID: item.info.sessionID,
@@ -353,11 +377,25 @@ export const layer = Layer.effect(
         })
         yield* Deferred.succeed(item.deferred, undefined)
       }
+    }, Effect.uninterruptible)
+
+    const reply = Effect.fn("Permission.reply")(function* (input: ReplyInput) {
+      const current = yield* InstanceState.get(state)
+      const result = yield* RunRequest.decide("permission", String(input.requestID), input)
+      if (result === "remote") return
+      if (result === "stale") return yield* new NotFoundError({ requestID: input.requestID })
+      if (result === "local") return yield* settle(current, input.requestID).pipe(Effect.ignore)
+      if (current.pending.get(input.requestID)?.owner) return yield* new NotFoundError({ requestID: input.requestID })
+      yield* settle(current, input.requestID, input)
     })
 
     const list = Effect.fn("Permission.list")(function* () {
       const pending = (yield* InstanceState.get(state)).pending
-      return Array.from(pending.values(), (item) => item.info)
+      const remote = yield* RunRequest.foreign("permission")
+      return [
+        ...Array.from(pending.values(), (item) => item.info),
+        ...remote.map((item) => Schema.decodeUnknownSync(Request)(item)),
+      ]
     })
 
     return Service.of({ ask, reply, list })

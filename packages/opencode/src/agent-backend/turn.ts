@@ -2,6 +2,7 @@ import { Deferred, Effect, Fiber } from "effect"
 import { ulid } from "ulid"
 import * as Log from "@opencode-ai/core/util/log"
 import type { MessageID, SessionID } from "@/session/schema"
+import { Writer, type Writers } from "@/session/run-scope"
 
 const log = Log.create({ service: "agent-backend.turn" })
 
@@ -26,6 +27,7 @@ export interface Turn {
   readonly sessionID: SessionID
   /** Token of the agent process (connection) that serves this turn. */
   readonly connection: string
+  readonly writer?: Writers
   readonly abort: AbortController
   phase: Phase
   /** Message that receives host-executed tool parts while the turn is open. */
@@ -39,7 +41,7 @@ export type Admission = { turn: Turn } | { reason: "no-turn" | "closing" | "fore
 
 const turns = new Map<string, Turn>()
 
-export function open(input: { sessionID: SessionID; connection: string }): Turn {
+export function open(input: { sessionID: SessionID; connection: string; writer?: Writers }): Turn {
   const previous = turns.get(input.sessionID)
   if (previous && previous.phase !== "closed") {
     // The session gate makes this unreachable; failing loudly beats two owners.
@@ -54,6 +56,7 @@ export function open(input: { sessionID: SessionID; connection: string }): Turn 
     id: ulid(),
     sessionID: input.sessionID,
     connection: input.connection,
+    writer: input.writer,
     abort: new AbortController(),
     phase: "open",
     calls: new Set(),
@@ -90,7 +93,9 @@ export const track = <A, E, R>(turn: Turn, work: Effect.Effect<A, E, R>) =>
   Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
       const start = yield* Deferred.make<void>()
-      const fiber = yield* restore(Deferred.await(start).pipe(Effect.andThen(work))).pipe(Effect.forkChild)
+      // The tool bridge enters via a separate HTTP request, outside the prompt fiber.
+      const owned = turn.writer ? Effect.provideService(work, Writer, turn.writer) : work
+      const fiber = yield* restore(Deferred.await(start).pipe(Effect.andThen(owned))).pipe(Effect.forkChild)
       // Check and register without yielding. Until registered, the child cannot run work.
       if (turn.phase !== "open" || turn.abort.signal.aborted) {
         yield* Fiber.interrupt(fiber)

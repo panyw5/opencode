@@ -6,6 +6,8 @@ import { Cause, Context, Deferred, Effect, Latch, Layer, Scope } from "effect"
 import * as Session from "./session"
 import { MessageV2 } from "./message-v2"
 import { SessionID } from "./schema"
+import * as RunScope from "./run-scope"
+import * as RunOwner from "./run-owner"
 import { SessionStatus } from "./status"
 import { SessionHistory } from "./history"
 import * as EffectLogger from "@opencode-ai/core/effect/logger"
@@ -41,10 +43,7 @@ export interface Interface {
   readonly assertNotBusy: (sessionID: SessionID) => Effect.Effect<void, Session.BusyError>
   readonly isBusy: (sessionID: SessionID) => Effect.Effect<boolean>
   readonly invalidate: (sessionID: SessionID) => Effect.Effect<void, Session.BusyError>
-  readonly cancel: (
-    sessionID: SessionID,
-    cleanupOrOptions?: Effect.Effect<void> | CancelOptions,
-  ) => Effect.Effect<void>
+  readonly cancel: (sessionID: SessionID, cleanupOrOptions?: Effect.Effect<void> | CancelOptions) => Effect.Effect<void>
   readonly dispose: (sessionID: SessionID) => Effect.Effect<void>
   readonly revision: (sessionID: SessionID, onInterrupt: Effect.Effect<MessageV2.WithParts>) => Effect.Effect<number>
   readonly ensureRunning: (
@@ -317,7 +316,7 @@ export const layer = Layer.effect(
     const assertNotBusy = Effect.fn("SessionRunState.assertNotBusy")(function* (sessionID: SessionID) {
       const data = yield* InstanceState.get(state)
       const existing = data.sessions.get(sessionID)
-      if (existing?.runner.busy) yield* busyError(sessionID)
+      if (existing?.runner.busy || RunOwner.active(sessionID)) yield* busyError(sessionID)
     })
 
     const isBusy = Effect.fn("SessionRunState.isBusy")(function* (sessionID: SessionID) {
@@ -415,9 +414,14 @@ export const layer = Layer.effect(
     // once by the gate's finalizer on success, failure, interruption, or
     // instance teardown. Resolution is soft so bare unit-test layers without
     // the lifecycle service keep running unleased.
-    const leased = (work: Effect.Effect<MessageV2.WithParts>) =>
+    const leased = (sessionID: SessionID, work: Effect.Effect<MessageV2.WithParts>) =>
       InstanceState.context.pipe(
-        Effect.flatMap((ctx) => LocationLifecycle.lease({ directory: ctx.directory, purpose: "session-run" }, work)),
+        Effect.flatMap((ctx) =>
+          LocationLifecycle.lease(
+            { directory: ctx.directory, purpose: "session-run" },
+            RunScope.execute(sessionID, "native", work),
+          ),
+        ),
       )
 
     const ensureRunning = Effect.fn("SessionRunState.ensureRunning")(function* (
@@ -427,7 +431,7 @@ export const layer = Layer.effect(
       revision?: number,
     ) {
       const entry = yield* ensureEntry(sessionID, onInterrupt)
-      return yield* entry.runner.ensureRunning(leased(work), revision)
+      return yield* entry.runner.ensureRunning(leased(sessionID, work), revision)
     })
 
     const gracefulRestart = Effect.fn("SessionRunState.gracefulRestart")(function* (
@@ -437,7 +441,7 @@ export const layer = Layer.effect(
     ) {
       const entry = yield* ensureEntry(sessionID, onInterrupt)
       entry.drainPolicy = "auto"
-      return yield* entry.runner.gracefulRestart(leased(work), undefined, {
+      return yield* entry.runner.gracefulRestart(leased(sessionID, work), undefined, {
         onInterrupting: Effect.sync(() => {
           entry.stopReason = "graceful-restart"
           entry.stopAfterStep = undefined
@@ -455,7 +459,7 @@ export const layer = Layer.effect(
       const entry = yield* ensureEntry(sessionID, onInterrupt)
       entry.drainPolicy = "auto"
       return yield* entry.runner
-        .startShell(leased(work), ready)
+        .startShell(leased(sessionID, work), ready)
         .pipe(Effect.catchTag("RunnerBusy", () => Effect.fail(busyError(sessionID))))
     })
 
@@ -609,11 +613,13 @@ export const layer = Layer.effect(
         entry.retry = undefined
         entry.stopAfterStep = undefined
       }
-      yield* status.set(sessionID, { type: "idle" }).pipe(
-        Effect.catchCause((cause) =>
-          elog.error("standalone processor idle status update failed", { sessionID, reason: cause }),
-        ),
-      )
+      yield* status
+        .set(sessionID, { type: "idle" })
+        .pipe(
+          Effect.catchCause((cause) =>
+            elog.error("standalone processor idle status update failed", { sessionID, reason: cause }),
+          ),
+        )
     })
 
     const setDrainPolicy = Effect.fn("SessionRunState.setDrainPolicy")(function* (

@@ -18,6 +18,9 @@ import { MessageV2 } from "@/session/message-v2"
 import { MessageID, PartID, SessionID } from "@/session/schema"
 import { Session } from "@/session/session"
 import { SessionStatus } from "@/session/status"
+import * as RunScope from "@/session/run-scope"
+import * as RunOwner from "@/session/run-owner"
+import * as RunRequest from "@/session/run-request"
 import { makeTranscriptProjector } from "@/session/transcript-projector"
 import { buildConsultMentionGuidance, gptProBackgroundChoice, gptProMentionFiles } from "@/tool/consult-mention"
 import * as ExternalAttachment from "@/tool/external-attachment"
@@ -492,8 +495,8 @@ export const layer = Layer.effect(
           // session/load can open an idle client, but it cannot reattach the old
           // prompt. Only a turn owned by this runtime may keep writing its reply.
           const owner = AcpTurn.current(sessionID)
-          if (owner) {
-            log.debug("recover skipped: turn owns session", { sessionID, turn: owner.id, phase: owner.phase })
+          if (owner || RunOwner.active(sessionID)) {
+            log.debug("recover skipped: turn owns session", { sessionID, turn: owner?.id, phase: owner?.phase })
             return
           }
           if (current.pending.has(sessionID)) {
@@ -522,7 +525,7 @@ export const layer = Layer.effect(
       input: PromptInput,
       options?: PromptOptions,
     ) {
-      const turn = AcpTurn.open({ sessionID: session.id, connection: entry.connection })
+      const turn = AcpTurn.open({ sessionID: session.id, connection: entry.connection, writer: yield* RunScope.Writer })
       entry.turn = turn
       entry.busy = true
       entry.abort = turn.abort
@@ -539,19 +542,17 @@ export const layer = Layer.effect(
           yield* Effect.promise(() => entry.publishing)
           if (entry.narration && work.live) yield* Effect.promise(() => entry.narration!.settle(work.live!))
           if (work.projector && work.live)
-            yield* work.projector
-              .apply(work.live.transcript, true, work.failure)
-              .pipe(
-                Effect.catchCause((cause) =>
-                  Effect.sync(() =>
-                    log.warn("final projection failed", {
-                      sessionID: session.id,
-                      turn: turn.id,
-                      cause: Cause.pretty(cause),
-                    }),
-                  ),
+            yield* work.projector.apply(work.live.transcript, true, work.failure).pipe(
+              Effect.catchCause((cause) =>
+                Effect.sync(() =>
+                  log.warn("final projection failed", {
+                    sessionID: session.id,
+                    turn: turn.id,
+                    cause: Cause.pretty(cause),
+                  }),
                 ),
-              )
+              ),
+            )
           entry.abort = undefined
           entry.bridge = undefined
           entry.live = undefined
@@ -569,7 +570,15 @@ export const layer = Layer.effect(
           AcpTurn.release(turn)
           log.info("turn closed", { sessionID: session.id, turn: turn.id, reason, failed: Boolean(work.failure) })
         }).pipe(Effect.uninterruptible)
-      return yield* turnBody(current, entry, turn, work, close, session, info, input, options).pipe(
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const scope = yield* Effect.scope
+          yield* RunRequest.listen(scope, (control) =>
+            control.action === "full" || control.action === "pause" ? AcpTurn.stop(turn) : Effect.void,
+          )
+          return yield* turnBody(current, entry, turn, work, close, session, info, input, options)
+        }),
+      ).pipe(
         Effect.onExit((exit) =>
           close(Exit.isSuccess(exit) ? "completed" : Cause.hasInterrupts(exit.cause) ? "interrupted" : "failed"),
         ),
@@ -775,37 +784,36 @@ export const layer = Layer.effect(
         Effect.gen(function* () {
           log.info(`lease acquired session=${input.sessionID} directory=${ctx.directory}`)
           const gate = sessionGate(yield* InstanceState.get(state), input.sessionID)
-          return yield* gate.withPermit(
-            Effect.gen(function* () {
-              for (let attempt = 1; ; attempt++) {
-                // Re-read each attempt: a respawn may have stored a new acpSessionID.
-                const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
-                const channel = session.channel
-                if (!channel) throw new Error("Session is not bound to an external channel")
-                if (session.external) throw new Error("External CLI sessions cannot use a channel")
-                if (session.time.archived) throw new Error("Session is archived")
-                const info = yield* config.get()
-                const current = yield* InstanceState.get(state)
-                yield* reap(current, info)
-                const started = yield* Effect.exit(ensure(current, session, channel, info))
-                if (Exit.isFailure(started)) {
-                  const error = Cause.squash(started.cause)
-                  if (error instanceof AcpChannelError) yield* recordStartFailure(session, input, error)
-                  return yield* Effect.failCause(started.cause)
-                }
-                const entry = started.value
-                // A turn queued behind a cancelled or timed-out turn must not reuse a
-                // client that turn retired; fetch a live one instead.
-                if (entry.client.alive) return yield* runTurn(current, entry, session, info, input, options)
-                log.info("queued turn found retired channel; reacquiring", {
-                  sessionID: session.id,
-                  advisor: entry.advisor,
-                  attempt,
-                })
-                if (attempt >= 3) throw new Error("ACP channel was retired repeatedly before the turn could start")
+          const execute = Effect.gen(function* () {
+            for (let attempt = 1; ; attempt++) {
+              // Re-read each attempt: a respawn may have stored a new acpSessionID.
+              const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
+              const channel = session.channel
+              if (!channel) throw new Error("Session is not bound to an external channel")
+              if (session.external) throw new Error("External CLI sessions cannot use a channel")
+              if (session.time.archived) throw new Error("Session is archived")
+              const info = yield* config.get()
+              const current = yield* InstanceState.get(state)
+              yield* reap(current, info)
+              const started = yield* Effect.exit(ensure(current, session, channel, info))
+              if (Exit.isFailure(started)) {
+                const error = Cause.squash(started.cause)
+                if (error instanceof AcpChannelError) yield* recordStartFailure(session, input, error)
+                return yield* Effect.failCause(started.cause)
               }
-            }),
-          )
+              const entry = started.value
+              // A turn queued behind a cancelled or timed-out turn must not reuse a
+              // client that turn retired; fetch a live one instead.
+              if (entry.client.alive) return yield* runTurn(current, entry, session, info, input, options)
+              log.info("queued turn found retired channel; reacquiring", {
+                sessionID: session.id,
+                advisor: entry.advisor,
+                attempt,
+              })
+              if (attempt >= 3) throw new Error("ACP channel was retired repeatedly before the turn could start")
+            }
+          })
+          return yield* gate.withPermit(RunScope.execute(input.sessionID, "acp", execute))
         }).pipe(
           Effect.ensuring(
             Effect.sync(() => {

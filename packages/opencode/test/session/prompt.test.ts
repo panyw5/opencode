@@ -760,7 +760,7 @@ const boot = Effect.fn("test.boot")(function* (input?: { title?: string }) {
 
 // Loop semantics
 
-noLLMServer.instance("session creation persists the active location internally", () =>
+noLLMServer.instance("session creation persists and returns the active location", () =>
   Effect.gen(function* () {
     const sessions = yield* Session.Service
     const ctx = yield* InstanceState.context
@@ -768,7 +768,7 @@ noLLMServer.instance("session creation persists the active location internally",
     const row = Database.use((db) => db.select().from(SessionTable).where(Database.eq(SessionTable.id, chat.id)).get())
 
     expect(row?.location_id).toBe(ctx.location.id)
-    expect("locationID" in chat).toBe(false)
+    expect(chat.locationID).toBe(ctx.location.id)
   }),
 )
 

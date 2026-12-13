@@ -42,6 +42,7 @@ import { LocationID, ProjectID } from "../project/schema"
 import { ProjectTaskID } from "../project-task/schema"
 import { WorkspaceID } from "../control-plane/schema"
 import { SessionID, MessageID, PartID } from "./schema"
+import * as RunScope from "./run-scope"
 import { removeSessionArtifacts } from "./presentation"
 import { ModelID, ProviderID } from "@/provider/schema"
 
@@ -1190,10 +1191,6 @@ export const layer: Layer.Layer<
     })
 
     const messages: Interface["messages"] = Effect.fn("Session.messages")(function* (input) {
-      yield* finalizeOrphanedAssistantInner(input.sessionID, new Set(), {
-        staleAfterMs: ORPHANED_ASSISTANT_STALE_AFTER_MS,
-      })
-
       if (input.limit) {
         return (yield* MessageV2.page({ sessionID: input.sessionID, limit: input.limit })).items
       }
@@ -1362,10 +1359,11 @@ export const layer: Layer.Layer<
           if (child) linkedChildren.set(part.id, child)
         }
 
-        yield* Effect.forEach(childCandidates, (child) => finalizeOrphanedAssistantInner(child.id, visited, options), {
-          concurrency: "unbounded",
-          discard: true,
-        })
+        yield* Effect.forEach(
+          childCandidates,
+          (child) => RunScope.recover(child.id, finalizeOrphanedAssistantInner(child.id, visited, options)),
+          { concurrency: "unbounded", discard: true },
+        )
 
         for (const part of message.parts) {
           if (!isActiveTool(part)) continue
@@ -1415,7 +1413,7 @@ export const layer: Layer.Layer<
     const finalizeOrphanedAssistant: Interface["finalizeOrphanedAssistant"] = Effect.fn(
       "Session.finalizeOrphanedAssistant",
     )(function* (sessionID, options) {
-      yield* finalizeOrphanedAssistantInner(sessionID, new Set(), options ?? {})
+      yield* RunScope.recover(sessionID, finalizeOrphanedAssistantInner(sessionID, new Set(), options ?? {}))
     })
 
     return Service.of({

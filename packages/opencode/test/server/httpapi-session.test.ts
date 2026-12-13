@@ -1198,14 +1198,19 @@ describe("session HttpApi", () => {
         const test = yield* TestInstance
         const headers = { "x-opencode-directory": test.directory, "content-type": "application/json" }
         const session = yield* createSession({ title: "remaining" })
+        const boundary = yield* createTextMessage(session.id, "Revert this message")
+        const missing = yield* request(pathFor(SessionPaths.revert, {sessionID:session.id}), {
+          method:"POST",headers,body:JSON.stringify({messageID:MessageID.ascending()}),
+        })
+        expect(missing.status).toBe(404)
 
         expect(
           yield* requestJson<Session.Info>(pathFor(SessionPaths.revert, { sessionID: session.id }), {
             method: "POST",
             headers,
-            body: JSON.stringify({ messageID: MessageID.ascending() }),
+            body: JSON.stringify({ messageID: boundary.info.id }),
           }),
-        ).toMatchObject({ id: session.id })
+        ).toMatchObject({ id: session.id, revert:{messageID:boundary.info.id} })
 
         expect(
           yield* requestJson<Session.Info>(pathFor(SessionPaths.unrevert, { sessionID: session.id }), {

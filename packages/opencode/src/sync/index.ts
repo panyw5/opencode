@@ -3,6 +3,8 @@
 // in effectPayloads() so existing HTTP/SDK schema generation remains stable.
 // Remove that registry read when event schemas are generated from core directly.
 import { Database } from "@/storage/db"
+import * as RunOwner from "@/session/run-owner"
+import { Writer } from "@/session/run-scope"
 import { eq } from "drizzle-orm"
 import { GlobalBus } from "@/bus/global"
 import { Bus as ProjectBus } from "@/bus"
@@ -58,6 +60,7 @@ type ConvertEvent = (type: string, data: Event["data"]) => unknown | Promise<unk
 // its own SAVEPOINT so a failing projector rejects only its own caller —
 // identical failure isolation to the old one-transaction-per-event behavior.
 type PendingEvent = {
+  writer?: RunOwner.Token
   marker?: boolean
   def?: Definition
   agg?: string
@@ -114,15 +117,27 @@ export const layer = Layer.effect(Service)(
                   )
                   const seq = row?.seq != null ? row.seq + 1 : 0
                   const event = { id: EventID.ascending(), seq, aggregateID: item.agg!, data: item.data! }
-                  process(item.def!, event, {
-                    bus,
-                    bridge: item.bridge!,
-                    publish: item.publish!,
-                    pending: item.pending,
-                    experimentalWorkspaces: flags.experimentalWorkspaces,
-                  })
+                  const apply = () =>
+                    process(item.def!, event, {
+                      bus,
+                      bridge: item.bridge!,
+                      publish: item.publish!,
+                      pending: item.pending,
+                      experimentalWorkspaces: flags.experimentalWorkspaces,
+                    })
+                  if (item.writer) RunOwner.project(item.writer, apply)
+                  else apply()
                 })
               } catch (err) {
+                if (item.def?.aggregate === "sessionID") {
+                  log.warn("session event projection rejected", {
+                    sessionID: item.agg,
+                    type: item.def.type,
+                    runID: item.writer?.runID,
+                    epoch: item.writer?.epoch,
+                    writer: !!item.writer,
+                  })
+                }
                 item.reject(err)
               }
             }
@@ -181,40 +196,33 @@ export const layer = Layer.effect(Service)(
         throw new Error(`Unknown event type: ${event.type}`)
       }
 
-      const row = Database.use((db) =>
-        db
-          .select({ seq: EventSequenceTable.seq, ownerID: EventSequenceTable.owner_id })
-          .from(EventSequenceTable)
-          .where(eq(EventSequenceTable.aggregate_id, event.aggregateID))
-          .get(),
-      )
-
-      const latest = row?.seq ?? -1
-      if (event.seq <= latest) return
-
-      if (row?.ownerID && row.ownerID !== options?.ownerID) {
-        return
-      }
-
-      const expected = latest + 1
-      if (event.seq !== expected) {
-        throw new Error(
-          `Sequence mismatch for aggregate "${event.aggregateID}": expected ${expected}, got ${event.seq}`,
-        )
-      }
-
-      const publish = !!options?.publish
-      // Bridge captures handler-fiber refs (InstanceRef/WorkspaceRef) and the
-      // full Effect context, so the forked publish + GlobalBus emit run with
-      // the right state without a per-call attachWith.
       const bridge = yield* EffectBridge.make()
-      process(def, event, {
-        bus,
-        bridge,
-        publish,
-        ownerID: options?.ownerID,
-        experimentalWorkspaces: flags.experimentalWorkspaces,
-      })
+      // Another process can advance the sequence between drain and replay.
+      Database.transaction(
+        (db) => {
+          const row = db
+            .select({ seq: EventSequenceTable.seq, ownerID: EventSequenceTable.owner_id })
+            .from(EventSequenceTable)
+            .where(eq(EventSequenceTable.aggregate_id, event.aggregateID))
+            .get()
+          const latest = row?.seq ?? -1
+          if (event.seq <= latest || (row?.ownerID && row.ownerID !== options?.ownerID)) return
+          const expected = latest + 1
+          if (event.seq !== expected) {
+            throw new Error(
+              `Sequence mismatch for aggregate "${event.aggregateID}": expected ${expected}, got ${event.seq}`,
+            )
+          }
+          process(def, event, {
+            bus,
+            bridge,
+            publish: !!options?.publish,
+            ownerID: options?.ownerID,
+            experimentalWorkspaces: flags.experimentalWorkspaces,
+          })
+        },
+        { behavior: "immediate", operation: "sync event replay" },
+      )
     })
 
     const replayAll: Interface["replayAll"] = Effect.fn("SyncEvent.replayAll")(function* (events, options) {
@@ -255,7 +263,8 @@ export const layer = Layer.effect(Service)(
       // Queued into the same-tick batch; resolves once this event is committed
       // inside the shared immediate transaction (per-event SAVEPOINT keeps the
       // old failure semantics). See the flush() comment above.
-      yield* Effect.promise(() => enqueue({ def, agg, data, publish, pending, bridge }))
+      const writer = def.aggregate === "sessionID" ? (yield* Writer).tokens.get(agg) : undefined
+      yield* Effect.promise(() => enqueue({ def, agg, data, publish, pending, bridge, writer }))
       if (pending?.length) {
         yield* Effect.promise(() =>
           Promise.allSettled(pending).then((results) => {

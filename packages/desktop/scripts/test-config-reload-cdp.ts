@@ -9,6 +9,9 @@ import { prepareMcpIpc, prepareMcpRenderer, exerciseMcpPage, mcpSteps } from "./
 
 // With no flags, retain the direct-backend reload/patch regression.
 const ui = process.argv.includes("--mcp-ui")
+const acpHome = process.argv.includes("--acp-home")
+const home = acpHome || process.argv.includes("--home-recent")
+assert(!(home && ui), "Run --home-recent separately from --mcp-ui")
 const desktop = resolve(import.meta.dir, "..")
 const root = await realpath(await mkdtemp(join(tmpdir(), "opencode-config-reload-cdp-")))
 const workspace = join(root, "project")
@@ -21,6 +24,7 @@ const markers = ["FIXTURE_INSTRUCTIONS_BEFORE", "FIXTURE_INSTRUCTIONS_RELOADED",
 const turns = ui
   ? ["Fixture baseline", ...mcpSteps.map(({ scope, action }) => `Fixture ${scope} ${action}`)]
   : ["Fixture prompt one", "Fixture prompt two", "Fixture prompt three"]
+if (acpHome) turns[0] = "permission"
 const log = (text: string) => console.log(`[config-reload-cdp] ${text}`)
 const password = crypto.randomUUID()
 const env = {
@@ -75,7 +79,14 @@ async function wait<T>(label: string, check: () => T | undefined | false | Promi
 
 type ModelMessage = { role: string; content: unknown }
 type SessionMessage = {
-  info: { id: string; sessionID: string; role: string; parentID?: string; time: { completed?: number } }
+  info: {
+    id: string
+    sessionID: string
+    role: string
+    parentID?: string
+    time: { completed?: number }
+    error?: unknown
+  }
   parts: { type: string; text?: string }[]
 }
 type Event = { directory?: string; payload: { type: string; properties: { sessionID?: string } } }
@@ -88,7 +99,7 @@ const snapshots: { turn: number; messages: ModelMessage[]; tools: string[] }[] =
 const unexpected: string[] = []
 const reply = (turn: number) => `Fixture completion ${turn + 1}`
 
-try {
+async function test() {
   await Promise.all(
     [profile, workspace, globalRoot, ...Object.values(env).filter((value) => value.startsWith(`${root}/`))].map(
       (path) => mkdir(path, { recursive: true }),
@@ -97,6 +108,9 @@ try {
   const git = Bun.spawnSync(["git", "init", "--quiet"], { cwd: workspace, env })
   assert.equal(git.exitCode, 0, git.stderr.toString())
   const firstResponse = Promise.withResolvers<void>()
+  const stops = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>()
+  const step = Promise.withResolvers<void>()
+  let stepRequests = 0
   provider = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -110,6 +124,39 @@ try {
       const last = input?.messages?.findLast(
         (entry) => entry.role === "user" && !JSON.stringify(entry.content)?.includes("<system-reminder>"),
       )
+      const marker = [...stops.keys()].find((key) => JSON.stringify(last?.content)?.includes(key))
+      const chunk = (delta: object, finish_reason: string | null = null) =>
+        `data: ${JSON.stringify({
+          id: `chatcmpl-fixture-${marker ?? turn}`,
+          object: "chat.completion.chunk",
+          model: "local",
+          choices: [{ index: 0, delta, finish_reason }],
+        })}\n\n`
+      if (marker) {
+        stops.get(marker)?.resolve()
+        if (marker === "STOP_FIXTURE_step") {
+          if (++stepRequests > 1) return new Response("unexpected continuation", { status: 400 })
+          await step.promise
+          const call = {
+            index: 0,
+            id: "call_step",
+            type: "function",
+            function: { name: "read", arguments: JSON.stringify({ filePath: configPath }) },
+          }
+          return new Response(
+            chunk({ role: "assistant", tool_calls: [call] }) + chunk({}, "tool_calls") + "data: [DONE]\n\n",
+            { headers: { "content-type": "text/event-stream" } },
+          )
+        }
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(": waiting for owner cancellation\n\n"))
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      }
       const turn = turns.findIndex((text) => last?.content === text || JSON.stringify(last?.content)?.includes(text))
       if (path !== "/v1/chat/completions" || input?.model !== "local" || !input.messages || turn < 0) {
         unexpected.push(`${request.method} ${path}, model=${input?.model}, last user=${JSON.stringify(last?.content)}`)
@@ -121,19 +168,25 @@ try {
         tools: (input.tools ?? []).flatMap((tool) => tool.function?.name ?? []),
       })
       if (!ui && turn === 0) await firstResponse.promise
-      const chunk = (delta: object, finish_reason: string | null = null) =>
-        `data: ${JSON.stringify({
-          id: `chatcmpl-fixture-${turn}`,
-          object: "chat.completion.chunk",
-          model: "local",
-          choices: [{ index: 0, delta, finish_reason }],
-        })}\n\n`
       return new Response(chunk({ role: "assistant", content: reply(turn) }) + chunk({}, "stop") + "data: [DONE]\n\n", {
         headers: { "content-type": "text/event-stream" },
       })
     },
   })
   const config = {
+    ...(acpHome
+      ? {
+          external_agents: { antigravity: { enabled: true } },
+          agent_backends: {
+            antigravity: {
+              type: "acp",
+              command: [process.execPath, resolve(desktop, "../opencode/test/fixture/acp-agent.mjs")],
+              env: { ACP_FIXTURE_SPARSE_PERMISSION: "true" },
+              permission: "ask",
+            },
+          },
+        }
+      : {}),
     $schema: "https://opencode.ai/config.json",
     share: "disabled",
     snapshot: false,
@@ -141,7 +194,7 @@ try {
     lsp: false,
     model: "fixture/local",
     enabled_providers: ["fixture"],
-    permission: { "*": "deny", fixture_reload_marker: "allow", "qa_*": "allow" },
+    permission: { "*": "deny", read: "allow", fixture_reload_marker: "allow", "qa_*": "allow" },
     provider: {
       fixture: {
         npm: "@ai-sdk/openai-compatible",
@@ -202,46 +255,57 @@ for await (const line of createInterface({ input: process.stdin })) {
     appRoot,
   )
   // `serve --port 0` can prefer 4096; don't let it touch a shared endpoint.
-  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(null) })
-  const port = probe.port
-  await probe.stop(true)
-  const base = `http://127.0.0.1:${port}`
-  const backend = spawn(
-    "source backend",
-    [
-      process.execPath,
-      "--conditions=browser",
-      resolve(desktop, "../opencode/src/index.ts"),
-      "--print-logs",
-      "serve",
-      "--hostname",
-      "127.0.0.1",
-      "--port",
-      String(port),
-    ],
-    workspace,
-    {
-      OPENCODE_DB: join(root, "fixture.db"),
-      npm_config_offline: "true",
-      OPENCODE_DISABLE_AUTOUPDATE: "true",
-      OPENCODE_DISABLE_MODELS_FETCH: "true",
-      OPENCODE_DISABLE_EXTERNAL_SKILLS: "true",
-      OPENCODE_DISABLE_EMBEDDED_WEB_UI: "true",
-      OPENCODE_DISABLE_EXTENSIONS: "true",
-      OPENCODE_DISABLE_DEFAULT_PLUGINS: "true",
-      OPENCODE_CLIENT: "desktop",
-      OPENCODE_SERVER_USERNAME: "opencode",
-      OPENCODE_SERVER_PASSWORD: password,
-    },
-  )
-  await wait("owned source backend", () => backend.output.includes(`opencode server listening on ${base}`))
+  const startBackend = async (label: string) => {
+    const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(null) })
+    const port = probe.port
+    await probe.stop(true)
+    const base = `http://127.0.0.1:${port}`
+    const backend = spawn(
+      label,
+      [
+        process.execPath,
+        "--conditions=browser",
+        resolve(desktop, "../opencode/src/index.ts"),
+        "--print-logs",
+        "serve",
+        "--hostname",
+        "127.0.0.1",
+        "--port",
+        String(port),
+      ],
+      workspace,
+      {
+        OPENCODE_DB: join(root, "fixture.db"),
+        npm_config_offline: "true",
+        OPENCODE_DISABLE_AUTOUPDATE: "true",
+        OPENCODE_DISABLE_MODELS_FETCH: "true",
+        OPENCODE_DISABLE_EXTERNAL_SKILLS: "true",
+        OPENCODE_DISABLE_EMBEDDED_WEB_UI: "true",
+        OPENCODE_DISABLE_EXTENSIONS: "true",
+        OPENCODE_DISABLE_DEFAULT_PLUGINS: "true",
+        OPENCODE_CLIENT: "desktop",
+        OPENCODE_SERVER_USERNAME: "opencode",
+        OPENCODE_SERVER_PASSWORD: password,
+      },
+    )
+    await wait("owned source backend", () => backend.output.includes(`opencode server listening on ${base}`))
+    return base
+  }
+  const base = await startBackend("source backend")
+  const shared = home || process.argv.includes("--shared-db")
+  const observer = shared ? await startBackend("observer backend") : undefined
   const headers = {
     Authorization: `Basic ${btoa(`opencode:${password}`)}`,
     "x-opencode-directory": encodeURIComponent(workspace),
     connection: "close",
   }
-  const request = async (path: string, method: "GET" | "POST" | "PATCH" | "DELETE" = "GET", body?: object) => {
-    const response = await fetch(base + path, {
+  const request = async (
+    path: string,
+    method: "GET" | "POST" | "PATCH" | "DELETE" = "GET",
+    body?: object,
+    endpoint = base,
+  ) => {
+    const response = await fetch(endpoint + path, {
       keepalive: false,
       method,
       headers: body ? { ...headers, "content-type": "application/json" } : headers,
@@ -252,7 +316,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     })
     const text = await response.text()
     assert(response.ok, `${method} ${path}: HTTP ${response.status} ${text.slice(0, 800)}`)
-    return JSON.parse(text)
+    return response.status === 204 ? undefined : JSON.parse(text)
   }
   const response = await fetch(`${base}/global/event`, {
     keepalive: false,
@@ -281,10 +345,47 @@ for await (const line of createInterface({ input: process.stdin })) {
     return events.some(predicate)
   }
   await wait("global event stream connected", () => observe(({ payload }) => payload.type === "server.connected"))
-  const { id }: { id: string } = await request("/session", "POST", { title: "Config hot reload fixture" })
+  const { id }: { id: string } = await request("/session", "POST", {
+    title: "Config hot reload fixture",
+    ...(acpHome ? { channel: { kind: "acp", advisor: "antigravity" } } : {}),
+  })
   if (ui) await request(`/project/open?directory=${encodeURIComponent(workspace)}`, "POST")
   assert.deepEqual((await request("/config")).instructions, instructions(0))
   await wait("renderer build", () => build.child.exitCode === 0)
+
+  const history = `/session/${id}/message`
+  const active = async () => {
+    assert.equal((await request("/session/status"))[id]?.type, "busy")
+    const rows: SessionMessage[] = await request(history)
+    const assistant = rows.find(({ info }) => info.role === "assistant")
+    assert(assistant && !assistant.info.time.completed && !assistant.info.error)
+    return assistant.info.id
+  }
+  const endpoint = home ? observer : base
+  assert(endpoint)
+  let original: string | undefined
+  let preview = false
+  let approval: string | undefined
+  if (home) {
+    assert.notEqual(endpoint, base)
+    await request(`/session/${id}/prompt_async`, "POST", {
+      ...(acpHome ? {} : { model: { providerID: "fixture", modelID: "local" } }),
+      parts: [{ type: "text", text: turns[0] }],
+    })
+    if (acpHome) {
+      approval = await wait(
+        "ACP permission",
+        async () => (await request("/permission")).find((item: { sessionID: string }) => item.sessionID === id)?.id,
+      )
+      await wait("ACP tool persisted", async () =>
+        (await request(history)).some(
+          (row: SessionMessage) => row.info.role === "assistant" && row.parts.some((part) => part.type === "tool"),
+        ),
+      )
+    } else await wait("A model request in flight", () => snapshots.length > 0)
+    original = await active()
+    log(`A ${base} busy session=${id} assistant=${original}, opening home on B ${observer}`)
+  }
 
   // Serve the genuine web renderer and its SDK requests on one owned loopback origin.
   // Config mutations below use the authenticated backend directly, not desktop IPC.
@@ -307,7 +408,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       forwarded.delete("host")
       forwarded.set("connection", "close")
       forwarded.set("accept-encoding", "identity")
-      const result = await fetch(base + path + url.search, {
+      const result = await fetch(endpoint + path + url.search, {
         keepalive: false,
         method: request.method,
         headers: forwarded,
@@ -317,13 +418,18 @@ for await (const line of createInterface({ input: process.stdin })) {
         if (!controller.signal.aborted) log(`Renderer request failed: ${request.method} ${path}: ${String(error)}`)
         throw error
       })
+      if (home && request.method === "GET" && path === history && url.searchParams.get("limit") === "20") {
+        log(`Home → B ${endpoint} GET ${path}${url.search} HTTP ${result.status}`)
+        const rows: SessionMessage[] = await result.clone().json()
+        preview = result.ok && rows.some(({ info }) => info.id === original && !info.time.completed && !info.error)
+      }
       return new Response(result.body, {
         status: result.status,
         headers: { "content-type": result.headers.get("content-type") ?? "application/json" },
       })
     },
   })
-  const route = `/${Buffer.from(workspace).toString("base64url")}/session/${id}`
+  const route = home ? "/" : `/${Buffer.from(workspace).toString("base64url")}/session/${id}`
   const entryUrl = new URL(route, renderer.url)
   entryUrl.searchParams.set("fixture", crypto.randomUUID())
   const main = join(root, "electron.cjs")
@@ -380,6 +486,36 @@ app.on("window-all-closed", () => app.quit())
         .then(resolve, reject)
         .finally(() => signal.removeEventListener("abort", abort))
     })
+  }
+  if (home) {
+    await wait(
+      "B preview and rendered recent session",
+      () =>
+        preview &&
+        run<boolean>(`location.pathname === '/' &&
+      [...document.querySelectorAll('section[aria-labelledby="home-recent-sessions"] .home-card-description')]
+        .some(node => node.innerText.trim() === ${JSON.stringify(turns[0])})`),
+    )
+    assert.equal(await active(), original)
+    const received = (type: string) =>
+      observe(({ payload }) => payload.type === type && payload.properties.sessionID === id)
+    assert(!received("session.idle"))
+    log(`CDP confirmed home-recent preview while A remained busy, releasing ${original}`)
+    if (acpHome) await request(`/permission/${approval}/reply`, "POST", { reply: "once" }, endpoint)
+    else firstResponse.resolve()
+    await wait("A idle after preview", () => received("session.idle"))
+    assert(!received("session.error"))
+    const rows: SessionMessage[] = await request(history)
+    const assistants = rows.filter(({ info }) => info.role === "assistant")
+    assert.equal(assistants.length, 1)
+    const [{ info, parts }] = assistants
+    assert.equal(info.id, original)
+    assert(info.time.completed && !info.error)
+    assert(parts.some((part) => part.type === "text" && part.text === (acpHome ? "PERMISSION_allow" : reply(0))))
+    assert.equal(snapshots.length, acpHome ? 0 : 1)
+    assert.deepEqual(unexpected, [])
+    log(`PASS: home-recent on B, A completed original assistant=${original} session=${id} without abort`)
+    return
   }
   const editor = 'document.querySelector(\'[data-component="prompt-input"][contenteditable="true"]\')'
   await wait("session editor", () => run<boolean>(`location.pathname === ${JSON.stringify(route)} && !!${editor}`))
@@ -536,6 +672,16 @@ app.on("window-all-closed", () => app.quit())
     )
     try {
       await wait("first model request in flight", () => snapshots.some(({ turn }) => turn === 0))
+      if (observer) {
+        const read = (path: string) => request(path, "GET", undefined, observer)
+        assert.equal((await read("/session/status"))[id]?.type, "busy")
+        const history = await read(`/session/${id}/message?limit=20`)
+        const assistant = history.find((item: SessionMessage) => item.info.role === "assistant")
+        assert(assistant && !assistant.info.time.completed && !assistant.info.error)
+        const overview = await read(`/session/${id}/overview?limit=20`)
+        assert.deepEqual(overview.messages, history)
+        log("PASS: second backend sees the active native turn and unchanged history")
+      }
       await save(1)
       const reloaded = await request("/config/reload", "POST")
       assert.deepEqual(reloaded.instructions, instructions(1))
@@ -574,7 +720,56 @@ app.on("window-all-closed", () => app.quit())
       "Config mutation disposed the instance",
     )
     log(`PASS: both scoped mutations updated instructions in the same session (${id}) without disposal`)
+    if (observer) {
+      for (const mode of ["pause", "full", "step"]) {
+        const marker = `STOP_FIXTURE_${mode}`
+        const started = Promise.withResolvers<void>()
+        stops.set(marker, started)
+        const chat = await request("/session", "POST", { title: marker })
+        const route = `/session/${chat.id}`
+        await run(
+          `fetch(${JSON.stringify(`${route}/prompt_async?directory=${encodeURIComponent(workspace)}`)}, {method:'POST', headers:{'content-type':'application/json'},body:JSON.stringify({model:{providerID:'fixture',modelID:'local'},parts:[{type:'text',text:${JSON.stringify(marker)}}]})}).then(r=>{if(!r.ok)throw Error(String(r.status))})`,
+        )
+        await Promise.race([
+          started.promise,
+          Bun.sleep(15000).then(() => {
+            throw Error("native model request missing")
+          }),
+        ])
+        const localStatus = async () => (await request("/session/status"))[chat.id]
+        await request(`${route}/stop-after-step`, "POST", {}, observer)
+        await wait("remote step latch", async () => (await localStatus())?.stopAfterStep)
+        if (mode === "step") {
+          step.resolve()
+          await wait("step boundary", async () => ((await localStatus()) ? undefined : true))
+          const rows: SessionMessage[] = await request(`${route}/message`)
+          const tool = rows.flatMap((row) => row.parts).find((part) => part.type === "tool")
+          assert(tool && JSON.stringify(tool).includes('"abortSource":"stop-after-step"'), JSON.stringify(tool))
+          assert.equal(stepRequests, 1)
+          log("PASS: remote stop-after-step blocked the next tool and prevented another model call")
+          continue
+        }
+        await request(`${route}/stop-after-step`, "DELETE", undefined, observer)
+        await wait("remote step latch cleared", async () => ((await localStatus())?.stopAfterStep ? undefined : true))
+        await request(`${route}/abort`, "POST", { mode }, observer)
+        await wait("remote stop completion", async () =>
+          (await request("/session/status", "GET", undefined, observer))[chat.id] ? undefined : true,
+        )
+        const messages = await request(`${route}/message`)
+        assert(
+          messages.some(
+            (row: { info: { role: string; error?: { name: string } } }) =>
+              row.info.role === "assistant" && row.info.error?.name === "MessageAbortedError",
+          ),
+        )
+        log(`PASS: remote arm, disarm and ${mode} on native run`)
+      }
+    }
   }
+}
+
+try {
+  await test()
 } catch (error) {
   process.exitCode = 1
   const redact = (text: string) => text.replaceAll(password, "[fixture password]")

@@ -71,6 +71,8 @@ import {
 } from "@/tool/consult-mention"
 import { SessionChannel } from "@/agent-backend/channel"
 import { SessionRunState } from "./run-state"
+import * as RunScope from "./run-scope"
+import * as RunRequest from "./run-request"
 import { SessionHistory } from "./history"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { EventV2Bridge } from "@/event-v2-bridge"
@@ -142,10 +144,7 @@ const log = Log.create({ service: "session.prompt" })
 const elog = EffectLogger.create({ service: "session.prompt" })
 
 export interface Interface {
-  readonly cancel: (
-    sessionID: SessionID,
-    opts?: { readonly mode?: SessionRunState.StopMode },
-  ) => Effect.Effect<void>
+  readonly cancel: (sessionID: SessionID, opts?: { readonly mode?: SessionRunState.StopMode }) => Effect.Effect<void>
   readonly flush: (sessionID: SessionID) => Effect.Effect<void>
   readonly drain: (sessionID: SessionID) => Effect.Effect<void>
   readonly prompt: (input: PromptInput) => Effect.Effect<MessageV2.WithParts, Image.Error>
@@ -202,9 +201,7 @@ export const layer = Layer.effect(
     const backgroundPro = yield* BackgroundGptPro.Service
     const browser = yield* Browser.Service
     type InboxRecoveryState = { initialized: boolean }
-    const inboxRecovery = yield* InstanceState.make<InboxRecoveryState>(() =>
-      Effect.succeed({ initialized: false }),
-    )
+    const inboxRecovery = yield* InstanceState.make<InboxRecoveryState>(() => Effect.succeed({ initialized: false }))
     let promoteInbox: (sessionID: SessionID) => Effect.Effect<number> = () => Effect.succeed(0)
     let drainStep: SessionRunState.DrainHandler = () => Effect.void
     const ensureDrainRegistered = () => state.registerDrain((sessionID, source) => drainStep(sessionID, source))
@@ -291,6 +288,7 @@ export const layer = Layer.effect(
       opts?: { readonly mode?: SessionRunState.StopMode },
     ) {
       const mode: SessionRunState.StopMode = opts?.mode ?? "full"
+      if (yield* RunRequest.forward(sessionID, { action: mode })) return
       yield* ensureDrainRegistered()
       if (mode === "full") {
         yield* backgroundPro.suppress(sessionID, true)
@@ -1314,7 +1312,6 @@ export const layer = Layer.effect(
         })
       })
 
-
       const resolvePart: (part: PromptInput["parts"][number]) => Effect.Effect<Draft<MessageV2.Part>[]> = Effect.fn(
         "SessionPrompt.resolveUserPart",
       )(function* (part) {
@@ -1997,13 +1994,18 @@ export const layer = Layer.effect(
         })
         return
       }
-      const { ctx, session } = match
-      if (session.time.archived) return
+      if (match.session.time.archived) return
       const outstanding = [...(yield* inbox.pending(sessionID)), ...(yield* inbox.promotedUnacked(sessionID))]
       if (outstanding.length === 0) return
       const onlyPro =
         outstanding.length > 0 && outstanding.every((row) => row.prompt.metadata?.kind === gptProNotificationKind)
       if (onlyPro && (yield* backgroundPro.suppressed(sessionID))) return
+      return yield* RunScope.execute(sessionID, "native", drainOwned(sessionID, source))
+    })
+
+    const drainOwned = Effect.fn("SessionPrompt.drainOwned")(function* (sessionID: SessionID, source: string) {
+      const { ctx, session } = yield* requireSessionOwner(sessionID, "inbox-drain")
+      if (session.time.archived) return
       yield* elog.info("inbox drain owner verified", {
         sessionID,
         source,
@@ -2188,6 +2190,10 @@ export const layer = Layer.effect(
             }),
         })
       }
+      return yield* RunScope.execute(input.sessionID, "native", prepareNative(input))
+    })
+
+    const prepareNative = Effect.fn("SessionPrompt.prepareNative")(function* (input: PromptInput) {
       let revision = yield* state.revision(input.sessionID, lastAssistant(input.sessionID))
       yield* elog.info("prompt preparation registered", { sessionID: input.sessionID, revision })
       yield* ensureBackgroundShellSubscription()
@@ -2324,6 +2330,11 @@ export const layer = Layer.effect(
 
     const runLoop: (sessionID: SessionID) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.run")(
       function* (sessionID: SessionID) {
+        yield* RunRequest.listen(scope, (request) => {
+          if (request.action === "after-step") return state.armStopAfterStep(sessionID, request.messageID)
+          if (request.action === "clear-step") return state.clearStopAfterStep(sessionID)
+          return cancel(sessionID, { mode: request.action })
+        })
         const { ctx, session: ownedSession } = yield* requireSessionOwner(sessionID, "run-loop")
         const slog = elog.with({ sessionID })
         let structured: unknown
@@ -2449,7 +2460,6 @@ export const layer = Layer.effect(
             )
             continue
           }
-
 
           if (task?.type === "compaction") {
             if (compactRetries >= MAX_COMPACTION_RETRIES) {
@@ -3205,8 +3215,14 @@ export const layer = Layer.effect(
       command,
       resolvePromptParts,
       generateTitle,
-      prepareStopAfterStep: (sessionID, messageID) => state.armStopAfterStep(sessionID, messageID),
-      clearStopAfterStep: (sessionID) => state.clearStopAfterStep(sessionID),
+      prepareStopAfterStep: (sessionID, messageID) =>
+        RunRequest.forward(sessionID, { action: "after-step", messageID }).pipe(
+          Effect.flatMap((sent) => (sent ? Effect.void : state.armStopAfterStep(sessionID, messageID))),
+        ),
+      clearStopAfterStep: (sessionID) =>
+        RunRequest.forward(sessionID, { action: "clear-step" }).pipe(
+          Effect.flatMap((sent) => (sent ? Effect.void : state.clearStopAfterStep(sessionID))),
+        ),
     })
   }),
 )

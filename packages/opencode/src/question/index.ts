@@ -9,6 +9,8 @@ import { SessionStatus } from "@/session/status"
 import * as Log from "@opencode-ai/core/util/log"
 import { QuestionID } from "./schema"
 import { ScheduledTaskUnattended } from "@/scheduled-task/unattended"
+import * as RunRequest from "@/session/run-request"
+import * as RunOwner from "@/session/run-owner"
 
 const log = Log.create({ service: "question" })
 
@@ -136,6 +138,7 @@ export class NotFoundError extends Schema.TaggedErrorClass<NotFoundError>()("Que
 }) {}
 
 interface PendingEntry {
+  owner?: RunOwner.Token
   info: Request
   deferred: Deferred.Deferred<ReadonlyArray<Answer>, RejectedError>
   phase: "registering" | "active"
@@ -288,7 +291,11 @@ export const layer = Layer.effect(
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* () {
             for (const item of state.pending.values()) {
-              yield* Deferred.fail(item.deferred, new RejectedError())
+              const decision = RunRequest.finish(String(item.info.id), item.owner)
+              state.pending.delete(item.info.id)
+              if (decision && decision !== "reject") {
+                yield* Deferred.succeed(item.deferred, Schema.decodeUnknownSync(Reply)(decision).answers)
+              } else yield* Deferred.fail(item.deferred, new RejectedError())
             }
             state.pending.clear()
             state.recovered.clear()
@@ -439,10 +446,11 @@ export const layer = Layer.effect(
     const scanSessionPersisted = Effect.fn("Question.scanSessionPersisted")(function* (sessionID: SessionID) {
       const session = EffectOption.getOrUndefined(yield* Effect.serviceOption(Session.Service))
       if (!session) return [] as QuestionToolPart[]
+      if (!(yield* RunRequest.canRecover(sessionID))) return [] as QuestionToolPart[]
       const messages = yield* session
         .messages({ sessionID })
         .pipe(Effect.catchCause(() => Effect.succeed([] as MessageV2.WithParts[])))
-      return collectFromMessages(messages)
+      return collectFromMessages(messages).filter((item) => item.request.sessionID === sessionID)
     })
 
     /**
@@ -750,8 +758,12 @@ export const layer = Layer.effect(
           })
           return yield* new RejectedError()
         }
-        yield* bus.publish(Event.Asked, info)
-        asked = true
+        yield* Effect.gen(function* () {
+          if (pending.get(id) !== entry) return
+          entry.owner = yield* RunRequest.register("question", { ...info, id: String(id) })
+          yield* bus.publish(Event.Asked, info)
+          asked = true
+        }).pipe(Effect.uninterruptible)
         if (pending.get(id) === entry) {
           entry.phase = "active"
           // Close the narrow window where a newer message is written after the
@@ -761,11 +773,14 @@ export const layer = Layer.effect(
         }
         if (!persisted && info.tool) yield* persistRequest({ request: info, waitForPart: true }).pipe(locked)
 
-        return yield* Deferred.await(deferred)
+        return yield* RunRequest.observe(String(id), entry.owner, Deferred.await(deferred), () =>
+          settleRequest({ requestID: id, source: "decision" }).pipe(Effect.ignore),
+        )
       }).pipe(
         Effect.onInterrupt(() => withdraw),
         Effect.ensuring(
           Effect.sync(() => {
+            RunRequest.withdraw(String(id), entry.owner)
             if (pending.get(id) === entry) pending.delete(id)
           }),
         ),
@@ -775,7 +790,7 @@ export const layer = Layer.effect(
     const settleRequest = Effect.fn("Question.settleRequest")(
       function* (input: {
         requestID: QuestionID
-        source: "reply" | "reject" | "timeout" | "superseded" | "withdrawn"
+        source: "reply" | "reject" | "timeout" | "superseded" | "withdrawn" | "decision"
         answers?: ReadonlyArray<Answer>
         request?: Request
       }) {
@@ -792,6 +807,9 @@ export const layer = Layer.effect(
         current.revision++
         return yield* Effect.gen(function* () {
           const existing = pending.get(input.requestID)
+          if (input.source === "decision" && !existing) return
+          if (existing?.owner && (input.source === "reply" || input.source === "reject"))
+            return yield* new NotFoundError({ requestID: input.requestID })
           const known = input.request ?? current.recovered.get(input.requestID)
           const recovered = existing
             ? undefined
@@ -799,14 +817,28 @@ export const layer = Layer.effect(
               ? (yield* scanSessionPersisted(known.sessionID)).find((item) => item.request.id === input.requestID)
               : yield* findPersisted(input.requestID)
           const request = existing?.info ?? recovered?.request
+          if (recovered && request) {
+            const owner = RunOwner.active(request.sessionID)
+            if (owner && owner.ownerID !== RunOwner.localID())
+              return yield* new NotFoundError({ requestID: input.requestID })
+          }
           if (!request) {
             current.recovered.delete(input.requestID)
             log.warn("settlement for unknown request", { requestID: input.requestID, source: input.source })
             return yield* new NotFoundError({ requestID: input.requestID })
           }
+          const decision = RunRequest.finish(String(request.id), existing?.owner)
           const timedOut =
-            input.source === "timeout" || (request.expiresAt !== undefined && request.expiresAt <= Date.now())
-          const answers = input.source === "reply" && !timedOut ? input.answers : undefined
+            decision === undefined &&
+            (input.source === "timeout" || (request.expiresAt !== undefined && request.expiresAt <= Date.now()))
+          const answers =
+            decision === undefined
+              ? input.source === "reply" && !timedOut
+                ? input.answers
+                : undefined
+              : decision === "reject"
+                ? undefined
+                : Schema.decodeUnknownSync(Reply)(decision).answers
           const error = new RejectedError({ timedOut })
           log.info("settling question", {
             requestID: request.id,
@@ -837,7 +869,8 @@ export const layer = Layer.effect(
             if (existing) yield* Deferred.fail(existing.deferred, error)
           }
           log.info("question settlement published", { requestID: request.id, timedOut, answered: !!answers })
-          if (timedOut && input.source === "reply") return yield* new NotFoundError({ requestID: request.id })
+          if ((timedOut && input.source === "reply") || (decision !== undefined && input.source === "superseded"))
+            return yield* new NotFoundError({ requestID: request.id })
         }).pipe(
           Effect.ensuring(
             Effect.sync(() => {
@@ -858,6 +891,8 @@ export const layer = Layer.effect(
         const recovered =
           entry || current.recovered.has(input.requestID) ? undefined : yield* findPersisted(input.requestID)
         const request = entry?.info ?? current.recovered.get(input.requestID) ?? recovered?.request
+        if (!entry && request && RunOwner.active(request.sessionID))
+          return yield* new NotFoundError({ requestID: input.requestID })
         const now = Date.now()
         if (!request || (request.expiresAt !== undefined && request.expiresAt <= now)) {
           log.info("question pause ignored; missing or overdue", input)
@@ -873,6 +908,8 @@ export const layer = Layer.effect(
           timeoutPause,
           expiresAt: timeoutPause ? timeoutPause.until + remaining : now + remaining,
         }
+        if (!RunRequest.refresh({ ...next, id: String(next.id) }, entry?.owner))
+          return yield* new NotFoundError({ requestID: input.requestID })
         if (entry) entry.info = next
         else current.recovered.set(next.id, next)
         current.revision++
@@ -891,9 +928,16 @@ export const layer = Layer.effect(
       Effect.uninterruptible,
     )
 
+    const decide = Effect.fn("Question.decide")(function* (requestID: QuestionID, answers?: ReadonlyArray<Answer>) {
+      const result = yield* RunRequest.decide("question", String(requestID), answers ? { answers } : "reject")
+      if (result === "remote") return
+      if (result === "stale") return yield* new NotFoundError({ requestID })
+      if (result === "local") return yield* settleRequest({ requestID, source: "decision" })
+      yield* settleRequest({ requestID, answers, source: answers ? "reply" : "reject" })
+    })
     const reply = (input: { requestID: QuestionID; answers: ReadonlyArray<Answer> }) =>
-      settleRequest({ ...input, source: "reply" })
-    const reject = (requestID: QuestionID) => settleRequest({ requestID, source: "reject" })
+      decide(input.requestID, input.answers)
+    const reject = (requestID: QuestionID) => decide(requestID)
 
     const expireDue = (current: State): Effect.Effect<void> =>
       Effect.gen(function* () {
@@ -927,12 +971,19 @@ export const layer = Layer.effect(
       const entries = Array.from(pending.values())
       const result = entries.filter((item) => item.phase === "active").map((item) => item.info)
       const seen = new Set(entries.map((item) => item.info.id))
+      for (const item of yield* RunRequest.foreign("question")) {
+        const request = Schema.decodeUnknownSync(Request)(item)
+        if (!seen.has(request.id)) result.push(request)
+        seen.add(request.id)
+      }
       const persisted = yield* persistedAll()
       if (current.revision !== revision) return yield* list()
       for (const item of persisted) {
         if (seen.has(item.request.id) || settling.has(item.request.id)) continue
         seen.add(item.request.id)
         const request = item.request
+        const owner = RunOwner.active(request.sessionID)
+        if (owner && owner.ownerID !== RunOwner.localID()) continue
         current.recovered.set(request.id, request)
         if (request.expiresAt! <= Date.now()) {
           yield* settleRequest({ requestID: request.id, source: "timeout", request }).pipe(

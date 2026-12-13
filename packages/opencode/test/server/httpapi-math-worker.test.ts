@@ -567,7 +567,7 @@ describe("Math worker HttpApi", () => {
   )
 
   it.instance(
-    "finalizes an orphaned assistant while listing a dead detached worker",
+    "listing a dead detached worker does not finalize its assistant",
     () =>
       Effect.gen(function* () {
         const test = yield* TestInstance
@@ -627,11 +627,8 @@ describe("Math worker HttpApi", () => {
         ])
 
         const messages = yield* sessions.messages({ sessionID: worker.id })
-        const finalized = messages.find((message) => message.info.id === assistant.id)
-        expect(finalized?.info.role).toBe("assistant")
-        if (!finalized || finalized.info.role !== "assistant") return
-        expect(finalized.info.time.completed).toBeNumber()
-        expect(finalized.info.error?.name).toBe("MessageAbortedError")
+        const observed = messages.find((message) => message.info.id === assistant.id)
+        expect(observed?.info).toEqual(assistant)
       }),
     { git: true, config: { formatter: false, lsp: false } },
   )
