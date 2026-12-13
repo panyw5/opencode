@@ -3887,6 +3887,7 @@ export default function Page() {
           </div>
 
           <SessionComposerRegion
+            backgroundShellHost={contentGapHost()}
             state={composer}
             ready={messagesReady()}
             centered={centered()}

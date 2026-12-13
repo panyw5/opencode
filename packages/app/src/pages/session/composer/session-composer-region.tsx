@@ -1,5 +1,5 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js"
-import { createStore } from "solid-js/store"
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, type JSX } from "solid-js"
+import { createStore, reconcile } from "solid-js/store"
 import { Button } from "@opencode-ai/ui/button"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { Dialog } from "@opencode-ai/ui/dialog"
@@ -29,6 +29,7 @@ import {
   stopBackgroundShell,
   type BackgroundShellInfo,
 } from "@/pages/session/background-shell-api"
+import { createBackgroundShellRefresh, watchBackgroundShellRefresh } from "./background-shell-refresh"
 import { SessionPermissionDock } from "@/pages/session/composer/session-permission-dock"
 import { SessionQuestionDock } from "@/pages/session/composer/session-question-dock"
 import { SessionSkippedQuestionsDialog } from "@/pages/session/composer/session-skipped-questions-dialog"
@@ -168,9 +169,10 @@ function formatChildAgentTime(value: number, locale: string): string | undefined
 }
 
 type BackgroundShellEventName = "background.shell.created" | "background.shell.updated" | "background.shell.exited"
+type BackgroundShellEvent = { properties: { info: BackgroundShellInfo } }
 
 type BackgroundShellEventSource = {
-  on(type: BackgroundShellEventName, handler: () => void): VoidFunction
+  on(type: BackgroundShellEventName, handler: (event: BackgroundShellEvent) => void): VoidFunction
 }
 
 function isBackgroundShellEventSource(value: unknown): value is BackgroundShellEventSource {
@@ -289,8 +291,9 @@ function shellOutputMarkdown(output: string) {
 
 function SessionBackgroundShellDialog(props: {
   entry: BackgroundShellInfo
-  load: (id: string) => Promise<BackgroundShellInfo>
-  stop: (id: string) => Promise<boolean>
+  visible: () => boolean
+  load: (signal: AbortSignal) => Promise<BackgroundShellInfo>
+  stop: () => Promise<boolean>
 }) {
   const dialog = useDialog()
   const [current, setCurrent] = createSignal(props.entry)
@@ -299,9 +302,8 @@ function SessionBackgroundShellDialog(props: {
     stopping: false,
     error: undefined as string | undefined,
   })
-  let request = 0
+  let disposed = false
 
-  const currentID = createMemo(() => current().id)
   const currentStatus = createMemo(() => current().status)
   const title = createMemo(() => current().description || current().command)
   const output = createMemo(() => current().outputTail || "(no output)")
@@ -311,48 +313,55 @@ function SessionBackgroundShellDialog(props: {
     return entry.status
   })
 
-  const refresh = async (quiet = false, id = currentID()) => {
-    const active = ++request
-    if (!quiet) setState("loading", true)
-    setState("error", undefined)
-    try {
-      const next = await props.load(id)
-      if (active === request) setCurrent(next)
-    } catch (e) {
-      if (active !== request) return
-      setState("error", e instanceof Error ? e.message : String(e))
-    } finally {
-      if (active === request) setState("loading", false)
-    }
-  }
+  const request = createBackgroundShellRefresh({
+    kind: "detail",
+    load: (signal) => props.load(signal),
+    apply: (next) => {
+      setCurrent(next)
+      setState("error", undefined)
+    },
+    onLoading: (loading) => setState("loading", loading),
+    onError: (error) => setState("error", error instanceof Error ? error.message : String(error)),
+  })
+  const visible = () => !disposed && props.visible() && !document.hidden
 
   const stop = async () => {
-    const id = currentID()
-    if (current().observed || currentStatus() !== "running" || state.stopping) return
+    if (!visible() || current().observed || currentStatus() !== "running" || state.stopping) return
+    request.cancel()
     setState({ stopping: true, error: undefined })
+    console.debug("[background-shell] detail stop started")
     try {
-      const stopped = await props.stop(id)
-      if (!stopped) throw new Error("背景 shell 未能停止")
-      await refresh(true, id)
+      if (!(await props.stop())) throw new Error("背景 shell 未能停止")
+      console.debug("[background-shell] detail stop succeeded")
+      if (visible()) await request.refresh("stop", { quiet: true })
     } catch (e) {
-      setState("error", e instanceof Error ? e.message : String(e))
+      console.debug("[background-shell] detail stop failed")
+      if (visible()) setState("error", e instanceof Error ? e.message : String(e))
     } finally {
-      setState("stopping", false)
+      if (!disposed) setState("stopping", false)
     }
   }
 
-  onMount(() => {
-    void refresh()
+  onCleanup(() => {
+    disposed = true
+    request.cancel()
   })
 
-  createEffect(() => {
-    const id = currentID()
-    if (currentStatus() !== "running") return
-    const timer = window.setInterval(() => {
-      void refresh(true, id)
-    }, 2_000)
-    onCleanup(() => window.clearInterval(timer))
-  })
+  createEffect(
+    on(props.visible, (active) => {
+      if (!active) return
+      onCleanup(
+        watchBackgroundShellRefresh({
+          interval: 2_000,
+          refresh: (reason) => {
+            if (!visible() || state.stopping || (reason === "poll" && currentStatus() !== "running")) return
+            void request.refresh(reason, { quiet: reason !== "visible" })
+          },
+          cancel: request.cancel,
+        }),
+      )
+    }),
+  )
 
   return (
     <Dialog
@@ -392,7 +401,9 @@ function SessionBackgroundShellDialog(props: {
                 icon="refresh"
                 class="rounded-md"
                 disabled={state.loading || state.stopping}
-                onClick={() => void refresh()}
+                onClick={() => {
+                  if (visible()) void request.refresh("manual", { replace: true })
+                }}
               >
                 {state.loading ? "刷新中" : "刷新"}
               </Button>
@@ -658,6 +669,7 @@ function SessionChildAgentMenu(props: {
 }
 
 export function SessionComposerRegion(props: {
+  backgroundShellHost: HTMLDivElement | undefined
   state: SessionComposerState
   ready: boolean
   centered: boolean
@@ -732,11 +744,8 @@ export function SessionComposerRegion(props: {
   const [heldPermission, setHeldPermission] = createSignal<PermissionRequest | undefined>()
   // Keep prompt hidden while dock exit fade is still on screen
   const [exitVisible, setExitVisible] = createStore({ question: false, permission: false })
-  const [backgroundShells, setBackgroundShells] = createSignal<BackgroundShellInfo[]>([])
-  const [backgroundShellsLoading, setBackgroundShellsLoading] = createSignal(false)
   let timer: number | undefined
   let frame: number | undefined
-  let backgroundRequest = 0
 
   createEffect(() => {
     const next = props.state.questionRequest()
@@ -821,11 +830,126 @@ export function SessionComposerRegion(props: {
   const showTodoHover = createMemo(
     () => platform.platform === "desktop" && !props.externalSession && props.state.todos().length > 0,
   )
+  const backgroundScope = createMemo(() => {
+    const sessionID = route.params.id
+    if (!sessionID || platform.platform !== "desktop" || platform.remoteMode) return undefined
+    const directory = sdk.directory
+    return {
+      sessionID,
+      sdk: { url: sdk.url, directory },
+      platform,
+      auth: server.currentFor(domainFromDirectory(directory))?.http,
+    }
+  })
+  const backgroundList = createMemo(() => {
+    const scope = backgroundScope()
+    if (!scope) return undefined
+    const [state, setState] = createStore({ entries: [] as BackgroundShellInfo[], loading: false })
+    const request = createBackgroundShellRefresh({
+      kind: "list",
+      load: (signal) => listBackgroundShells({ ...scope, signal }),
+      apply: (entries) => setState("entries", reconcile(entries, { key: "id" })),
+      onLoading: (loading) => setState("loading", loading),
+    })
+    onCleanup(request.cancel)
+    return { scope, state, ...request }
+  })
+
+  const [backgroundPanelVisible, setBackgroundPanelVisible] = createSignal(false)
+  createEffect(() => {
+    const host = props.backgroundShellHost
+    if (!host || !backgroundScope()) return
+    // Cached session panels can stay mounted when another panel is shown.
+    let observing = true
+    const observer = new IntersectionObserver((entries) => {
+      if (observing) setBackgroundPanelVisible(entries.some((entry) => entry.isIntersecting))
+    })
+    observer.observe(host)
+    onCleanup(() => {
+      observing = false
+      observer.disconnect()
+      setBackgroundPanelVisible(false)
+    })
+  })
+
+  const backgroundVisible = () => {
+    const host = props.backgroundShellHost
+    return (
+      backgroundPanelVisible() && !!host?.isConnected && (host.checkVisibility?.({ visibilityProperty: true }) ?? true)
+    )
+  }
+
+  createEffect(() => {
+    const list = backgroundList()
+    if (!list || !backgroundPanelVisible()) return
+    onCleanup(
+      watchBackgroundShellRefresh({
+        interval: 15_000,
+        refresh: (reason) => {
+          if (backgroundVisible()) void list.refresh(reason, { quiet: reason === "poll" })
+        },
+        cancel: list.cancel,
+      }),
+    )
+
+    const event = sdk.event
+    if (!isBackgroundShellEventSource(event)) return
+    let eventRefresh: number | undefined
+    const handler = (event: BackgroundShellEvent) => {
+      if (event.properties?.info?.sessionID !== list.scope.sessionID || document.hidden || !backgroundVisible()) return
+      if (eventRefresh !== undefined) return
+      eventRefresh = window.setTimeout(() => {
+        eventRefresh = undefined
+        if (!document.hidden && backgroundVisible()) void list.refresh("event", { replace: true, quiet: true })
+      }, 100)
+    }
+    const offCreated = event.on("background.shell.created", handler)
+    const offUpdated = event.on("background.shell.updated", handler)
+    const offExited = event.on("background.shell.exited", handler)
+    onCleanup(() => {
+      window.clearTimeout(eventRefresh)
+      offCreated()
+      offUpdated()
+      offExited()
+    })
+  })
+
+  const refreshBackgroundShells = () => {
+    if (!document.hidden && backgroundVisible()) void backgroundList()?.refresh("manual", { replace: true })
+  }
+
+  const openBackgroundShell = (entry: BackgroundShellInfo) => {
+    const scope = backgroundScope()
+    if (!scope || entry.sessionID !== scope.sessionID) return
+    const initial = { ...entry }
+    const visible = () => backgroundScope() === scope && backgroundVisible()
+    dialog.showForOwner(() => (
+      <SessionBackgroundShellDialog
+        entry={initial}
+        visible={visible}
+        load={async (signal) => {
+          const items = await listBackgroundShells({ ...scope, signal })
+          const info = items.find((item) => item.id === initial.id)
+          if (!info) throw new Error("Background shell not found")
+          return info
+        }}
+        stop={async () => {
+          if (!visible()) return false
+          const stopped = await stopBackgroundShell({ ...scope, id: initial.id })
+          if (stopped && visible() && !document.hidden) {
+            void backgroundList()?.refresh("stop", { replace: true, quiet: true })
+          }
+          return stopped
+        }}
+      />
+    ))
+  }
+
   const showPromptToolbar = createMemo(
     () =>
       !!props.subagentTitle ||
       (childAgentMenu()?.entries.length ?? 0) > 0 ||
-      (platform.platform === "desktop" && backgroundShells().length > 0) ||
+      (backgroundList()?.state.entries.length ?? 0) > 0 ||
       !!visibleSubagentNavigation() ||
       skippedQuestionCount() > 0 ||
       showTodoHover(),
@@ -835,93 +959,6 @@ export function SessionComposerRegion(props: {
     console.debug(
       `[composer-scroll-to-latest] visible=${String(jumpToLatestVisible())} handler=${String(!!props.onScrollToBottom)} requested=${String(props.showJumpToLatest === true)} toolbar=${String(showPromptToolbar())} centeredNavigation=${String(!!visibleSubagentNavigation())}`,
     )
-  })
-
-  const refreshBackgroundShells = () => {
-    if (platform.remoteMode) {
-      backgroundRequest++
-      setBackgroundShells([])
-      setBackgroundShellsLoading(false)
-      console.info("[background-shell] refresh skipped reason=remote-mode")
-      return
-    }
-    const sessionID = route.params.id
-    if (!sessionID) {
-      setBackgroundShells([])
-      return
-    }
-    const request = ++backgroundRequest
-    setBackgroundShellsLoading(true)
-    void listBackgroundShells({
-      sdk,
-      platform,
-      auth: server.currentFor(domainFromDirectory(sdk.directory))?.http,
-      sessionID,
-    })
-      .then((items) => {
-        if (request !== backgroundRequest) return
-        setBackgroundShells(items)
-      })
-      .catch(() => {
-        if (request !== backgroundRequest) return
-        setBackgroundShells([])
-      })
-      .finally(() => {
-        if (request === backgroundRequest) setBackgroundShellsLoading(false)
-      })
-  }
-
-  const loadBackgroundShell = async (id: string) => {
-    if (platform.remoteMode) throw new Error("Background shells are unavailable in remote sessions")
-    const sessionID = route.params.id
-    if (!sessionID) throw new Error("Background shell session is not available")
-    const items = await listBackgroundShells({
-      sdk,
-      platform,
-      auth: server.currentFor(domainFromDirectory(sdk.directory))?.http,
-      sessionID,
-    })
-    const info = items.find((item) => item.id === id)
-    if (!info) throw new Error("Background shell not found")
-    setBackgroundShells(items)
-    return info
-  }
-
-  const stopSessionBackgroundShell = (id: string) => {
-    if (platform.remoteMode) return Promise.reject(new Error("Background shells are unavailable in remote sessions"))
-    return stopBackgroundShell({
-      sdk,
-      platform,
-      auth: server.currentFor(domainFromDirectory(sdk.directory))?.http,
-      id,
-    })
-  }
-
-  const openBackgroundShell = (entry: BackgroundShellInfo) => {
-    dialog.showForOwner(() => (
-      <SessionBackgroundShellDialog entry={entry} load={loadBackgroundShell} stop={stopSessionBackgroundShell} />
-    ))
-  }
-
-  createEffect(() => {
-    route.params.id
-    sdk.directory
-    setBackgroundShells([])
-    refreshBackgroundShells()
-  })
-
-  createEffect(() => {
-    const handler = () => refreshBackgroundShells()
-    const event = sdk.event
-    if (!isBackgroundShellEventSource(event)) return
-    const offCreated = event.on("background.shell.created", handler)
-    const offUpdated = event.on("background.shell.updated", handler)
-    const offExited = event.on("background.shell.exited", handler)
-    onCleanup(() => {
-      offCreated?.()
-      offUpdated?.()
-      offExited?.()
-    })
   })
 
   const openSkippedQuestions = () => {
@@ -1097,13 +1134,15 @@ export function SessionComposerRegion(props: {
                 <Show when={childAgentMenu()}>
                   {(menu) => <SessionChildAgentMenu entries={menu().entries} onOpen={menu().onOpen} />}
                 </Show>
-                <Show when={platform.platform === "desktop" && backgroundShells().length > 0}>
-                  <SessionBackgroundShellMenu
-                    entries={backgroundShells()}
-                    loading={backgroundShellsLoading()}
-                    onRefresh={refreshBackgroundShells}
-                    onOpen={openBackgroundShell}
-                  />
+                <Show when={backgroundList()?.state.entries.length ? backgroundList() : undefined} keyed>
+                  {(list) => (
+                    <SessionBackgroundShellMenu
+                      entries={list.state.entries}
+                      loading={list.state.loading}
+                      onRefresh={refreshBackgroundShells}
+                      onOpen={openBackgroundShell}
+                    />
+                  )}
                 </Show>
               </div>
               <Show when={visibleSubagentNavigation()} keyed>
