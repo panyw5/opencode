@@ -1,9 +1,11 @@
 import {
+  children,
   createContext,
   createEffect,
   createMemo,
   createSignal,
   For,
+  mergeProps,
   on,
   onCleanup,
   onMount,
@@ -14,12 +16,20 @@ import {
   type ParentProps,
 } from "solid-js"
 import { useGlobalSync } from "@/context/global-sync"
+import { focusCommandScope } from "@/context/command-focus"
 import { useLayout } from "@/context/layout"
+import type { SessionTabsTarget } from "@/context/session-tabs"
 import { usePlatform } from "@/context/platform"
 import { SDKProvider } from "@/context/sdk"
 import { SyncProvider } from "@/context/sync"
 import { ProjectMessageData } from "@/pages/directory-layout"
-import { emptyTimelineSlots, updateTimelineSlots, type TimelineSlot, type TimelineSlots } from "./keepalive-slots"
+import {
+  emptyTimelineSlots,
+  previewTimeline,
+  updateTimelineSlots,
+  type TimelineSlot,
+  type TimelineSlots,
+} from "./keepalive-slots"
 import type { TabReadingPosition } from "./measure"
 import type { MessageTimeline } from "./message-timeline"
 import type { SessionViewStatus } from "../session-render-state"
@@ -34,14 +44,36 @@ type TimelinePage = Omit<
 
 type TabView = { mounted?: TimelineSlot; position?: TabReadingPosition }
 
+type FrameProps = {
+  sessionID?: string
+  mobileTab: string
+  historyPhase: string
+  renderPhase: string
+  panelWidth: string
+  resizing: boolean
+  left: number
+  right: number
+  onClick: (event: MouseEvent) => void
+  onHover: (event: MouseEvent) => void
+  onContextMenu: (event: MouseEvent) => void
+  header: JSX.Element
+  mobile: JSX.Element
+  overlay: JSX.Element
+  floats: JSX.Element
+  composer: JSX.Element
+  side: JSX.Element
+  footer: JSX.Element
+}
+
 // One owner per application window. Tabs own small bookmarks until close,
 // whereas only the five most recently selected views own mounted renderers.
-export function createSessionViews() {
+export function createSessionViews(pending: () => SessionTabsTarget | undefined) {
   const layout = useLayout()
   const sync = useGlobalSync()
   const desktop = usePlatform().platform === "desktop"
   const open = createMemo(() => new Set(layout.sessionBar.all().map((tab) => tab.id)))
   const [page, setPage] = createSignal<TimelinePage>()
+  const [frame, setFrame] = createSignal<FrameProps>()
   const tabs = new Map<string, TabView>()
   const active = createMemo(() => page()?.target)
   let version = sync.version
@@ -54,10 +86,18 @@ export function createSessionViews() {
     const next = updateTimelineSlots(previous, { active: active(), enabled: desktop, open: open() })
     if (next.activeKey !== previous.activeKey) {
       const hit = previous.entries.some(({ slot }) => slot.key === next.activeKey)
-      console.debug(`[timeline-keepalive] switch key=${next.activeKey ?? "none"} hit=${hit} size=${next.entries.length}`)
+      console.debug(
+        `[timeline-keepalive] switch key=${next.activeKey ?? "none"} hit=${hit} size=${next.entries.length}`,
+      )
     }
     return next
   }, emptyTimelineSlots)
+
+  const preview = createMemo(() => {
+    const target = pending()
+    if (target?.type !== "session" || status(target.directory, target.id) !== "mounted") return
+    return previewTimeline(state(), target, tabs.get(target.id)?.mounted)
+  })
 
   createEffect(
     on(open, (ids) => {
@@ -69,7 +109,7 @@ export function createSessionViews() {
     const slot = props.slot
     const { component: Timeline } = untrack(page)!
     const current = createMemo(() => (active()?.key === slot.key ? page() : undefined))
-    const visible = () => !!current()
+    const visible = () => (preview() ? preview() === slot : !!current())
     // Background views retain immutable display inputs, never the old page's
     // handlers or its reactive route. Rebinding supplies the new page actions.
     function snapshot<T>(read: (input: TimelinePage) => T) {
@@ -111,7 +151,7 @@ export function createSessionViews() {
           {...current()!}
           sessionID={slot.sessionID}
           sessionKey={slot.key}
-          active={visible()}
+          active={!!current()}
           userMessages={users()}
           navigationState={navigation}
           centered={centered()}
@@ -124,8 +164,8 @@ export function createSessionViews() {
   }
 
   function Provider(props: ParentProps) {
-    // Solid owns this subtree above the keyed directory route. The outlet only
-    // moves the existing element into the current session panel.
+    // The frame and every retained timeline stay connected across directory
+    // changes. The route owns the controls inserted around the timeline.
     const slots = createMemo(() => state().entries.map((entry) => entry.slot))
     const directories = createMemo(() => [...new Set(slots().map((slot) => slot.directory))])
     const host = (
@@ -145,7 +185,63 @@ export function createSessionViews() {
         </For>
       </div>
     )
-    return <Context.Provider value={{ host, attach, status, remember, position }}>{props.children}</Context.Provider>
+    let root!: HTMLDivElement
+    let panel!: HTMLDivElement
+    const shell = (
+      <div
+        ref={root}
+        data-component={frame() ? "session-page" : undefined}
+        inert={!!preview()}
+        data-mobile-tab={frame()?.mobileTab}
+        data-session-id={frame()?.sessionID}
+        data-history-phase={frame()?.historyPhase}
+        data-render-phase={frame()?.renderPhase}
+        onClick={(e) => frame()?.onClick(e)}
+        onMouseOver={(e) => frame()?.onHover(e)}
+        onContextMenu={(e) => frame()?.onContextMenu(e)}
+        class="relative bg-background-stronger size-full overflow-hidden flex-col"
+        style={{ display: frame() ? "flex" : "none" }}
+      >
+        {frame()?.header}
+        <div data-slot="session-workspace" class="flex-1 min-h-0 flex flex-col md:flex-row">
+          {frame()?.mobile}
+          <div
+            ref={panel}
+            data-slot="session-main-panel"
+            data-command-scope="session"
+            tabIndex={-1}
+            onPointerDown={(e) => {
+              if (e.button === 0 && !e.defaultPrevented) focusCommandScope(e.currentTarget, e.target)
+            }}
+            class="@container relative shrink-0 flex flex-col min-h-0 h-full bg-background-stronger flex-1 md:flex-none outline-none"
+            classList={{ "will-change-[width]": !frame()?.resizing }}
+            style={{
+              width: frame()?.panelWidth,
+              transition: frame()?.resizing ? undefined : "width 300ms cubic-bezier(0.16, 1, 0.3, 1)",
+              "--session-inset-left": `${frame()?.left ?? 0}px`,
+              "--session-inset-right": `${frame()?.right ?? 0}px`,
+            }}
+          >
+            <div class="relative flex-1 min-h-0">
+              <div class="absolute inset-0 overflow-hidden">
+                {host}
+                {frame()?.overlay}
+              </div>
+              {frame()?.floats}
+            </div>
+            {frame()?.composer}
+          </div>
+          {frame()?.side}
+        </div>
+        {frame()?.footer}
+      </div>
+    )
+    return (
+      <Context.Provider value={{ root, panel, setFrame, attach, status, remember, position }}>
+        {shell}
+        {props.children}
+      </Context.Provider>
+    )
   }
   function attach(input: TimelinePage) {
     setPage(input)
@@ -161,11 +257,13 @@ export function createSessionViews() {
     if (tab) tab.position = value
   }
   const position = (id: string) => tabs.get(id)?.position
-  return { Provider, status }
+  return { Provider, status, preview }
 }
 
 const Context = createContext<{
-  host: JSX.Element
+  root: HTMLDivElement
+  panel: HTMLDivElement
+  setFrame: import("solid-js").Setter<FrameProps | undefined>
   attach: (input: TimelinePage) => void
   status: ReturnType<typeof createSessionViews>["status"]
   remember: (id: string, value: TabReadingPosition | undefined) => void
@@ -181,5 +279,44 @@ export function useSessionViews() {
 export function TimelineOutlet(props: TimelinePage) {
   const views = useSessionViews()
   onMount(() => views.attach(props))
-  return views.host
+  return null
+}
+
+export function SessionFrame(props: FrameProps) {
+  const views = useSessionViews()
+  // Resolve under the routed owner so effects, event listeners and project
+  // contexts are disposed with that route, even though the DOM frame survives.
+  const header = children(() => props.header)
+  const mobile = children(() => props.mobile)
+  const overlay = children(() => props.overlay)
+  const floats = children(() => props.floats)
+  const composer = children(() => props.composer)
+  const side = children(() => props.side)
+  const footer = children(() => props.footer)
+  const frame = mergeProps(props, {
+    get header() {
+      return header()
+    },
+    get mobile() {
+      return mobile()
+    },
+    get overlay() {
+      return overlay()
+    },
+    get floats() {
+      return floats()
+    },
+    get composer() {
+      return composer()
+    },
+    get side() {
+      return side()
+    },
+    get footer() {
+      return footer()
+    },
+  })
+  views.setFrame(frame)
+  onCleanup(() => views.setFrame((current) => (current === frame ? undefined : current)))
+  return null
 }

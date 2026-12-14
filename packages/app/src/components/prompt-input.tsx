@@ -461,7 +461,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   let composerElement: HTMLDivElement | undefined
   onMount(() => {
     if (!composerElement) return
-    setComposerSize("width", composerElement.clientWidth)
+    if (typeof ResizeObserver === "undefined") {
+      setComposerSize("width", composerElement.clientWidth)
+      return
+    }
     const observer = new ResizeObserver(([entry]) => {
       if (!entry) return
       setComposerSize("width", entry.contentRect.width)

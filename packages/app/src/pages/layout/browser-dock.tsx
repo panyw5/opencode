@@ -1,4 +1,4 @@
-import { createEffect, onCleanup, onMount } from "solid-js"
+import { createEffect, createMemo, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
 import { BrowserPanel } from "@/pages/session/browser-panel"
@@ -6,12 +6,14 @@ import { browserDockBounds } from "@/browser/dock"
 import type { BrowserBounds } from "@/browser/types"
 
 export function BrowserDock(props: { opened: boolean }) {
+  // The JSX prop getter can create a computation, so read it under the component owner.
+  const opened = createMemo(() => props.opened)
   const [state, setState] = createStore({ bounds: undefined as BrowserBounds | undefined })
   let anchor: Element | null = null
   let frame: number | undefined
   const resize = new ResizeObserver(() => sync())
   const sync = () => {
-    if (!props.opened) return
+    if (!opened()) return
     const next = document.querySelector("[data-browser-dock-anchor]")
     if (next !== anchor) {
       resize.disconnect()
@@ -30,8 +32,8 @@ export function BrowserDock(props: { opened: boolean }) {
     })
   }
   createEffect(() => {
-    console.debug(`[browser-dock] opened=${props.opened}`)
-    if (!props.opened) setState("bounds", undefined)
+    console.debug(`[browser-dock] opened=${opened()}`)
+    if (!opened()) setState("bounds", undefined)
     schedule()
   })
   onMount(() => {
@@ -62,7 +64,7 @@ export function BrowserDock(props: { opened: boolean }) {
       <div
         data-component="browser-dock"
         class="fixed z-20"
-        classList={{ hidden: !props.opened || !state.bounds }}
+        classList={{ hidden: !opened() || !state.bounds }}
         style={{
           left: `${state.bounds?.x ?? 0}px`,
           top: `${state.bounds?.y ?? 0}px`,
@@ -70,7 +72,7 @@ export function BrowserDock(props: { opened: boolean }) {
           height: `${state.bounds?.height ?? 0}px`,
         }}
       >
-        <BrowserPanel opened={props.opened && !!state.bounds} />
+        <BrowserPanel opened={opened() && !!state.bounds} />
       </div>
     </Portal>
   )

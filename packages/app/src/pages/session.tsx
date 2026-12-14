@@ -19,7 +19,6 @@ import { createMediaQuery } from "@solid-primitives/media"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { useLocal } from "@/context/local"
 import { useSessionTabs } from "@/context/session-tabs"
-import { focusCommandScope } from "@/context/command-focus"
 import { selectionFromLines, useFile, type FileSelection, type SelectedLineRange } from "@/context/file"
 import { createStore } from "solid-js/store"
 import { ResizeHandle } from "@opencode-ai/ui/resize-handle"
@@ -93,7 +92,7 @@ import {
   shouldFocusTerminalOnKeyDown,
 } from "@/pages/session/helpers"
 import { MessageTimeline, type MessageTimelineViewport } from "@/pages/session/timeline/message-timeline"
-import { TimelineOutlet, useSessionViews } from "@/pages/session/timeline/keepalive"
+import { SessionFrame, TimelineOutlet, useSessionViews } from "@/pages/session/timeline/keepalive"
 import { PRESENTATION_SOURCE_EVENT, type PresentationSourceRequest } from "@/pages/session/presentation-source"
 import { markdownHeadingLine } from "@/pages/session/markdown-heading-line"
 import { type DiffStyle, SessionReviewTab, type SessionReviewTabProps } from "@/pages/session/review-tab"
@@ -277,7 +276,8 @@ export default function Page() {
   // Gap between the panel edges and the centered content column, measured off
   // the rendered timeline rows. Drives the rail mark lengths, the content's
   // reserved side padding, and the status pill's compact fallback.
-  const [contentGapHost, setContentGapHost] = createSignal<HTMLDivElement | undefined>()
+  const views = useSessionViews()
+  const contentGapHost = () => views.panel
   const contentGap = createSessionContentGap(contentGapHost)
   const [statusWidth, setStatusWidth] = createStore({ expanded: 172, compact: 56 })
   const [statusCompact, setStatusCompact] = createSignal(false)
@@ -738,7 +738,6 @@ export default function Page() {
   })
   // Draft readiness is not permission to mount a timeline during a route transition.
   const timelineKey = createMemo(() => (params.id && messagesReady() ? sessionKey() : undefined))
-  const views = useSessionViews()
   const [sessionRenderState, setSessionRenderState] = createSignal(initialSessionRenderState)
   // The session whose first submission is still in flight renders its optimistic message, not a loading overlay.
   // A failed entry has no optimistic message left, so it must not suppress loading states.
@@ -1030,7 +1029,6 @@ export default function Page() {
     >,
   })
 
-  let root: HTMLDivElement | undefined
   let refreshFrame: number | undefined
   let refreshTimer: number | undefined
   let refreshRun = 0
@@ -1488,8 +1486,7 @@ export default function Page() {
   })
 
   createEffect(() => {
-    const el = root
-    if (!el) return
+    const el = views.root
     const over = (e: PointerEvent) => watchLag("hover", e.target)
     const down = (e: PointerEvent) => watchLag("down", e.target)
     const click = (e: MouseEvent) => watchLag("click", e.target)
@@ -2831,26 +2828,20 @@ export default function Page() {
     const saved = id && views.position(id)
     if (saved && restoreViewport(key, "reading")) {
       viewport.restore(saved)
-      console.debug(`[session] viewport-reading-restore key=${key} top=${Math.round(el.scrollTop)} resumed=${resumed}`)
+      console.debug(`[session] viewport-reading-restore key=${key} top=${Math.round(saved.top)} resumed=${resumed}`)
     }
     if (resumed && id) {
       viewportState.cancelInitial()
       viewportState.until = 0
-      // Reattaching a host can reset its native scrollTop. The tab owns the
-      // reading intent even while the browser has no layout for the element.
+      // Restore intent now. The timeline applies the offset after measurement.
       const kind = saved ? "reading" : "live"
-      if (!saved && restoreViewport(key, kind)) el.scrollTop = el.scrollHeight
-      const top = el.scrollTop
-      const gap = el.scrollHeight - el.clientHeight - top
+      if (!saved) restoreViewport(key, kind)
       dispatchSessionRender({ type: "keepalive-resume", sessionID: id, sessionKey: key })
       markSessionProfile(id, "keepalive-resume", `intent=${kind}`)
-      console.debug(
-        `[timeline-keepalive] resume key=${key} intent=${kind} top=${Math.round(top)} gap=${Math.round(gap)}`,
-      )
+      console.debug(`[timeline-keepalive] resume key=${key} intent=${kind}`)
     }
     debug("scroll-ref", el)
-    scheduleScrollState(el)
-    fill()
+    if (historyMore()) fill()
 
     if (key && messagesReady() && !resumed) {
       viewportState.initialKey = key
@@ -3632,22 +3623,20 @@ export default function Page() {
   })
 
   return (
-    <div
-      ref={(el) => {
-        root = el
-      }}
-      data-component="session-page"
-      data-mobile-tab={store.mobileTab}
-      data-session-id={params.id}
-      data-history-phase={params.id ? (sync.session.revert.operation(params.id)?.phase ?? "idle") : "idle"}
-      data-render-phase={sessionRenderState().phase}
+    <SessionFrame
+      mobileTab={store.mobileTab}
+      sessionID={params.id}
+      historyPhase={params.id ? (sync.session.revert.operation(params.id)?.phase ?? "idle") : "idle"}
+      renderPhase={sessionRenderState().phase}
       onClick={handleFileLinkClick}
-      onMouseOver={handleFileLinkHover}
+      onHover={handleFileLinkHover}
       onContextMenu={handleFileLinkContextMenu}
-      class="relative bg-background-stronger size-full overflow-hidden flex flex-col"
-    >
-      <SessionHeader />
-      <div data-slot="session-workspace" class="flex-1 min-h-0 flex flex-col md:flex-row">
+      panelWidth={sessionPanelWidth()}
+      resizing={size.active()}
+      left={railPadLeft()}
+      right={statusPadRight()}
+      header={<SessionHeader />}
+      mobile={
         <Show when={!isDesktop() && !!params.id}>
           <Tabs value={store.mobileTab} class="h-auto" data-slot="session-mobile-tabs">
             <Tabs.List>
@@ -3673,28 +3662,9 @@ export default function Page() {
           </Tabs>
         </Show>
 
-        {/* Session panel */}
-        <div
-          ref={setContentGapHost}
-          data-slot="session-main-panel"
-          data-command-scope="session"
-          tabIndex={-1}
-          onPointerDown={(event) => {
-            if (event.button === 0 && !event.defaultPrevented) focusCommandScope(event.currentTarget, event.target)
-          }}
-          classList={{
-            "@container relative shrink-0 flex flex-col min-h-0 h-full bg-background-stronger flex-1 md:flex-none outline-none": true,
-            "will-change-[width]": !size.active(),
-          }}
-          style={{
-            width: sessionPanelWidth(),
-            transition: size.active() ? undefined : "width 300ms cubic-bezier(0.16, 1, 0.3, 1)",
-            "--session-inset-left": `${String(railPadLeft())}px`,
-            "--session-inset-right": `${String(statusPadRight())}px`,
-          }}
-        >
-          <div class="relative flex-1 min-h-0">
-            <div class="absolute inset-0 overflow-hidden">
+      }
+      overlay={
+        <>
               <TimelineOutlet
                 component={MessageTimeline}
                 target={timelineTarget()}
@@ -3825,7 +3795,10 @@ export default function Page() {
                   </div>
                 </div>
               </Show>
-            </div>
+        </>
+      }
+      floats={
+        <>
             {/* New sessions also need the task picker before their first message. */}
             <Show when={platform.platform === "desktop"}>
               <SessionStatusFloat
@@ -3884,8 +3857,10 @@ export default function Page() {
                 onVerifierModelChange={updateVerifierModel}
               />
             </Show>
-          </div>
-
+        </>
+      }
+      composer={
+        <>
           <SessionComposerRegion
             backgroundShellHost={contentGapHost()}
             state={composer}
@@ -3987,8 +3962,9 @@ export default function Page() {
               />
             </div>
           </Show>
-        </div>
-
+        </>
+      }
+      side={
         <SessionSidePanel
           canReview={canReview}
           draftReviewPanel={() => (
@@ -4011,8 +3987,9 @@ export default function Page() {
           focusReviewDiff={focusReviewDiff}
           size={size}
         />
-      </div>
-
+      }
+      footer={
+        <>
       <Show when={!platform.remoteMode}>
         <TerminalPanel />
       </Show>
@@ -4073,6 +4050,8 @@ export default function Page() {
           </DropdownMenu.Content>
         </DropdownMenu.Portal>
       </DropdownMenu>
-    </div>
+        </>
+      }
+    />
   )
 }

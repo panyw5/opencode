@@ -28,9 +28,9 @@ import {
 } from "./measure"
 
 test("a remounted tab keeps its row offset through the first width measurement", () => {
-  const root = { scrollTop: 0 }
   const saved = { top: 7000, anchor: { key: "row", offset: -100 } }
-  const anchor = restoreTabPosition(root, saved, (key) => ({ key, start: 9409, size: 180 }))
+  const { top, anchor } = restoreTabPosition(saved, (key) => ({ key, start: 9409, size: 180 }), 10000)
+  const root = { scrollTop: top }
   expect(root.scrollTop).toBe(9509)
   expect(anchor).toBeDefined()
   root.scrollTop += virtualViewportAnchorCorrection({
@@ -43,11 +43,11 @@ test("a remounted tab keeps its row offset through the first width measurement",
 })
 
 test("a missing tab anchor falls back to the saved scroll position, including zero", () => {
-  const root = { scrollTop: 900 }
-  expect(restoreTabPosition(root, { top: 320, anchor: { key: "gone", offset: -4 } }, () => undefined)).toBeUndefined()
-  expect(root.scrollTop).toBe(320)
-  expect(restoreTabPosition(root, { top: 0 }, () => undefined)).toBeUndefined()
-  expect(root.scrollTop).toBe(0)
+  expect(restoreTabPosition({ top: 320, anchor: { key: "gone", offset: -4 } }, () => undefined, 900)).toEqual({
+    top: 320,
+  })
+  expect(restoreTabPosition({ top: 0 }, () => undefined, 900)).toEqual({ top: 0 })
+  expect(restoreTabPosition({ top: 320 }, () => undefined, 200)).toEqual({ top: 200 })
 })
 
 test("observer samples refresh only when metadata is stale and reject invalid sizes", () => {

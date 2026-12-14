@@ -86,19 +86,17 @@ export type VirtualAnchorItem = {
 export type TabReadingPosition = { top: number; anchor?: Pick<ViewportAnchor, "key" | "offset"> }
 
 export function restoreTabPosition(
-  root: Pick<HTMLElement, "scrollTop">,
   { top, anchor }: TabReadingPosition,
   itemByKey: (key: string) => VirtualAnchorItem | undefined,
-): ViewportAnchor | undefined {
+  maxTop: number,
+): { top: number; anchor?: ViewportAnchor } {
   const item = anchor && itemByKey(anchor.key)
-  if (!anchor || !item) {
-    root.scrollTop = top
-    return
-  }
-  root.scrollTop = item.start - anchor.offset
+  const offset = item && anchor ? item.start - anchor.offset : top
+  const scrollTop = Math.max(0, Math.min(offset, maxTop))
+  if (!anchor || !item) return { top: scrollTop }
   // Seed the first measurement pass with the saved row. Its estimated start
   // can change once the virtualizer learns the actual viewport width.
-  return { ...anchor, scrollTop: root.scrollTop, programmaticDelta: 0 }
+  return { top: scrollTop, anchor: { ...anchor, scrollTop, programmaticDelta: 0 } }
 }
 
 export function resolveObserverMeasurement(input: {

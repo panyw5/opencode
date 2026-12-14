@@ -2629,7 +2629,6 @@ export default function Layout(props: ParentProps) {
     if (!matched) throw new Error(`Timed out selecting server ${key}`)
   }
 
-  const views = createSessionViews()
   const sessionTabs = createSessionTabsCoordinator({
     store: {
       all: layout.sessionBar.all,
@@ -2648,13 +2647,10 @@ export default function Layout(props: ParentProps) {
       return child.session.find((item) => item.id === tab.id)?.parentID
     },
     prepare: prepareSessionTabsTarget,
-    // Let the browser paint the optimistic tab highlight before synchronous
-    // route/directory teardown and timeline mount take over the main thread.
+    // A retained cross-project view paints with the tab highlight. Project
+    // controls bind after that paint. Same-project activation stays synchronous.
     yieldPaint(target) {
-      if (target.type === "session" && views.status(target.directory, target.id) !== "cold") {
-        console.debug(`[session-tabs] skip yield-paint cached sid=${target.id}`)
-        return
-      }
+      if (target.type === "session" && views.status(target.directory, target.id) !== "cold" && !views.preview()) return
       if (typeof requestAnimationFrame !== "function") return Promise.resolve()
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return Promise.resolve()
       const started = performance.now()
@@ -2721,6 +2717,7 @@ export default function Layout(props: ParentProps) {
     scheduleTimeout: (run, ms) => setTimeout(run, ms),
     cancelTimeout: (timer) => clearTimeout(timer),
   })
+  const views = createSessionViews(sessionTabs.pendingTarget)
   const stopSessionLifecycle = onSessionLifecycle((event) => {
     const tab = {
       directory: event.directory,

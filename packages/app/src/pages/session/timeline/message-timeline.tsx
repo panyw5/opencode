@@ -1592,6 +1592,12 @@ export function MessageTimeline(props: {
     const resumed = wasDeactivated && firstLayoutSettled()
     wasDeactivated = false
     console.debug(`[timeline] viewport-bind sid=${id} resumed=${resumed}`)
+
+    let viewportInitialized = false
+    let pendingRestore: TabReadingPosition | undefined
+    let frame: number | undefined
+    let fallbackFrame: number | undefined
+
     // The host restores scroll intent against the preserved DOM before fresh
     // estimates change the extent. Bind only once per activation.
     const release = props.bindViewport(
@@ -1604,8 +1610,7 @@ export function MessageTimeline(props: {
           if (item) return { key: String(item.key), offset: item.start - top }
         },
         restore: (position) => {
-          content.style.height = `${virtualizer.getTotalSize()}px`
-          viewportAnchor = restoreTabPosition(root, position, anchorItem)
+          pendingRestore = position
         },
         prepareNavigation: (target) => {
           if (isCurrent()) prepareMessageNavigation(target)
@@ -1626,47 +1631,194 @@ export function MessageTimeline(props: {
       measurementBatchPending = true
       queueMeasurementPass()
     }
-    const observer = new ResizeObserver((entries) => {
-      if (!isCurrent()) return
-      const entry = entries[0]
-      if (!entry) return
-      const border = entry.borderBoxSize?.[0]
-      updateViewportSize(border?.inlineSize ?? entry.contentRect.width, border?.blockSize ?? entry.contentRect.height)
-    })
-    observer.observe(root, { box: "border-box" })
-    const rows = (rowObserver = new ResizeObserver((entries) => {
-      if (!isCurrent()) return
-      for (const entry of entries) {
-        const element = entry.target as HTMLElement
-        const key = elementRowKey.get(element)
-        const size = heightFromResizeObserverEntry(entry)
-        if (key && size !== undefined) scheduleObserverMeasurement(key, element, size)
-      }
-    }))
-    for (const element of rowElements.values()) rows.observe(element, { box: "border-box" })
 
-    const top = root.scrollTop
-    scrollLedger.reset(top)
-    programmaticScrollDelta = 0
-    batch(() => {
-      updateViewportSize(root.clientWidth, root.clientHeight)
-      reportVirtualOffset?.(top, false)
-      const range = virtualizer.range
-      setVisibleRange({ start: range?.startIndex ?? -1, end: range?.endIndex ?? -1 })
-      setViewportReady(true)
-    })
-    // updateViewportSize runs before canLayout() becomes true. Flush the
-    // pending width correction even when every visible row hits the cache.
-    if (viewportAnchor) {
-      console.debug(`[timeline] resume measurement sid=${id} pending=${measurementBatchPending}`)
-      queueMeasurementPass()
+    const runInitialWarmRestore = () => {
+      // Initial setup does not know the viewport width and accepts cached rows
+      // provisionally. Preserve compatible itemSizeCache entries; a full
+      // measure() would otherwise discard every valid cached height on each
+      // mount and defeat the row cache. Rebuild only when at least one restored
+      // measurement came from a meaningfully different width.
+      const incompatibleWidths = initialMeasurements.filter((item) => {
+        const cached = timelineRowCache.get(String(item.key))
+        return cached && !timelineMeasurementsMatchWidth(cached.width, estimatorWidth())
+      })
+      const cachedWidthCompatible = incompatibleWidths.length === 0
+      if (!cachedWidthCompatible) {
+        // Leaving stale offscreen widths in the shared cache would invalidate
+        // every later warm return, even after visible rows have been repaired.
+        for (const item of incompatibleWidths) timelineRowCache.evict(String(item.key))
+        virtualizer.measure()
+        console.debug(`[timeline] cache-invalidate sid=${sessionID()} reason=width rows=${incompatibleWidths.length}`)
+      }
+      // Cache hits resolve in microtasks, before the browser's first paint. Keep
+      // cold/prefetched data covered, but do not animate a spinner over a fully
+      // restored viewport just to wait for three otherwise identical frames.
+      queueMicrotask(() => {
+        if (!isCurrent()) return
+        const id = sessionID()
+        const empty = () =>
+          !!id &&
+          timelineRows().length === 0 &&
+          sessionMessages().length === 0 &&
+          sync.data.session_history?.[id]?.complete === true
+        if ((!hasCachedMeasurements && !empty()) || !cachedWidthCompatible) {
+          console.debug(`[timeline] warm-restore miss sid=${sessionID()} reason=measurements`)
+          return
+        }
+        const state = props.navigationState()
+        if (state.sessionKey !== ownerSessionKey) return
+        const token = currentNavigationToken()
+        if (state.following) {
+          if (virtualContent) {
+            const nextHeight = `${virtualizer.getTotalSize()}px`
+            if (virtualContent.style.height !== nextHeight) virtualContent.style.height = nextHeight
+          }
+          applyPosition(root, root.scrollHeight - root.clientHeight, "initial", token)
+        } else if (state.target?.kind === "message" || state.target?.kind === "anchor") {
+          positionMessage(state.target.id, "layout")
+        } else if (state.target?.kind !== "reading") {
+          return
+        }
+        queueMicrotask(() => {
+          if (!isCurrent()) return
+          const current = props.navigationState()
+          if (current.sessionKey !== token.sessionKey || current.generation !== token.generation) return
+          const hydrated = hydrateCachedViewportTools(root)
+          if (hydrated) console.debug(`[timeline] warm-tools sid=${id} hydrated=${hydrated}`)
+          const heights = new Map(initialMeasurements.map((item) => [String(item.key), item.size]))
+          const inspection = empty()
+            ? { ready: true, reason: "empty-session", repairs: [] }
+            : inspectCachedTimelineLayout(root, (key) => heights.get(key))
+          const ready = inspection.ready
+          const bottom =
+            !props.navigationState().following || Math.abs(root.scrollHeight - root.clientHeight - root.scrollTop) <= 1
+          const positioned =
+            current.target?.kind === "live" || current.target?.kind === "reading" || current.phase === "settled"
+          console.debug(
+            `[timeline] warm-restore ${ready && bottom && positioned ? "hit" : "miss"} sid=${sessionID()} ready=${ready} bottom=${bottom} positioned=${positioned} reason=${inspection.reason}`,
+          )
+          if (inspection.repairs.length) {
+            // Finish every DOM read above before invalidating geometry and writing repairs.
+            for (const repair of inspection.repairs) {
+              const index = timelineIndexByKey().get(repair.key)
+              if (index === undefined) continue
+              timelineRowCache.evict(repair.key)
+              virtualizer.itemSizeCache.delete(repair.key)
+              const measured = rowHeightHandlers.get(repair.key)?.(repair.height) ?? repair.height
+              virtualizer.resizeItem(index, measured)
+              console.debug(`[timeline] cache-repair sid=${id} key=${repair.key} height=${measured}`)
+            }
+          }
+          if (ready && bottom && positioned) props.onWarmReady?.(ownerSessionKey)
+        })
+      })
     }
-    // Initial parent positioning may write without delivering a scroll event.
-    const frame = requestAnimationFrame(() => {
-      if (!isCurrent()) return
-      if (!virtualizer.isScrolling) reportVirtualOffset?.(root.scrollTop, false)
-    })
-    schedulePrewarm()
+
+    const initializeViewport = (width: number, height: number) => {
+      if (viewportInitialized || !isCurrent()) return
+      viewportInitialized = true
+      if (fallbackFrame !== undefined) {
+        cancelAnimationFrame(fallbackFrame)
+        fallbackFrame = undefined
+      }
+
+      const state = props.navigationState()
+      const navigating = !!activeNavigation()
+      const restore = navigating ? undefined : pendingRestore
+      pendingRestore = undefined
+      if (navigating) viewportAnchor = undefined
+
+      // Read all viewport geometry once while layout is clean, then perform at
+      // most one scrollTop write before flipping viewportReady.
+      const clientHeight = root.clientHeight || height
+      let scrollHeight = root.scrollHeight
+      let top = root.scrollTop
+      const maxTop = Math.max(0, scrollHeight - clientHeight)
+
+      if (restore) {
+        const size = virtualizer.getTotalSize()
+        if (content.style.height !== `${size}px`) {
+          content.style.height = `${size}px`
+          scrollHeight = Math.max(clientHeight, size)
+        }
+        const result = restoreTabPosition(restore, anchorItem, scrollHeight - clientHeight)
+        viewportAnchor = result.anchor
+        if (Math.abs(result.top - top) > 0.5) root.scrollTop = result.top
+        top = result.top
+      } else if (resumed && state.sessionKey === ownerSessionKey && state.following && !navigating) {
+        // Content may have grown while the view was inactive.
+        if (Math.abs(maxTop - top) > 0.5) root.scrollTop = maxTop
+        top = maxTop
+      }
+
+      scrollLedger.reset(top)
+      programmaticScrollDelta = 0
+      batch(() => {
+        updateViewportSize(width, height)
+        reportVirtualOffset?.(top, false)
+        const range = virtualizer.range
+        setVisibleRange({ start: range?.startIndex ?? -1, end: range?.endIndex ?? -1 })
+        setViewportReady(true)
+      })
+      props.onScheduleScrollState(root, { scrollTop: top, scrollHeight, clientHeight })
+
+      // updateViewportSize runs before canLayout() becomes true. Flush the
+      // pending width correction even when every visible row hits the cache.
+      if (viewportAnchor) {
+        console.debug(`[timeline] resume measurement sid=${id} pending=${measurementBatchPending}`)
+        queueMeasurementPass()
+      }
+      schedulePrewarm()
+      if (!resumed) runInitialWarmRestore()
+    }
+
+    let observer: ResizeObserver | undefined
+    let rows: ResizeObserver | undefined
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver((entries) => {
+        if (!isCurrent()) return
+        const entry = entries[0]
+        if (!entry) return
+        const border = entry.borderBoxSize?.[0]
+        const width = border?.inlineSize ?? entry.contentRect.width
+        const height = border?.blockSize ?? entry.contentRect.height
+        if (!viewportInitialized) {
+          if (width <= 0 || height <= 0) return
+          initializeViewport(width, height)
+          return
+        }
+        updateViewportSize(width, height)
+      })
+      observer.observe(root, { box: "border-box" })
+      rows = rowObserver = new ResizeObserver((entries) => {
+        if (!isCurrent()) return
+        for (const entry of entries) {
+          const element = entry.target as HTMLElement
+          const key = elementRowKey.get(element)
+          const size = heightFromResizeObserverEntry(entry)
+          if (key && size !== undefined) scheduleObserverMeasurement(key, element, size)
+        }
+      })
+      for (const element of rowElements.values()) rows.observe(element, { box: "border-box" })
+      // Initial parent positioning may write without delivering a scroll event;
+      // defer fallback measurement past the first frame's ResizeObserver pass.
+      frame = requestAnimationFrame(() => {
+        frame = undefined
+        if (!isCurrent()) return
+        if (!viewportInitialized) {
+          fallbackFrame = requestAnimationFrame(() => {
+            fallbackFrame = undefined
+            if (!isCurrent() || viewportInitialized) return
+            initializeViewport(root.clientWidth, root.clientHeight)
+          })
+          return
+        }
+        if (!virtualizer.isScrolling) reportVirtualOffset?.(root.scrollTop, false)
+      })
+    } else {
+      initializeViewport(root.clientWidth, root.clientHeight)
+    }
+
     if (renderOverscan() < normalTimelineOverscan) {
       overscanTimer = window.setTimeout(() => {
         overscanTimer = undefined
@@ -1676,13 +1828,15 @@ export function MessageTimeline(props: {
 
     onCleanup(() => {
       activation = undefined
+      pendingRestore = undefined
       setViewportReady(false)
       release()
       console.debug(`[timeline] viewport-release sid=${id}`)
-      observer.disconnect()
-      rows.disconnect()
+      observer?.disconnect()
+      rows?.disconnect()
       rowObserver = undefined
-      cancelAnimationFrame(frame)
+      if (frame !== undefined) cancelAnimationFrame(frame)
+      if (fallbackFrame !== undefined) cancelAnimationFrame(fallbackFrame)
       clearOffsetReset()
       tailFollow.cancel("deactivate")
       bottomElasticity.cancel()
@@ -1706,83 +1860,6 @@ export function MessageTimeline(props: {
       prewarmTimer = undefined
       cancelPrewarmIdle?.()
       cancelPrewarmIdle = undefined
-    })
-    if (resumed) return
-    // Initial setup does not know the viewport width and accepts cached rows
-    // provisionally. Preserve compatible itemSizeCache entries; a full
-    // measure() would otherwise discard every valid cached height on each
-    // mount and defeat the row cache. Rebuild only when at least one restored
-    // measurement came from a meaningfully different width.
-    const incompatibleWidths = initialMeasurements.filter((item) => {
-      const cached = timelineRowCache.get(String(item.key))
-      return cached && !timelineMeasurementsMatchWidth(cached.width, estimatorWidth())
-    })
-    const cachedWidthCompatible = incompatibleWidths.length === 0
-    if (!cachedWidthCompatible) {
-      // Leaving stale offscreen widths in the shared cache would invalidate
-      // every later warm return, even after visible rows have been repaired.
-      for (const item of incompatibleWidths) timelineRowCache.evict(String(item.key))
-      virtualizer.measure()
-      console.debug(`[timeline] cache-invalidate sid=${sessionID()} reason=width rows=${incompatibleWidths.length}`)
-    }
-    // Cache hits resolve in microtasks, before the browser's first paint. Keep
-    // cold/prefetched data covered, but do not animate a spinner over a fully
-    // restored viewport just to wait for three otherwise identical frames.
-    queueMicrotask(() => {
-      if (!isCurrent()) return
-      const id = sessionID()
-      const empty = () =>
-        !!id &&
-        timelineRows().length === 0 &&
-        sessionMessages().length === 0 &&
-        sync.data.session_history?.[id]?.complete === true
-      if ((!hasCachedMeasurements && !empty()) || !cachedWidthCompatible) {
-        console.debug(`[timeline] warm-restore miss sid=${sessionID()} reason=measurements`)
-        return
-      }
-      const state = props.navigationState()
-      if (state.sessionKey !== ownerSessionKey) return
-      const token = currentNavigationToken()
-      if (state.following) {
-        if (virtualContent) virtualContent.style.height = `${virtualizer.getTotalSize()}px`
-        applyPosition(root, root.scrollHeight - root.clientHeight, "initial", currentNavigationToken())
-      } else if (state.target?.kind === "message" || state.target?.kind === "anchor") {
-        positionMessage(state.target.id, "layout")
-      } else if (state.target?.kind !== "reading") {
-        return
-      }
-      queueMicrotask(() => {
-        if (!isCurrent()) return
-        const current = props.navigationState()
-        if (current.sessionKey !== token.sessionKey || current.generation !== token.generation) return
-        const hydrated = hydrateCachedViewportTools(root)
-        if (hydrated) console.debug(`[timeline] warm-tools sid=${id} hydrated=${hydrated}`)
-        const heights = new Map(initialMeasurements.map((item) => [String(item.key), item.size]))
-        const inspection = empty()
-          ? { ready: true, reason: "empty-session", repairs: [] }
-          : inspectCachedTimelineLayout(root, (key) => heights.get(key))
-        const ready = inspection.ready
-        const bottom =
-          !props.navigationState().following || Math.abs(root.scrollHeight - root.clientHeight - root.scrollTop) <= 1
-        const positioned =
-          current.target?.kind === "live" || current.target?.kind === "reading" || current.phase === "settled"
-        console.debug(
-          `[timeline] warm-restore ${ready && bottom && positioned ? "hit" : "miss"} sid=${sessionID()} ready=${ready} bottom=${bottom} positioned=${positioned} reason=${inspection.reason}`,
-        )
-        if (inspection.repairs.length) {
-          // Finish every DOM read above before invalidating geometry and writing repairs.
-          for (const repair of inspection.repairs) {
-            const index = timelineIndexByKey().get(repair.key)
-            if (index === undefined) continue
-            timelineRowCache.evict(repair.key)
-            virtualizer.itemSizeCache.delete(repair.key)
-            const measured = rowHeightHandlers.get(repair.key)?.(repair.height) ?? repair.height
-            virtualizer.resizeItem(index, measured)
-            console.debug(`[timeline] cache-repair sid=${id} key=${repair.key} height=${measured}`)
-          }
-        }
-        if (ready && bottom && positioned) props.onWarmReady?.(ownerSessionKey)
-      })
     })
   }
   createEffect(

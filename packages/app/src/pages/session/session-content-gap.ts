@@ -59,8 +59,10 @@ export function createSessionContentGap(
     if (disposed) return
     const el = host()
     if (!el || !el.isConnected) return
-    // KeepAlive hides inactive slots (display:none => 0 width). Keep the last
-    // measurement so switching back does not jump.
+    // Reading a descendant of a content-visibility:hidden timeline forces
+    // layout of the whole background conversation, including large formulas.
+    const hidden = '[data-slot="timeline-keepalive-slot"][data-active="false"]'
+    if (row?.closest(hidden)) releaseRow()
     const box = el.getBoundingClientRect()
     if (box.width === 0) return
     let rect = row?.isConnected ? row.getBoundingClientRect() : undefined
@@ -69,6 +71,7 @@ export function createSessionContentGap(
     if (!rect?.width) {
       releaseRow()
       for (const candidate of el.querySelectorAll<HTMLElement>(selector)) {
+        if (candidate.closest(hidden)) continue
         rect = candidate.getBoundingClientRect()
         if (!rect.width) continue
         row = candidate
@@ -93,7 +96,12 @@ export function createSessionContentGap(
     const el = host()
     if (!el) return
     hostObserver.observe(el)
-    mutations.observe(el, { childList: true, subtree: true })
+    mutations.observe(el, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-timeline-active"],
+    })
     scheduleMeasure()
     onCleanup(() => {
       cancelScheduled()

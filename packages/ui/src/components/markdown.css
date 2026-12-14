@@ -251,6 +251,14 @@
     margin-bottom: 1rem;
   }
 
+  &[data-markdown-math-visibility] > [data-component="markdown-math"] > [data-slot="markdown-math-viewport"] {
+    contain-intrinsic-block-size: auto 0px;
+  }
+
+  &[data-markdown-math-visibility="auto"] > [data-component="markdown-math"] > [data-slot="markdown-math-viewport"] {
+    content-visibility: auto;
+  }
+
   [data-slot="markdown-math-viewport"] {
     max-width: 100%;
     overflow-x: auto;
