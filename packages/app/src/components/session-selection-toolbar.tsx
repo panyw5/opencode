@@ -10,6 +10,12 @@ import { QUICK_ASSISTANT_SELECTION_EVENT } from "@/utils/selection-prompt"
 import { selectionMarkdown } from "./session-selection-markdown"
 import { createSelectionFrameScheduler, readSessionSelection } from "./session-selection-state"
 
+type SelectionPoint = Pick<PointerEvent, "clientX" | "clientY">
+
+function containsPoint(rect: DOMRect, { clientX, clientY }: SelectionPoint) {
+  return clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom
+}
+
 export function SessionSelectionToolbar(props: {
   root: Accessor<HTMLElement | undefined>
   onPrompt: (text: string) => void
@@ -22,12 +28,14 @@ export function SessionSelectionToolbar(props: {
     measured: false,
     left: 0,
     top: 0,
-    below: false,
     copied: false,
   })
   let toolbar: HTMLDivElement | undefined
   let range: Range | undefined
   let dragging = false
+  let pressPoint: SelectionPoint | undefined
+  let releasePoint: SelectionPoint | undefined
+  let checkClickPosition = false
   let selectionLength = 0
   let trackedRoot: HTMLElement | undefined
   let releaseTracking: (() => void) | undefined
@@ -75,18 +83,30 @@ export function SessionSelectionToolbar(props: {
     // 440x40 box is only used for the hidden mount layout, so the toolbar is
     // never painted at a mispositioned frame before jumping into place.
     const measured = !!toolbar && !!toolbarSize
-    if (!state.visible)
-      console.debug(`[session-selection] toolbar shown length=${selectionLength} measured=${measured}`)
     const width = toolbarSize?.width || Math.min(440, window.innerWidth - 16)
     const height = toolbarSize?.height || 40
-    const top = Math.max(bounds.top, rect.top)
-    const below = top - height - 8 < Math.max(8, bounds.top)
+    const left = Math.max(8, Math.min(rect.left + rect.width / 2 - width / 2, window.innerWidth - width - 8))
+    const above = Math.max(bounds.top, rect.top) - height - 8
+    const below = Math.min(rect.bottom + 8, window.innerHeight - height - 8)
+    const overlapsPointer = (top: number) =>
+      releasePoint && containsPoint(new DOMRect(left - 4, top - 4, width + 8, height + 8), releasePoint)
+    let top = above >= Math.max(8, bounds.top) ? above : below
+    if (measured && overlapsPointer(top)) {
+      const alternate = top === above ? below : above
+      if (alternate < 8 || overlapsPointer(alternate)) {
+        console.debug("[session-selection] toolbar placement blocked by pointer")
+        return hideVisible()
+      }
+      top = alternate
+      console.debug("[session-selection] toolbar moved away from pointer")
+    }
+    if (!state.visible)
+      console.debug(`[session-selection] toolbar mounted length=${selectionLength} measured=${measured}`)
     setState({
       visible: true,
       measured,
-      left: Math.max(8, Math.min(rect.left + rect.width / 2 - width / 2, window.innerWidth - width - 8)),
-      top: below ? Math.min(rect.bottom + 8, window.innerHeight - height - 8) : top - 8,
-      below,
+      left,
+      top,
     })
   }
   const scheduler = createSelectionFrameScheduler(update, {
@@ -98,6 +118,18 @@ export function SessionSelectionToolbar(props: {
     const root = props.root()
     const selected = readSessionSelection(window.getSelection(), root)
     if (!selected || !root) return hide()
+    // Chromium can snap a click in trailing whitespace to a nearby word.
+    // Only check stationary mouse clicks so a drag can end beyond the text.
+    const clickPoint = checkClickPosition ? releasePoint : undefined
+    if (
+      clickPoint &&
+      !Array.from(selected.range.getClientRects()).some(
+        (rect) => rect.width > 0 && rect.height > 0 && containsPoint(rect, clickPoint),
+      )
+    ) {
+      console.debug("[session-selection] ignored click outside selected text")
+      return hide()
+    }
     range = selected.range
     selectionLength = selected.length
     if (trackedRoot !== root) {
@@ -169,13 +201,26 @@ export function SessionSelectionToolbar(props: {
     const down = (event: PointerEvent) => {
       if (toolbar?.contains(event.target as Node)) return
       dragging = true
+      pressPoint =
+        event.pointerType === "mouse" && event.button === 0 ? { clientX: event.clientX, clientY: event.clientY } : undefined
+      releasePoint = undefined
+      checkClickPosition = false
       hide()
     }
-    const up = () => {
+    const up = (event: PointerEvent) => {
+      if (!dragging) return
       dragging = false
+      releasePoint = event.type === "pointerup" ? { clientX: event.clientX, clientY: event.clientY } : undefined
+      checkClickPosition =
+        !!pressPoint &&
+        !!releasePoint &&
+        Math.hypot(event.clientX - pressPoint.clientX, event.clientY - pressPoint.clientY) <= 2
+      pressPoint = undefined
       refreshSelection()
     }
     const key = (event: KeyboardEvent) => {
+      checkClickPosition = false
+      releasePoint = undefined
       if (event.key !== "Escape") return
       hide()
       window.getSelection()?.removeAllRanges()
@@ -209,7 +254,6 @@ export function SessionSelectionToolbar(props: {
           style={{
             left: `${state.left}px`,
             top: `${state.top}px`,
-            transform: state.below ? undefined : "translateY(-100%)",
             visibility: state.measured ? "visible" : "hidden",
             "background-color": "var(--surface-raised-stronger-non-alpha, var(--background-base))",
             isolation: "isolate",
