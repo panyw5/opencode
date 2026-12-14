@@ -53,6 +53,43 @@ function reply(sessionID: SessionID, text: string): MessageV2.WithParts {
 }
 
 describe("SessionRunState", () => {
+  it.instance("owns queued IDs through retry, cancellation, step selection and idle", () =>
+    Effect.gen(function* () {
+      const service = yield* SessionRunState.Service
+      const status = yield* SessionStatus.Service
+      const sessionID = SessionID.descending()
+      const step = reply(sessionID, "first")
+      if (step.info.role !== "assistant") throw new Error("expected an assistant")
+      const assistant = step.info
+      const first = assistant.parentID
+      const next = MessageID.ascending()
+      const cancelled = MessageID.ascending()
+      yield* service.enqueue(sessionID, first)
+      const work = Effect.gen(function* () {
+        const initial = (yield* status.get(sessionID)).execution
+        expect(initial?.activeUserMessageID).toBe(first)
+        yield* service.startStep(assistant)
+        yield* service.enqueue(sessionID, next)
+        yield* service.enqueue(sessionID, cancelled)
+        yield* service.setRetry(sessionID, { attempt: 1, next: 123, message: "retry" })
+        const retry = yield* status.get(sessionID)
+        expect(retry.execution?.revision).toBeGreaterThan(initial?.revision ?? 0)
+        expect(retry).toMatchObject({ type: "retry", execution: {
+          activeUserMessageID: first, activeAssistantMessageID: step.info.id, queuedUserMessageIDs: [next, cancelled],
+        } })
+        yield* service.deleteMessage(sessionID, cancelled, Effect.succeed(cancelled))
+        yield* service.clearRetry(sessionID)
+        expect((yield* status.get(sessionID)).execution?.queuedUserMessageIDs).toEqual([next])
+        yield* service.selectTurn(sessionID, next)
+        expect((yield* status.get(sessionID)).execution).toMatchObject({ activeUserMessageID: next, queuedUserMessageIDs: [] })
+        expect(Exit.isFailure(yield* Effect.exit(service.deleteMessage(sessionID, next, Effect.succeed(next))))).toBe(true)
+        return step
+      })
+      yield* service.ensureRunning(sessionID, Effect.succeed(step), work)
+      expect(yield* status.get(sessionID)).toEqual({ type: "idle" })
+    }),
+  )
+
   it.instance("history edits fence queued runner admission and invalidate prepared work", () =>
     Effect.gen(function* () {
       const service = yield* SessionRunState.Service

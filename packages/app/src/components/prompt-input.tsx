@@ -662,12 +662,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     const advisor = draftChannel()
     if (advisor) local.channel.set({ ...local.channel.current(), advisor, mode })
   }
-  const status = createMemo(
-    () =>
-      sync.session.status.get(params.id ?? "") ?? {
-        type: "idle" as const,
-      },
-  )
+  const status = createMemo(() => (params.id ? sync.session.status.get(params.id) : undefined))
   const messages = createMemo(() => {
     const id = params.id
     if (!id) return []
@@ -675,11 +670,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   })
   const backendStopAfterStep = createMemo(() => {
     const current = status()
-    return (current.type === "busy" || current.type === "retry") && current.stopAfterStep === true
+    return (current?.type === "busy" || current?.type === "retry") && current.stopAfterStep === true
   })
   const backendStopping = createMemo(() => {
     const current = status()
-    return (current.type === "busy" || current.type === "retry") && current.stopping === true
+    return (current?.type === "busy" || current?.type === "retry") && current.stopping === true
   })
   const working = createMemo(() => sessionWorking(status(), messages()))
   const tip = () => {

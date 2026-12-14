@@ -17,7 +17,9 @@ import * as HttpSessionError from "../../src/server/routes/instance/httpapi/hand
 import { SessionPaths } from "../../src/server/routes/instance/httpapi/groups/session"
 import { Session } from "@/session/session"
 import { SessionStatus } from "@/session/status"
-import { isQueuedPrompt } from "@/session/queued-message"
+import * as RunOwner from "@/session/run-owner"
+import { RunOwnerTable } from "@/session/run-owner.sql"
+import * as RunScope from "@/session/run-scope"
 import { MessageID, PartID, SessionID, type SessionID as SessionIDType } from "../../src/session/schema"
 import { MessageV2 } from "../../src/session/message-v2"
 import { Database } from "@/storage/db"
@@ -525,6 +527,71 @@ describe("session HttpApi", () => {
         })
       }),
     { git: true, config: { formatter: false, lsp: false } },
+  )
+
+  it.instance("reads the current run snapshot and falls back to busy for an older owner", () =>
+    Effect.gen(function* () {
+      const { directory } = yield* TestInstance
+      const session = yield* createSession()
+      const statusSvc = yield* SessionStatus.Service
+      const read = () =>
+        requestJson<Record<string, SessionStatus.Info>>(SessionPaths.status, {
+          headers: { "x-opencode-directory": directory },
+        })
+      const status = {
+        type: "retry" as const,
+        message: "retrying",
+        attempt: 1,
+        next: 100,
+        execution: {
+          revision: 1,
+          activeUserMessageID: MessageID.ascending(),
+          activeAssistantMessageID: MessageID.ascending(),
+          queuedUserMessageIDs: [MessageID.ascending()],
+        },
+      }
+      RunOwner.publishStatus(session.id, status)
+      expect(yield* read()).toEqual({})
+      yield* RunScope.execute(
+        session.id,
+        "native",
+        Effect.gen(function* () {
+          expect((yield* read())[session.id]).toEqual({ type: "busy" })
+          RunOwner.publishStatus(session.id, status)
+          expect((yield* read())[session.id]).toEqual(status)
+          expect((yield* read())[session.id]).toEqual(status)
+          yield* statusSvc.set(session.id, { type: "busy", stopping: true })
+          expect((yield* read())[session.id]).toEqual({ type: "busy", stopping: true, execution: status.execution })
+        }),
+      )
+      expect((yield* read())[session.id]).toEqual({ type: "busy", stopping: true })
+      yield* statusSvc.set(session.id, { type: "idle" })
+      expect(yield* read()).toEqual({})
+
+      yield* RunScope.execute(
+        session.id,
+        "native",
+        Effect.gen(function* () {
+          RunOwner.publishStatus(session.id, status)
+          const current = (yield* RunScope.Writer).tokens.get(session.id)
+          if (!current) throw new Error("Missing current run")
+
+          // An old binary can advance the owner row while leaving the new column intact.
+          Database.use((db) =>
+            db
+              .update(RunOwnerTable)
+              .set({ run_id: "old-binary-run", epoch: current.epoch + 1 })
+              .where(eq(RunOwnerTable.session_id, session.id))
+              .run(),
+          )
+          RunOwner.publishStatus(session.id, { ...status, execution: { ...status.execution, revision: 2 } })
+          expect((yield* read())[session.id]).toEqual({ type: "busy" })
+          const successor = RunOwner.active(session.id)
+          if (!successor) throw new Error("Missing simulated successor run")
+          expect(RunOwner.release(successor)).toBe(true)
+        }),
+      )
+    }),
   )
 
   it.instance(
@@ -1130,7 +1197,7 @@ describe("session HttpApi", () => {
   )
 
   it.instance(
-    "deletes a queued user prompt while the session is busy",
+    "does not infer a cancellable queue from a busy flag alone",
     () =>
       Effect.gen(function* () {
         const test = yield* TestInstance
@@ -1140,27 +1207,13 @@ describe("session HttpApi", () => {
         const queued = yield* createTextMessage(session.id, "queued prompt")
         const status = yield* SessionStatus.Service
         yield* status.set(session.id, { type: "busy" })
-
         const response = yield* request(
           pathFor(SessionPaths.deleteMessage, { sessionID: session.id, messageID: queued.info.id }),
           { method: "DELETE", headers },
-        )
-        expect(response.status).toBe(200)
-        expect(yield* json<boolean>(response)).toBe(true)
-
+        ).pipe(Effect.ensuring(status.set(session.id, { type: "idle" })))
+        expect(response.status).toBe(409)
         const remaining = yield* Session.use.messages({ sessionID: session.id })
-        expect(remaining.map((item) => item.info.id)).toContain(running.info.id)
-        expect(remaining.map((item) => item.info.id)).not.toContain(queued.info.id)
-
-        // A completed user message is not a queued prompt, so it keeps the
-        // ordinary deletion path instead of the queue bypass.
-        const completed = yield* createTextMessage(session.id, "completed turn")
-        const finished = yield* Session.use.updateMessage({
-          ...completed.info,
-          time: { ...completed.info.time, completed: Date.now() },
-        })
-        expect(isQueuedPrompt({ status: { type: "busy" }, message: finished })).toBe(false)
-        expect(isQueuedPrompt({ status: { type: "busy" }, message: running.info })).toBe(true)
+        expect(remaining.map((item) => item.info.id)).toEqual([running.info.id, queued.info.id])
       }),
     { git: true, config: { formatter: false, lsp: false } },
   )

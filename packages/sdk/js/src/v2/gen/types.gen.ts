@@ -1065,12 +1065,21 @@ export type BackgroundShell = {
   outputTail?: string
 }
 
+export type SessionExecution = {
+  revision: number
+  activeUserMessageID?: string
+  activeAssistantMessageID?: string
+  queuedUserMessageIDs: string[]
+}
+
 export type SessionStatus =
   | {
       type: "idle"
+      execution?: SessionExecution
     }
   | {
       type: "retry"
+      execution?: SessionExecution
       attempt: number
       message: string
       action?: {
@@ -1087,6 +1096,7 @@ export type SessionStatus =
     }
   | {
       type: "busy"
+      execution?: SessionExecution
       stopAfterStep?: boolean
       stopping?: boolean
     }

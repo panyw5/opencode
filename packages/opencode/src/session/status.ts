@@ -2,15 +2,25 @@ import { BusEvent } from "@/bus/bus-event"
 import { Bus } from "@/bus"
 import { InstanceState } from "@/effect/instance-state"
 import { SessionID } from "./schema"
+import * as RunOwner from "./run-owner"
 import { NonNegativeInt } from "@opencode-ai/core/schema"
 import { Effect, Layer, Context, Schema } from "effect"
+
+const execution = Schema.optional(Schema.Struct({
+  revision: NonNegativeInt,
+  activeUserMessageID: Schema.optional(Schema.String),
+  activeAssistantMessageID: Schema.optional(Schema.String),
+  queuedUserMessageIDs: Schema.Array(Schema.String),
+}))
 
 export const Info = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("idle"),
+    execution,
   }),
   Schema.Struct({
     type: Schema.Literal("retry"),
+    execution,
     attempt: NonNegativeInt,
     message: Schema.String,
     action: Schema.optional(
@@ -29,11 +39,20 @@ export const Info = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("busy"),
+    execution,
     stopAfterStep: Schema.optional(Schema.Boolean),
     stopping: Schema.optional(Schema.Boolean),
   }),
 ]).annotate({ identifier: "SessionStatus" })
 export type Info = Schema.Schema.Type<typeof Info>
+export type Execution = Omit<NonNullable<Info["execution"]>, "revision">
+
+// One clock for every instance in this process, including a recreated runner.
+let revision = 0
+export function snapshot(state: Execution, after = 0) {
+  revision = Math.max(revision + 1, Date.now() * 1000, after + 1)
+  return { ...state, revision }
+}
 
 export const Event = {
   Status: BusEvent.define(
@@ -55,7 +74,7 @@ export const Event = {
 export interface Interface {
   readonly get: (sessionID: SessionID) => Effect.Effect<Info>
   readonly list: () => Effect.Effect<Map<SessionID, Info>>
-  readonly set: (sessionID: SessionID, status: Info) => Effect.Effect<void>
+  readonly set: (sessionID: SessionID, status: Info, state?: Execution) => Effect.Effect<void>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionStatus") {}
@@ -92,22 +111,30 @@ export const layer = Layer.effect(
       return new Map(data ?? [])
     })
 
-    const set = Effect.fn("SessionStatus.set")(function* (sessionID: SessionID, status: Info) {
+    const set = Effect.fn("SessionStatus.set")(function* (sessionID: SessionID, status: Info, state?: Execution) {
       if (status.type === "idle") {
         const { directory, data } = yield* readState()
         // An untracked session is already idle. Publishing again would emit a
         // ghost `session.idle` (e.g. runner cleanup during idle disposal), so
         // redundant idle transitions are silent no-ops.
+        const previous = data?.get(sessionID)
         const wasTracked = data?.delete(sessionID) ?? false
         if (data && data.size === 0) globalState.delete(directory)
         if (!wasTracked) return
+        status = { type: "idle", execution: snapshot({ queuedUserMessageIDs: [] }, previous?.execution?.revision) }
         yield* bus.publish(Event.Status, { sessionID, status })
         yield* bus.publish(Event.Idle, { sessionID })
         return
       }
       const { data } = yield* ensureState()
+      if (state) {
+        status = { ...status, execution: snapshot(state) }
+        RunOwner.publishStatus(sessionID, status)
+      }
       data.set(sessionID, status)
-      yield* bus.publish(Event.Status, { sessionID, status })
+      // Workers without a message turn still need an ordered SSE transition.
+      const event = status.execution ? status : { ...status, execution: snapshot({ queuedUserMessageIDs: [] }) }
+      yield* bus.publish(Event.Status, { sessionID, status: event })
     })
 
     return Service.of({ get, list, set })

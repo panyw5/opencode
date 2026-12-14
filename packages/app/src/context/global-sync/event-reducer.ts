@@ -9,13 +9,12 @@ import type {
   Project,
   QuestionRequest,
   Session,
-  SessionStatus,
   Todo,
 } from "@opencode-ai/sdk/v2/client"
 import type { State, VcsCache } from "./types"
 import { dropSessionCaches } from "./session-cache"
 import { publishSessionLifecycle } from "./session-lifecycle"
-import { bumpSessionStatusRevision } from "./session-status-refresh"
+import { bumpSessionStatusRevision, isNewerSessionStatus, sessionStatusEvent } from "./session-status-refresh"
 
 const SKIP_PARTS = new Set(["patch", "step-start", "step-finish"])
 
@@ -112,6 +111,7 @@ export function applyDirectoryEvent(input: {
   setStore: SetStoreFunction<State>
   push: (directory: string) => void
   directory: string
+  directoryKey?: string
   loadLsp: () => void
   vcsCache?: VcsCache
   setSessionTodo?: (sessionID: string, todos: Todo[] | undefined) => void
@@ -210,10 +210,19 @@ export function applyDirectoryEvent(input: {
       input.setSessionTodo?.(props.sessionID, props.todos)
       break
     }
-    case "session.status": {
-      const props = event.properties as { sessionID: string; status: SessionStatus }
-      bumpSessionStatusRevision(input.directory, props.sessionID)
-      input.setStore("session_status", props.sessionID, reconcile(props.status))
+    case "session.status":
+    case "session.idle": {
+      const update = sessionStatusEvent(event)
+      if (!update || (event.type === "session.idle" && !update.status.execution)) break
+      const { sessionID, status } = update
+      const current = input.store.session_status[sessionID]
+      const accepted = isNewerSessionStatus(current, status)
+      console.debug(
+        `[global-sync] status event directory=${input.directory} session=${sessionID} type=${status.type} revision=${status.execution?.revision ?? "legacy"} currentRevision=${current?.execution?.revision ?? "legacy"} accepted=${accepted}`,
+      )
+      if (!accepted) break
+      bumpSessionStatusRevision(input.directoryKey ?? input.directory, sessionID)
+      input.setStore("session_status", sessionID, reconcile(status))
       break
     }
     case "message.updated": {

@@ -61,6 +61,7 @@ export const layer = Layer.effect(
     const state = yield* InstanceState.make(
       Effect.fn("RunMonitor.start")(function* (ctx) {
         let previous = new Map<SessionID, Map<string, number>>()
+        const observed = new Map<SessionID, { runID: string; revision?: number }>()
         const mirror = Effect.fn("RunMonitor.mirror")(function* (sessionID: SessionID) {
           const prior = previous.get(sessionID)
           const revisions = changes(sessionID)
@@ -91,7 +92,7 @@ export const layer = Layer.effect(
         const observe = Effect.gen(function* () {
           const next = new Map<SessionID, Map<string, number>>()
           const workspace = yield* InstanceState.workspaceID
-          for (const owner of RunOwner.runningIn(ctx, workspace)) {
+          for (const owner of RunOwner.runningStatusIn(ctx, workspace)) {
             if (owner.ownerID === RunOwner.localID()) continue
             const sessionID = owner.sessionID
             if (RunOwner.confirmedDead(owner)) {
@@ -106,13 +107,24 @@ export const layer = Layer.effect(
             }
             if (owner.kind === "recovery") continue
             next.set(sessionID, yield* mirror(sessionID))
-            if (!previous.has(sessionID))
-              yield* bus.publish(SessionStatus.Event.Status, { sessionID, status: { type: "busy" } })
+            if (RunOwner.active(sessionID)?.runID !== owner.runID) continue
+            const status = owner.status ?? { type: "busy" as const }
+            const prior = observed.get(sessionID)
+            if (prior?.runID !== owner.runID || prior.revision !== status.execution?.revision) {
+              const event = status.execution ? status : { ...status, execution: SessionStatus.snapshot({ queuedUserMessageIDs: [] }) }
+              yield* bus.publish(SessionStatus.Event.Status, { sessionID, status: event })
+              observed.set(sessionID, { runID: owner.runID, revision: status.execution?.revision })
+            }
           }
           for (const sessionID of previous.keys()) {
-            if (next.has(sessionID) || RunOwner.active(sessionID)) continue
+            if (next.has(sessionID)) continue
+            const prior = observed.get(sessionID)
+            observed.delete(sessionID)
+            if (RunOwner.active(sessionID)) continue
             yield* mirror(sessionID)
-            yield* bus.publish(SessionStatus.Event.Status, { sessionID, status: { type: "idle" } })
+            if (RunOwner.active(sessionID)) continue
+            const execution = SessionStatus.snapshot({ queuedUserMessageIDs: [] }, prior?.revision)
+            yield* bus.publish(SessionStatus.Event.Status, { sessionID, status: { type: "idle", execution } })
             yield* bus.publish(SessionStatus.Event.Idle, { sessionID })
           }
           previous = next

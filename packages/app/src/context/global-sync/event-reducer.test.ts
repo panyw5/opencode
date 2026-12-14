@@ -9,8 +9,9 @@ import type {
   Session,
 } from "@opencode-ai/sdk/v2/client"
 import { createStore } from "solid-js/store"
-import type { State } from "./types"
+import type { SessionStatus, State } from "./types"
 import { applyDirectoryEvent, applyGlobalEvent, cleanupDroppedSessionCaches } from "./event-reducer"
+import { sessionToReconcileOnStatusEvent } from "./session-status-refresh"
 
 const rootSession = (input: { id: string; parentID?: string; archived?: number }) =>
   ({
@@ -165,6 +166,51 @@ describe("applyGlobalEvent", () => {
 })
 
 describe("applyDirectoryEvent", () => {
+  test("replaces complete execution snapshots and ignores replayed status and idle events", () => {
+    const [store, setStore] = createStore(baseState())
+    const apply = (event: Parameters<typeof applyDirectoryEvent>[0]["event"]) => {
+      const completed = sessionToReconcileOnStatusEvent(event, store.session_status)
+      applyDirectoryEvent({ event, store, setStore, push() {}, directory: "/execution-events", loadLsp() {} })
+      return completed
+    }
+    const status = (status: SessionStatus) =>
+      apply({ type: "session.status", properties: { sessionID: "session", status } })
+    const idle = (revision: number) => apply({ type: "session.idle", properties: { sessionID: "session", revision } })
+
+    status({
+      type: "retry",
+      attempt: 1,
+      message: "wait",
+      next: 10,
+      stopping: true,
+      execution: {
+        revision: 100,
+        activeUserMessageID: "user",
+        activeAssistantMessageID: "assistant",
+        queuedUserMessageIDs: ["first", "second"],
+      },
+    })
+    const busy: SessionStatus = { type: "busy", execution: { revision: 102, queuedUserMessageIDs: ["second"] } }
+    status(busy)
+    expect(idle(101)).toBeUndefined()
+    expect(status({ type: "idle", execution: { revision: 101, queuedUserMessageIDs: [] } })).toBeUndefined()
+    expect(status({ type: "idle" })).toBeUndefined()
+    expect(store.session_status.session).toEqual(busy)
+
+    const completed: SessionStatus = { type: "idle", execution: { revision: 103, queuedUserMessageIDs: [] } }
+    expect(status(completed)).toBe("session")
+    expect(idle(103)).toBeUndefined()
+    status({ type: "busy", execution: { revision: 102, queuedUserMessageIDs: ["second"] } })
+    expect(store.session_status.session).toEqual(completed)
+
+    status({ type: "busy", execution: { revision: 104, queuedUserMessageIDs: [] } })
+    expect(idle(105)).toBe("session")
+    expect(store.session_status.session).toEqual({
+      type: "idle",
+      execution: { revision: 105, queuedUserMessageIDs: [] },
+    })
+  })
+
   test("inserts root sessions in sorted order and updates sessionTotal", () => {
     const [store, setStore] = createStore(
       baseState({

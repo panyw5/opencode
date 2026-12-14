@@ -18,7 +18,6 @@ import { parseUILocale, UI_LOCALE_HEADER } from "@opencode-ai/core/locale"
 import { SessionInput } from "@/session/input"
 import { SessionRevert } from "@/session/revert"
 import { SessionRunState } from "@/session/run-state"
-import { SessionQueuedMessage } from "@/session/queued-message"
 import { SessionStatus } from "@/session/status"
 import * as RunOwner from "@/session/run-owner"
 import * as RunSubmission from "@/session/run-submission"
@@ -300,11 +299,23 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         }
       }
       log.info("math worker status recovery finish", { directory, parents: parents.length, workers: workerCount })
-      for (const { sessionID, kind } of RunOwner.runningIn(
+      // Only a snapshot tied to an active run can supply execution details.
+      for (const [sessionID, status] of view) {
+        if (!status.execution) continue
+        view.set(sessionID, { ...status, execution: undefined })
+      }
+      for (const { sessionID, ownerID, kind, status } of RunOwner.runningStatusIn(
         yield* InstanceState.context,
         yield* InstanceState.workspaceID,
       )) {
-        if (kind !== "recovery" && !view.has(sessionID)) view.set(sessionID, { type: "busy" })
+        if (kind === "recovery") continue
+        const local = view.get(sessionID)
+        if (status) {
+          view.set(
+            sessionID,
+            local && ownerID === RunOwner.localID() ? { ...local, execution: status.execution } : status,
+          )
+        } else if (!local) view.set(sessionID, { type: "busy" })
       }
       return Object.fromEntries(view)
     })
@@ -1518,21 +1529,9 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID; messageID: MessageID }
     }) {
       yield* requireSession(ctx.params.sessionID)
-      // A queued user prompt is not consumed by the running turn yet. Removing it
-      // while the session is busy is safe and is what "cancel queued prompt"
-      // does in the UI, so only guard turns that already started.
-      const allMessages = yield* SessionError.mapStorageNotFound(session.messages({ sessionID: ctx.params.sessionID }))
-      const target = allMessages.find((item) => item.info.id === ctx.params.messageID)
-      const status = yield* statusSvc.get(ctx.params.sessionID)
-      if (SessionQueuedMessage.isQueuedPrompt({ status, message: target?.info, messages: allMessages })) {
-        log.info("deleteMessage queued prompt", {
-          sessionID: ctx.params.sessionID,
-          messageID: ctx.params.messageID,
-        })
-      } else {
-        yield* SessionError.mapBusy(runState.assertNotBusy(ctx.params.sessionID))
-      }
-      yield* session.removeMessage(ctx.params)
+      yield* SessionError.mapBusy(
+        runState.deleteMessage(ctx.params.sessionID, ctx.params.messageID, session.removeMessage(ctx.params)),
+      )
       return true
     })
 

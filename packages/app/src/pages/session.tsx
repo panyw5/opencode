@@ -3259,10 +3259,6 @@ export default function Page() {
     }
   }
 
-  const busy = (sessionID: string) => {
-    return working(sync.session.status.get(sessionID), sync.data.message[sessionID])
-  }
-
   const queuedFollowups = createMemo(() => {
     const id = params.id
     if (!id) return emptyFollowups
@@ -3312,11 +3308,7 @@ export default function Page() {
     return followupMutation.variables?.id
   })
 
-  const queueEnabled = createMemo(() => {
-    const id = params.id
-    if (!id) return false
-    return settings.general.followup() === "queue" && busy(id) && !composer.blocked()
-  })
+  const queueEnabled = createMemo(() => settings.general.followup() === "queue" && composer.busy() && !composer.blocked())
 
   const followupText = (item: FollowupDraft) => {
     const text = item.prompt
@@ -3547,7 +3539,7 @@ export default function Page() {
     if (followup.failed[sessionID] === item.id) return
     if (followup.paused[sessionID]) return
     if (composer.blocked()) return
-    if (busy(sessionID)) return
+    if (composer.busy()) return
 
     void sendFollowup(sessionID, item.id)
   })

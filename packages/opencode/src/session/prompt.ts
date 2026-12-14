@@ -772,6 +772,7 @@ export const layer = Layer.effect(
         providerID: taskModel.providerID,
         time: { created: Date.now() },
       })
+      yield* state.startStep(assistantMessage)
       let part: MessageV2.ToolPart = yield* sessions.updatePart({
         id: PartID.ascending(),
         messageID: assistantMessage.id,
@@ -989,6 +990,7 @@ export const layer = Layer.effect(
               providerID: model.providerID,
             }
             yield* sessions.updateMessage(msg)
+            yield* state.startStep(msg)
             const started = Date.now()
             const part: MessageV2.ToolPart = {
               type: "tool",
@@ -2016,13 +2018,8 @@ export const layer = Layer.effect(
       while (true) {
         const runnerBusy = yield* state.isBusy(sessionID)
         const currentStatus = yield* status.get(sessionID)
-        const activeAssistant = yield* sessions
-          .findMessage(
-            sessionID,
-            (item) => item.info.role === "assistant" && typeof item.info.time.completed !== "number",
-          )
-          .pipe(Effect.orDie)
-        if (runnerBusy || currentStatus.type !== "idle" || Option.isSome(activeAssistant)) {
+        // drainOwned already holds the run lease. Historical rows cannot own it.
+        if (runnerBusy || currentStatus.type !== "idle") {
           const pendingQuestion = (yield* question.list()).some((item) => item.sessionID === sessionID)
           const inputs = [...(yield* inbox.pending(sessionID)), ...(yield* inbox.promotedUnacked(sessionID))]
           const hasPro = inputs.some((row) => row.prompt.metadata?.kind === gptProNotificationKind)
@@ -2064,7 +2061,7 @@ export const layer = Layer.effect(
           yield* elog.info("inbox drain deferred", {
             sessionID,
             source,
-            reason: runnerBusy || currentStatus.type !== "idle" ? "busy" : "active-assistant",
+            reason: "busy",
           })
           return
         }
@@ -2246,6 +2243,7 @@ export const layer = Layer.effect(
           // Keep cleanup and the new trigger in the same history mutation.
           yield* promoteInbox(input.sessionID)
           const message = yield* createUserMessage(input)
+          if (!input.noReply) yield* state.enqueue(input.sessionID, message.info.id)
           yield* sessions.touch(input.sessionID)
           yield* elog.info("prompt message written", { sessionID: input.sessionID, messageID: message.info.id })
           return message
@@ -2356,7 +2354,13 @@ export const layer = Layer.effect(
             yield* promoteInbox(sessionID)
           }
 
-          let msgs = yield* MessageV2.filterCompactedEffect(sessionID)
+          const snapshot = yield* history.withLock(sessionID, Effect.gen(function* () {
+            const messages = yield* MessageV2.filterCompactedEffect(sessionID)
+            const latest = MessageV2.latest(messages)
+            if (latest.user) yield* state.selectTurn(sessionID, latest.user.id)
+            return { messages, latest }
+          }))
+          let msgs = snapshot.messages
           const materializedSessionInputIDs = sessionInputIDs(msgs)
           // Materialized IDs remain in message history after claim. Only rows that are
           // still promoted-unacked may keep the loop alive and enter the next model input.
@@ -2368,7 +2372,7 @@ export const layer = Layer.effect(
             pendingCount: pendingSessionInputIDs.length,
           })
 
-          const { user: lastUser, assistant: lastAssistant, finished: lastFinished, tasks } = MessageV2.latest(msgs)
+          const { user: lastUser, assistant: lastAssistant, finished: lastFinished, tasks } = snapshot.latest
           const truncatedResponses = outputLimitStreak(msgs)
 
           if (!lastUser) throw new Error("No user message found in stream. This should never happen.")
@@ -2640,6 +2644,7 @@ export const layer = Layer.effect(
             .pipe(Effect.onInterrupt(() => finalizeInterruptedAssistant))
 
           const outcome: "break" | "continue" = yield* Effect.gen(function* () {
+            yield* state.startStep(msg)
             const lastUserMsg = msgs.findLast((m) => m.info.role === "user")
             const bypassAgentCheck =
               lastUserMsg?.parts.some((part) => part.type === "agent" && !isConsultMention(part.name)) ?? false
@@ -2862,13 +2867,7 @@ export const layer = Layer.effect(
       yield* ensureBackgroundShellSubscription()
       yield* ensureInboxRecovery()
       const currentStatus = yield* status.get(input.sessionID)
-      const activeAssistant = yield* sessions
-        .findMessage(
-          input.sessionID,
-          (item) => item.info.role === "assistant" && typeof item.info.time.completed !== "number",
-        )
-        .pipe(Effect.orDie)
-      if (currentStatus.type === "idle" && Option.isNone(activeAssistant)) yield* promoteInbox(input.sessionID)
+      if (currentStatus.type === "idle") yield* promoteInbox(input.sessionID)
       const unattended = yield* ScheduledTaskUnattended.ContextRef
       const imSource = yield* ScheduledTaskUnattended.IMContextRef
       const imMessageID = yield* ScheduledTaskUnattended.IMMessageRef

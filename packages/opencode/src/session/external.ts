@@ -96,7 +96,7 @@ export function makeExternalSessions(
       }),
     )
 
-  const project = (child: Session.Info, source: MessageV2.WithParts, prompt: string, selectedModel?: string) => {
+  const project = (child: Session.Info, source: MessageV2.WithParts, prompt: string, selectedModel?: string, live = false) => {
     const sourcePart = source.parts.find((part) => part.id === child.external?.sourcePartID)
     const modelName =
       selectedModel ??
@@ -116,6 +116,7 @@ export function makeExternalSessions(
       agent: child.agent!,
       model,
       initialText: prompt,
+      live,
       userItems: "turns",
       finalIdle: true,
     })
@@ -172,6 +173,7 @@ export function makeExternalSessions(
                     source,
                     String((args as Record<string, unknown>).prompt ?? ""),
                     typeof lastMetadata.model === "string" ? lastMetadata.model : undefined,
+                    true,
                   )
                   yield* statuses.set(child.id, { type: "busy" })
                   return child

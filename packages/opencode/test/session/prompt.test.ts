@@ -2723,6 +2723,41 @@ it.instance(
   3_000,
 )
 
+it.instance("only a queued prompt can be deleted before the next step consumes it", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const run = yield* SessionRunState.Service
+    const status = yield* SessionStatus.Service
+    const { id: sessionID } = yield* sessions.create({ title: "Queue ownership" })
+    const gate = yield* Deferred.make<void>()
+    yield* llm.push(reply().wait(deferredAsPromise(gate)).text("done").stop())
+    const send = (messageID: MessageID) => prompt.prompt({
+      sessionID, messageID, model: ref, agent: "build", parts: [{ type: "text", text: messageID }],
+    }).pipe(Effect.forkChild)
+    const first = MessageID.ascending()
+    const queued = MessageID.ascending()
+    const original = yield* send(first)
+    yield* llm.wait(1)
+    const followup = yield* send(queued)
+    const pending = yield* pollWithTimeout(status.get(sessionID).pipe(Effect.map(({ execution }) =>
+      execution?.queuedUserMessageIDs.includes(queued) ? execution : undefined,
+    )), "follow-up never reached the execution queue")
+    expect(pending.activeUserMessageID).toBe(first)
+    const remove = (messageID: MessageID) => run.deleteMessage(sessionID, messageID, sessions.removeMessage({ sessionID, messageID }))
+    expect(Exit.isFailure(yield* Effect.exit(remove(first)))).toBe(true)
+    yield* remove(queued)
+    expect((yield* status.get(sessionID)).execution?.queuedUserMessageIDs).toEqual([])
+    yield* Deferred.succeed(gate, undefined)
+    yield* Fiber.join(original)
+    yield* Fiber.join(followup)
+    expect(yield* llm.calls).toBe(1)
+    expect((yield* sessions.messages({sessionID})).some(({info}) => info.id === queued)).toBe(false)
+    expect((yield* status.get(sessionID)).type).toBe("idle")
+  }),
+)
+
 it.instance(
   "flush restarts the run and coalesced callers receive the replacement result",
   () =>
@@ -5293,7 +5328,11 @@ it.instance(
       })
 
       yield* prompt.prepareStopAfterStep(chat.id, msgID)
-      expect(yield* status.get(chat.id)).toEqual({ type: "busy", stopAfterStep: true })
+      expect(yield* status.get(chat.id)).toMatchObject({
+        type: "busy",
+        stopAfterStep: true,
+        execution: { activeAssistantMessageID: msgID, queuedUserMessageIDs: [] },
+      })
       yield* Deferred.succeed(gate, void 0)
 
       const exit = yield* Fiber.await(runFiber)

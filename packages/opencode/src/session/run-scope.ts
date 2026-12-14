@@ -82,18 +82,28 @@ export function execute<A, E, R>(
   return owned(sessionID, kind, work)
 }
 
-// A cancellation waits for the worker. Retain this exact generation until its
-// cleanup has also finished, without reacquiring a successor on a late delivery.
-export function control(token: RunOwner.Token, action: Effect.Effect<void>) {
+// Mutations of a pending prompt must never wait for, or acquire, a new owner.
+export function withCurrentNative(sessionID: SessionID, action: Effect.Effect<void>, expectedRunID?: string) {
   return Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
-      const lease = native.get(token.sessionID)
-      if (!lease || lease.token.runID !== token.runID) return
+      const lease = native.get(sessionID)
+      if (!lease || (expectedRunID && lease.token.runID !== expectedRunID)) return false
+      const { token } = lease
       RunOwner.assertCurrent(token)
       lease.refs++
-      return yield* restore(action).pipe(Effect.ensuring(Effect.sync(() => release(lease))))
+      const inherited = yield* Writer
+      yield* restore(Effect.provideService(action, Writer, {
+        current: token,
+        tokens: new Map(inherited.tokens).set(token.sessionID, token),
+      })).pipe(Effect.ensuring(Effect.sync(() => release(lease))))
+      return true
     }),
   )
+}
+
+// A cancellation waits for the worker. Retain the expected generation until cleanup finishes.
+export function control(token: RunOwner.Token, action: Effect.Effect<void>) {
+  return withCurrentNative(token.sessionID, action, token.runID).pipe(Effect.asVoid)
 }
 
 export function recoverExited(owner: RunOwner.Token, work: Effect.Effect<void>) {

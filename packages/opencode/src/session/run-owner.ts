@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { execFileSync } from "node:child_process"
 import { and, eq, isNull, sql } from "drizzle-orm"
+import { Context, Fiber } from "effect"
 import { Database } from "@/storage/db"
 import { RunOwnerTable as runs, RunRequestTable as requests } from "./run-owner.sql"
 import type { SessionID } from "./schema"
@@ -8,6 +9,8 @@ import { SessionTable } from "./session.sql"
 import { directorySqlEq } from "@/util/directory-sql"
 import type { InstanceContext } from "@/project/instance-context"
 import type { WorkspaceID } from "@/control-plane/schema"
+import { Writer } from "./run-scope"
+import type { Info as SessionStatus } from "./status"
 
 // The nonce distinguishes independent runtimes. The kernel start time lets a
 // survivor distinguish a suspended owner from a new process using its PID.
@@ -85,6 +88,7 @@ export function acquire(sessionID: SessionID, kind: string, expected?: Token): T
         kind,
         started_at: Date.now(),
         released_at: null,
+        status_snapshot: null,
       }
       db.insert(runs).values(row).onConflictDoUpdate({ target: runs.session_id, set: row }).run()
       if (previous) db.delete(requests).where(eq(requests.run_id, previous.run_id)).run()
@@ -101,6 +105,18 @@ function matches(token: Token) {
     eq(runs.run_id, token.runID),
     eq(runs.epoch, token.epoch),
     isNull(runs.released_at),
+  )
+}
+
+export function publishStatus(sessionID: SessionID, status: SessionStatus) {
+  if (status.type === "idle" || !status.execution) return
+  const fiber = Fiber.getCurrent()
+  if (!fiber) return
+  // An unowned callback must not pick up the token of a successor run.
+  const token = Context.getReferenceUnsafe(fiber.context, Writer).tokens.get(sessionID)
+  if (!token || token.ownerID !== localID() || token.kind === "recovery") return
+  Database.use((db) =>
+    db.update(runs).set({ status_snapshot: { runID: token.runID, status } }).where(matches(token)).run(),
   )
 }
 
@@ -136,7 +152,7 @@ function close(token: Token) {
     (db) => {
       const released = db
         .update(runs)
-        .set({ released_at: Date.now() })
+        .set({ released_at: Date.now(), status_snapshot: null })
         .where(matches(token))
         .returning({ epoch: runs.epoch })
         .get()
@@ -197,4 +213,27 @@ export function runningIn(ctx: InstanceContext, workspace?: WorkspaceID) {
       .where(and(isNull(runs.released_at), belongsTo(ctx, workspace)))
       .all(),
   )
+}
+
+export function runningStatusIn(ctx: InstanceContext, workspace?: WorkspaceID) {
+  return Database.use((db) =>
+    db
+      .select({
+        sessionID: runs.session_id,
+        runID: runs.run_id,
+        epoch: runs.epoch,
+        pid: runs.pid,
+        ownerID: runs.owner_id,
+        kind: runs.kind,
+        snapshot: runs.status_snapshot,
+      })
+      .from(runs)
+      .innerJoin(SessionTable, eq(SessionTable.id, runs.session_id))
+      .where(and(isNull(runs.released_at), belongsTo(ctx, workspace)))
+      .all(),
+  ).map(({ snapshot, ...owner }) => ({
+    ...owner,
+    // Older processes can reuse the owner row without clearing the new column.
+    status: snapshot?.runID === owner.runID ? snapshot.status : undefined,
+  }))
 }

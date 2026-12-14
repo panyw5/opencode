@@ -627,7 +627,7 @@ export const layer = Layer.effect(
         type: "text",
         text,
       })
-      yield* status.set(session.id, { type: "busy" })
+      yield* status.set(session.id, { type: "busy" }, { activeUserMessageID: userID, queuedUserMessageIDs: [] })
 
       if (input.noReply) {
         const found = yield* sessions.findMessage(session.id, (msg) => msg.info.id === userID).pipe(Effect.orDie)
@@ -679,6 +679,7 @@ export const layer = Layer.effect(
         model,
         initialText: "",
         initialMessageID: userID,
+        live: true,
         writeInitialUser: false,
         userItems: "ignore",
         finalIdle: false,

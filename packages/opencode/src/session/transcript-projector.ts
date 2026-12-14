@@ -29,6 +29,7 @@ export function makeTranscriptProjector(input: {
   /** `turns` starts a new user turn for transcript user items (consult); `ignore` keeps the caller's user turns. */
   userItems?: "turns" | "ignore"
   finalIdle?: boolean
+  live?: boolean
 }) {
   const { sessions, statuses, backgroundShells, session, agent, model } = input
   const userItems = input.userItems ?? "turns"
@@ -83,6 +84,13 @@ export function makeTranscriptProjector(input: {
       }
       assistants.push(assistant)
       yield* sessions.updateMessage(assistant)
+      if (input.live) {
+        yield* statuses.set(session.id, { type: "busy" }, {
+          activeUserMessageID: userID,
+          activeAssistantMessageID: assistant.id,
+          queuedUserMessageIDs: [],
+        })
+      }
     })
 
   const apply = (items: readonly TranscriptItem[], final = false, error?: string) =>

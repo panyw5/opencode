@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { AssistantMessage, Message, SessionStatus } from "@opencode-ai/sdk/v2"
-import { active, working } from "./session-activity"
+import { active, sessionActivity, working } from "./session-activity"
 
 const busy = { type: "busy" } as SessionStatus
 const idle = { type: "idle" } as SessionStatus
@@ -61,10 +61,61 @@ describe("working", () => {
     expect(working(busy, [assistant({ created: 1, completed: 2 })])).toBe(false)
   })
 
-  test("idle status falls back to an incomplete last assistant", () => {
+  test("missing status falls back to the newest incomplete assistant and explicit idle clears it", () => {
     expect(working(undefined, [assistant({ created: 1 })])).toBe(true)
-    expect(working(idle, [assistant({ created: 1 })])).toBe(true)
-    expect(working(undefined, [assistant({ created: 1 }), user()])).toBe(false)
+    expect(working(idle, [assistant({ created: 1 })])).toBe(false)
     expect(working(idle, [assistant({ created: 1, completed: 2 }, "tool-calls")])).toBe(false)
+  })
+})
+
+describe("session activity", () => {
+  const execution = {
+    revision: 7,
+    activeUserMessageID: "server-user",
+    activeAssistantMessageID: "server-assistant",
+    queuedUserMessageIDs: ["server-queued"],
+  }
+
+  test("busy and retry retain server IDs before messages arrive and after a terminal message", () => {
+    for (const status of [busy, retry]) {
+      for (const messages of [undefined, [user(), assistant({ created: 1, completed: 2 }, "stop")]]) {
+        expect(working({ ...status, execution }, messages)).toBe(true)
+        expect(sessionActivity({ ...status, execution }, messages)).toEqual({
+          running: true,
+          activeUserMessageID: "server-user",
+          activeAssistantMessageID: "server-assistant",
+          queuedUserMessageIDs: ["server-queued"],
+        })
+      }
+    }
+  })
+
+  test("an execution without active IDs or queued messages does not infer them", () => {
+    const messages = [user(), assistant({ created: 1 }), { ...user(), id: "followup" }]
+    const result = sessionActivity({ ...busy, execution: { revision: 8, queuedUserMessageIDs: [] } }, messages)
+    expect(result.running).toBe(true)
+    expect(result.activeUserMessageID).toBeUndefined()
+    expect(result.activeAssistantMessageID).toBeUndefined()
+    expect(result.queuedUserMessageIDs).toEqual([])
+  })
+
+  test("explicit idle clears active IDs and queue with either protocol", () => {
+    const messages = [user(), assistant({ created: 1 }), { ...user(), id: "followup" }]
+    for (const status of [idle, { ...idle, execution }]) {
+      expect(working(status, messages)).toBe(false)
+      expect(sessionActivity(status, messages)).toEqual({ running: false, queuedUserMessageIDs: [] })
+    }
+  })
+
+  test("infers legacy queue with a trailing user and supports optimistic busy without an assistant", () => {
+    const queuedUser = { ...user(), id: "followup" }
+    expect(sessionActivity(undefined, [user(), assistant({ created: 1 }), queuedUser])).toEqual({
+      running: true,
+      activeUserMessageID: "msg_user",
+      activeAssistantMessageID: "msg_assistant",
+      queuedUserMessageIDs: ["followup"],
+    })
+    expect(sessionActivity(busy, [queuedUser]).activeUserMessageID).toBe("followup")
+    expect(sessionActivity(undefined, [queuedUser]).running).toBe(false)
   })
 })

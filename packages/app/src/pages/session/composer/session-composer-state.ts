@@ -21,8 +21,6 @@ import { permissionPerf } from "@/utils/permission-perf"
 
 export { todoState }
 
-const idle = { type: "idle" as const }
-
 export function createSessionComposerState(options?: { closeMs?: number | (() => number) }) {
   const params = useParams()
   const sdk = useSDK()
@@ -189,18 +187,10 @@ export function createSessionComposerState(options?: { closeMs?: number | (() =>
     () => todos().length > 0 && todos().every((todo) => todo.status === "completed" || todo.status === "cancelled"),
   )
 
-  const status = createMemo(() => {
+  const busy = createMemo(() => {
     const id = params.id
-    if (!id) return idle
-    return sync.session.status.get(id) ?? idle
+    return !!id && sessionWorking(sync.session.status.get(id), sync.data.message[id])
   })
-
-  const messages = createMemo(() => {
-    const id = params.id
-    if (!id) return []
-    return sync.data.message[id] ?? []
-  })
-  const busy = createMemo(() => sessionWorking(status(), messages()))
   const live = createMemo(() => {
     if (test.on && test.live !== undefined) return test.live
     return busy() || blocked()
@@ -332,6 +322,7 @@ export function createSessionComposerState(options?: { closeMs?: number | (() =>
   })
 
   return {
+    busy,
     blocked,
     questionRequest,
     respondQuestion,

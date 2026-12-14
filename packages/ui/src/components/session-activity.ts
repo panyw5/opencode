@@ -1,45 +1,71 @@
 import type { AssistantMessage, Message, SessionStatus } from "@opencode-ai/sdk/v2"
 
-/**
- * The single definition of "is this session running", shared by the prompt
- * box, sidebar, tabs, subagent menu and task cards.
- *
- * `SessionStatus` is the authority: the backend publishes busy/retry for the
- * whole run loop and drops the entry on idle, so a missing status is idle.
- * Messages only correct it where the two streams are known to race:
- *
- * | status    | last message                         | running |
- * | --------- | ------------------------------------ | ------- |
- * | non-idle  | none / user / incomplete assistant   | yes     |
- * | non-idle  | completed assistant, `tool-calls`    | yes     |
- * | non-idle  | completed assistant, any other finish| no      |
- * | idle      | incomplete assistant                 | yes     |
- * | idle      | anything else                        | no      |
- *
- * Row 2 is the gap between two steps of one turn: the step's assistant
- * message is already completed, the next one is not created yet. Row 3 is an
- * idle event that is still in flight after the turn ended (or was aborted or
- * failed), so the stale busy is ignored.
- */
-const idle = { type: "idle" as const }
+const emptyMessages: readonly Message[] = []
+const emptyQueue: readonly string[] = []
+const idleActivity = { running: false, queuedUserMessageIDs: emptyQueue }
 
-/** The last message, when it is an assistant message that has not completed. */
-export function active(list: readonly Message[] | undefined): AssistantMessage | undefined {
-  const last = list?.at(-1)
-  if (!last || last.role !== "assistant") return
-  if (typeof last.time.completed === "number") return
-  return last
+type SessionActivity = {
+  running: boolean
+  activeUserMessageID?: string
+  activeAssistantMessageID?: string
+  queuedUserMessageIDs: readonly string[]
 }
 
-/** True when the completed assistant message will be followed by another step. */
-function continues(last: Message | undefined): boolean {
-  return last?.role === "assistant" && last.finish === "tool-calls"
+function incomplete(message: Message | undefined): message is AssistantMessage {
+  return message?.role === "assistant" && typeof message.time.completed !== "number"
 }
 
-export function working(status: SessionStatus | undefined, list: readonly Message[] | undefined): boolean {
-  if (active(list) !== undefined) return true
-  if ((status ?? idle).type === "idle") return false
-  const last = list?.at(-1)
-  if (!last || last.role !== "assistant") return true
-  return continues(last)
+/** The last incomplete assistant for status reconciliation in global sync. */
+export function active(messages: readonly Message[] | undefined): AssistantMessage | undefined {
+  const last = messages?.at(-1)
+  return incomplete(last) ? last : undefined
+}
+
+function legacyPending(messages: readonly Message[] | undefined) {
+  // Look at the newest assistant only. An older unfinished step may be stale.
+  const latest = messages?.findLast((message) => message.role === "assistant")
+  return incomplete(latest) && !latest.error ? latest : undefined
+}
+
+export function working(status: SessionStatus | undefined, messages: readonly Message[] | undefined): boolean {
+  if (status?.type === "idle") return false
+  if (status?.execution) return true
+  if (!status) return legacyPending(messages) !== undefined
+
+  const last = messages?.at(-1)
+  if (last?.role !== "assistant") return true
+  return (incomplete(last) && !last.error) || last.finish === "tool-calls"
+}
+
+export function sessionActivity(
+  status: SessionStatus | undefined,
+  messages: readonly Message[] | undefined,
+): SessionActivity {
+  if (status?.type === "idle") return idleActivity
+  const execution = status?.execution
+  if (execution) {
+    return {
+      running: true,
+      activeUserMessageID: execution.activeUserMessageID,
+      activeAssistantMessageID: execution.activeAssistantMessageID,
+      queuedUserMessageIDs: execution.queuedUserMessageIDs,
+    }
+  }
+
+  if (!working(status, messages)) return idleActivity
+  const history = messages ?? emptyMessages
+  const pending = legacyPending(history)
+  const parentIndex = pending
+    ? history.findIndex((message) => message.role === "user" && message.id === pending.parentID)
+    : -1
+  return {
+    running: true,
+    activeUserMessageID:
+      history[parentIndex]?.id ?? (status ? history.findLast((message) => message.role === "user")?.id : undefined),
+    activeAssistantMessageID: pending?.id,
+    queuedUserMessageIDs:
+      parentIndex < 0
+        ? emptyQueue
+        : history.slice(parentIndex + 1).filter((message) => message.role === "user").map((message) => message.id),
+  }
 }

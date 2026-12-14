@@ -1,5 +1,6 @@
-import type { Message, SessionStatus } from "@opencode-ai/sdk/v2/client"
+import type { Message } from "@opencode-ai/sdk/v2/client"
 import { active } from "@opencode-ai/ui/session-activity"
+import type { SessionStatus } from "./types"
 
 /**
  * Session-status full-table refresh is a **reconciliation** tool, not a heartbeat.
@@ -75,6 +76,11 @@ export function authoritativeSessionStatusMap(
 const isActiveStatus = (status: SessionStatus | undefined): boolean =>
   status?.type === "busy" || status?.type === "retry"
 
+export function isNewerSessionStatus(current: SessionStatus | undefined, incoming: SessionStatus) {
+  const revision = current?.execution?.revision
+  return revision === undefined || (incoming.execution !== undefined && incoming.execution.revision > revision)
+}
+
 /**
  * A full status snapshot is authoritative. Pending user messages are not proof
  * of activity: they may outlive a detached worker process indefinitely.
@@ -90,27 +96,38 @@ export function mergeSessionStatusRefresh(
 ): Record<string, SessionStatus> {
   const next = authoritativeSessionStatusMap(remote)
   const pending = new Set(pendingIDs)
-  const staleBusy = Object.entries(local)
-    .filter(([sessionID, status]) => isActiveStatus(status) && next[sessionID] === undefined && pending.has(sessionID))
-    .map(([sessionID, status]) => [sessionID, status] as const)
-  for (const [sessionID, status] of staleBusy) next[sessionID] = status!
-  const requestIDs = new Set([...Object.keys(requestStatuses), ...Object.keys(local)])
+  const requestIDs = new Set([...Object.keys(requestStatuses), ...Object.keys(local), ...Object.keys(next)])
   for (const sessionID of requestIDs) {
-    const changedDuringRequest = (currentRevisions[sessionID] ?? 0) > (requestRevisions[sessionID] ?? 0)
-    if (!changedDuringRequest && requestStatuses[sessionID] === JSON.stringify(local[sessionID])) continue
     const status = local[sessionID]
-    if (status) next[sessionID] = status
-    else delete next[sessionID]
-    console.debug(
-      `[global-sync] status refresh kept newer local change session=${sessionID} revisionChanged=${String(changedDuringRequest)} current=${status?.type ?? "missing"}`,
-    )
+    const incoming = next[sessionID]
+    const changedDuringRequest = (currentRevisions[sessionID] ?? 0) > (requestRevisions[sessionID] ?? 0)
+    const changed = changedDuringRequest || requestStatuses[sessionID] !== JSON.stringify(status)
+    // Compare server revisions when both snapshots carry one. Omission and legacy responses rely on the request fence.
+    if (incoming?.execution && status?.execution && isNewerSessionStatus(status, incoming)) continue
+    if (changed || (incoming && !isNewerSessionStatus(status, incoming))) {
+      if (status) next[sessionID] = status
+      else delete next[sessionID]
+      console.debug(
+        `[global-sync] status refresh kept local session=${sessionID} changed=${changed} current=${status?.type ?? "missing"} revision=${status?.execution?.revision ?? "legacy"} incomingRevision=${incoming?.execution?.revision ?? "missing"}`,
+      )
+      continue
+    }
+    if (incoming || !status) continue
+    if (isActiveStatus(status) && pending.has(sessionID)) {
+      next[sessionID] = status
+      continue
+    }
+    // Omission confirms idle. Keep the last observed revision to reject replayed activity.
+    if (status.execution) {
+      next[sessionID] =
+        status.type === "idle"
+          ? status
+          : { type: "idle", execution: { revision: status.execution.revision, queuedUserMessageIDs: [] } }
+    }
+    if (isActiveStatus(status)) {
+      console.debug(`[global-sync] status snapshot cleared omitted active session=${sessionID}`)
+    }
   }
-  const cleared = Object.entries(local)
-    .filter(
-      ([sessionID, status]) => isActiveStatus(status) && next[sessionID] === undefined && !pending.has(sessionID),
-    )
-    .map(([sessionID]) => sessionID)
-  if (cleared.length) console.debug(`[global-sync] status snapshot cleared omitted active sessions=${cleared.join(",")}`)
   return next
 }
 
@@ -136,23 +153,40 @@ export function sessionsToReconcileMessagesAfterStatusRefresh(
     .map(([sessionID]) => sessionID)
 }
 
+export function sessionStatusEvent(event: { type: string; properties?: unknown }) {
+  if (event.type === "session.status") {
+    const properties = event.properties as { sessionID?: string; status?: SessionStatus } | undefined
+    if (properties?.sessionID && properties.status) {
+      return { sessionID: properties.sessionID, status: properties.status }
+    }
+  }
+  if (event.type === "session.idle") {
+    const properties = event.properties as
+      | {
+          sessionID?: string
+          revision?: number
+          execution?: SessionStatus["execution"]
+        }
+      | undefined
+    if (!properties?.sessionID) return
+    const execution =
+      properties.execution ??
+      (typeof properties.revision === "number"
+        ? { revision: properties.revision, queuedUserMessageIDs: [] }
+        : undefined)
+    const status: SessionStatus = execution ? { type: "idle", execution } : { type: "idle" }
+    return { sessionID: properties.sessionID, status }
+  }
+}
+
 export function sessionToReconcileOnStatusEvent(
   event: { type: string; properties?: unknown },
   statuses: Record<string, SessionStatus | undefined>,
 ) {
-  if (event.type === "session.status") {
-    const properties = event.properties as { sessionID?: string; status?: { type?: string } } | undefined
-    if (!properties?.sessionID || properties.status?.type !== "idle") return
-    if (!isActiveStatus(statuses[properties.sessionID])) return
-    return properties.sessionID
-  }
-  if (event.type === "session.idle") {
-    const properties = event.properties as { sessionID?: string } | undefined
-    if (!properties?.sessionID) return
-    if (!isActiveStatus(statuses[properties.sessionID])) return
-    return properties.sessionID
-  }
-  return
+  const update = sessionStatusEvent(event)
+  if (update?.status.type !== "idle") return
+  const current = statuses[update.sessionID]
+  if (isActiveStatus(current) && isNewerSessionStatus(current, update.status)) return update.sessionID
 }
 
 /** Whether a visibility restore should pull a status snapshot after backgrounding. */

@@ -548,18 +548,16 @@ function createGlobalSync() {
     )
   }
 
-  const reconcileBusySessionMessages = (directory: string, reason: string) => {
+  const reconcileOnStreamConnect = (directory: string) => {
     const child = children.lookup(storeKey(directory))
     if (!child) return
     const sessionIDs = sessionsToReconcileOnStreamConnect(child[0].session_status, child[0].message)
-    if (sessionIDs.length === 0) return
-    void reconcileSessionMessages(directory, sessionIDs, reason)
-      .then(() => sessionService.api.status.refresh(directory, "server-connected"))
-      .catch((error) => {
-        console.warn(
-          `[global-sync] busy session reconcile failed directory=${directory} reason=${reason} error=${error instanceof Error ? error.message : String(error)}`,
-        )
-      })
+    void sessionService.api.status.refresh(directory, "server-connected")
+    void reconcileSessionMessages(directory, sessionIDs, "event-stream-connected").catch((error) => {
+      console.warn(
+        `[global-sync] busy session reconcile failed directory=${directory} reason=event-stream-connected error=${error instanceof Error ? error.message : String(error)}`,
+      )
+    })
   }
 
   async function refreshConfig(domain = currentDomain()): Promise<Config> {
@@ -949,14 +947,8 @@ function createGlobalSync() {
         setProject: (projects) => setProjectsFor(domainFromDirectory(logical), projects),
         vcsCache: cache,
         translate: language.t,
-        reconcileMessages: (sessionID) =>
-          sessionService.api.messages.load({
-            directory: logical,
-            sessionID,
-            limit: 80,
-            mode: "replace",
-            authoritative: true,
-          }),
+        refreshSessionStatuses: () =>
+          ok() ? sessionService.api.status.refresh(logical, "bootstrap", { strict: true }) : Promise.resolve(),
       })
       if (!ok()) return
       setLoaded("dir", directoryKey, true)
@@ -981,7 +973,7 @@ function createGlobalSync() {
       if (event.type === "server.connected") {
         for (const loadedDirectory of directoriesInDomain(emittingDomain)) {
           if (!loaded.dir[loadedDirectory]) continue
-          reconcileBusySessionMessages(loadedDirectory, "event-stream-connected")
+          reconcileOnStreamConnect(loadedDirectory)
         }
       }
       // Route to the emitting domain's bucket regardless of which domain is visible.
@@ -1101,6 +1093,7 @@ function createGlobalSync() {
       applyDirectoryEvent({
         event,
         directory: logical,
+        directoryKey: key,
         store,
         setStore,
         push: (dir: string) => {

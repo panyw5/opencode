@@ -455,7 +455,7 @@ export function MessageTimeline(props: {
     recordTimelineDebug(line)
     console.debug(line)
   }
-  const sessionStatus = createMemo(() => sync.session.status.get(id) ?? idle)
+  const sessionStatus = createMemo(() => sync.session.status.get(id))
   const sessionMessages = createMemo(
     () => {
       // Hidden reverted turns must not own the active row or repeatedly rebuild
@@ -1005,20 +1005,18 @@ export function MessageTimeline(props: {
   const messageByID = projection.messageByID
   const assistantMessagesByParent = projection.assistantMessagesByParent
   const activeMessageID = projection.activeMessageID
-  const queuedMessageIDs = projection.queuedMessageIDs
-  const lastAssistantGroupKey = projection.lastAssistantGroupKey
-  const activeAssistantRowIndex = createMemo(() => {
-    const activeID = activeMessageID()
-    const groupKey = activeID ? lastAssistantGroupKey().get(activeID) : undefined
-    if (!activeID || !groupKey) return
-    const index = timelineRows().findLastIndex((row) => {
-      if (row.userMessageID !== activeID) return false
-      if (row._tag === "AssistantPart") return row.group.key === groupKey
-      if (row._tag === "ToolGroup") return row.groups.some((group) => group.key === groupKey)
-      return false
+  if (lagDebug) {
+    createEffect(() => {
+      const status = sessionStatus()
+      const latest = sessionMessages().findLast((message) => message.role === "assistant")
+      timelineLag(
+        "active-turn",
+        `status=${status?.type ?? "missing"} revision=${status?.execution?.revision ?? "legacy"} executionAssistant=${status?.execution?.activeAssistantMessageID} queued=${status?.execution?.queuedUserMessageIDs.length ?? "legacy"} assistant=${latest?.id} parent=${latest?.parentID} completed=${latest?.time.completed} error=${latest?.error?.name} active=${activeMessageID()}`,
+      )
     })
-    return index >= 0 ? index : undefined
-  })
+  }
+  const queuedMessageIDs = projection.queuedMessageIDs
+  const activeAssistantRowIndex = projection.activeAssistantRowIndex
   const estimatorWidth = createMemo(() =>
     timelineEstimateWidth({
       viewportWidth: listSize().width,
@@ -2360,7 +2358,7 @@ export function MessageTimeline(props: {
         return (
           <TimelineRowFrame row={item}>
             <div class="w-full px-4 md:px-5">
-              <SessionRetry status={sessionStatus()} show={activeMessageID() === item().userMessageID} />
+              <SessionRetry status={sessionStatus() ?? idle} show={activeMessageID() === item().userMessageID} />
             </div>
           </TimelineRowFrame>
         )

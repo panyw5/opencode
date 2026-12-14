@@ -24,6 +24,7 @@ import { TextReveal } from "./text-reveal"
 import { createAutoScroll, suppressAutoScrollResize } from "../hooks"
 import { useI18n } from "../context/i18n"
 import { formatThinkingElapsed, hiddenReasoning } from "./session-turn-state"
+import { sessionActivity } from "./session-activity"
 import { hasVisibleText } from "./message-part-text"
 import { diffContents } from "./session-diff"
 import { isCustomHookTool, normalizeTool } from "./tool-meta"
@@ -129,16 +130,6 @@ function partState(part: PartType, showReasoningSummaries: boolean, showCustomHo
   return
 }
 
-function ghost(parts: PartType[]) {
-  return !parts.some((part) => {
-    if (part.type === "step-start" || part.type === "step-finish") return false
-    if (part.type === "reasoning") return false
-    if (part.type === "text") return hasVisibleText(part.text)
-    if (part.type === "tool") return true
-    return !!PART_MAPPING[part.type]
-  })
-}
-
 function clean(value: string) {
   return value
     .replace(/`([^`]+)`/g, "$1")
@@ -240,40 +231,12 @@ export function SessionTurn(
     return msg
   })
 
-  const status = createMemo(() => {
-    if (props.status !== undefined) return props.status
-    if (typeof props.active === "boolean" && !props.active) return idle
-    return data.store.session_status[props.sessionID] ?? idle
-  })
-
-  const pending = createMemo(() => {
-    const busy = status().type !== "idle"
-    if (typeof props.active === "boolean") return
-    const messages = allMessages() ?? emptyMessages
-    return messages.findLast((item): item is AssistantMessage => {
-      if (item.role !== "assistant") return false
-      if (typeof item.time.completed === "number") return false
-      if (busy) return true
-      return !ghost(list(data.store.part?.[item.id], emptyParts))
-    })
-  })
-
-  const pendingUser = createMemo(() => {
-    const item = pending()
-    if (!item?.parentID) return
-    const messages = allMessages() ?? emptyMessages
-    const result = Binary.search(messages, item.parentID, (m) => m.id)
-    const msg = result.found ? messages[result.index] : messages.find((m) => m.id === item.parentID)
-    if (!msg || msg.role !== "user") return
-    return msg
-  })
-
+  const status = createMemo(() => props.status ?? data.store.session_status[props.sessionID])
+  const activity = createMemo(() => sessionActivity(status(), allMessages()))
+  const immediate = () => status()?.type === "idle" || status()?.execution !== undefined
   const active = createMemo(() => {
-    if (typeof props.active === "boolean") return props.active
-    const msg = message()
-    const parent = pendingUser()
-    if (!msg || !parent) return false
-    return parent.id === msg.id
+    if (!immediate() && props.active !== undefined) return props.active
+    return activity().activeUserMessageID === props.messageID
   })
 
   const parts = createMemo(() => {
@@ -334,8 +297,7 @@ export function SessionTurn(
       for (let i = index + 1; i < messages.length; i++) {
         const item = messages[i]
         if (!item) continue
-        if (item.role === "user") break
-        if (item.role === "assistant" && item.parentID === msg.id) result.push(item as AssistantMessage)
+        if (item.role === "assistant" && item.parentID === msg.id) result.push(item)
       }
       return result
     },
@@ -361,25 +323,20 @@ export function SessionTurn(
   // Debounced working state to prevent flashing when status and time.completed update out of sync
   const [stableWorking, setStableWorking] = createSignal(false)
   let workingDebounceTimer: ReturnType<typeof setTimeout> | undefined
+  const isWorking = () => activity().running && active()
 
   createEffect(() => {
-    const isWorking = status().type !== "idle" && active()
-
-    if (isWorking) {
-      // Immediately enter working state
-      if (workingDebounceTimer) {
-        clearTimeout(workingDebounceTimer)
-        workingDebounceTimer = undefined
-      }
-      setStableWorking(true)
-    } else {
-      // Delay exiting working state to avoid flashing during async state updates
-      if (workingDebounceTimer) clearTimeout(workingDebounceTimer)
-      workingDebounceTimer = setTimeout(() => {
-        setStableWorking(false)
-        workingDebounceTimer = undefined
-      }, 200)
+    const running = isWorking()
+    if (workingDebounceTimer !== undefined) clearTimeout(workingDebounceTimer)
+    workingDebounceTimer = undefined
+    if (immediate() || running) {
+      setStableWorking(!immediate() && running)
+      return
     }
+    workingDebounceTimer = setTimeout(() => {
+      setStableWorking(false)
+      workingDebounceTimer = undefined
+    }, 200)
   })
 
   onCleanup(() => {
@@ -389,7 +346,7 @@ export function SessionTurn(
     }
   })
 
-  const working = createMemo(() => stableWorking())
+  const working = createMemo(() => (immediate() ? isWorking() : isWorking() || stableWorking()))
   const showReasoningSummaries = createMemo(() => props.showReasoningSummaries ?? true)
   const assistantSummary = createMemo(() => {
     let copy: string | undefined
@@ -441,7 +398,7 @@ export function SessionTurn(
     if (!!error()) return false
     if (summary().visible > 0) return false
     if (working()) {
-      if (status().type === "retry") return false
+      if (status()?.type === "retry") return false
       if (showReasoningSummaries()) return summary().visible === 0
       return true
     }
@@ -600,7 +557,7 @@ export function SessionTurn(
                     />
                   </div>
                 </Show>
-                <SessionRetry status={status()} show={active()} />
+                <SessionRetry status={status() ?? idle} show={active()} />
                 <Show when={edited() > 0 && !working()}>
                   <div data-slot="session-turn-diffs">
                     <Collapsible open={open()} onOpenChange={onOpenChange} variant="ghost">

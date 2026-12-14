@@ -740,6 +740,24 @@ describe("layout workspace helpers", () => {
     expect(result).toEqual([])
   })
 
+  test("uses execution status for a child and ignores incomplete history for an explicitly idle root", () => {
+    const execution = { revision: 1, queuedUserMessageIDs: [] }
+    const result = workingSessionTreeIDs({
+      sessionID: "root",
+      sessions: [
+        session({ id: "root", directory: "/root" }),
+        session({ id: "background", directory: "/root", parentID: "root" }),
+      ],
+      statuses: { root: { type: "idle" }, background: { type: "busy", execution } },
+      messages: {
+        root: [assistant({ id: "msg_root", sessionID: "root" })],
+        background: [assistant({ id: "msg_child", sessionID: "background", completed: 2 })],
+      },
+    })
+
+    expect(result).toEqual(["background"])
+  })
+
   test("ignores archived and child sessions when finding latest root session", () => {
     const result = latestRootSession(
       [

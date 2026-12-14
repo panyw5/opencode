@@ -2,6 +2,7 @@ import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import type { MessageID, SessionID } from "./schema"
 import { SessionTable } from "./session.sql"
 import type { PromptInput } from "./prompt"
+import type { Info as SessionStatus } from "./status"
 
 // HTTP prompt envelopes retain all user input types, unlike the background
 // notification inbox. The message ID is also the idempotency key.
@@ -39,6 +40,7 @@ export const RunOwnerTable = sqliteTable("session_run_owner", {
   kind: text().notNull(),
   started_at: integer().notNull(),
   released_at: integer(),
+  status_snapshot: text({ mode: "json" }).$type<{ runID: string; status: Exclude<SessionStatus, { type: "idle" }> }>(),
 })
 
 // A request belongs to one generation. Only the executing process settles

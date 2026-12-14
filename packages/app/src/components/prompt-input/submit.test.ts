@@ -3,6 +3,7 @@ import { Worktree } from "@/utils/worktree"
 import { pendingProjectTaskMount, setPendingProjectTaskMount } from "@/components/session/pending-project-task-mount"
 import type { ContextItem, Prompt } from "@/context/prompt"
 import { pendingSessionKey, pendingSessionSubmissions } from "./pending-session"
+import { working } from "@opencode-ai/ui/session-activity"
 
 let createPromptSubmit: typeof import("./submit").createPromptSubmit
 let sendFollowupDraft: typeof import("./submit").sendFollowupDraft
@@ -1480,6 +1481,22 @@ describe("prompt submit intervene", () => {
     expect(queued).toHaveLength(1)
     expect(sentPrompts).toEqual([])
     expect(flushedSessions).toEqual([])
+  })
+
+  test("keeps a local followup draft separate from the server execution queue", async () => {
+    params = { dir: "/repo/worktree-a", id: "session-9" }
+    const execution = { revision: 8, queuedUserMessageIDs: ["server-queued"] }
+    const running = () => working({ type: "busy", execution }, undefined)
+    const queued: Prompt[] = []
+    const submit = createPromptSubmit(
+      baseInput({ working: running, shouldQueue: running, onQueue: (draft) => queued.push(draft.prompt) }),
+    )
+
+    await submit.handleSubmit({ preventDefault() {} } as Event)
+
+    expect(queued).toEqual([[{ type: "text", content: "ls", start: 0, end: 2 }]])
+    expect(execution.queuedUserMessageIDs).toEqual(["server-queued"])
+    expect(sentPrompts).toEqual([])
   })
 
   test("the stop button never sends or queues a nonempty draft", async () => {
