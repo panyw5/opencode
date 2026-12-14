@@ -13,12 +13,7 @@ import {
   type JSX,
 } from "solid-js"
 import { createStore } from "solid-js/store"
-import {
-  createVirtualizer,
-  defaultRangeExtractor,
-  type VirtualItem,
-  type Virtualizer,
-} from "@tanstack/solid-virtual"
+import { createVirtualizer, defaultRangeExtractor, type VirtualItem, type Virtualizer } from "@tanstack/solid-virtual"
 import { Button } from "@opencode-ai/ui/button"
 import { Card } from "@opencode-ai/ui/card"
 import { Collapsible } from "@opencode-ai/ui/collapsible"
@@ -103,7 +98,7 @@ import { MessageComment, type SummaryDiff, TimelineRow, TimelineRowMap } from ".
 import { rowLayoutVersion, timelineRowCache } from "./row-cache"
 import { DEFAULT_TIMELINE_OVERSCAN, timelineOverscan } from "./windows-performance"
 import { createSessionFind } from "./session-find"
-import { createLiveBottomFollow } from "./live-bottom"
+import { createViewportCoordinator } from "./viewport-coordinator"
 import { createBottomElasticity } from "./bottom-elasticity"
 import { isLongMathText, pickIdlePrewarmRow } from "./idle-prewarm"
 import { FileSearchBar } from "@opencode-ai/ui/file-search"
@@ -727,11 +722,13 @@ export function MessageTimeline(props: {
     const state = props.navigationState()
     return { sessionKey: state.sessionKey, generation: state.generation }
   }
-  let tailToken = currentNavigationToken()
-  const tailFollow = createLiveBottomFollow({
-    root: () => listRoot(),
-    enabled: () => canLayout() && props.navigationState().following && !activeNavigation(),
-    write: (root, top) => applyPosition(root, top, "bottom", tailToken),
+  const viewport = createViewportCoordinator({
+    root: () => (canLayout() && props.navigationState().sessionKey === ownerSessionKey ? listRoot() : undefined),
+    token: currentNavigationToken,
+    following: () => props.navigationState().following && !activeNavigation(),
+    settled: () => firstLayoutSettled(),
+    commit: (root, token) => afterMeasurementBatch(root, token),
+    write: (root, top, token) => applyPosition(root, top, "bottom", token),
     log: (message) => {
       if (lagging()) timelineLag("tail-follow", message)
     },
@@ -747,9 +744,7 @@ export function MessageTimeline(props: {
           props.navigationState().target?.kind,
         ] as const,
       () => {
-        tailFollow.cancel("intent-change")
-        tailToken = currentNavigationToken()
-        if (canLayout() && props.navigationState().following) followTail()
+        viewport.activate()
       },
     ),
   )
@@ -785,16 +780,8 @@ export function MessageTimeline(props: {
       },
     ),
   )
-  const followTail = () => {
-    const token = currentNavigationToken()
-    if (token.sessionKey !== tailToken.sessionKey || token.generation !== tailToken.generation) {
-      tailFollow.cancel("intent-change")
-      tailToken = token
-    }
-    tailFollow.follow()
-  }
   onCleanup(() => {
-    tailFollow.cancel("cleanup")
+    viewport.reset()
     if (navigationDeadline !== undefined) window.clearTimeout(navigationDeadline)
   })
   const scrollRuntime: ScrollRuntime = {
@@ -816,8 +803,6 @@ export function MessageTimeline(props: {
   let viewportAnchor: ViewportAnchor | undefined
   let readingAnchor: ViewportAnchor | undefined
   let navigationResetAt = 0
-  let measurementBatchPending = false
-  let measurementPassQueued = false
   // Rows first paint at their estimated offsets; the initial measurement batch
   // corrects them a frame later (visible as a one-frame jump, e.g. the
   // "sending" status row snapping upward on a fresh session). Keep the virtual
@@ -837,30 +822,11 @@ export function MessageTimeline(props: {
     const timeout = window.setTimeout(settleFirstLayout, 500)
     onCleanup(() => window.clearTimeout(timeout))
   })
-  const queueMeasurementPass = () => {
-    if (!canLayout() || !measurementBatchPending || measurementPassQueued) return
-    measurementPassQueued = true
-    const scope = activation
-    queueMicrotask(() => {
-      if (scope !== activation) return
-      measurementPassQueued = false
-      if (!canLayout() || !measurementBatchPending) return
-      measurementBatchPending = false
-      if (lagging()) {
-        timelineLag(
-          "batch-dispatch",
-          `top=${Math.round(listRoot()?.scrollTop ?? 0)} bottom=${String(props.navigationState().following)} viewport=${viewportAnchor?.key ?? "none"} reading=${readingAnchor?.key ?? "none"}`,
-        )
-      }
-      afterMeasurementBatch()
-    })
-  }
-  const afterMeasurementBatch = () => {
-    const root = listRoot()
-    if (!canLayout() || !root || props.navigationState().sessionKey !== ownerSessionKey) return
-    if (virtualContent) virtualContent.style.height = `${virtualizer.getTotalSize()}px`
-    const ownerToken = currentNavigationToken()
+  const afterMeasurementBatch = (root: HTMLDivElement, ownerToken: MessageNavigationToken) => {
+    const height = `${virtualizer.getTotalSize()}px`
+    if (virtualContent && virtualContent.style.height !== height) virtualContent.style.height = height
     const owner = activeNavigation() ? "navigation" : props.navigationState().following ? "bottom" : "reading"
+    if (lagging()) timelineLag("batch-dispatch", `owner=${owner} height=${height} top=${root.scrollTop}`)
     if (owner === "navigation") {
       viewportAnchor = undefined
       readingAnchor = undefined
@@ -886,15 +852,6 @@ export function MessageTimeline(props: {
     if (owner === "bottom") {
       viewportAnchor = undefined
       readingAnchor = undefined
-      followTail()
-      // A measurement-driven correction while pinned to the bottom must land
-      // in the same frame as the resize that displaced the viewport. Waiting
-      // for the eased tail follow paints the displaced position first, then
-      // visibly glides back (the open-session "bounce").
-      if (props.navigationState().following) {
-        const bottom = root.scrollHeight - root.clientHeight
-        if (Math.abs(bottom - root.scrollTop) > 0.5) applyPosition(root, bottom, "bottom", ownerToken)
-      }
       return
     }
     const items = virtualizer.measurementsCache
@@ -1200,8 +1157,7 @@ export function MessageTimeline(props: {
       // request a batch if a measured height actually changes. Avoid reading
       // scrollTop against a freshly dirtied long Markdown subtree here.
       if (instance.isScrolling) return
-      measurementBatchPending = true
-      queueMeasurementPass()
+      viewport.schedule("range")
     },
   })
   let prewarmTimer: number | undefined
@@ -1308,9 +1264,14 @@ export function MessageTimeline(props: {
         })
       })
     }
+    const row = timelineRows()[index]
+    const live =
+      row?._tag === "AssistantPart" && row.userMessageID === activeMessageID() && row.group.type === "part"
+        ? getMessagePart(row.group.ref.messageID, row.group.ref.partID)
+        : undefined
+    viewport.measure(previous, size, live?.type === "text" || live?.type === "reasoning")
     resizeItem(index, size)
     const afterScroll = profiling ? (root?.scrollTop ?? 0) : 0
-    queueMeasurementPass()
     const duration = profiling ? performance.now() - started : 0
     if (profiling && (duration >= 4 || pinned > 0 || Math.abs(size - (previous ?? size)) >= 1)) {
       timelineLag(
@@ -1339,16 +1300,8 @@ export function MessageTimeline(props: {
     (previous) => (canLayout() ? virtualizer.getTotalSize() : previous),
     untrack(() => virtualizer.getTotalSize()),
   )
-  createEffect(() => {
-    if (!canLayout()) return
-    timelineRows().length
-    listSize()
-    props.navigationState().generation
-    // Range-only mounts do not change virtual geometry; measured height
-    // changes schedule their own post-batch pass from handleRowHeight.
-    measurementBatchPending = true
-    queueMeasurementPass()
-  })
+  const rowCount = createMemo(() => timelineRows().length)
+  createEffect(on(rowCount, () => viewport.schedule("layout")))
   const anchorItem = (key: string) => {
     const index = timelineIndexByKey().get(key)
     if (index === undefined) return undefined
@@ -1626,8 +1579,7 @@ export function MessageTimeline(props: {
         setListSize({ width, height })
         reportVirtualRect?.({ width: Math.round(width), height: Math.round(height) })
       })
-      measurementBatchPending = true
-      queueMeasurementPass()
+      viewport.schedule("layout")
     }
 
     const runInitialWarmRestore = () => {
@@ -1741,14 +1693,13 @@ export function MessageTimeline(props: {
         }
         const result = restoreTabPosition(restore, anchorItem, scrollHeight - clientHeight)
         viewportAnchor = result.anchor
-        if (Math.abs(result.top - top) > 0.5) root.scrollTop = result.top
         top = result.top
       } else if (resumed && state.sessionKey === ownerSessionKey && state.following && !navigating) {
         // Content may have grown while the view was inactive.
-        if (Math.abs(maxTop - top) > 0.5) root.scrollTop = maxTop
         top = maxTop
       }
 
+      if (Math.abs(root.scrollTop - top) > 0.5) root.scrollTop = top
       scrollLedger.reset(top)
       programmaticScrollDelta = 0
       batch(() => {
@@ -1760,12 +1711,6 @@ export function MessageTimeline(props: {
       })
       props.onScheduleScrollState(root, { scrollTop: top, scrollHeight, clientHeight })
 
-      // updateViewportSize runs before canLayout() becomes true. Flush the
-      // pending width correction even when every visible row hits the cache.
-      if (viewportAnchor) {
-        console.debug(`[timeline] resume measurement sid=${id} pending=${measurementBatchPending}`)
-        queueMeasurementPass()
-      }
       schedulePrewarm()
       if (!resumed) runInitialWarmRestore()
     }
@@ -1836,7 +1781,7 @@ export function MessageTimeline(props: {
       if (frame !== undefined) cancelAnimationFrame(frame)
       if (fallbackFrame !== undefined) cancelAnimationFrame(fallbackFrame)
       clearOffsetReset()
-      tailFollow.cancel("deactivate")
+      viewport.reset()
       bottomElasticity.cancel()
       viewportAnchor = undefined
       readingAnchor = undefined
@@ -1847,8 +1792,6 @@ export function MessageTimeline(props: {
       observerMeasurements.clear()
       if (observerMeasurementFrame !== undefined) cancelAnimationFrame(observerMeasurementFrame)
       observerMeasurementFrame = undefined
-      measurementBatchPending = false
-      measurementPassQueued = false
       if (resizePinFrame !== undefined) cancelAnimationFrame(resizePinFrame)
       resizePinFrame = undefined
       resizePinnedIndexes = []
@@ -2563,12 +2506,7 @@ export function MessageTimeline(props: {
         }
       }
       setContentHeight(raw)
-      // The post-batch pass must run after TanStack has consumed this return
-      // value and completed resizeItem. Running it here would compensate the
-      // same height delta once, then TanStack would compensate it again.
-      measurementBatchPending = true
-      // Coalesce every entry in the same observer batch.
-      queueMeasurementPass()
+      // The virtualizer's resizeItem boundary schedules the committed delta.
       cacheCommittedRowHeight(input.rowKey, raw)
       const delta = raw - virtual
       if (lagging() && Math.abs(delta) > 1) {

@@ -4,6 +4,7 @@ import { sanitizeMarkdown } from "./markdown-sanitize"
 import morphdom from "morphdom"
 import { checksum } from "@opencode-ai/core/util/encode"
 import { renderStreaming, type StreamRenderState } from "./markdown-stream"
+import { createMarkdownFade } from "./markdown-fade"
 import { markdownHtmlCache as cache, markdownRendererScope, renderMarkdownWithFallback } from "./markdown-cache"
 import { applyResolvedIcon, readDocumentIconPack, refreshDomIcons, resolveIcon, type IconName } from "./icon"
 import { chooseIconName } from "./file-icon"
@@ -1409,11 +1410,17 @@ export function Markdown(
     local.onStage?.(id, next)
   })
 
+  let fade: ReturnType<typeof createMarkdownFade> | undefined
   onCleanup(() => {
+    fade?.clear()
     local.onStage?.(key(), undefined)
   })
 
   createEffect(() => {
+    if (fade && (!active() || !local.streaming)) {
+      fade.clear()
+      fade = undefined
+    }
     if (!active()) return
     const container = root()
     const rendered = html()
@@ -1442,6 +1449,7 @@ export function Markdown(
     if (isStreaming || local.plain) resetMathVisibility()
 
     if (!content) {
+      fade?.clear()
       const afterDomUpdate = container.childNodes.length
         ? beginMarkdownDomUpdate(container, local.onBeforeDomUpdate)
         : undefined
@@ -1465,7 +1473,15 @@ export function Markdown(
     const prevHtml = container.dataset.html ?? ""
     const chunked = local.chunked
     const upgrading = !isStreaming && domMathMode === "defer" && src()?.math === "full"
-    const pane = !local.onBeforeDomUpdate && (isStreaming || upgrading) ? view(container) : null
+    // Virtualized timelines own their anchors and all viewport corrections.
+    const pane =
+      !local.onBeforeDomUpdate && (isStreaming || upgrading) && !container.closest("[data-timeline-row]")
+        ? view(container)
+        : null
+    const reveal =
+      isStreaming && prevHtml && !rendered?.fallback && container.closest('[data-component="text-part"]')
+        ? (fade ??= createMarkdownFade()).capture(container)
+        : undefined
     const before = isStreaming || upgrading ? snap(pane) : undefined
     const upgradeHeight = upgrading && pane ? container.offsetHeight : 0
     const upgradeBox = upgrading && pane ? container.getBoundingClientRect() : undefined
@@ -1499,6 +1515,7 @@ export function Markdown(
       container.dataset.html = content
       container.dataset.markdownRenderedStage = stage()
       afterDomUpdate?.()
+      reveal?.()
       updateMathVisibility()
       if (local.anchorBlocks) {
         console.debug(`[markdown] anchored commit end key=${local.cacheKey ?? "none"} stage=${stage()} mode=${mode}`)
