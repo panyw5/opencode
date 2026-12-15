@@ -463,7 +463,13 @@ export function ChannelModelSelect(props: {
                 class="model-selector-list flex-1 min-h-0 [&_[data-slot=list-viewport]]:flex-1 [&_[data-slot=list-viewport]]:min-h-0 p-1"
                 virtual={false}
                 search={{ placeholder: language.t("dialog.model.search.placeholder"), autofocus: true }}
-                emptyMessage={state.loading ? language.t("prompt.channel.loading") : language.t("prompt.channel.empty")}
+                emptyMessage={
+                  state.loading ? (
+                    <span data-slot="channel-model-loading">{language.t("prompt.channel.loading")}</span>
+                  ) : (
+                    language.t("prompt.channel.empty")
+                  )
+                }
                 key={(item) => item.id}
                 items={models()}
                 current={current()}

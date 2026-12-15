@@ -297,7 +297,6 @@ export const dict = {
   "prompt.channel.quota.remaining": "剩余 {{value}}",
   "prompt.channel.quota.resetsIn": "{{time}}后重置",
   "prompt.channel.quota.resetsAt": "重置于 {{time}}",
-  "prompt.channel.quota.accountHint": "账户额度状态",
   "prompt.channel.quota.clickRefresh": "点击刷新额度 · 当前渠道已锁定",
   "prompt.channel.quota.refreshing": "刷新中…",
   "prompt.channel.model": "模型",

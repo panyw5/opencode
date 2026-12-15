@@ -315,7 +315,6 @@ export const dict = {
   "prompt.channel.quota.remaining": "{{value}} left",
   "prompt.channel.quota.resetsIn": "Resets in {{time}}",
   "prompt.channel.quota.resetsAt": "Resets {{time}}",
-  "prompt.channel.quota.accountHint": "Account quota",
   "prompt.channel.quota.clickRefresh": "Click badge to refresh · channel locked",
   "prompt.channel.quota.refreshing": "Refreshing…",
   "prompt.channel.model": "Model",

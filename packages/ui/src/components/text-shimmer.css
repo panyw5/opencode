@@ -116,7 +116,27 @@
   }
 }
 
-/* Shared dual-layer brightness sweep used by session title + thinking labels. */
+/* Keep these live status indicators visible even with reduced motion. */
+[data-component="session-turn"] [data-slot="session-turn-thinking-label"][data-shimmer="true"],
+[data-slot="channel-model-loading"] {
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  background-image:
+    linear-gradient(90deg, transparent 42%, var(--text-strong) 50%, transparent 58%),
+    linear-gradient(var(--text-interactive-base), var(--text-interactive-base));
+  background-size:
+    260% 100%,
+    100% 100%;
+  background-repeat: no-repeat;
+  background-position:
+    100% center,
+    0 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: session-title-text-shimmer 2.8s linear infinite;
+  will-change: background-position;
+}
+
 @keyframes session-title-text-shimmer {
   0% {
     background-position:

@@ -45,7 +45,7 @@ export interface ListProps<T> extends FilteredListProps<T> {
   class?: string
   style?: JSX.CSSProperties
   children: (item: T) => JSX.Element
-  emptyMessage?: string
+  emptyMessage?: JSX.Element
   loadingMessage?: string
   onKeyEvent?: (event: KeyboardEvent, item: T | undefined) => void
   onMove?: (item: T | undefined) => void
@@ -264,7 +264,8 @@ export function List<T>(props: ListProps<T> & { ref?: (ref: ListRef) => void }) 
 
   const emptyMessage = () => {
     if (grouped.loading) return props.loadingMessage ?? i18n.t("ui.list.loading")
-    if (props.emptyMessage) return props.emptyMessage
+    const message = props.emptyMessage
+    if (message) return message
 
     const query = filter()
     if (!query) return i18n.t("ui.list.empty")

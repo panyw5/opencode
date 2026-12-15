@@ -334,14 +334,16 @@ export function ChannelQuotaTooltipContent(props: {
         </div>
       </Show>
 
-      <div class="flex items-center justify-between gap-2 border-t border-border-weak-base/60 pt-1.5 text-[10px] leading-3.5 text-text-weak">
-        <Show when={props.locked} fallback={<span>{language.t("prompt.channel.quota.accountHint")}</span>}>
-          <span>{language.t("prompt.channel.quota.clickRefresh")}</span>
-        </Show>
-        <Show when={props.loading}>
-          <span>{language.t("prompt.channel.quota.refreshing")}</span>
-        </Show>
-      </div>
+      <Show when={props.locked || props.loading}>
+        <div class="flex items-center justify-between gap-2 border-t border-border-weak-base/60 pt-1.5 text-[10px] leading-3.5 text-text-weak">
+          <Show when={props.locked}>
+            <span>{language.t("prompt.channel.quota.clickRefresh")}</span>
+          </Show>
+          <Show when={props.loading}>
+            <span>{language.t("prompt.channel.quota.refreshing")}</span>
+          </Show>
+        </div>
+      </Show>
     </div>
   )
 }
