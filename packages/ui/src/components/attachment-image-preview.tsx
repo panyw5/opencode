@@ -1,27 +1,78 @@
-import { createMemo, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useI18n } from "../context/i18n"
 import { Button } from "./button"
 import { IconButton } from "./icon-button"
 import { ImagePreview } from "./image-preview"
+import { Spinner } from "./spinner"
 
 export type PreviewImage = { id: string; src: string; filename: string }
+type GalleryImage = Omit<PreviewImage, "src"> & { src?: string }
+
+export function downloadPreviewImage(src: string, filename: string) {
+  const link = document.createElement("a")
+  link.href = src
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+}
 
 export function AttachmentImagePreview(props: {
-  src: string
+  src?: string
   filename: string
-  gallery?: { selected: string; images: () => readonly PreviewImage[] }
+  gallery?: { selected: string; images: () => readonly GalleryImage[] }
+  loadImage?: (id: string, signal: AbortSignal) => Promise<Blob>
 }) {
   const i18n = useI18n()
   const [state, setState] = createStore({ zoom: 1, selected: props.gallery?.selected })
   const images = () => props.gallery?.images() ?? []
   const index = createMemo(() => images().findIndex((image) => image.id === state.selected))
   const current = () => images()[index()] ?? props
+  const [original, setOriginal] = createSignal<{ id: string; src?: string; error?: string }>()
+  const loaded = () => {
+    const result = original()
+    return result?.id === state.selected ? result : undefined
+  }
+  const src = () => current().src ?? loaded()?.src
   let body: HTMLDivElement | undefined
   let drag: { id: number; x: number; y: number; left: number; top: number } | undefined
 
   onMount(() => console.debug(`[image-preview] opened filename=${props.filename}`))
   onCleanup(() => console.debug(`[image-preview] closed filename=${props.filename}`))
+
+  const loadImage = props.loadImage
+  if (loadImage) {
+    createEffect(
+      on(
+        () => state.selected,
+        (id) => {
+          if (id === undefined) return
+          const request = new AbortController()
+          const filename = current().filename
+          let url: string | undefined
+          onCleanup(() => {
+            request.abort()
+            if (url) URL.revokeObjectURL(url)
+          })
+          setOriginal(undefined)
+          console.debug(`[image-preview] original load start id=${id} filename=${filename}`)
+          void loadImage(id, request.signal)
+            .then((blob) => {
+              if (request.signal.aborted) return
+              url = URL.createObjectURL(blob)
+              setOriginal({ id, src: url })
+              console.debug(`[image-preview] original load success id=${id} bytes=${blob.size}`)
+            })
+            .catch((error) => {
+              if (request.signal.aborted) return
+              console.warn(`[image-preview] original load failed id=${id}: ${String(error)}`)
+              setOriginal({ id, error: error instanceof Error ? error.message : i18n.t("ui.presentation.loadError") })
+            })
+        },
+      ),
+    )
+  }
 
   const canMove = (offset: number) => index() >= 0 && !!images()[index() + offset]
   const move = (offset: number) => {
@@ -40,13 +91,10 @@ export function AttachmentImagePreview(props: {
     setState("zoom", next)
   }
   const save = () => {
+    const url = src()
+    if (!url) return
     console.debug(`[image-preview] save requested filename=${current().filename}`)
-    const link = document.createElement("a")
-    link.href = current().src
-    link.download = current().filename
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
+    downloadPreviewImage(url, current().filename)
   }
   const end = (event: PointerEvent & { currentTarget: HTMLDivElement }) => {
     if (drag?.id !== event.pointerId) return
@@ -58,8 +106,15 @@ export function AttachmentImagePreview(props: {
 
   return (
     <ImagePreview
-      src={current().src}
+      src={src()}
       alt={current().filename}
+      fallback={
+        <div data-slot="image-preview-status" role="status">
+          <Show when={loaded()?.error} fallback={<Spinner />}>
+            {(error) => error()}
+          </Show>
+        </div>
+      }
       zoom={state.zoom}
       toolbarPosition="bottom"
       bodyRef={(element) => (body = element)}
@@ -73,70 +128,86 @@ export function AttachmentImagePreview(props: {
       }}
       toolbar={
         <>
-          <Show when={props.gallery}>
-            <IconButton
-              icon="chevron-left"
-              variant="ghost"
-              data-action="image-preview-previous"
-              aria-label={i18n.t("ui.imagePreview.previous")}
-              title={i18n.t("ui.imagePreview.previous")}
-              disabled={!canMove(-1)}
-              onClick={() => move(-1)}
-            />
-            <IconButton
-              icon="chevron-right"
-              variant="ghost"
-              data-action="image-preview-next"
-              aria-label={i18n.t("ui.imagePreview.next")}
-              title={i18n.t("ui.imagePreview.next")}
-              disabled={!canMove(1)}
-              onClick={() => move(1)}
-            />
+          <Show when={index() >= 0}>
+            <div data-slot="image-preview-controls">
+              <IconButton
+                icon="chevron-left"
+                variant="ghost"
+                data-action="image-preview-previous"
+                aria-label={i18n.t("ui.imagePreview.previous")}
+                title={i18n.t("ui.imagePreview.previous")}
+                disabled={!canMove(-1)}
+                onClick={() => move(-1)}
+              />
+              <span data-slot="image-preview-count" aria-live="polite" title={current().filename}>
+                {index() + 1} / {images().length}
+              </span>
+              <IconButton
+                icon="chevron-right"
+                variant="ghost"
+                data-action="image-preview-next"
+                aria-label={i18n.t("ui.imagePreview.next")}
+                title={i18n.t("ui.imagePreview.next")}
+                disabled={!canMove(1)}
+                onClick={() => move(1)}
+              />
+            </div>
           </Show>
-          <span class="max-w-40 truncate px-2 text-12-regular text-text-weak" title={current().filename} aria-live="polite">
-            {current().filename}
-          </span>
-          <IconButton
-            icon="minus"
-            variant="ghost"
-            data-action="image-preview-zoom-out"
-            aria-label={i18n.t("ui.imagePreview.zoomOut")}
-            title={i18n.t("ui.imagePreview.zoomOut")}
-            disabled={state.zoom <= 0.25}
-            onClick={() => zoom(state.zoom - 0.25)}
-          />
-          <Button
-            variant="ghost"
-            size="small"
-            class="shrink-0 tabular-nums"
-            data-action="image-preview-reset"
-            aria-label={i18n.t("ui.imagePreview.reset")}
-            title={i18n.t("ui.imagePreview.reset")}
-            onClick={() => zoom(1)}
-          >
-            {Math.round(state.zoom * 100)}%
-          </Button>
-          <IconButton
-            icon="plus"
-            variant="ghost"
-            data-action="image-preview-zoom-in"
-            aria-label={i18n.t("ui.imagePreview.zoomIn")}
-            title={i18n.t("ui.imagePreview.zoomIn")}
-            disabled={state.zoom >= 4}
-            onClick={() => zoom(state.zoom + 0.25)}
-          />
-          <Button icon="download" variant="secondary" size="small" data-action="image-preview-save" onClick={save}>
-            {i18n.t("ui.imagePreview.save")}
-          </Button>
+          <div data-slot="image-preview-controls">
+            <IconButton
+              icon="minus"
+              variant="ghost"
+              data-action="image-preview-zoom-out"
+              aria-label={i18n.t("ui.imagePreview.zoomOut")}
+              title={i18n.t("ui.imagePreview.zoomOut")}
+              disabled={!src() || state.zoom <= 0.25}
+              onClick={() => zoom(state.zoom - 0.25)}
+            />
+            <Button
+              variant="ghost"
+              size="small"
+              data-slot="image-preview-zoom-value"
+              data-action="image-preview-reset"
+              aria-label={i18n.t("ui.imagePreview.reset")}
+              title={i18n.t("ui.imagePreview.reset")}
+              disabled={!src()}
+              onClick={() => zoom(1)}
+            >
+              {Math.round(state.zoom * 100)}%
+            </Button>
+            <IconButton
+              icon="plus"
+              variant="ghost"
+              data-action="image-preview-zoom-in"
+              aria-label={i18n.t("ui.imagePreview.zoomIn")}
+              title={i18n.t("ui.imagePreview.zoomIn")}
+              disabled={!src() || state.zoom >= 4}
+              onClick={() => zoom(state.zoom + 0.25)}
+            />
+          </div>
+          <div data-slot="image-preview-controls">
+            <Button
+              icon="download"
+              variant="ghost"
+              size="small"
+              data-action="image-preview-save"
+              aria-label={i18n.t("ui.imagePreview.save")}
+              title={i18n.t("ui.imagePreview.save")}
+              disabled={!src()}
+              onClick={save}
+            >
+              <span data-slot="image-preview-save-label">{i18n.t("ui.imagePreview.save")}</span>
+            </Button>
+          </div>
         </>
       }
       onWheel={(event) => {
-        if (!event.deltaY) return
+        if (!src() || !event.deltaY) return
         event.preventDefault()
         zoom(state.zoom + (event.deltaY < 0 ? 0.25 : -0.25))
       }}
       onPointerDown={(event) => {
-        if (event.button !== 0) return
+        if (!src() || event.button !== 0) return
         const target = event.currentTarget
         drag = {
           id: event.pointerId,

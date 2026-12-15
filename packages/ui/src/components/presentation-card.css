@@ -126,14 +126,6 @@
   flex-wrap: wrap;
   gap: 6px;
 }
-.presentation-card__lightbox-placeholder {
-  display: grid;
-  place-items: center;
-  min-height: 180px;
-  width: 100%;
-  color: var(--text-weak);
-}
-
 /* Multi-image present_file: one adaptive row; narrow widths scroll horizontally. */
 [data-component="presentation-group"] {
   width: 100%;

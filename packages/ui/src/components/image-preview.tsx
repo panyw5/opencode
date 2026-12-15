@@ -31,6 +31,7 @@ export function ImagePreview(props: ImagePreviewProps) {
         icon="close"
         variant="ghost"
         aria-label={i18n.t("ui.common.close")}
+        title={i18n.t("ui.common.close")}
       />
     </div>
   )
@@ -38,6 +39,7 @@ export function ImagePreview(props: ImagePreviewProps) {
     <div
       data-component="image-preview"
       data-fit={props.fit ?? "contain"}
+      data-toolbar-position={props.toolbarPosition}
       data-zoomable={props.zoom !== undefined ? "true" : undefined}
       data-zoom={props.zoom}
     >

@@ -1,10 +1,10 @@
-import { createEffect, createMemo, createSignal, For, Index, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, Index, onCleanup, Show } from "solid-js"
 import type { JSX } from "solid-js"
 import type { PresentationVariant } from "../context/data"
 import { useData } from "../context"
 import { useDialog } from "../context/dialog"
 import { useI18n } from "../context/i18n"
-import { ImagePreview } from "./image-preview"
+import { AttachmentImagePreview, downloadPreviewImage } from "./attachment-image-preview"
 import { Button } from "./button"
 import { Icon } from "./icon"
 import { IconButton } from "./icon-button"
@@ -117,61 +117,6 @@ export function readPresentationMetadata(
   }
 }
 
-function OriginalPreview(props: { sessionID: string; metadata: PresentationMetadata }): JSX.Element {
-  const data = useData()
-  const i18n = useI18n()
-  const [url, setUrl] = createSignal<string>()
-  const [error, setError] = createSignal<string>()
-  let controller: AbortController | undefined
-  onMount(() => {
-    if (!data.loadPresentation) return
-    controller = new AbortController()
-    console.debug(`[presentation] original load start session=${props.sessionID} artifact=${props.metadata.artifactID}`)
-    void data
-      .loadPresentation({
-        sessionID: props.sessionID,
-        artifactID: props.metadata.artifactID,
-        variant: "original",
-        signal: controller.signal,
-      })
-      .then((blob) => {
-        if (!controller?.signal.aborted) {
-          console.debug(
-            `[presentation] original load success session=${props.sessionID} artifact=${props.metadata.artifactID} bytes=${blob.size}`,
-          )
-          setUrl(URL.createObjectURL(blob))
-        }
-      })
-      .catch((reason) => {
-        if (!controller?.signal.aborted) {
-          const message = reason instanceof Error ? reason.message : i18n.t("ui.presentation.loadError")
-          console.warn(
-            `[presentation] original load failed session=${props.sessionID} artifact=${props.metadata.artifactID} error=${message}`,
-          )
-          setError(message)
-        }
-      })
-  })
-  onCleanup(() => {
-    controller?.abort()
-    const current = url()
-    if (current) URL.revokeObjectURL(current)
-  })
-  return (
-    <ImagePreview
-      src={url()}
-      alt={props.metadata.filename}
-      fallback={
-        <div class="presentation-card__lightbox-placeholder">
-          <Show when={!error()} fallback={error()}>
-            <Spinner />
-          </Show>
-        </div>
-      }
-    />
-  )
-}
-
 type PresentationItemProps = {
   sessionID: string
   item?: PresentationMetadata
@@ -180,6 +125,7 @@ type PresentationItemProps = {
   status?: string
   error?: string
   index?: number
+  gallery?: readonly PresentationMetadata[]
 }
 
 function PresentationItem(props: PresentationItemProps): JSX.Element {
@@ -286,11 +232,26 @@ function PresentationItem(props: PresentationItemProps): JSX.Element {
     if (current) URL.revokeObjectURL(current)
   })
 
-  const openPreview = async () => {
+  const openPreview = () => {
     const value = metadata()
-    if (!value) return
-    console.debug(`[presentation] original open session=${props.sessionID} artifact=${value.artifactID}`)
-    dialog.show(() => <OriginalPreview sessionID={props.sessionID} metadata={value} />)
+    const load = data.loadPresentation
+    if (!value || !load) return
+    const sessionID = props.sessionID
+    const items = props.gallery ?? [value]
+    const selected = String(props.gallery ? (props.index ?? 0) : 0)
+    const images = items.map((item, index) => ({ id: String(index), filename: item.filename }))
+    console.debug(
+      `[presentation] original open session=${sessionID} artifact=${value.artifactID} count=${items.length}`,
+    )
+    dialog.show(() => (
+      <AttachmentImagePreview
+        filename={value.filename}
+        gallery={{ selected, images: () => images }}
+        loadImage={async (id, signal) =>
+          load({ sessionID, artifactID: items[Number(id)].artifactID, variant: "original", signal })
+        }
+      />
+    ))
   }
 
   const save = async () => {
@@ -306,12 +267,7 @@ function PresentationItem(props: PresentationItemProps): JSX.Element {
         variant: "original",
       })
       const href = URL.createObjectURL(blob)
-      const link = document.createElement("a")
-      link.href = href
-      link.download = value.filename
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
+      downloadPreviewImage(href, value.filename)
       setTimeout(() => URL.revokeObjectURL(href), 60_000)
       console.debug(
         `[presentation] save success session=${props.sessionID} artifact=${value.artifactID} bytes=${blob.size}`,
@@ -498,6 +454,7 @@ export function PresentationCard(props: PresentationCardProps): JSX.Element {
                       status={props.status}
                       error={props.error}
                       index={index}
+                      gallery={value().items}
                     />
                   </div>
                 )}
