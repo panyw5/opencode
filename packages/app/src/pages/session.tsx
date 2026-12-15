@@ -331,12 +331,11 @@ export default function Page() {
   const sessionCount = createMemo(() => Math.max(info()?.summary?.files ?? 0, diffs().length))
   const hasSessionReview = createMemo(() => sessionCount() > 0)
   const canReview = createMemo(() => !!params.id)
-  const reviewTab = createMemo(() => isDesktop())
   const tabState = createSessionTabs({
     tabs,
     pathFromTab: file.pathFromTab,
     normalizeTab,
-    review: reviewTab,
+    review: isDesktop,
     hasReview: canReview,
   })
   const contextOpen = tabState.contextOpen
@@ -1700,7 +1699,7 @@ export default function Page() {
   const timelineTarget = createMemo(() => {
     const sessionID = params.id
     const key = timelineKey()
-    if (!sessionID || !key || mobileChanges() || key !== `${params.dir}/${sessionID}`) return
+    if (!sessionID || !key || key !== `${params.dir}/${sessionID}`) return
     return { key, sessionID, directory: sdk.directory }
   })
   const wantsReview = createMemo(() =>
@@ -1755,9 +1754,8 @@ export default function Page() {
     on(
       sessionKey,
       () => {
-        setStore("reviewTurnMessageID", undefined)
+        setStore({ reviewTurnMessageID: undefined, mobileTab: "session" })
         setTree({
-          reviewScroll: undefined,
           pendingDiff: undefined,
           activeDiff: undefined,
         })
@@ -1990,7 +1988,7 @@ export default function Page() {
     focusInput,
     explicitMessages: messages,
     visibleUserMessages,
-    review: reviewTab,
+    review: isDesktop,
   })
 
   const openReviewFile = createOpenReviewFile({
@@ -2267,7 +2265,10 @@ export default function Page() {
         view={view}
         diffStyle={input.diffStyle}
         onDiffStyleChange={input.onDiffStyleChange}
-        onScrollRef={(el) => setTree("reviewScroll", el)}
+        onScrollRef={(el) => {
+          setTree("reviewScroll", el)
+          onCleanup(() => setTree("reviewScroll", (current) => (current === el ? undefined : current)))
+        }}
         focusedFile={tree.activeDiff}
         onLineComment={(comment) => addCommentToContext({ ...comment, origin: "review" })}
         onLineCommentUpdate={updateCommentInContext}
@@ -2313,10 +2314,7 @@ export default function Page() {
     return `session-review-diff-${sum}`
   }
 
-  const reviewDiffTop = (path: string) => {
-    const root = tree.reviewScroll
-    if (!root) return
-
+  const reviewDiffTop = (root: HTMLDivElement, path: string) => {
     const id = reviewDiffId(path)
     if (!id) return
 
@@ -2327,18 +2325,6 @@ export default function Page() {
     const a = el.getBoundingClientRect()
     const b = root.getBoundingClientRect()
     return a.top - b.top + root.scrollTop
-  }
-
-  const scrollToReviewDiff = (path: string) => {
-    const root = tree.reviewScroll
-    if (!root) return false
-
-    const top = reviewDiffTop(path)
-    if (top === undefined) return false
-
-    view().setScroll("review", { x: root.scrollLeft, y: top })
-    root.scrollTo({ top, behavior: "auto" })
-    return true
   }
 
   const focusReviewDiff = (path: string) => {
@@ -2427,43 +2413,29 @@ export default function Page() {
 
   createEffect(() => {
     const pending = tree.pendingDiff
-    if (!pending) return
-    if (!tree.reviewScroll) return
-    if (!reviewReady()) return
+    const root = tree.reviewScroll
+    if (!pending || !root || !reviewReady()) return
 
-    const attempt = (count: number) => {
-      if (tree.pendingDiff !== pending) return
-      if (count > 60) {
+    let count = 0
+    const attempt = () => {
+      if (count++ > 60) {
+        console.debug("[turn-review] scroll target unavailable after layout retries")
         setTree("pendingDiff", undefined)
         return
       }
-
-      const root = tree.reviewScroll
-      if (!root) {
-        requestAnimationFrame(() => attempt(count + 1))
-        return
+      const top = reviewDiffTop(root, pending)
+      if (top !== undefined) {
+        view().setScroll("review", { x: root.scrollLeft, y: top })
+        root.scrollTo({ top, behavior: "auto" })
+        if (Math.abs(root.scrollTop - top) <= 1) {
+          setTree("pendingDiff", undefined)
+          return
+        }
       }
-
-      if (!scrollToReviewDiff(pending)) {
-        requestAnimationFrame(() => attempt(count + 1))
-        return
-      }
-
-      const top = reviewDiffTop(pending)
-      if (top === undefined) {
-        requestAnimationFrame(() => attempt(count + 1))
-        return
-      }
-
-      if (Math.abs(root.scrollTop - top) <= 1) {
-        setTree("pendingDiff", undefined)
-        return
-      }
-
-      requestAnimationFrame(() => attempt(count + 1))
+      frame = requestAnimationFrame(attempt)
     }
-
-    requestAnimationFrame(() => attempt(0))
+    let frame = requestAnimationFrame(attempt)
+    onCleanup(() => cancelAnimationFrame(frame))
   })
 
   createEffect(() => {
@@ -3660,6 +3632,7 @@ export default function Page() {
               <TimelineOutlet
                 component={MessageTimeline}
                 target={timelineTarget()}
+                suspended={mobileChanges()}
                 actions={actions}
                 onSendQueued={composer.blocked() ? undefined : flushQueued}
                 onEditQueued={composer.blocked() ? undefined : (id) => void editQueuedMessage(id)}
@@ -3958,6 +3931,7 @@ export default function Page() {
       }
       side={
         <SessionSidePanel
+          isDesktop={isDesktop}
           canReview={canReview}
           draftReviewPanel={() => (
             <DraftWorkspaceReview

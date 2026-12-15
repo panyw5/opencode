@@ -42,6 +42,7 @@ import { useSessionLayout } from "@/pages/session/session-layout"
 import { permissionNotice } from "@/utils/server-errors"
 
 export function SessionSidePanel(props: {
+  isDesktop: () => boolean
   canReview: () => boolean
   diffs: () => FileDiff[]
   diffsReady: () => boolean
@@ -64,7 +65,10 @@ export function SessionSidePanel(props: {
   const dialog = useDialog()
   const { sessionKey, tabs, view } = useSessionLayout()
 
-  const isDesktop = createMediaQuery(platform.platform === "web" ? "(min-width: 1024px)" : "(min-width: 768px)")
+  const isDesktop = props.isDesktop
+  // Avoid mounting the tree on mobile until the first desktop layout. After
+  // that, hiding the panel must preserve warmed editors and their save handlers.
+  const mounted = createMemo((previous: boolean) => previous || isDesktop(), false)
   const tabletWidth = createMediaQuery("(max-width: 1439px)")
 
   const reviewOpen = createMemo(() => isDesktop() && view().reviewPanel.opened())
@@ -93,25 +97,13 @@ export function SessionSidePanel(props: {
   // the open animation has finished, so the animation frames stay smooth.
   const PANEL_ANIMATION_MS = 320
   const [fileActive, setFileActive] = createSignal(false)
-  let openTimer: ReturnType<typeof setTimeout> | undefined
   createEffect(() => {
-    if (filePreviewOpen()) {
-      if (openTimer === undefined) {
-        openTimer = setTimeout(() => {
-          openTimer = undefined
-          setFileActive(true)
-        }, PANEL_ANIMATION_MS)
-      }
+    if (!filePreviewOpen()) {
+      setFileActive(false)
       return
     }
-    if (openTimer !== undefined) {
-      clearTimeout(openTimer)
-      openTimer = undefined
-    }
-    setFileActive(false)
-  })
-  onCleanup(() => {
-    if (openTimer !== undefined) clearTimeout(openTimer)
+    const timer = setTimeout(() => setFileActive(true), PANEL_ANIMATION_MS)
+    onCleanup(() => clearTimeout(timer))
   })
   const diffFiles = createMemo(() =>
     props
@@ -293,7 +285,7 @@ export function SessionSidePanel(props: {
   })
 
   return (
-    <Show when={isDesktop()}>
+    <Show when={mounted()}>
       <aside
         id="session-side-panel"
         aria-label={
@@ -313,6 +305,7 @@ export function SessionSidePanel(props: {
           "will-change-[width]": !props.size.active(),
         }}
         style={{
+          display: isDesktop() ? undefined : "none",
           width: panelWidth(),
           transition: props.size.active() ? undefined : "width 300ms cubic-bezier(0.16, 1, 0.3, 1)",
         }}
@@ -327,7 +320,7 @@ export function SessionSidePanel(props: {
               "pointer-events-none": !wideOpen(),
             }}
           >
-            <Show when={gitOpen() && sdk.directory} keyed>
+            <Show when={isDesktop() && gitOpen() && sdk.directory} keyed>
               {(directory) => <SessionGitPanel directory={directory} />}
             </Show>
             <div class="size-full min-w-0 h-full bg-background-base" classList={{ hidden: browserOpen() || gitOpen() }}>
@@ -461,7 +454,14 @@ export function SessionSidePanel(props: {
                   </Show>
                   {/* Keep warmed file viewers outside the preview visibility
                       gate, so collapsing the panel does not discard drafts. */}
-                  <For each={keepAlive.kept()}>{(tab) => <FileTabContent tab={tab} forceMount={true} />}</For>
+                  <For each={keepAlive.kept()}>
+                    {(tab) => (
+                      <FileTabContent
+                        tab={tab}
+                        active={filePreviewOpen() && !reviewOpen() && activeFileTab() === tab}
+                      />
+                    )}
+                  </For>
                 </Tabs>
                 {/* Keep the portaled preview above the composited panel, but below dialogs. */}
                 <DragOverlay style={{ "z-index": 40, "pointer-events": "none" }}>

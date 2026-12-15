@@ -8,7 +8,6 @@ import { IconButton } from "@opencode-ai/ui/icon-button"
 import { showToast } from "@opencode-ai/ui/toast"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
-import { ImagePreview } from "@opencode-ai/ui/image-preview"
 import type { QuestionAnswer, QuestionRequest } from "@opencode-ai/sdk/v2"
 import { useLanguage } from "@/context/language"
 import { useSDK } from "@/context/sdk"
@@ -17,6 +16,7 @@ import { usePlatform } from "@/context/platform"
 import type { ImageAttachmentPart } from "@/context/prompt"
 import { ACCEPTED_IMAGE_TYPES } from "@/constants/file-picker"
 import { PromptImageAttachments } from "@/components/prompt-input/image-attachments"
+import { PromptImagePreview } from "@/components/prompt-input/image-preview"
 import { uuid } from "@/utils/uuid"
 import {
   createQuestionSubmissionGuard,
@@ -832,7 +832,7 @@ export const SessionQuestionDock: Component<{
                   <PromptImageAttachments
                     attachments={attachments()}
                     onOpen={(file) =>
-                      dialog.showForOwner(() => <ImagePreview src={file.dataUrl} alt={file.filename} />)
+                      dialog.showForOwner(() => <PromptImagePreview attachment={file} attachments={attachments()} />)
                     }
                     onRemove={removeImage}
                     removeLabel={language.t("prompt.attachment.remove")}
@@ -913,7 +913,9 @@ export const SessionQuestionDock: Component<{
               />
               <PromptImageAttachments
                 attachments={attachments()}
-                onOpen={(file) => dialog.showForOwner(() => <ImagePreview src={file.dataUrl} alt={file.filename} />)}
+                onOpen={(file) =>
+                  dialog.showForOwner(() => <PromptImagePreview attachment={file} attachments={attachments()} />)
+                }
                 onRemove={removeImage}
                 removeLabel={language.t("prompt.attachment.remove")}
                 class="px-0 pt-2"

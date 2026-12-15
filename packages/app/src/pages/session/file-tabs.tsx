@@ -43,7 +43,6 @@ import { useServer } from "@/context/server"
 import { authTokenFromCredentials } from "@/utils/server"
 import { getSessionHandoff } from "@/pages/session/handoff"
 import { useSessionLayout } from "@/pages/session/session-layout"
-import { createSessionTabs } from "@/pages/session/helpers"
 import { fileContentCacheKey } from "@/pages/session/file-cache-key"
 import { openInBrowserTab } from "@/pages/session/browser-panel"
 import { createFileViewerContent } from "@/pages/session/file-viewer-content"
@@ -92,7 +91,7 @@ function FileCommentMenu(props: {
   )
 }
 
-export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
+export function FileTabContent(props: { tab: string; active: boolean }) {
   const file = useFile()
   const extensionHost = useExtensionHost()
   const comments = useComments()
@@ -102,19 +101,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
   const server = useServer()
   const sdk = useSDK()
   const fileComponent = useFileComponent()
-  const { sessionKey, tabs, view } = useSessionLayout()
-  const activeFileTab = createSessionTabs({
-    tabs,
-    pathFromTab: file.pathFromTab,
-    normalizeTab: (tab) => (tab.startsWith("file://") ? file.tab(tab) : tab),
-  }).activeFileTab
-
-  // A kept-alive (forceMount) tab stays mounted while inactive; its handlers
-  // must only act when this tab is actually the one on screen: the file
-  // preview is open, the review panel is not covering the tab strip, and the
-  // session's active tab is this tab. activeFileTab alone still points at the
-  // last file tab while the review tab is shown, so it cannot decide alone.
-  const tabActive = () => activeFileTab() === props.tab && !!view().filePreview.opened() && !view().reviewPanel.opened()
+  const { sessionKey, view } = useSessionLayout()
 
   let scroll: HTMLDivElement | undefined
   const [actionsMount, setActionsMount] = createSignal<HTMLDivElement>()
@@ -207,7 +194,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
   })
   createEffect(() => {
     const target = path()
-    if (!target || !tabActive() || !extensionHost.ready()) return
+    if (!target || !props.active || !extensionHost.ready()) return
     const content = selfReading() ? "self" : "text"
     const release = file.watch(target, { content })
     onCleanup(release)
@@ -269,11 +256,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
   const readText = async () => new TextDecoder().decode(await readBytes())
   const showSource = () => selectViewer(DEFAULT_VIEWER)
 
-  // File viewer save bridge (P2): extension viewers can edit the file in
-  // place. The dirty flag and save handlers must outlive this component —
-  // switching tabs unmounts the active tab content while the tab itself stays
-  // open — so they live in the viewer registry, keyed by session and tab. The
-  // tab close site disposes the state when the tab goes away.
+  // The tab strip and the mounted viewer share save state until the tab closes.
   const viewerSave = fileViewerTabState(fileViewerTabKey(sessionKey(), props.tab))
   const [revision, setRevision] = createSignal(0)
   let revisionState: FileViewerRevision | undefined
@@ -439,7 +422,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
       !fileViewerSelectionRequest({
         path: target,
         seq,
-        active: tabActive(),
+        active: props.active,
         pending: file.selectionPending(target),
         hasRange: !!selectedLines(),
         handled: handledSelection,
@@ -629,10 +612,9 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
   }
 
   createEffect(() => {
-    if (typeof window === "undefined") return
+    if (typeof window === "undefined" || !props.active) return
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!tabActive()) return
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
 
       const key = event.key.toLowerCase()
@@ -679,7 +661,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
     const p = path()
     if (!focus || !p) return
     if (focus.file !== p) return
-    if (!tabActive()) return
+    if (!props.active) return
 
     const target = fileComments().find((comment) => comment.id === focus.id)
     if (!target) return
@@ -840,7 +822,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
   createEffect(() => {
     const loaded = !!state()?.loaded
     const ready = file.ready()
-    const active = tabActive()
+    const active = props.active
     const restore = (loaded && !prev.loaded) || (ready && !prev.ready) || (active && loaded && !prev.active)
     prev = { loaded, ready, active }
     if (!restore) return
@@ -885,7 +867,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
           mode: "auto",
           path: path(),
           current: pdf() ? undefined : state()?.content,
-          pdf: pdf() ? { readBytes, revision: revision(), active: tabActive() } : undefined,
+          pdf: pdf() ? { readBytes, revision: revision(), active: props.active } : undefined,
           onLoad: queueRestore,
           viewer: {
             file: fileViewer(),
@@ -990,9 +972,9 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
   return (
     <Tabs.Content
       value={props.tab}
-      forceMount={props.forceMount ? true : undefined}
-      classList={{ hidden: !!props.forceMount && !tabActive() }}
-      inert={props.forceMount ? !tabActive() : undefined}
+      forceMount
+      classList={{ hidden: !props.active }}
+      inert={!props.active}
       class="relative h-full"
     >
       <div

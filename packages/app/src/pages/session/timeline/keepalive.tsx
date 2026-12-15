@@ -9,6 +9,7 @@ import {
   on,
   onCleanup,
   onMount,
+  splitProps,
   untrack,
   useContext,
   type ComponentProps,
@@ -40,6 +41,7 @@ type TimelinePage = Omit<
 > & {
   component: typeof MessageTimeline
   target?: TimelineSlot
+  suspended: boolean
 }
 
 type TabView = { mounted?: TimelineSlot; position?: TabReadingPosition }
@@ -109,7 +111,9 @@ export function createSessionViews(pending: () => SessionTabsTarget | undefined)
     const slot = props.slot
     const { component: Timeline } = untrack(page)!
     const current = createMemo(() => (active()?.key === slot.key ? page() : undefined))
-    const visible = () => (preview() ? preview() === slot : !!current())
+    // Changes covers the current timeline without navigating away from it.
+    const interactive = () => current()?.suspended === false
+    const visible = () => (preview() ? preview() === slot : interactive())
     // Background views retain immutable display inputs, never the old page's
     // handlers or its reactive route. Rebinding supplies the new page actions.
     function snapshot<T>(read: (input: TimelinePage) => T) {
@@ -151,7 +155,7 @@ export function createSessionViews(pending: () => SessionTabsTarget | undefined)
           {...current()!}
           sessionID={slot.sessionID}
           sessionKey={slot.key}
-          active={!!current()}
+          active={interactive()}
           userMessages={users()}
           navigationState={navigation}
           centered={centered()}
@@ -286,14 +290,17 @@ export function SessionFrame(props: FrameProps) {
   const views = useSessionViews()
   // Resolve under the routed owner so effects, event listeners and project
   // contexts are disposed with that route, even though the DOM frame survives.
-  const header = children(() => props.header)
-  const mobile = children(() => props.mobile)
-  const overlay = children(() => props.overlay)
-  const floats = children(() => props.floats)
-  const composer = children(() => props.composer)
-  const side = children(() => props.side)
-  const footer = children(() => props.footer)
-  const frame = mergeProps(props, {
+  // A hidden Show resolves to undefined. Keep the original JSX getters out of
+  // mergeProps so it cannot recreate a hidden component under the outer shell.
+  const [slots, rest] = splitProps(props, ["header", "mobile", "overlay", "floats", "composer", "side", "footer"])
+  const header = children(() => slots.header)
+  const mobile = children(() => slots.mobile)
+  const overlay = children(() => slots.overlay)
+  const floats = children(() => slots.floats)
+  const composer = children(() => slots.composer)
+  const side = children(() => slots.side)
+  const footer = children(() => slots.footer)
+  const frame = mergeProps(rest, {
     get header() {
       return header()
     },
@@ -316,6 +323,7 @@ export function SessionFrame(props: FrameProps) {
       return footer()
     },
   })
+  createEffect(() => console.debug(`[timeline-keepalive] routed side panel mounted=${side() != null}`))
   views.setFrame(frame)
   onCleanup(() => views.setFrame((current) => (current === frame ? undefined : current)))
   return null

@@ -16,8 +16,7 @@ import { disposeFileViewerTabState, fileViewerTabKey } from "@opencode-ai/ui/fil
 export type FileTabKeepAliveInput = {
   // Session key of the panel's session; scopes warmed keys and viewer state.
   sessionKey: Accessor<string>
-  // Panel content gate (e.g. the open-animation delay): tabs are only warmed
-  // and rendered while it is true, matching the pre-keep-alive lazy mount.
+  // Only warm new tabs after the panel opens. Already warmed tabs stay mounted.
   active: Accessor<boolean>
   // Active file tab value (normalized, may be an extension panel tab).
   activeTab: Accessor<string | undefined>
@@ -84,9 +83,7 @@ export function createFileTabKeepAlive(input: FileTabKeepAliveInput) {
     }),
   )
 
-  // Safety net when the whole panel goes away (session page unmount, desktop
-  // breakpoint flip): the tab list may live on in the layout store, but the
-  // mounted viewers do not, so their viewer state must not either.
+  // The layout can outlive the session page. Dispose the viewers with the page.
   onCleanup(() => {
     const session = input.sessionKey()
     for (const tab of input.openedTabs()) {
