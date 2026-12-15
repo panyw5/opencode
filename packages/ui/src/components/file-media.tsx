@@ -1,5 +1,17 @@
 import type { FileContent } from "@opencode-ai/sdk/v2"
-import { ErrorBoundary, createEffect, createMemo, createSignal, Match, on, Show, Switch, type JSX } from "solid-js"
+import {
+  ErrorBoundary,
+  createEffect,
+  createMemo,
+  createSignal,
+  Match,
+  on,
+  onCleanup,
+  Show,
+  Switch,
+  type JSX,
+} from "solid-js"
+import { loadPdfUrl } from "../pierre/pdf"
 import { Dynamic } from "solid-js/web"
 import { useI18n } from "../context/i18n"
 import {
@@ -19,6 +31,7 @@ export type FileMediaOptions = {
   mode?: "auto" | "off"
   path?: string
   current?: unknown
+  pdf?: { readBytes(signal: AbortSignal): Promise<Uint8Array>; revision: number; active: boolean }
   before?: unknown
   after?: unknown
   readFile?: (path: string) => Promise<FileContent | undefined>
@@ -163,7 +176,7 @@ export function FileMedia(props: {
           setLoaded({
             key: input.key,
             src,
-            mime: input.kind === "audio" || input.kind === "pdf" ? normalizeMimeType(result?.mimeType) : undefined,
+            mime: input.kind === "audio" ? normalizeMimeType(result?.mimeType) : undefined,
           })
         },
         () => {
@@ -195,10 +208,6 @@ export function FileMedia(props: {
     return "idle" as const
   })
   const audioMime = createMemo(() => {
-    const value = remote()
-    return value && "mime" in value ? value.mime : undefined
-  })
-  const pdfMime = createMemo(() => {
     const value = remote()
     return value && "mime" in value ? value.mime : undefined
   })
@@ -294,6 +303,49 @@ export function FileMedia(props: {
     </div>
   )
 
+  const pdfFrame = () => {
+    const [url, setUrl] = createSignal<string | null>()
+    // Keep toolbar changes from reloading the document and losing the page position.
+    const path = createMemo(() => cfg()?.path)
+    const revision = createMemo(() => cfg()?.pdf?.revision)
+    const source = createMemo(() => cfg()?.pdf?.readBytes ?? src())
+    createEffect(
+      on([path, revision, source] as const, ([file, version, input]) => {
+        setUrl(undefined)
+        if (!input) return
+        console.debug(`[pdf-preview] load path=${file} revision=${version ?? 0}`)
+        onCleanup(
+          loadPdfUrl(
+            input,
+            (value, size) => {
+              console.debug(`[pdf-preview] ready path=${file} bytes=${size}`)
+              setUrl(value)
+            },
+            (error) => {
+              console.warn(`[pdf-preview] failed path=${file} error=${String(error)}`)
+              setUrl(null)
+              cfg()?.onError?.({ kind: "pdf" })
+            },
+          ),
+        )
+      }),
+    )
+    return (
+      <Show
+        when={url()}
+        fallback={notice(
+          i18n.t(url() === null ? "ui.fileMedia.state.error" : "ui.fileMedia.state.loading", {
+            kind: kindLabel("pdf"),
+          }),
+        )}
+      >
+        {(value) => (
+          <iframe src={`${value()}#zoom=page-fit`} title={path()} class="size-full min-h-0 min-w-0" onLoad={onLoad} />
+        )}
+      </Show>
+    )
+  }
+
   return (
     <Switch>
       <Match when={previewViewer() && sourceMode()}>
@@ -340,6 +392,17 @@ export function FileMedia(props: {
           </div>
         )}
       </Match>
+      <Match when={kind() === "pdf" && (cfg()?.pdf || src())}>
+        <div class="flex h-full min-h-full flex-col bg-background-stronger">
+          <Show when={hasActions()}>
+            <div class="flex justify-end px-3 py-2">{actions()}</div>
+          </Show>
+          <div class="min-h-0 flex-1 overflow-hidden bg-background-base">
+            {/* Inactive tabs release the native viewer and its document bytes. */}
+            <Show when={cfg()?.pdf?.active !== false}>{pdfFrame()}</Show>
+          </div>
+        </div>
+      </Match>
       <Match when={kind() === "image" || kind() === "audio" || kind() === "pdf"}>
         <Show
           when={src()}
@@ -363,7 +426,7 @@ export function FileMedia(props: {
         >
           {(value) => {
             const k = kind()
-            if (k !== "image" && k !== "audio" && k !== "pdf") return props.fallback()
+            if (k !== "image" && k !== "audio") return props.fallback()
             if (k === "image") {
               return (
                 <div class="flex flex-col bg-background-stronger">
@@ -378,28 +441,6 @@ export function FileMedia(props: {
                       onLoad={onLoad}
                     />
                   </div>
-                </div>
-              )
-            }
-
-            if (k === "pdf") {
-              return (
-                <div class="flex h-full min-h-full flex-col bg-background-stronger">
-                  <Show when={hasActions()}>
-                    <div class="flex justify-end px-3 py-2">{actions()}</div>
-                  </Show>
-                  {/* PDFs use the full panel height instead of the generic scroll shell used for text files. */}
-                  <div class="min-h-0 flex-1 overflow-hidden bg-background-base">
-                    <iframe
-                      src={`${value()}#zoom=page-fit`}
-                      title={cfg()?.path ?? i18n.t("ui.fileMedia.kind.pdf")}
-                      class="size-full min-h-0 min-w-0"
-                      onLoad={onLoad}
-                    />
-                  </div>
-                  <Show when={pdfMime()}>
-                    {(mime) => <div class="px-3 py-2 text-12-regular text-text-weak">{mime()}</div>}
-                  </Show>
                 </div>
               )
             }

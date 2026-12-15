@@ -16,6 +16,7 @@ import { createStore } from "solid-js/store"
 import { Dynamic } from "solid-js/web"
 import type { FileSearchHandle, FileScrollControl, FileScrollHandle, TextFileProps } from "@opencode-ai/ui/file"
 import { useFileComponent } from "@opencode-ai/ui/context/file"
+import { mediaKindFromPath } from "@opencode-ai/ui/pierre/media"
 import {
   fileViewerTabKey,
   fileViewerTabState,
@@ -135,7 +136,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
     if (!p) return
     return file.get(p)
   })
-  const pdf = createMemo(() => /\.pdf$/i.test(path() ?? ""))
+  const pdf = createMemo(() => mediaKindFromPath(path()) === "pdf")
   const contents = createMemo(() => state()?.content?.content ?? "")
   const fullPath = createMemo(() => {
     const p = path()
@@ -196,7 +197,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
     if (choice === DEFAULT_VIEWER) return
     return list.find((entry) => entry.id === choice) ?? list[0]
   })
-  const selfReading = createMemo(() => fileViewerReadsSelf(activeViewer()))
+  const selfReading = createMemo(() => (activeViewer() ? fileViewerReadsSelf(activeViewer()) : pdf()))
   // A self reader must never checksum a possibly cached notebook JSON. Text
   // viewers and Source keep the existing cache identity/revision contract.
   const cacheKey = createMemo(() => {
@@ -233,7 +234,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
     // elsewhere still prefers the self-reading viewer. Never clear its draft
     // or dirty flag here; a blocked switch performs no load at all.
     const target = path()
-    if (id === DEFAULT_VIEWER && target) void file.load(target)
+    if (id === DEFAULT_VIEWER && target && !pdf()) void file.load(target)
     return true
   }
   const fileViewer = createMemo(() => {
@@ -244,7 +245,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
       directory: sdk.directory,
     }
   })
-  const readBytes = async () => {
+  const readBytes = async (signal?: AbortSignal) => {
     const p = path()
     const connection = server.current
     if (!p || !connection) throw new Error("File path is unavailable")
@@ -261,7 +262,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
         })}`,
       )
     }
-    const response = await (platform.fetch ?? fetch)(url, { headers })
+    const response = await (platform.fetch ?? fetch)(url, { headers, signal })
     if (!response.ok) throw new Error(`Failed to read raw file ${p} (${response.status})`)
     return new Uint8Array(await response.arrayBuffer())
   }
@@ -883,7 +884,8 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
         media={{
           mode: "auto",
           path: path(),
-          current: state()?.content,
+          current: pdf() ? undefined : state()?.content,
+          pdf: pdf() ? { readBytes, revision: revision(), active: tabActive() } : undefined,
           onLoad: queueRestore,
           viewer: {
             file: fileViewer(),
@@ -892,7 +894,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
           },
         }}
         copyPath={copyPath}
-        copyContent={state()?.content?.type === "text" ? copyContent : undefined}
+        copyContent={!pdf() && state()?.content?.type === "text" ? copyContent : undefined}
         copyPathCopied={copyState.kind === "path"}
         copyContentCopied={copyState.kind === "content"}
         openWith={fileActions}
@@ -932,7 +934,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
         pdf() || activeViewer()?.owner === "local.wls-repl" ? surface : renderScroll(() => surface),
       defaultContent: () => (
         <Show
-          when={pdf() && state()?.loaded}
+          when={pdf() && extensionHost.ready() && !activeViewer()}
           fallback={renderScroll(() => (
             <Switch>
               <Match when={extensionHost.ready() && state()?.loaded}>{renderSource()}</Match>
