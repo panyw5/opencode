@@ -1,12 +1,11 @@
 import { Component, createEffect, For, Match, onCleanup, Show, Switch } from "solid-js"
-import { FileIcon } from "@opencode-ai/ui/file-icon"
 import { Icon } from "@opencode-ai/ui/icon"
 import { ProviderIcon } from "@opencode-ai/ui/provider-icon"
 import { AgentBrandChip } from "../agent-brand-chip"
+import { AtMenuFileLabel } from "../at-menu-file-label"
 import { ChannelBrandIcon } from "../channel-brand-icon"
 import { ChannelIcon } from "../session-channel-picker"
 import { ExtraAgentBrandIcon } from "../extra-agent-brand-icon"
-import { getDirectory, getFilename } from "@opencode-ai/core/util/path"
 import { atCategories, type AtCategory, type AtReference } from "./at-references"
 import type { ConsultMentionID } from "./consult-mentions"
 
@@ -197,11 +196,6 @@ export const PromptPopover: Component<PromptPopoverProps> = (props) => {
                       )
                     }
 
-                    const displayPath = item.display || item.path
-                    const isDirectory = displayPath.endsWith("/")
-                    const directory = getDirectory(displayPath)
-                    const filename = getFilename(displayPath)
-
                     return (
                       <button
                         type="button"
@@ -210,16 +204,7 @@ export const PromptPopover: Component<PromptPopoverProps> = (props) => {
                         onClick={() => props.onAtSelect(item)}
                         onMouseEnter={() => props.setAtActive(key)}
                       >
-                        <FileIcon
-                          node={{ path: item.path, type: isDirectory ? "directory" : "file" }}
-                          class="shrink-0 size-4"
-                        />
-                        <div class="flex items-center gap-1.5 min-w-0">
-                          <span class="text-text-strong whitespace-nowrap">{filename}</span>
-                          <span class="text-12-regular text-text-weak whitespace-nowrap truncate min-w-0">
-                            {directory}
-                          </span>
-                        </div>
+                        <AtMenuFileLabel path={item.path} display={item.display} />
                       </button>
                     )
                   }}

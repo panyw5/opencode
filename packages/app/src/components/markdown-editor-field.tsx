@@ -1,9 +1,9 @@
 import { Icon } from "@opencode-ai/ui/icon"
-import { FileIcon } from "@opencode-ai/ui/file-icon"
 import { useFilteredList } from "@opencode-ai/ui/hooks"
 import { Markdown } from "@opencode-ai/ui/markdown"
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
+import { AtMenuFileLabel } from "@/components/at-menu-file-label"
 import { at, mention, pair } from "@/components/dialog-prompt-editor-input"
 import { indent } from "@/components/markdown-editor-indent"
 import { paint as defaultPaint } from "@/components/prompt-input/expand"
@@ -11,7 +11,6 @@ import { type AtOption } from "@/components/prompt-input/slash-popover"
 import { resolveAtMenuLeft } from "@/components/at-menu-position"
 import { useLanguage } from "@/context/language"
 import { monoFontFamily, useSettings } from "@/context/settings"
-import { getDirectory, getFilename } from "@opencode-ai/core/util/path"
 
 type MarkdownEditorMode = "source" | "preview"
 
@@ -325,8 +324,6 @@ export function MarkdownEditorField(props: {
                   {(item) => {
                     if (item.type !== "file") return null
                     const key = atKey(item)
-                    const dir = item.path.endsWith("/") ? item.path : getDirectory(item.path)
-                    const file = item.path.endsWith("/") ? "" : getFilename(item.path)
                     return (
                       <button
                         type="button"
@@ -336,14 +333,7 @@ export function MarkdownEditorField(props: {
                         onClick={() => handleAtSelect(item)}
                         onMouseEnter={() => setAtActive(key)}
                       >
-                        <FileIcon
-                          node={{ path: item.path, type: item.path.endsWith("/") ? "directory" : "file" }}
-                          class="size-4 shrink-0"
-                        />
-                        <div class="min-w-0 flex items-center gap-1.5">
-                          <span class="whitespace-nowrap text-text-strong">{file}</span>
-                          <span class="min-w-0 truncate whitespace-nowrap text-12-regular text-text-weak">{dir}</span>
-                        </div>
+                        <AtMenuFileLabel path={item.path} />
                       </button>
                     )
                   }}
