@@ -153,14 +153,37 @@ describe("quick assistant prompt", () => {
 })
 
 describe("quick assistant message copy", () => {
-  test("uses rendered message text for copy content", () => {
+  test("uses rendered assistant text for copy content", () => {
     expect(
-      quickAssistantMessageText([
+      quickAssistantMessageText("assistant", [
         { type: "text", text: "hello" },
         { type: "tool", tool: "bash" },
         { type: "file", filename: "notes.md", url: "file:///tmp/notes.md" },
       ] as Part[]),
     ).toBe(["hello", "[tool] bash", "[file] notes.md"].join("\n"))
+  })
+
+  test("copies only user input alongside injected context and attachments", () => {
+    const context = "<current-opencode-session>\ndirectory: /repo\n</current-opencode-session>"
+    const input = "**第一行**\n第二行"
+    expect(
+      quickAssistantMessageText("user", [
+        { type: "text", text: prompt(input, context, true) },
+        { type: "text", text: "generated context", synthetic: true },
+        { type: "file", filename: "notes.md", url: "file:///tmp/notes.md" },
+      ] as Part[]),
+    ).toBe(input)
+    expect(quickAssistantMessageText("user", [{ type: "text", text: context }] as Part[])).toBe("")
+  })
+
+  test("preserves slash commands while removing injected arguments", () => {
+    const context = "<current-opencode-session>\ndirectory: /repo\n</current-opencode-session>"
+    expect(
+      quickAssistantMessageText("user", [
+        { type: "text", text: `/check ${prompt("details", context, true)}`, metadata: { kind: "command-invocation" } },
+        { type: "text", text: "expanded command template", synthetic: true },
+      ] as Part[]),
+    ).toBe("/check details")
   })
 })
 
@@ -178,7 +201,7 @@ describe("quick assistant tool capsules", () => {
       ["tool_1", "read", "completed"],
       ["tool_2", "task", "running"],
     ])
-    expect(quickAssistantMessageText(parts)).toContain("[tool] task")
+    expect(quickAssistantMessageText("assistant", parts)).toContain("[tool] task")
   })
 
   test("tool-only messages have no empty markdown bubble content", () => {

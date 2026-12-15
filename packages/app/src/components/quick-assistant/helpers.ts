@@ -222,10 +222,11 @@ export function prompt(text: string, extra: string, on: boolean) {
 
 export function splitInjectedSessionContext(text: string) {
   const start = "<current-opencode-session>\ndirectory: "
-  const end = "\n</current-opencode-session>\n\n"
+  const closing = "\n</current-opencode-session>"
+  const end = `${closing}\n\n`
   if (!text.startsWith(start)) return { message: text }
   const index = text.indexOf(end)
-  if (index === -1) return { message: text }
+  if (index === -1) return text.endsWith(closing) ? { context: text, message: "" } : { message: text }
   return {
     context: text.slice(0, index + end.length - 2),
     message: text.slice(index + end.length),

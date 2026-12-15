@@ -20,8 +20,24 @@ type Props = {
   scroll?: QuickAssistantScroll
 }
 
-export function quickAssistantMessageText(parts: Part[] | undefined) {
-  return render(parts)
+export function quickAssistantMessageText(role: Message["role"], parts: Part[] | undefined) {
+  if (role !== "user") return render(parts)
+
+  return (parts ?? [])
+    .map((part) => {
+      if (part.type !== "text" || part.synthetic) return ""
+      if (part.metadata?.kind === "command-invocation") {
+        const separator = part.text.indexOf(" ")
+        if (separator !== -1) {
+          const { message, context } = splitInjectedSessionContext(part.text.slice(separator + 1))
+          if (context) return [part.text.slice(0, separator), message].filter(Boolean).join(" ")
+        }
+      }
+      return splitInjectedSessionContext(part.text).message
+    })
+    .filter(Boolean)
+    .join("\n")
+    .trim()
 }
 
 function CopyMessageButton(props: { text: string }) {
@@ -165,7 +181,7 @@ export function QuickAssistantMessages(props: Props) {
           <div ref={(node) => scroll.content(node)} class="flex flex-col gap-3">
             <For each={props.list}>
               {(item) => {
-                const text = createMemo(() => quickAssistantMessageText(props.parts?.[item.id]))
+                const text = createMemo(() => quickAssistantMessageText(item.role, props.parts?.[item.id]))
                 const content = createMemo(() => quickAssistantMessageContent(props.parts?.[item.id]))
                 const display = createMemo(() =>
                   item.role === "user" ? splitInjectedSessionContext(content().text) : { message: content().text },
@@ -183,7 +199,7 @@ export function QuickAssistantMessages(props: Props) {
                 createEffect(() => {
                   if (item.role !== "user") return
                   console.debug(
-                    `[quick-assistant] user markdown render message=${item.id} length=${display().message.length} context=${!!display().context}`,
+                    `[quick-assistant] user markdown render message=${item.id} length=${display().message.length} copyLength=${text().length} context=${!!display().context}`,
                   )
                 })
                 return (
