@@ -2,15 +2,15 @@ import { expect, test } from "bun:test"
 import path from "node:path"
 import { tmpdir } from "../fixture/fixture"
 
-test("an ACP session agent can consult and ask the user through the real MCP bridge", async () => {
+test.each(["codex", "kiro"] as const)("%s can consult and ask the user through the real MCP bridge", async (advisor) => {
   const fixture = path.resolve(import.meta.dir, "../fixture")
   const advisorLog = "advisor-acp.jsonl"
   await using workspace = await tmpdir({
     config: {
       permission: { "*": "allow" },
-      external_agents: { codex: { enabled: true }, claude: { enabled: true } },
+      external_agents: { [advisor]: { enabled: true }, claude: { enabled: true } },
       agent_backends: {
-        codex: {
+        [advisor]: {
           type: "acp",
           command: [process.execPath, path.join(fixture, "acp-consult-bridge.mjs")],
           tools: ["claude_consult", "question", "task_list", "task_transcript"],
@@ -72,7 +72,7 @@ test("an ACP session agent can consult and ask the user through the real MCP bri
       if (!response.ok) throw new Error(`${route}: HTTP ${response.status} ${text}`)
       return JSON.parse(text)
     }
-    const { id } = await request("/session", { title: "ACP bridge test", channel: { kind: "acp", advisor: "codex" } })
+    const { id } = await request("/session", { title: "ACP bridge test", channel: { kind: "acp", advisor } })
     const result = await request(`/session/${id}/message`, {
       parts: [
         { type: "text", text: "@claude Suggest a README title. ACP_PARENT_ONLY_MARKER" },
@@ -120,7 +120,12 @@ test("an ACP session agent can consult and ask the user through the real MCP bri
         ])
         if (!pending) throw new Error("Missing pending question")
         expect(pending.questions).toContainEqual(expect.objectContaining({ question: "Which check should run next?" }))
-        if (action === "reply") {
+        if (advisor === "codex") {
+          const fixed = await request(`/question/${pending.id}/focus`, { focused: true })
+          expect(fixed.fixedDeadline).toBe(true)
+          expect(fixed.timeoutPause).toBeUndefined()
+          expect(fixed.expiresAt).toBe(pending.expiresAt)
+        } else if (action === "reply") {
           const paused = await request(`/question/${pending.id}/focus`, { focused: true })
           expect(paused.timeoutPause?.remaining).toBeGreaterThan(0)
           expect(paused.expiresAt).toBeGreaterThan(pending.expiresAt)
@@ -159,7 +164,7 @@ test("an ACP session agent can consult and ask the user through the real MCP bri
       ["task_transcript", { task_id: "ses_missing" }],
     ] as const) {
       const call = await request("/agent-backend/bridge/call", {
-        advisor: "codex",
+        advisor,
         sessionID: id,
         name,
         arguments: args,

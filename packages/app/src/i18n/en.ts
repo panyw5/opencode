@@ -1709,8 +1709,8 @@ export const dict = {
   "session.question.expand": "Expand",
   "session.question.progress": "{{current}} of {{total}} questions",
   "session.question.timeout": "{{seconds}}s left",
+  "session.question.fixedTimeout": "{{seconds}}s left · Cannot pause",
   "session.question.timeoutHint": "Dismissed automatically at the deadline. No answer will be selected.",
-  "session.question.skipped.button": "{{count}} skipped question(s)",
   "session.question.skipped.ended.button": "Session ended: {{count}} skipped question(s)",
   "session.question.skipped.ended.badge": "Session ended",
   "session.question.skipped.ended.description":

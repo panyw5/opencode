@@ -1861,6 +1861,7 @@ export class AgentBackend extends HeyApiClient {
       sessionID?: string
       depth?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
       connection?: string
+      startedAt?: number
       name?: string
       arguments?: unknown
     },
@@ -1877,6 +1878,7 @@ export class AgentBackend extends HeyApiClient {
             { in: "body", key: "sessionID" },
             { in: "body", key: "depth" },
             { in: "body", key: "connection" },
+            { in: "body", key: "startedAt" },
             { in: "body", key: "name" },
             { in: "body", key: "arguments" },
           ],

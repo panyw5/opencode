@@ -192,6 +192,7 @@ export const dict = {
   "ui.messagePart.reasoning.thought": "思考完成",
 
   "ui.messagePart.questions.dismissed": "问题已忽略",
+  "ui.messagePart.questions.timedOut": "已超时",
   "ui.messagePart.compaction": "会话已压缩",
   "ui.messagePart.context.read.one": "{{count}} 次读取",
   "ui.messagePart.context.read.other": "{{count}} 次读取",

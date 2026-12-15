@@ -1142,6 +1142,7 @@ export type QuestionRequest = {
   questions: Array<QuestionPrompt>
   tool?: QuestionTool
   expiresAt?: number
+  fixedDeadline?: boolean
   timeoutPause?: {
     until: number
     remaining: number
@@ -7472,6 +7473,7 @@ export type AgentBackendBridgeCallData = {
     sessionID: string
     depth?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
     connection?: string
+    startedAt?: number
     name: string
     arguments: unknown
   }

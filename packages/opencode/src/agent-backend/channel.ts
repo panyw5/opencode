@@ -696,6 +696,7 @@ export const layer = Layer.effect(
       const supportsImage = Boolean(entry.client.capabilities?.promptCapabilities?.image)
       const blocks = yield* promptBlocks(input.parts, prompt, supportsImage)
       const timeout = info.agent_channels?.timeout_ms
+      if (timeout) turn.expiresAt = Date.now() + timeout
       log.info(
         `prompt session=${session.id} advisor=${channel.advisor} chars=${prompt.length} blocks=${blocks.length} consultGuidance=${Boolean(consultGuidance)} model=${modelID} timeoutMs=${timeout ?? "none"}`,
       )

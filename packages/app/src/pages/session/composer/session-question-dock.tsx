@@ -71,6 +71,10 @@ export const SessionQuestionDock: Component<{
   let root: HTMLDivElement | undefined
   let replied = false
   let max = ""
+  const countdownLabel = () =>
+    language.t(props.request.fixedDeadline ? "session.question.fixedTimeout" : "session.question.timeout", {
+      seconds: store.remaining ?? 0,
+    })
   let copiedTimer: ReturnType<typeof setTimeout> | undefined
   let submittedAt = 0
   const submission = createQuestionSubmissionGuard()
@@ -192,6 +196,7 @@ export const SessionQuestionDock: Component<{
       if (stopped) return
       const next =
         props.request.expiresAt !== undefined &&
+        !props.request.fixedDeadline &&
         !document.hidden &&
         document.hasFocus() &&
         (hovered || !!root?.contains(document.activeElement) || store.focusedOption >= 0)
@@ -665,11 +670,11 @@ export const SessionQuestionDock: Component<{
                 data-paused={store.countdownPaused}
                 data-urgent={(store.remaining ?? 0) <= 30}
                 role="timer"
-                aria-label={language.t("session.question.timeout", { seconds: store.remaining ?? 0 })}
+                aria-label={countdownLabel()}
                 title={language.t("session.question.timeoutHint")}
               >
                 <Icon name="clock" size="small" />
-                {language.t("session.question.timeout", { seconds: store.remaining ?? 0 })}
+                {countdownLabel()}
               </span>
             </Show>
           </div>

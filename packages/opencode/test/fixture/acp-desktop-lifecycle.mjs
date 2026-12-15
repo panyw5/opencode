@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { appendFileSync } from "node:fs"
+import { appendFileSync, existsSync } from "node:fs"
 import { createInterface } from "node:readline"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
@@ -31,6 +31,11 @@ async function prompt(turn) {
     return
   }
   assert.ok(bridge, "Missing opencode-tools bridge")
+  if (scenario === "queued" || scenario === "queued-timeout") {
+    chunk("FIXTURE READY FOR QUEUE")
+    while (!existsSync(`${trace}.queued`) && !turn.cancelled) await new Promise((resolve) => setTimeout(resolve, 50))
+    if (turn.cancelled) return
+  }
   const client = new Client({ name: "acp-desktop-lifecycle", version: "1.0.0" })
   turn.client = client
   try {
@@ -42,7 +47,8 @@ async function prompt(turn) {
         stderr: "inherit",
       }),
     )
-    const question = scenario === "question" || scenario === "stop-question"
+    const timeout = scenario === "timeout" || scenario === "queued-timeout"
+    const question = timeout || ["question", "stop-question", "queued"].includes(scenario)
     const background = scenario === "background"
     const tool = question ? "question" : background ? "gpt_pro_consult" : "project_task_list"
     const catalog = await client.listTools()
@@ -54,6 +60,7 @@ async function prompt(turn) {
       name: tool,
       arguments: question
         ? {
+            ...(timeout ? { timeout: 1 } : {}),
             questions: [
               {
                 header: "Fixture choice",
@@ -70,6 +77,11 @@ async function prompt(turn) {
           : {},
     })
     if (turn.cancelled) return
+    if (timeout) {
+      assert.ok(result.isError && JSON.stringify(result.content).includes("timed out"))
+      chunk("FIXTURE QUESTION EXPIRED")
+      return
+    }
     assert.ok(!result.isError, JSON.stringify(result.content))
     assert.ok(
       JSON.stringify(result.content).includes(
@@ -101,7 +113,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       .map((part) => part.text)
       .join("\n")
     const scenario = text
-      .match(/\bACP_FIXTURE_(CHAT|STOP_CHAT|NEXT|QUESTION|STOP_QUESTION|PERMISSION|STOP_PERMISSION|BACKGROUND)\b/)?.[1]
+      .match(/\bACP_FIXTURE_(CHAT|STOP_CHAT|NEXT|QUESTION|TIMEOUT|QUEUED|QUEUED_TIMEOUT|STOP_QUESTION|PERMISSION|STOP_PERMISSION|BACKGROUND)\b/)?.[1]
       .toLowerCase()
       .replace("_", "-")
     if (active || !scenario) {

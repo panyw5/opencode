@@ -169,7 +169,48 @@ dock shows the choices and returns the answer to the agent in the same turn. Thi
 requires an adapter that loads the `opencode-tools` MCP server; the agent's own
 `ask_question` tool and numbered lists in chat are not converted to question requests.
 
+### Question deadlines
+
+The bridge records when `tools/call` arrives. The sidecar takes the earlier of the adapter's
+tool deadline and any configured `agent_channels.timeout_ms` deadline for the current turn.
+It reserves two seconds for the expiry sweep and transport, then honors a shorter question
+timeout. A bounded question has `fixedDeadline: true` and ignores focus and pause requests.
+Other questions retain the renewable focus lease. Stopping the turn still withdraws the question.
+Later messages, including queued user input and background results, leave the pending request and its
+deadline intact. The composer uses the request ID to track the question independently of message order.
+
+Local ACP compatibility checks on 2026-12-16 used installed clients and a stdio wait tool.
+Claude and Codex used a local model response fixture to trigger the real adapter call.
+
+| Client | Observation | OpenCode behavior |
+| --- | --- | --- |
+| Antigravity 1.5.31 | Cancelled after 180 s in silent, 15 s progress and `_meta.timeoutSeconds=600` runs | Fixed, up to 178 s |
+| Codex ACP 2.13.0 with Codex 0.174.0 | Cancelled after 300 s. A complete native server definition with a 420 s limit passed 330 s. | Fixed, up to 298 s for the injected server |
+| DSH 0.2.2-rc.1 | Cancelled after 60 s. A separate native profile with `toolCallTimeoutMs=390000` passed 330 s. | Fixed, up to 58 s for the injected server |
+| Claude ACP 0.114.0 | Passed 330 s. Explicit `MCP_TOOL_TIMEOUT=4000` cancelled at 4 s despite progress. | Honor explicit positive values in milliseconds |
+| Kiro 3.10.3 | V2 passed 330 s. V3 required login. | Retain focus pause |
+| Pi ACP 0.0.35 | Injected server unavailable. Native Pi MCP cancelled at 60 s and passed 75 s with progress. | No inferred ACP limit |
+| Cline, Droid, Devin, Qoder | Authentication or network failure before `tools/call` | No inferred ACP limit |
+
+The limits are measured defaults, not protocol guarantees. Recheck when upgrading adapters or using
+custom launchers. OpenCode keeps the per-session bridge credentials in the injected server environment.
+It does not copy them into native profiles or `CODEX_CONFIG`, which the adapter can log at startup.
+
 ## Verification
+
+To measure the deadline of an installed ACP client, run the optional live probe from `packages/opencode`.
+Each command starts a fresh session in a temporary directory and sends one model prompt, which can incur usage charges.
+
+```sh
+bun script/test-acp-mcp-timeout.ts 210 agy acp
+PROBE_PROGRESS=1 bun script/test-acp-mcp-timeout.ts 210 agy acp
+PROBE_META=1 bun script/test-acp-mcp-timeout.ts 210 agy acp
+```
+
+Replace `agy acp` with the adapter's launch command. Measure from `called`, excluding startup and inference.
+Only a marker returned by the agent confirms delivery. A missing call, authentication failure or missing marker
+alone cannot establish a timeout. Compare progress against the silent run only when the trace includes `progress`.
+Passing a probe establishes a lower bound on the client's limit.
 
 From `packages/opencode`:
 

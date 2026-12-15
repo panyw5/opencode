@@ -126,10 +126,6 @@ function latestUserIsTerminallyHandled(input: {
   )
 }
 
-// How long prompt() waits for a run, unblocked by expiring its superseded
-// question, to unwind and report idle.
-const SUPERSEDED_UNWIND_TIMEOUT_MS = 2000
-
 const STRUCTURED_OUTPUT_DESCRIPTION = `Use this tool to return your final response in the requested structured format.
 
 IMPORTANT:
@@ -1807,21 +1803,6 @@ export const layer = Layer.effect(
       return { info, parts }
     }, Effect.scoped)
 
-    // Bounded poll for the runner to report idle. Rejecting a superseded
-    // question unblocks the run that was awaiting its answer, so the run is
-    // guaranteed to unwind on its own; this only paces the caller until it does.
-    const waitForRunIdle = Effect.fn("SessionPrompt.waitForRunIdle")(function* (
-      sessionID: SessionID,
-      timeoutMs: number,
-    ) {
-      const deadline = Date.now() + timeoutMs
-      while (true) {
-        if ((yield* status.get(sessionID)).type === "idle") return true
-        if (Date.now() >= deadline) return false
-        yield* Effect.sleep("25 millis")
-      }
-    })
-
     const sessionInputIDs = (messages: MessageV2.WithParts[]) => [
       ...new Set(
         messages.flatMap((item) =>
@@ -2020,43 +2001,20 @@ export const layer = Layer.effect(
         const currentStatus = yield* status.get(sessionID)
         // drainOwned already holds the run lease. Historical rows cannot own it.
         if (runnerBusy || currentStatus.type !== "idle") {
-          const pendingQuestion = (yield* question.list()).some((item) => item.sessionID === sessionID)
           const inputs = [...(yield* inbox.pending(sessionID)), ...(yield* inbox.promotedUnacked(sessionID))]
           const hasPro = inputs.some((row) => row.prompt.metadata?.kind === gptProNotificationKind)
-          const onlyProInputs =
-            inputs.length > 0 && inputs.every((row) => row.prompt.metadata?.kind === gptProNotificationKind)
-          const proCompleted = inputs.some(
-            (row) =>
-              row.prompt.metadata?.kind === gptProNotificationKind &&
-              row.prompt.metadata?.notificationType === "completed" &&
-              row.prompt.metadata?.phase === "completed",
-          )
-          // Partial Pro updates must not disturb a user's question. A
-          // finished answer, however, supersedes a stale waiting question.
-          if (pendingQuestion && onlyProInputs && !proCompleted) {
-            yield* elog.info("background Pro progress deferred for pending question", { sessionID })
-            return
-          }
-          if (hasPro && !pendingQuestion) {
+          if (hasPro) {
+            const pendingQuestion = (yield* question.list()).some((item) => item.sessionID === sessionID)
+            if (pendingQuestion) {
+              // The next loop boundary or idle drain will consume these rows.
+              yield* elog.info("inbox drain deferred", { sessionID, source, reason: "pending-question" })
+              return
+            }
             const materialized = yield* promoteInbox(sessionID)
             yield* elog.info("background Pro progress materialized without interrupting active run", {
               sessionID,
               materialized,
             })
-          }
-          if (pendingQuestion) {
-            const materialized = yield* promoteInbox(sessionID)
-            if (materialized > 0) {
-              const expired = yield* question.expireSuperseded({ sessionID })
-              yield* elog.info("inbox materialized to unblock pending question", {
-                sessionID,
-                source,
-                materialized,
-                expired,
-                proCompleted,
-              })
-              return
-            }
           }
           yield* elog.info("inbox drain deferred", {
             sessionID,
@@ -2191,7 +2149,7 @@ export const layer = Layer.effect(
     })
 
     const prepareNative = Effect.fn("SessionPrompt.prepareNative")(function* (input: PromptInput) {
-      let revision = yield* state.revision(input.sessionID, lastAssistant(input.sessionID))
+      const revision = yield* state.revision(input.sessionID, lastAssistant(input.sessionID))
       yield* elog.info("prompt preparation registered", { sessionID: input.sessionID, revision })
       yield* ensureBackgroundShellSubscription()
       if (!input.noReply) {
@@ -2216,17 +2174,6 @@ export const layer = Layer.effect(
         yield* sessions.finalizeOrphanedAssistant(input.sessionID, {
           staleAfterMs: Session.ORPHANED_ASSISTANT_STALE_AFTER_MS,
         })
-        yield* question.expireSuperseded({ sessionID: input.sessionID })
-      } else {
-        // If there are superseded questions, pause the stale run (preserving
-        // sibling background jobs) so ensureRunning can start a fresh provider
-        // run for the incoming prompt.
-        const expired = yield* question.expireSuperseded({ sessionID: input.sessionID })
-        if (expired > 0) {
-          yield* state.cancel(input.sessionID, { mode: "pause" })
-          yield* sessions.finalizeOrphanedAssistant(input.sessionID, {})
-          revision = yield* state.revision(input.sessionID, lastAssistant(input.sessionID))
-        }
       }
       const message = yield* history.withLock(
         input.sessionID,
@@ -2251,35 +2198,6 @@ export const layer = Layer.effect(
       )
       if (!message) return yield* lastAssistant(input.sessionID)
 
-      // The message written above may supersede a question that is still
-      // blocking the active run (e.g. a background task result injected while
-      // the question tool awaits an answer). The pre-write check above cannot
-      // see this yet, so expire again now. Rejecting the question unblocks the
-      // run without cancelling it (and without tearing down sibling background
-      // jobs); wait briefly for it to unwind so ensureRunning starts a fresh
-      // run for the new message instead of awaiting the stale one.
-      const superseded = yield* question.expireSuperseded({ sessionID: input.sessionID })
-      yield* elog.info("prompt post-write question sweep", {
-        sessionID: input.sessionID,
-        messageID: message.info.id,
-        superseded,
-        status: (yield* status.get(input.sessionID)).type,
-      })
-      if (superseded > 0) {
-        yield* elog.info("expired superseded questions after writing prompt", {
-          sessionID: input.sessionID,
-          count: superseded,
-        })
-        if ((yield* status.get(input.sessionID)).type !== "idle") {
-          const settled = yield* waitForRunIdle(input.sessionID, SUPERSEDED_UNWIND_TIMEOUT_MS)
-          if (!settled) {
-            yield* elog.warn("run did not unwind after expiring superseded questions", {
-              sessionID: input.sessionID,
-            })
-          }
-        }
-      }
-
       const permissions: Permission.Rule[] = []
       for (const [t, enabled] of Object.entries(input.tools ?? {})) {
         permissions.push({ permission: t, action: enabled ? "allow" : "deny", pattern: "*" })
@@ -2301,11 +2219,8 @@ export const layer = Layer.effect(
       })
       if (responseParentID === message.info.id) return response
 
-      // loop() coalesces concurrent callers onto the active runner. If this
-      // prompt arrived before that runner registered its final question, the
-      // first await returns the old turn's response. Retry once the old runner
-      // is idle, but only while this remains the newest user message; a newer
-      // prompt has its own caller responsible for advancing the session.
+      // An active runner can finish before selecting this queued prompt.
+      // Retry while this remains the newest user message.
       const latest = yield* sessions
         .findMessage(input.sessionID, (item) => item.info.role === "user")
         .pipe(Effect.orDie)

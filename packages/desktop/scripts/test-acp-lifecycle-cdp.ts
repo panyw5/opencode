@@ -10,11 +10,16 @@ import { CdpClient, listTargets } from "./cdp"
 const desktop = resolve(import.meta.dir, "..")
 const opencode = resolve(desktop, "../opencode")
 const args = process.argv.slice(2)
+const fixedDeadline = args.includes("--fixed-deadline")
+const timeoutHistory = args.includes("--timeout-history")
+const queuedQuestion = args.includes("--queued-question")
 const portArg = args.find((arg) => arg.startsWith("--cdp-port="))
 const explicitPort = portArg ? Number(portArg.slice("--cdp-port=".length)) : undefined
 assert(
-  args.every((arg) => arg === portArg || arg === "--keep"),
-  "Use --cdp-port=PORT and/or --keep",
+  args.every(
+    (arg) => arg === portArg || ["--keep", "--fixed-deadline", "--timeout-history", "--queued-question"].includes(arg),
+  ),
+  "Use --cdp-port=PORT, --fixed-deadline, --timeout-history, --queued-question and/or --keep",
 )
 assert(explicitPort === undefined || (Number.isInteger(explicitPort) && explicitPort >= 1024 && explicitPort <= 65535))
 
@@ -120,7 +125,7 @@ type Message = {
     state?: { status: string; output?: string }
   }[]
 }
-type Pending = { id: string; sessionID: string }
+type Pending = { id: string; sessionID: string; expiresAt?: number; timeoutPause?: unknown }
 
 try {
   await Promise.all(
@@ -160,6 +165,7 @@ try {
     },
     permission: { "*": "allow", project_task_list: "ask" },
     external_agents: { codex: { enabled: true } },
+    agent_channels: fixedDeadline ? { timeout_ms: 45_000 } : undefined,
     agent_backends: {
       codex: {
         type: "acp",
@@ -227,6 +233,8 @@ try {
       method: body === undefined ? "GET" : "POST",
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(10_000),
+    }).catch((error) => {
+      throw new Error(`Sidecar request failed for ${route}: ${String(error)}`, { cause: error })
     })
     const text = await response.text()
     assert(response.ok, `${route}: HTTP ${response.status} ${text}`)
@@ -416,71 +424,152 @@ app.on("window-all-closed", () => app.quit())
     await wait(`button ${pattern} in ${selector}`, () => run<boolean>(`!!(${find})`))
     await run(`(${find}).click()`)
   }
-  await send("CHAT")
-  await reply("FIXTURE REPLY CHAT")
-  await send("STOP_CHAT")
-  await wait("rendered running ACP reply", () =>
-    run<boolean>(`document.body.innerText.includes('FIXTURE CHAT STILL RUNNING')`),
-  )
-  await click(`${submit}[data-icon="stop"]`)
-  await wait("idle after clicking the composer Stop button", idle)
-  log("verified composer Stop button")
-  await send("QUESTION")
-  await wait("pending MCP question", () => pending("question"))
-  await button(dock("question"), "/^Review fixture/")
-  await button(dock("question"), "/^Submit$/i")
-  await reply("FIXTURE REPLY QUESTION", "question")
-  assert.equal(await pending("question"), undefined)
+  if (!fixedDeadline && !timeoutHistory && !queuedQuestion) {
+    await send("CHAT")
+    await reply("FIXTURE REPLY CHAT")
+    await send("STOP_CHAT")
+    await wait("rendered running ACP reply", () =>
+      run<boolean>(`document.body.innerText.includes('FIXTURE CHAT STILL RUNNING')`),
+    )
+    await click(`${submit}[data-icon="stop"]`)
+    await wait("idle after clicking the composer Stop button", idle)
+    log("verified composer Stop button")
+  }
+  if (!timeoutHistory && !queuedQuestion) {
+    const beforeQuestion = Date.now()
+    await send("QUESTION")
+    const opened = await wait("pending MCP question", () => pending("question"))
+    const maxSeconds = fixedDeadline ? 43 : 298
+    assert.ok(
+      opened.expiresAt && opened.expiresAt > beforeQuestion && opened.expiresAt <= Date.now() + maxSeconds * 1000,
+    )
+    const timer = `document.querySelector('[data-slot="question-countdown"]')`
+    await wait("rendered time limit", () => run<boolean>(`!!${timer}`))
+    const seconds = () => run<number>(`Number(${timer}.textContent.match(/\\d+/)?.[0])`)
+    await cdp.call("Emulation.setFocusEmulationEnabled", { enabled: true })
+    await click('[data-slot="question-option"][data-custom="true"]')
+    await wait("focused answer", () => run<boolean>(`document.activeElement?.dataset.slot === 'question-custom-input'`))
+    await cdp.call("Input.insertText", { text: "Review fixture" })
+    const initial = await seconds()
+    assert.ok(initial > 0 && initial <= maxSeconds)
+    assert.ok(await run<boolean>(`${timer}.textContent.includes('Cannot pause')`))
+    await wait("countdown advances during input", async () => (await seconds()) < initial, 3500)
+    assert.equal(await run(`${timer}.dataset.paused`), "false")
+    assert.equal(await run(`document.activeElement.value`), "Review fixture")
+    const held = await pending("question")
+    assert.equal(held?.expiresAt, opened.expiresAt)
+    assert.equal(held?.timeoutPause, undefined)
+    await cdp.call("Emulation.setFocusEmulationEnabled", { enabled: false })
+    log("verified fixed ACP countdown advances while typing")
+    await button(dock("question"), "/^Submit$/i")
+    await reply("FIXTURE REPLY QUESTION", "question")
+    assert.equal(await pending("question"), undefined)
+  }
+  if (queuedQuestion) {
+    await send(timeoutHistory ? "QUEUED_TIMEOUT" : "QUEUED")
+    await wait("active ACP turn", () => run<boolean>(`document.body.innerText.includes('FIXTURE READY FOR QUEUE')`))
+    await run(`document.querySelector(${JSON.stringify(editor)}).focus()`)
+    await cdp.call("Input.insertText", { text: "ACP_FIXTURE_NEXT" })
+    await run(`document.querySelector(${JSON.stringify(submit)}).form.requestSubmit()`)
+    await wait("queued follow-up", () =>
+      run<boolean>(
+        `document.body.innerText.includes('ACP_FIXTURE_NEXT') && !document.querySelector(${JSON.stringify(editor)})?.textContent`,
+      ),
+    )
+    const status = await request<Record<string, { execution?: { queuedUserMessageIDs: string[] } }>>("/session/status")
+    log(`queued before ask: ${status[id]?.execution?.queuedUserMessageIDs.length ?? "unknown"}`)
+    await writeFile(`${trace}.queued`, "ready")
+    await wait("pending question with a queued message", () => pending("question"))
+    await wait("visible question despite queued follow-up", () => run<boolean>(`!!document.querySelector('${dock("question")}')`))
+  }
+  if (queuedQuestion && !timeoutHistory) {
+    await button(dock("question"), "/^Review fixture/")
+    await button(dock("question"), "/^Submit$/i")
+    await reply("FIXTURE REPLY NEXT")
+    assert.equal(await pending("question"), undefined)
+    log("PASS: answered MCP question before queued follow-up ran")
+  } else if (timeoutHistory) {
+    if (!queuedQuestion) await send("TIMEOUT")
+    await reply(queuedQuestion ? "FIXTURE READY FOR QUEUEFIXTURE QUESTION EXPIRED" : "FIXTURE QUESTION EXPIRED")
+    if (queuedQuestion) await reply("FIXTURE REPLY NEXT")
+    const card = '[data-tool="question"][data-tool-status="error"]'
+    const trigger = `${card} [data-component="tool-trigger"]`
+    const body = `${card} [data-component="question-answers"]`
+    await wait("collapsed timeout", () =>
+      run<boolean>(`document.querySelector('${trigger}')?.textContent.includes('Timed out')`),
+    )
+    assert.equal(await run(`document.querySelector('${body}') === null`), true)
+    await click(trigger)
+    await wait("read-only timeout details", () => run<boolean>(`!!document.querySelector('${body}')`))
+    const details = await run<string>(`document.querySelector('${body}').textContent`)
+    for (const text of [
+      "Which fixture option?",
+      "Review fixture",
+      "Deterministic answer",
+      "Skip fixture",
+      "Unused answer",
+    ])
+      assert.ok(details.includes(text), text)
+    assert.equal(await run(`document.querySelectorAll('${body} [data-selected="true"]').length`), 0)
+    assert.equal(await pending("question"), undefined)
+    await click(trigger)
+    await wait("collapsed again", () => run<boolean>(`!document.querySelector('${body}')`))
+    log("PASS: timeout retains the question and both options without a selection")
+    assert.equal(providerCalls, 0)
+  } else if (fixedDeadline) {
+    assert.equal(providerCalls, 0)
+    log("PASS: fixed ACP turn deadline, typed reply and MCP delivery")
+  } else {
+    await send("PERMISSION")
+    await wait("pending MCP tool permission", () => pending("permission"))
+    await button(dock("permission"), "/^Allow once$/i")
+    await reply("FIXTURE REPLY PERMISSION", "project_task_list")
+    assert.equal(await pending("permission"), undefined)
 
-  await send("PERMISSION")
-  await wait("pending MCP tool permission", () => pending("permission"))
-  await button(dock("permission"), "/^Allow once$/i")
-  await reply("FIXTURE REPLY PERMISSION", "project_task_list")
-  assert.equal(await pending("permission"), undefined)
-
-  // Stop with a bridge request outstanding. The dock can hide the composer;
-  // use the same authenticated remote abort route as the Stop control.
-  for (const kind of ["question", "permission"] as const) {
-    await send(`STOP_${kind.toUpperCase()}`)
-    await wait(`pending ${kind} before Stop`, () => pending(kind))
-    await run(`(async()=>{
+    // Stop with a bridge request outstanding. The dock can hide the composer;
+    // use the same authenticated remote abort route as the Stop control.
+    for (const kind of ["question", "permission"] as const) {
+      await send(`STOP_${kind.toUpperCase()}`)
+      await wait(`pending ${kind} before Stop`, () => pending(kind))
+      await run(`(async()=>{
       const {csrfToken}=await fetch('/remote/api/session').then(r=>r.json());
       const response=await fetch(${JSON.stringify(`/session/${id}/abort?directory=${encodeURIComponent(workspace)}`)}, {
         method:'POST',headers:{'Content-Type':'application/json','x-opencode-csrf':csrfToken},body:JSON.stringify({mode:'full'})
       });
       if(!response.ok || await response.json() !== true) throw Error('Remote abort rejected: '+response.status);
     })()`)
-    await wait(`idle with no pending ${kind}`, async () => (await idle()) && !(await pending(kind)))
-    await wait(`ACP cancel for ${kind}`, async () =>
-      (await traceEntries()).some((entry) => entry.event === "cancel" && entry.scenario === `stop-${kind}`),
+      await wait(`idle with no pending ${kind}`, async () => (await idle()) && !(await pending(kind)))
+      await wait(`ACP cancel for ${kind}`, async () =>
+        (await traceEntries()).some((entry) => entry.event === "cancel" && entry.scenario === `stop-${kind}`),
+      )
+      log(`verified Stop propagated to ACP and drained ${kind}`)
+    }
+    await send("BACKGROUND")
+    await reply("FIXTURE REPLY BACKGROUND", "gpt_pro_consult")
+    assert(consultationStarted, "Expected desktop executor to have started the background consultation")
+    await send("NEXT")
+    await reply("FIXTURE REPLY NEXT")
+    const backgroundTool = (await messages())
+      .flatMap(({ parts }) => parts)
+      .find((part) => part.tool === "gpt_pro_consult")
+    assert(backgroundTool?.state?.output?.includes(consultationID), "Missing background owner in stored transcript")
+    await wait("paired renderer still shows running background consultation after the next turn", () =>
+      run<boolean>(`document.body.innerText.includes('Consulting') && document.body.innerText.includes('GPT-6 Pro')`),
     )
-    log(`verified Stop propagated to ACP and drained ${kind}`)
+    if (bridgeError) throw bridgeError
+    assert.deepEqual(
+      (await traceEntries()).filter(({ event }) => event === "cancel").map(({ scenario }) => scenario),
+      ["stop-chat", "stop-question", "stop-permission"],
+      "Expected exactly one ACP cancellation for each stopped turn",
+    )
+    assert.equal(providerCalls, 0, "ACP scenario tried to fall back to a native provider")
+    log(
+      "PASS: paired Electron renderer, ACP chat, MCP question and permission, Stop and next prompt, background consultation",
+    )
   }
-  await send("BACKGROUND")
-  await reply("FIXTURE REPLY BACKGROUND", "gpt_pro_consult")
-  assert(consultationStarted, "Expected desktop executor to have started the background consultation")
-  await send("NEXT")
-  await reply("FIXTURE REPLY NEXT")
-  const backgroundTool = (await messages())
-    .flatMap(({ parts }) => parts)
-    .find((part) => part.tool === "gpt_pro_consult")
-  assert(backgroundTool?.state?.output?.includes(consultationID), "Missing background owner in stored transcript")
-  await wait("paired renderer still shows running background consultation after the next turn", () =>
-    run<boolean>(`document.body.innerText.includes('Consulting') && document.body.innerText.includes('GPT-6 Pro')`),
-  )
-  if (bridgeError) throw bridgeError
-  assert.deepEqual(
-    (await traceEntries()).filter(({ event }) => event === "cancel").map(({ scenario }) => scenario),
-    ["stop-chat", "stop-question", "stop-permission"],
-    "Expected exactly one ACP cancellation for each stopped turn",
-  )
-  assert.equal(providerCalls, 0, "ACP scenario tried to fall back to a native provider")
-  log(
-    "PASS: paired Electron renderer, ACP chat, MCP question and permission, Stop and next prompt, background consultation",
-  )
 } catch (error) {
   process.exitCode = 1
-  console.error(`[acp-cdp] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
+  console.error(`[acp-cdp] ${error instanceof Error ? error.stack || String(error) : String(error)}`)
   const ui = await client?.evaluate<string>("document.body.innerText.slice(-2400)").catch(() => undefined)
   if (ui) console.error(`[renderer]\n${ui}`)
 } finally {

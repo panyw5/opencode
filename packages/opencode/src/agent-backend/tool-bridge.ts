@@ -94,6 +94,7 @@ export async function serveToolBridge(env: NodeJS.ProcessEnv = process.env): Pro
           sessionID: to.sessionID,
           depth: to.depth,
           ...(to.connection ? { connection: to.connection } : {}),
+          ...(request.params.name === "question" ? { startedAt: started } : {}),
           name: request.params.name,
           arguments: request.params.arguments ?? {},
         },

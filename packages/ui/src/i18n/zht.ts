@@ -80,6 +80,7 @@ export const dict = {
   "ui.messagePart.reasoning.thought": "思考完成",
 
   "ui.messagePart.questions.dismissed": "問題已略過",
+  "ui.messagePart.questions.timedOut": "已逾時",
   "ui.messagePart.compaction": "工作階段已壓縮",
   "ui.messagePart.context.read.one": "{{count}} 次讀取",
   "ui.messagePart.context.read.other": "{{count}} 次讀取",

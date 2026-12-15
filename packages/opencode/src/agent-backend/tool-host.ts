@@ -57,6 +57,19 @@ export const catalog = Effect.fn("AgentToolHost.catalog")(function* () {
   return result
 })
 
+// Only limits observed on ACP-injected stdio calls belong here. Native MCP
+// configuration and startup timeouts may have different semantics.
+export function mcpTimeout(advisor: string, configuredMs?: string) {
+  if (advisor === "antigravity") return 180_000
+  if (advisor === "codex") return 300_000
+  if (advisor === "dsh") return 60_000
+  if (advisor === "claude") {
+    const ms = Number(configuredMs)
+    if (Number.isSafeInteger(ms) && ms > 0) return ms
+  }
+  return Infinity
+}
+
 const selection = Effect.fn("AgentToolHost.selection")(function* (
   advisor: string,
   sessionID: SessionID,
@@ -65,9 +78,7 @@ const selection = Effect.fn("AgentToolHost.selection")(function* (
   const config = yield* Config.Service
   const sessions = yield* Session.Service
   const info = yield* config.get()
-  const backend = (info.agent_backends as Record<string, { type: string; tools?: readonly string[] } | undefined>)?.[
-    advisor
-  ]
+  const backend = info.agent_backends?.[advisor as keyof typeof info.agent_backends]
   const session = yield* sessions.get(sessionID)
   const nested = session.parentID !== undefined || depth > 0
   const allowed = ToolExposure.allowedTools({
@@ -83,7 +94,7 @@ const selection = Effect.fn("AgentToolHost.selection")(function* (
     nested,
     depth,
   })
-  return { session, allowed }
+  return { session, allowed, env: backend?.type === "acp" ? backend.env : undefined }
 })
 
 export const list = Effect.fn("AgentToolHost.list")(function* (input: {
@@ -124,6 +135,7 @@ type CallInput = {
   depth: number
   name: string
   arguments: unknown
+  startedAt?: number
   /** Bridge process token; matches the channel connection that spawned the bridge. */
   connection?: string
 }
@@ -155,7 +167,7 @@ export const call = Effect.fn("AgentToolHost.call")(function* (input: CallInput)
   }
   const turn = admission.turn
   log.info("call admitted", { sessionID: input.sessionID, turn: turn.id, tool: input.name })
-  const exit = yield* AcpTurn.track(turn, execute(input, turn.sink))
+  const exit = yield* AcpTurn.track(turn, execute(input, turn.sink, turn.expiresAt))
   if (Exit.isSuccess(exit)) return exit.value
   if (Cause.hasInterruptsOnly(exit.cause)) {
     log.info("call interrupted by turn close", { sessionID: input.sessionID, turn: turn.id, tool: input.name })
@@ -167,6 +179,7 @@ export const call = Effect.fn("AgentToolHost.call")(function* (input: CallInput)
 const execute = Effect.fn("AgentToolHost.execute")(function* (
   input: CallInput,
   sink: (() => Effect.Effect<MessageID>) | undefined,
+  turnDeadline?: number,
 ) {
   const registry = yield* ToolRegistry.Service
   const sessions = yield* Session.Service
@@ -176,7 +189,7 @@ const execute = Effect.fn("AgentToolHost.execute")(function* (
   const started = Date.now()
   log.info("call start", { advisor: input.advisor, sessionID: input.sessionID, tool: input.name })
 
-  const { session, allowed } = yield* selection(input.advisor, input.sessionID, input.depth)
+  const { session, allowed, env } = yield* selection(input.advisor, input.sessionID, input.depth)
   if (!allowed.includes(input.name)) {
     log.warn("call rejected: tool not exposed", { advisor: input.advisor, tool: input.name })
     return failure(`Tool ${input.name} is not exposed to ${input.advisor}.`)
@@ -252,6 +265,17 @@ const execute = Effect.fn("AgentToolHost.execute")(function* (
   const agentInfo = yield* agents.get(agent)
   const ruleset = Permission.merge(agentInfo.permission, session.permission ?? [])
   let error: Error | undefined
+  let questionDeadline: number | undefined
+  if (def.id === "question") {
+    const toolTimeout = mcpTimeout(input.advisor, env?.MCP_TOOL_TIMEOUT ?? process.env.MCP_TOOL_TIMEOUT)
+    const callStart = Math.min(input.startedAt ?? started, started)
+    const limit = Math.min(turnDeadline ?? Infinity, callStart + toolTimeout)
+    // Leave time for the one-second expiry sweep and the MCP response.
+    if (Number.isFinite(limit)) {
+      questionDeadline = limit - 2000
+      log.info("question deadline bounded", { advisor: input.advisor, toolTimeout, turnDeadline, questionDeadline })
+    }
+  }
   const result = yield* def
     .execute(args, {
       sessionID: input.sessionID,
@@ -259,7 +283,7 @@ const execute = Effect.fn("AgentToolHost.execute")(function* (
       agent,
       abort: abort.signal,
       callID,
-      extra: { bridgeDepth: input.depth + 1 },
+      extra: { bridgeDepth: input.depth + 1, questionDeadline },
       messages: [],
       metadata: (value) =>
         Effect.gen(function* () {

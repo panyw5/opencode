@@ -965,8 +965,6 @@ export function SessionComposerRegion(props: {
     dialog.showForOwner(() => (
       <SessionSkippedQuestionsDialog
         requests={props.state.skippedQuestionRequests}
-        invalidation={props.state.skippedQuestionInvalidation}
-        sessionEnded={props.state.skippedQuestionSessionEnded}
         onClear={props.state.clearSkippedQuestions}
       />
     ))
@@ -1205,12 +1203,7 @@ export function SessionComposerRegion(props: {
                       class="h-auto! shrink-0 rounded-full! px-4! py-2! text-text-weak hover:text-text-strong"
                       onClick={openSkippedQuestions}
                     >
-                      {language.t(
-                        props.state.skippedQuestionSessionEnded()
-                          ? "session.question.skipped.ended.button"
-                          : "session.question.skipped.button",
-                        { count: skippedQuestionCount() },
-                      )}
+                      {language.t("session.question.skipped.ended.button", { count: skippedQuestionCount() })}
                     </Button>
                   </Show>
                   {/* Session todo capsule: shares the toolbar row with the

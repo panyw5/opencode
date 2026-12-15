@@ -9,6 +9,7 @@ import { Agent as AgentSvc } from "../../src/agent/agent"
 import { BackgroundJob } from "@/background/job"
 import { BackgroundShell } from "@/background/shell"
 import { BackgroundGptPro } from "@/background/gpt-pro"
+import { Pty } from "@/pty"
 import { Bus } from "../../src/bus"
 import { GlobalBus } from "../../src/bus/global"
 import { Command } from "../../src/command"
@@ -218,6 +219,7 @@ function makePrompt(input?: { processor?: "blocking"; browser?: Layer.Layer<Brow
     AppFileSystem.defaultLayer,
     BackgroundJob.defaultLayer,
     BackgroundShell.defaultLayer,
+    Pty.defaultLayer,
     SessionInput.defaultLayer,
     status,
     SyncEvent.defaultLayer,
@@ -4873,7 +4875,7 @@ noLLMServer.instance(
 )
 
 it.instance(
-  "prompt submitted before question registration skips the stale question and processes the prompt",
+  "prompts queued before and after question registration are processed after the user answers",
   () =>
     Effect.gen(function* () {
       const { llm } = yield* useServerConfig(providerCfg)
@@ -4892,7 +4894,7 @@ it.instance(
         parts: [{ type: "text", text: "finish the task, then ask a question" }],
       })
 
-      const gate = Promise.withResolvers<void>()
+      const gate = yield* Deferred.make<void>()
       yield* llm.push(
         reply()
           .text("task finished")
@@ -4905,7 +4907,7 @@ it.instance(
               },
             ],
           })
-          .wait(gate.promise),
+          .wait(deferredAsPromise(gate)),
       )
       yield* llm.text("processed queued prompt")
 
@@ -4920,7 +4922,7 @@ it.instance(
         })
         .pipe(Effect.forkChild)
 
-      const queuedMessageID = yield* pollWithTimeout(
+      yield* pollWithTimeout(
         Effect.gen(function* () {
           const messages = yield* sessions.messages({ sessionID: session.id })
           const found = messages.find(
@@ -4933,45 +4935,69 @@ it.instance(
         "queued prompt was not persisted before the question arrived",
       )
 
-      gate.resolve()
+      expect(yield* question.list()).toEqual([])
+      yield* Deferred.succeed(gate, undefined)
+      const pending = yield* pollWithTimeout(
+        question.list().pipe(Effect.map((items) => items.find((item) => item.sessionID === session.id))),
+        "question never became pending after the prompt was queued",
+      )
+      const followUpID = MessageID.ascending()
+      const followUp = yield* prompt
+        .prompt({
+          sessionID: session.id,
+          messageID: followUpID,
+          agent: "build",
+          parts: [{ type: "text", text: "follow up while waiting" }],
+        })
+        .pipe(Effect.forkChild)
+      yield* pollWithTimeout(
+        sessions.messages({ sessionID: session.id }).pipe(
+          Effect.map((messages) => messages.find((item) => item.info.id === followUpID && item.parts.length > 0)),
+        ),
+        "follow-up was not persisted while the question was pending",
+      )
+      expect((yield* question.list()).map((item) => item.id)).toEqual([pending.id])
+      expect(yield* llm.calls).toBe(1)
+      yield* question.reply({ requestID: pending.id, answers: [["Done"]] })
 
       const result = yield* awaitWithTimeout(
-        Fiber.join(queuedRun),
-        "queued prompt stayed blocked after its superseded question arrived",
+        Fiber.join(followUp),
+        "queued prompt stayed blocked after the user answered",
         "3 seconds",
       )
+      yield* awaitWithTimeout(Fiber.join(queuedRun), "first queued prompt did not return", "3 seconds")
       yield* awaitWithTimeout(Fiber.join(firstRun), "original run did not unwind", "3 seconds")
 
       expect(yield* llm.calls).toBe(2)
       expect(result.info.role).toBe("assistant")
-      expect(result.info.role === "assistant" ? result.info.parentID : undefined).toBe(queuedMessageID)
+      expect(result.info.role === "assistant" ? result.info.parentID : undefined).toBe(followUpID)
       expect(result.parts.some((part) => part.type === "text" && part.text === "processed queued prompt")).toBe(true)
       expect((yield* question.list()).filter((item) => item.sessionID === session.id)).toHaveLength(0)
+      const inputs = yield* llm.inputs
+      expect(JSON.stringify(inputs[1]?.messages)).toContain("submit")
+      expect(JSON.stringify(inputs[1]?.messages)).toContain("follow up while waiting")
+      expect(JSON.stringify(inputs[1]?.messages)).toContain("User has answered your questions")
 
       const messages = yield* sessions.messages({ sessionID: session.id })
       const questionPart = messages
         .flatMap((item) => item.parts)
         .find((part): part is MessageV2.ToolPart => part.type === "tool" && part.tool === "question")
-      expect(questionPart?.state.status).toBe("error")
-      expect(
-        questionPart?.state.status === "error" ? questionPart.state.metadata?.questionRequest : undefined,
-      ).toBeUndefined()
+      expect(questionPart?.state.status).toBe("completed")
     }),
   30_000,
 )
 
 it.instance(
-  "background inject expires superseded pending question and continues the session",
+  "a background injection is processed when the pending question times out",
   () =>
     Effect.gen(function* () {
       const { llm } = yield* useServerConfig(providerCfg)
       const prompt = yield* SessionPrompt.Service
       const sessions = yield* Session.Service
       const question = yield* Question.Service
-      const status = yield* SessionStatus.Service
 
       const session = yield* sessions.create({
-        title: "Background inject unblocks question",
+        title: "Background injection during question timeout",
         permission: [{ permission: "*", pattern: "*", action: "allow" }],
       })
       yield* prompt.prompt({
@@ -4981,8 +5007,8 @@ it.instance(
         parts: [{ type: "text", text: "kick off a background task, then ask me something" }],
       })
 
-      // Reply 1: the model asks a question, blocking the run on the tool.
       yield* llm.tool("question", {
+        timeout: 2,
         questions: [
           {
             question: "Keep going?",
@@ -4994,21 +5020,15 @@ it.instance(
           },
         ],
       })
-      // Reply 2: consumed by the run resumed after the background inject.
       yield* llm.text("resumed after background task result")
 
       const runFiber = yield* prompt.loop({ sessionID: session.id }).pipe(Effect.forkChild)
-      yield* waitForBusy(session.id)
-      yield* pollWithTimeout(
-        Effect.gen(function* () {
-          const list = yield* question.list()
-          return list.some((q) => q.sessionID === session.id) ? (true as const) : undefined
-        }),
+      const pending = yield* pollWithTimeout(
+        question.list().pipe(Effect.map((items) => items.find((item) => item.sessionID === session.id))),
         "question never became pending",
       )
 
-      // Background task completion injects a synthetic prompt while the
-      // question tool blocks the run (noReply mirrors TaskTool inject).
+      // Exercise the direct injection path while the question tool is waiting.
       yield* prompt.prompt({
         sessionID: session.id,
         agent: "build",
@@ -5023,27 +5043,16 @@ it.instance(
         ],
       })
 
-      // The pending question is expired without any user interaction...
-      const list = yield* question.list()
-      expect(list.filter((q) => q.sessionID === session.id)).toHaveLength(0)
+      expect((yield* question.list()).map((item) => item.id)).toEqual([pending.id])
+      expect(yield* llm.calls).toBe(1)
 
-      // ...and the previously blocked run unwinds on its own to idle.
-      yield* pollWithTimeout(
-        Effect.gen(function* () {
-          const s = yield* status.get(session.id)
-          return s.type === "idle" ? (true as const) : undefined
-        }),
-        "session never returned to idle after question expiry",
+      const result = yield* awaitWithTimeout(
+        Fiber.join(runFiber),
+        "session did not resume after question timeout",
+        "6 seconds",
       )
-
-      // The blocked loop fiber finishes; its question tool part errored.
-      const first = yield* Fiber.await(runFiber)
-      expect(Exit.isSuccess(first)).toBe(true)
-
-      // resumeWhenIdle equivalent: a fresh loop delivers the injected message
-      // to the model without waiting for a manual skip.
-      const result = yield* prompt.loop({ sessionID: session.id })
       expect(yield* llm.calls).toBe(2)
+      expect(yield* question.list()).toEqual([])
       expect(result.info.role).toBe("assistant")
       expect(
         result.parts.some((part) => part.type === "text" && part.text === "resumed after background task result"),
@@ -5058,12 +5067,13 @@ it.instance(
         .flatMap((message) => message.parts)
         .find((part): part is MessageV2.ToolPart => part.type === "tool" && part.tool === "question")
       expect(questionPart?.state.status).toBe("error")
+      expect(questionPart?.state.status === "error" && questionPart.state.error).toContain("question timed out")
     }),
   30_000,
 )
 
 it.instance(
-  "durable inbox completion unblocks a pending question and advances automatically",
+  "durable shell and task results queued during a question wake the session after stop-after-step",
   () =>
     withSh(() =>
       Effect.gen(function* () {
@@ -5072,9 +5082,11 @@ it.instance(
         const sessions = yield* Session.Service
         const question = yield* Question.Service
         const backgroundShell = yield* BackgroundShell.Service
+        const pty = yield* Pty.Service
         const inbox = yield* SessionInput.Service
+        const status = yield* SessionStatus.Service
         const session = yield* sessions.create({
-          title: "Durable inbox unblocks question",
+          title: "Durable inbox after stopping a question step",
           permission: [{ permission: "*", pattern: "*", action: "allow" }],
         })
         yield* user(session.id, "ask a question while background work finishes")
@@ -5092,42 +5104,66 @@ it.instance(
         )
 
         const runFiber = yield* prompt.loop({ sessionID: session.id }).pipe(Effect.forkChild)
-        yield* pollWithTimeout(
-          question
-            .list()
-            .pipe(
-              Effect.map((items) =>
-                items.some((item) => item.sessionID === session.id) ? (true as const) : undefined,
-              ),
-            ),
+        const pending = yield* pollWithTimeout(
+          question.list().pipe(Effect.map((items) => items.find((item) => item.sessionID === session.id))),
           "question never became pending",
         )
-        yield* backgroundShell.create({
+        const shell = yield* backgroundShell.create({
           sessionID: session.id,
-          command: "sleep 0.2; printf durable-question-result",
+          command: "read -r trigger && printf durable-question-result",
           description: "durable question result",
           background: true,
         })
+        yield* pty.write(shell.ptyID, "finish\n")
 
+        yield* pollWithTimeout(
+          inbox.pending(session.id).pipe(
+            Effect.map((items) => items.find((item) => item.prompt.metadata?.kind === "background-shell-injection")),
+          ),
+          "shell completion never reached the durable inbox",
+        )
+        yield* inbox.admit({
+          id: "evt_task_completed_during_question",
+          sessionID: session.id,
+          source: "background-task",
+          prompt: {
+            text: "durable-task-result",
+            agent: "build",
+            model: ref,
+            metadata: { kind: "background-task-injection", state: "completed" },
+          },
+        })
+        yield* prompt.drain(session.id)
+        expect((yield* question.list()).map((item) => item.id)).toEqual([pending.id])
+        expect(yield* llm.calls).toBe(1)
+        expect(yield* inbox.pending(session.id)).toHaveLength(2)
+        expect(yield* inbox.promotedUnacked(session.id)).toEqual([])
+
+        if (!pending.tool) throw new Error("expected a native question tool request")
+        yield* prompt.prepareStopAfterStep(session.id, pending.tool.messageID)
+        yield* question.reply({ requestID: pending.id, answers: [["Yes"]] })
+        const stopped = yield* awaitWithTimeout(Fiber.join(runFiber), "question step did not stop", "5 seconds")
+        expect(stopped.info.id).toBe(pending.tool.messageID)
         yield* awaitWithTimeout(llm.wait(2), "durable inbox did not start the automatic follow-up", "5 seconds")
-        yield* awaitWithTimeout(
-          Fiber.await(runFiber),
-          "question run did not settle after inbox completion",
-          "5 seconds",
+        yield* pollWithTimeout(
+          status.get(session.id).pipe(Effect.map((current) => (current.type === "idle" ? true : undefined))),
+          "durable inbox follow-up did not settle to idle",
         )
         expect(yield* llm.calls).toBe(2)
         expect((yield* question.list()).filter((item) => item.sessionID === session.id)).toEqual([])
-        expect((yield* inbox.cursor(session.id)).consumedSeq).toBe(0)
+        expect((yield* inbox.cursor(session.id)).consumedSeq).toBe(1)
+        expect(yield* inbox.pending(session.id)).toEqual([])
         expect(yield* inbox.promotedUnacked(session.id)).toEqual([])
         const inputs = yield* llm.inputs
         expect(JSON.stringify(inputs[1]?.messages)).toContain("durable-question-result")
+        expect(JSON.stringify(inputs[1]?.messages)).toContain("durable-task-result")
       }),
     ),
   30_000,
 )
 
 it.instance(
-  "Pro completion unblocks a pending waiting question while partial progress remains deferred",
+  "Pro progress and completion wait for the user's answer before reaching the model",
   () =>
     Effect.gen(function* () {
       const { llm } = yield* useServerConfig(providerCfg)
@@ -5153,8 +5189,8 @@ it.instance(
         reply().text("Full Pro answer delivered automatically").stop(),
       )
       const run = yield* prompt.loop({ sessionID: session.id }).pipe(Effect.forkChild)
-      yield* pollWithTimeout(
-        question.list().pipe(Effect.map((items) => (items.some((i) => i.sessionID === session.id) ? true : undefined))),
+      const pending = yield* pollWithTimeout(
+        question.list().pipe(Effect.map((items) => items.find((item) => item.sessionID === session.id))),
         "waiting question was not registered",
       )
       yield* inbox.admit({
@@ -5194,10 +5230,19 @@ it.instance(
         },
       })
       yield* prompt.drain(session.id)
-      yield* awaitWithTimeout(llm.wait(2), "Pro completion did not unblock the waiting question", "5 seconds")
-      yield* awaitWithTimeout(Fiber.await(run), "question run did not settle", "5 seconds")
+      expect((yield* question.list()).map((item) => item.id)).toEqual([pending.id])
+      expect(yield* llm.calls).toBe(1)
+      expect(yield* inbox.pending(session.id)).toHaveLength(2)
+      expect(yield* inbox.promotedUnacked(session.id)).toEqual([])
+
+      yield* question.reply({ requestID: pending.id, answers: [["Wait"]] })
+      yield* awaitWithTimeout(Fiber.join(run), "question run did not settle after the answer", "5 seconds")
       expect((yield* question.list()).filter((i) => i.sessionID === session.id)).toEqual([])
-      expect(JSON.stringify((yield* llm.inputs)[1]?.messages)).toContain("Complete Pro answer, not a partial result")
+      const inputs = yield* llm.inputs
+      expect(inputs).toHaveLength(2)
+      expect(JSON.stringify(inputs[1]?.messages)).toContain("Partial Pro answer")
+      expect(JSON.stringify(inputs[1]?.messages)).toContain("Complete Pro answer, not a partial result")
+      expect(yield* inbox.pending(session.id)).toEqual([])
       expect(yield* inbox.promotedUnacked(session.id)).toEqual([])
     }),
   30000,

@@ -161,6 +161,7 @@ export const AgentBackendApi = HttpApi.make("agent-backend").add(
         payload: Schema.Struct({
           ...BridgeTarget.fields,
           connection: Schema.optional(Schema.String),
+          startedAt: Schema.optional(Schema.Int),
           name: Schema.String,
           arguments: Schema.Unknown,
         }),

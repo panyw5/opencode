@@ -13,8 +13,8 @@ import { sessionPermissionRequest, sessionQuestionRequest, sessionQuestionReques
 import { working as sessionWorking } from "@opencode-ai/ui/session-activity"
 import {
   permissionRequestNotFound,
-  questionInvalidation,
   questionRequestNotFound,
+  questionSessionEnded,
 } from "./session-question-dock-helpers"
 import { todoState } from "./session-composer-state-helpers"
 import { permissionPerf } from "@/utils/permission-perf"
@@ -60,12 +60,8 @@ export function createSessionComposerState(options?: { closeMs?: number | (() =>
     }
   })
 
-  const questionInvalidationFor = (request: QuestionRequest) => {
-    return questionInvalidation(request, sync.data.message[request.sessionID] ?? [])
-  }
-
   const isSkippedQuestion = (request: QuestionRequest): boolean => {
-    return questionInvalidationFor(request) !== undefined
+    return questionSessionEnded(request, sync.data.message[request.sessionID] ?? [])
   }
 
   const questionRequest = createMemo((): QuestionRequest | undefined => {
@@ -81,15 +77,12 @@ export function createSessionComposerState(options?: { closeMs?: number | (() =>
     return sessionQuestionRequests(sync.data.session, sync.data.question, params.id, isSkippedQuestion)
   })
 
-  const skippedQuestionSessionEnded = createMemo((): boolean => {
-    return skippedQuestionRequests().some((request) => questionInvalidationFor(request)?.type === "session-ended")
-  })
-
   const clearSkippedQuestions = () => {
     const skipped = skippedQuestionRequests()
 
-    // Backend cleanup: reject each superseded question durably
+    // Request server cleanup for pending questions from ended sessions.
     for (const request of skipped) {
+      console.debug(`[composer] clear ended question id=${request.id} session=${request.sessionID}`)
       sdk.client.question.reject({ requestID: request.id }).catch((err: unknown) => {
         if (questionRequestNotFound(err, request.id)) return
         console.warn(`[composer] failed to reject skipped question ${request.id}`, err)
@@ -328,8 +321,6 @@ export function createSessionComposerState(options?: { closeMs?: number | (() =>
     respondQuestion,
     restoreQuestion,
     skippedQuestionRequests,
-    skippedQuestionInvalidation: questionInvalidationFor,
-    skippedQuestionSessionEnded,
     clearSkippedQuestions,
     permissionRequest,
     permissionResponding,

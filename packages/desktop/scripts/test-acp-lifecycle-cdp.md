@@ -4,6 +4,14 @@ From the repo root, with workspace dependencies and the workspace Electron binar
 
 ```sh
 bun packages/desktop/scripts/test-acp-lifecycle-cdp.ts
+# Exercise only the question with a 45-second turn deadline and a typed answer.
+bun packages/desktop/scripts/test-acp-lifecycle-cdp.ts --fixed-deadline
+# Verify that timed-out questions retain their options in a collapsed history card.
+bun packages/desktop/scripts/test-acp-lifecycle-cdp.ts --timeout-history
+# Queue another prompt before the active turn asks a question.
+bun packages/desktop/scripts/test-acp-lifecycle-cdp.ts --queued-question
+# Leave the same question unanswered and verify the queued turn proceeds after expiry.
+bun packages/desktop/scripts/test-acp-lifecycle-cdp.ts --queued-question --timeout-history
 # If both default ports are occupied, choose another unused loopback port explicitly:
 bun packages/desktop/scripts/test-acp-lifecycle-cdp.ts --cdp-port=19224 --keep
 ```

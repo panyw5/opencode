@@ -30,6 +30,8 @@ export interface Turn {
   readonly writer?: Writers
   readonly abort: AbortController
   phase: Phase
+  /** Absolute limit of the active session/prompt, when configured. */
+  expiresAt?: number
   /** Message that receives host-executed tool parts while the turn is open. */
   sink?: () => Effect.Effect<MessageID>
   /** Settles once session/prompt has answered or the client was retired. */

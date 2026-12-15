@@ -75,7 +75,7 @@ import { text as diffText } from "./session-diff"
 import { skillText } from "./message-skill"
 import { hasVisibleText } from "./message-part-text"
 import { reasoningElapsedMs } from "./reasoning-time"
-import { isDismissedQuestion } from "./message-question"
+import { isDismissedQuestion, isTimedOutQuestion, questionHistory } from "./message-question"
 import { InjectedPromptFromParts, splitMathInitializationPrompt } from "./injected-prompt"
 import { hookName, isCustomHookTool, normalizeTool } from "./tool-meta"
 export { normalizeTool } from "./tool-meta"
@@ -884,7 +884,7 @@ export function AssistantParts(props: {
 
     for (const message of props.messages) {
       const parts = orderTextReasoningSegments(
-        list(data.store.part?.[message.id], emptyParts).filter((part) =>
+        questionHistory(list(data.store.part?.[message.id], emptyParts)).filter((part) =>
           renderable(part, props.showReasoningSummaries ?? true, props.showCustomHookParts ?? true),
         ),
         (part) => part,
@@ -1132,7 +1132,7 @@ export function AssistantMessageDisplay(props: {
     }
 
     const parts = orderTextReasoningSegments(
-      props.parts.filter((part) =>
+      questionHistory(props.parts).filter((part) =>
         renderable(part, props.showReasoningSummaries ?? true, props.showCustomHookParts ?? true),
       ),
       (part) => part,
@@ -3677,13 +3677,15 @@ registerBuiltinTool({
     const metadataAnswers = createMemo(() => (props.metadata.answers ?? []) as QuestionAnswer[])
     const handoffAnswers = createMemo(() => props.questionHandoff?.answers ?? [])
     const optimistic = createMemo(() => metadataAnswers().length === 0 && handoffAnswers().length > 0)
-    const answers = createMemo(() => (metadataAnswers().length > 0 ? metadataAnswers() : handoffAnswers()))
+    const timedOut = createMemo(() => !!props.part && isTimedOutQuestion(props.part))
+    const answers = createMemo(() => (timedOut() ? [] : metadataAnswers().length > 0 ? metadataAnswers() : handoffAnswers()))
     const completed = createMemo(() => answers().length > 0)
     const dismissed = createMemo(() => !!props.part && isDismissedQuestion(props.part))
 
     const subtitle = createMemo(() => {
       const count = questions().length
       if (count === 0) return ""
+      if (timedOut()) return i18n.t("ui.messagePart.questions.timedOut")
       if (dismissed()) return i18n.t("ui.messagePart.questions.dismissed")
       if (completed()) return i18n.t("ui.question.subtitle.answered", { count })
       return `${count} ${i18n.t(count > 1 ? "ui.common.question.other" : "ui.common.question.one")}`

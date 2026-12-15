@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { readFile } from "node:fs/promises"
 import path from "node:path"
 import { Effect, Fiber, Layer } from "effect"
@@ -110,6 +110,15 @@ const questionArgs = {
 }
 
 describe("SessionChannel turn lifecycle", () => {
+  test("only confirmed MCP limits constrain the question deadline", () => {
+    expect(AgentToolHost.mcpTimeout("antigravity")).toBe(180_000)
+    expect(AgentToolHost.mcpTimeout("codex")).toBe(300_000)
+    expect(AgentToolHost.mcpTimeout("dsh")).toBe(60_000)
+    expect(AgentToolHost.mcpTimeout("claude", "4000")).toBe(4000)
+    expect(AgentToolHost.mcpTimeout("claude")).toBe(Infinity)
+    expect(AgentToolHost.mcpTimeout("kiro", "4000")).toBe(Infinity)
+  })
+
   it.instance(
     "Effect interruption closes the turn like Stop and only after the agent answered the prompt",
     () =>
@@ -223,8 +232,10 @@ describe("SessionChannel turn lifecycle", () => {
 
         // The MCP request the agent leaves open: the fixture acks session/cancel
         // but never aborts this call.
+        const startedAt = Date.now() - 3000
         const call = yield* AgentToolHost.call({
           advisor: "antigravity",
+          startedAt,
           sessionID: session.id,
           depth: 0,
           name: "question",
@@ -235,6 +246,9 @@ describe("SessionChannel turn lifecycle", () => {
           question.list().pipe(Effect.map((list) => list.find((item) => item.sessionID === session.id))),
           "host question did not appear",
         )
+        expect(asked.expiresAt).toBe(startedAt + 178_000)
+        expect(asked.fixedDeadline).toBe(true)
+        expect(yield* question.focus({ requestID: asked.id, focused: true })).toEqual(asked)
 
         yield* channel.cancel(session.id)
         const result = yield* Fiber.join(call)
