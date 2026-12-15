@@ -61,7 +61,9 @@ export function FileMedia(props: {
   copyContentCopied?: boolean
 }) {
   const i18n = useI18n()
-  const cfg = () => props.media
+  // The JSX getter can create nested memos. Evaluate it under this component's
+  // owner so load events and async errors only read the latest cached value.
+  const cfg = createMemo(() => props.media)
   const kind = createMemo(() => {
     const media = cfg()
     if (!media || media.mode === "off") return
@@ -116,7 +118,7 @@ export function FileMedia(props: {
     return isBinaryContent(media.current as any)
   })
 
-  const onLoad = () => props.media?.onLoad?.()
+  const onLoad = () => cfg()?.onLoad?.()
 
   const deleted = createMemo(() => {
     const media = cfg()
