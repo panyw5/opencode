@@ -94,7 +94,7 @@ test("an ACP session agent can consult and ask the user through the real MCP bri
     expect(prompts).toHaveLength(1)
     expect(prompts[0]?.params?.prompt).toEqual([{
       type: "text",
-      text: "You are an external advisor consulted by OpenCode. Do not modify files.\n\nSuggest a concise title for the fixture README.",
+      text: expect.stringMatching(/Read-only: Do not modify files\.[\s\S]*Suggest a concise title for the fixture README\.$/),
     }])
     expect(trace).not.toContain("ACP_PARENT_ONLY_MARKER")
 

@@ -1,5 +1,19 @@
 import type { PermissionRequest } from "@opencode-ai/sdk/v2"
 
+export function consultPermissionNotice(request: PermissionRequest) {
+  if (request.permission === "external_consult_operation") return "session.permission.consult.operation"
+  const mode = request.metadata?.permission_mode
+  if (request.metadata?.enforcement !== "prompt" || typeof mode !== "string" || !mode.trim()) return undefined
+  return mode === "read-only" ? "session.permission.consult.promptReadOnly" : "session.permission.consult.promptScope"
+}
+
+export function consultWriteOnceOnly(request: PermissionRequest) {
+  return (
+    (request.permission === "external_consult_write" || request.permission === "external_consult_operation") &&
+    request.always.length === 0
+  )
+}
+
 export type AcpPermissionView = {
   advisor?: string
   kind?: string
@@ -49,7 +63,11 @@ const TARGET_KEYS = ["file_path", "filePath", "path", "url", "pattern", "query"]
 
 export function parseAcpPermission(request: PermissionRequest): AcpPermissionView | undefined {
   const metadata = request.metadata
-  if (request.permission !== "external_agent_tool" || metadata?.backend !== "acp") return undefined
+  if (
+    !["external_agent_tool", "external_consult_operation"].includes(request.permission) ||
+    metadata?.backend !== "acp"
+  )
+    return undefined
 
   const tool = record(metadata.toolCall)
   const field = (key: string): unknown => (tool ? Reflect.get(tool, key) : undefined)

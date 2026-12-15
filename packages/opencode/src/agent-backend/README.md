@@ -2,7 +2,7 @@
 
 The external advisor tools (`codex_consult`, `claude_consult`, `grok_consult`,
 `dsh_consult`, `pi_consult`, `cline_consult`, `droid_consult`, `qoder_consult`,
-`antigravity_consult`, `devin_consult`) share one boundary:
+`antigravity_consult`, `devin_consult`, `kiro_consult`) share one boundary:
 
 ```text
 Session / UI
@@ -127,6 +127,16 @@ pure mode.
 - `permission: deny` refuses ACP permission requests. `ask` routes each request
   through OpenCode's `external_agent_tool` permission rules and only grants
   `allow_once`. Configure that permission as `ask` for interactive approval.
+- Consult calls default to `read-only`, including tools that previously bypassed approvals.
+  Explicit `workspace-write` requires `external_consult_write` for the advisor and each root.
+  Existing wildcard grants do not authorize these writes. Follow-ups retain the original mode.
+  Headless providers may still refuse operations requiring their own approval.
+- Read-only ACP Consult withholds configured MCP servers and the OpenCode bridge and denies
+  permission requests other than read and search. Both modes reject reported targets
+  outside the workspace. Commands, moves, unknown kinds and operations without locations
+  also require `external_consult_operation` approval. Its pattern is `advisor:kind:cwd`.
+  These checks apply only to operations reported to the host. Native agent policy and the
+  prompt can be the only constraints on unreported actions, even in read-only mode.
 - The client advertises no host filesystem or terminal callbacks. This does
   **not** sandbox the adapter's own tools. Use a trusted adapter and its native
   read-only/sandbox controls; a read-only prompt is not a security boundary.

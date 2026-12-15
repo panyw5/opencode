@@ -2359,6 +2359,9 @@ export const dict = {
   "settings.permissions.tool.list.description": "List files within a directory",
   "settings.permissions.tool.bash.title": "Bash",
   "settings.permissions.tool.bash.description": "Run shell commands",
+  "settings.permissions.tool.external_consult_write.title": "External agent workspace writes",
+  "settings.permissions.tool.external_consult_write.description":
+    "Allow changes in the listed directories. Some external agents can also modify files outside these directories.",
   "settings.permissions.tool.task.title": "Task",
   "settings.permissions.tool.task.description": "Launch sub-agents",
   "settings.permissions.tool.skill.title": "Skill",
@@ -2396,6 +2399,12 @@ export const dict = {
   "session.permission.acp.input": "Tool input",
   "session.permission.acp.content": "Additional tool details",
   "session.permission.acp.missing": "The agent did not provide details about this operation.",
+  "session.permission.consult.promptReadOnly":
+    "This agent receives read-only instructions in its prompt. It may still be able to modify files.",
+  "session.permission.consult.promptScope":
+    "This agent receives the approved directory limits in its prompt. It may still be able to modify files outside those directories.",
+  "session.permission.consult.operation": "OpenCode cannot verify that this operation stays inside the workspace. Review its targets before approving.",
+  "session.permission.consult.onceOnly": "This request can only be approved once.",
   "session.permission.browser.action.navigate": "Navigate to",
   "session.permission.browser.action.read": "Read page",
   "session.permission.browser.action.click": "Click element on",
@@ -2683,7 +2692,9 @@ export const dict = {
     "Absolute path on the server. Leave blank to use the current project. OpenCode still checks external-directory access.",
   "config.claws.dsh.defaults.permission": "Permission preset",
   "config.claws.dsh.defaults.permissionHint":
-    "Select a DSH permission preset or inherit the profile's policy. Existing custom presets remain selectable.",
+    "Consult defaults to read-only regardless of this saved preset. Each workspace-write request requires separate authorization.",
+  "config.claws.dsh.defaults.consultAccess":
+    "Local DSH consultations default to read-only. To write, a call must explicitly request workspace-write and pass a separate OpenCode permission check.",
   "config.claws.dsh.defaults.readOnly": "Read only",
   "config.claws.dsh.defaults.workspaceWrite": "Workspace write",
   "config.claws.dsh.defaults.fullAccess": "Full access (no sandbox)",
@@ -2694,8 +2705,10 @@ export const dict = {
   "config.claws.dsh.defaults.approvalHint":
     "never rejects approval requests; it does not grant full access. ask requires an approval handler in the selected DSH profile.",
   "config.claws.dsh.defaults.roots": "Additional writable directories",
+  "config.claws.dsh.defaults.rootsScope":
+    "These directories apply only to authorized workspace-write calls using a DSH CLI that supports additional writable directories.",
   "config.claws.dsh.defaults.rootsHint":
-    "Add absolute directories writable under workspace-write. Grants are repeated on follow-ups; a single call can replace the list or clear it with [].",
+    "Use absolute paths. Follow-ups keep the same authorized scope. A call can replace the list or clear it with [].",
   "config.claws.dsh.defaults.fullAccessWarning":
     "danger-full-access removes DSH sandbox restrictions. OpenCode's consultation approval is not a sandbox for the DSH process.",
   "config.claws.dsh.defaults.patchHint":

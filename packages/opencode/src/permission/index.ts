@@ -180,7 +180,19 @@ interface State {
   approved: Rule[]
 }
 
+function requiresExplicitConsultGrant(permission: string) {
+  return permission === "external_consult_write" || permission === "external_consult_operation"
+}
+
 export function evaluate(permission: string, pattern: string, ...rulesets: Ruleset[]): Rule {
+  // Legacy wildcard grants predate these consult permissions. Keep broad denials and ask rules.
+  if (requiresExplicitConsultGrant(permission)) {
+    return PermissionV2.evaluate(
+      permission,
+      pattern,
+      ...rulesets.map((rules) => rules.filter((rule) => rule.action !== "allow" || rule.permission === permission)),
+    )
+  }
   return PermissionV2.evaluate(permission, pattern, ...rulesets)
 }
 
@@ -239,19 +251,25 @@ export const layer = Layer.effect(
       const imSource = yield* ScheduledTaskUnattended.IMContextRef
       log.info("permission execution context", { unattended, imSource, permission: input.permission })
       const { ruleset, ...request } = input
+      const explicitConsultGrant = requiresExplicitConsultGrant(request.permission)
       let needsAsk = false
 
       for (const pattern of request.patterns) {
-        const rule = evaluate(request.permission, pattern, ruleset, approved)
+        // Remembered consult grants must respect an effective session denial (e.g. Plan).
+        const sessionRule = explicitConsultGrant ? evaluate(request.permission, pattern, ruleset) : undefined
+        const rule =
+          sessionRule?.action === "deny"
+            ? sessionRule
+            : evaluate(request.permission, pattern, ruleset, approved)
         log.info("evaluated", { permission: request.permission, pattern, action: rule })
-        if (unattended && !imSource && request.permission === "external_directory") {
-          return yield* new DeniedError({
-            ruleset: [{ permission: request.permission, pattern, action: "deny" }],
-          })
-        }
-        if (rule.action === "deny") {
+        const deniedByContext =
+          (unattended && !imSource && request.permission === "external_directory") ||
+          ((unattended || imSource) && explicitConsultGrant && rule.action === "ask")
+        if (deniedByContext || rule.action === "deny") {
+          log.info("permission denied", { permission: request.permission, pattern, deniedByContext, imSource })
           const messageID = yield* ScheduledTaskUnattended.IMMessageRef
           if (imSource && messageID) {
+            log.info("sending IM permission denial receipt", { permission: request.permission, messageID })
             const { permissionReceipt } = yield* Effect.promise(() => import("@/im/permission-receipt"))
             yield* permissionReceipt(
               messageID,
@@ -260,7 +278,9 @@ export const layer = Layer.effect(
             ).pipe(Effect.timeout("5 seconds"), Effect.orDie)
           }
           return yield* new DeniedError({
-            ruleset: ruleset.filter((rule) => Wildcard.match(request.permission, rule.permission)),
+            ruleset: deniedByContext
+              ? [{ permission: request.permission, pattern, action: "deny" }]
+              : ruleset.filter((rule) => Wildcard.match(request.permission, rule.permission)),
           })
         }
         if (rule.action === "allow") continue

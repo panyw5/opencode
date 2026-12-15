@@ -2177,6 +2177,9 @@ export const dict = {
   "settings.permissions.tool.list.description": "列出目录中的文件",
   "settings.permissions.tool.bash.title": "Bash",
   "settings.permissions.tool.bash.description": "运行 shell 命令",
+  "settings.permissions.tool.external_consult_write.title": "外部智能体写入工作区",
+  "settings.permissions.tool.external_consult_write.description":
+    "允许外部智能体修改下列目录中的文件。部分智能体在技术上也能修改这些目录之外的文件。",
   "settings.permissions.tool.task.title": "任务",
   "settings.permissions.tool.task.description": "启动子智能体",
   "settings.permissions.tool.skill.title": "技能",
@@ -2214,6 +2217,10 @@ export const dict = {
   "session.permission.acp.input": "工具参数",
   "session.permission.acp.content": "更多工具详情",
   "session.permission.acp.missing": "智能体未提供这次操作的具体详情。",
+  "session.permission.consult.promptReadOnly": "此智能体仅通过提示词接收只读约束，仍可能修改文件。",
+  "session.permission.consult.promptScope": "此智能体仅通过提示词接收已授权的目录范围，仍可能修改范围外的文件。",
+  "session.permission.consult.operation": "OpenCode 无法确认此操作仅影响工作区内的文件。请在批准前检查操作目标。",
+  "session.permission.consult.onceOnly": "此请求仅支持单次允许。",
   "session.permission.browser.action.navigate": "导航到",
   "session.permission.browser.action.read": "读取页面",
   "session.permission.browser.action.click": "点击元素",
@@ -2587,7 +2594,9 @@ export const dict = {
   "config.claws.dsh.defaults.directoryHint":
     "服务器上的绝对路径。留空使用当前项目；OpenCode 仍会检查外部目录访问权限。",
   "config.claws.dsh.defaults.permission": "权限预设",
-  "config.claws.dsh.defaults.permissionHint": "选择 DSH 权限预设，或沿用 profile 的策略。已有的自定义预设仍可选择。",
+  "config.claws.dsh.defaults.permissionHint": "Consult 默认只读，独立于此处保存的预设。调用时需显式请求工作区写入并通过单独授权。",
+  "config.claws.dsh.defaults.consultAccess":
+    "本地 DSH Consult 默认只读。写入调用需显式请求工作区写入（workspace-write），并通过 OpenCode 的独立权限检查。",
   "config.claws.dsh.defaults.readOnly": "只读",
   "config.claws.dsh.defaults.workspaceWrite": "工作区可写",
   "config.claws.dsh.defaults.fullAccess": "完全访问（无沙箱）",
@@ -2598,8 +2607,10 @@ export const dict = {
   "config.claws.dsh.defaults.approvalHint":
     "never 会拒绝审批请求，并非授予全部权限。ask 需要所选 DSH profile 提供审批处理器。",
   "config.claws.dsh.defaults.roots": "额外可写目录",
+  "config.claws.dsh.defaults.rootsScope":
+    "仅当本次工作区写入已获授权，且 DSH CLI 支持额外可写目录时，这些目录才会生效。",
   "config.claws.dsh.defaults.rootsHint":
-    "添加绝对目录，仅用于 workspace-write。追问会重复授予；单次调用可替换列表或用 [] 清空。",
+    "请使用绝对路径。追问沿用已授权的范围，单次调用可替换列表或用 [] 清空。",
   "config.claws.dsh.defaults.fullAccessWarning":
     "danger-full-access 会解除 DSH 沙箱限制。OpenCode 的参谋调用审批不会为 DSH 进程提供沙箱。",
   "config.claws.dsh.defaults.patchHint":

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Layer, Schema } from "effect"
 import { Config } from "../../src/config/config"
 import { routeAgentBackend } from "../../src/agent-backend/router"
+import { ConsultModeSchema } from "../../src/tool/consult-permission"
 import { MessageID, SessionID } from "../../src/session/schema"
 import type { Tool } from "../../src/tool/tool"
 import type { Advisor } from "../../src/session/external-schema"
@@ -14,7 +15,11 @@ import {
 } from "../../src/tool/advisor-intervention"
 
 const it = testEffect(Layer.empty)
-const parameters = Schema.Struct({ prompt: Schema.String, timeout_ms: Schema.optional(Schema.Number) })
+const parameters = Schema.Struct({
+  prompt: Schema.String,
+  timeout_ms: Schema.optional(Schema.Number),
+  permission_mode: ConsultModeSchema,
+})
 const context = (): Tool.Context => ({
   sessionID: SessionID.make("ses_backend"),
   messageID: MessageID.make("msg_backend"),
@@ -215,6 +220,106 @@ describe("unified AgentBackend routing", () => {
     }),
   )
 
+  for (const [mode, kind, target, expected, separate] of [
+    ["read-only", "edit", "file.txt", "reject", false],
+    ["read-only", "read", "../outside.txt", "reject", false],
+    ["read-only", "search", "", "allow", true],
+    ["read-only", "execute", "", "reject", false],
+    ["workspace-write", "edit", "src/new.txt", "allow", false],
+    ["workspace-write", "delete", "../outside.txt", "reject", false],
+    ["workspace-write", "execute", "src", "allow", true],
+    ["workspace-write", "edit", "", "allow", true],
+  ] as const) {
+    it.instance(`ACP ${mode} ${kind} on ${target || "unknown location"} requires appropriate scope`, () =>
+      Effect.gen(function* () {
+        const tool = routeAgentBackend(
+          "kiro",
+          definition("kiro", () => Effect.die("unexpected legacy call")),
+          config({
+            agent_backends: {
+              kiro: {
+                type: "acp",
+                command: [process.execPath, `${import.meta.dir}/../fixture/acp-agent.mjs`],
+                permission: "ask",
+                env: {
+                  ACP_FIXTURE_PERMISSION_KIND: kind,
+                  ACP_FIXTURE_TARGET: target,
+                  ACP_FIXTURE_EMPTY_LOCATIONS: target ? "" : "1",
+                },
+              },
+            },
+          }),
+        )
+        const requests: string[] = []
+        const result = yield* tool.execute(
+          { prompt: "permission", permission_mode: mode },
+          {
+            ...context(),
+            ask: (req) =>
+              Effect.sync(() => {
+                requests.push(req.permission)
+              }),
+          },
+        )
+        expect(result.output).toBe(`PERMISSION_${expected}`)
+        expect(requests.includes("external_consult_operation")).toBe(separate)
+        expect(requests.includes("external_agent_tool")).toBe(expected === "allow")
+      }),
+    )
+  }
+
+  it.instance("read-only ACP consult withholds configured MCP servers and bridge", () =>
+    Effect.gen(function* () {
+      const tool = routeAgentBackend(
+        "kiro",
+        definition("kiro", () => Effect.die("unexpected legacy call")),
+        config({
+          mcp: { fixture: { type: "local", command: ["fixture-server"] } },
+          agent_backends: {
+            kiro: {
+              type: "acp",
+              tools: ["question"],
+              command: [process.execPath, `${import.meta.dir}/../fixture/acp-agent.mjs`],
+            },
+          },
+        }),
+      )
+      expect((yield* tool.execute({ prompt: "mcp" }, context())).output).toBe("MCP=none")
+      expect((yield* tool.execute({ prompt: "mcp", permission_mode: "workspace-write" }, context())).output).toContain(
+        "fixture",
+      )
+    }),
+  )
+
+  for (const advisor of ["kiro", "dsh"] as const) {
+    it.instance(`ACP ${advisor} consult requires write approval before launch`, () =>
+      Effect.gen(function* () {
+        const tool = routeAgentBackend(
+          advisor,
+          definition(advisor, () => Effect.die("unexpected legacy call")),
+          config({
+            agent_backends: {
+              [advisor]: { type: "acp", command: [process.execPath, `${import.meta.dir}/../fixture/acp-agent.mjs`] },
+            },
+          }),
+        )
+        const requests: string[] = []
+        const result = yield* tool.execute(
+          { prompt: "write", permission_mode: "workspace-write" },
+          {
+            ...context(),
+            ask: (req) =>
+              Effect.sync(() => {
+                requests.push(req.permission)
+              }),
+          },
+        )
+        expect(requests).toEqual([`${advisor}_consult`, "external_consult_write"])
+        expect(result.metadata.permission_mode).toBe("workspace-write")
+      }),
+    )
+  }
+
   for (const policy of ["deny", "ask"] as const) {
     it.instance(`ACP ${policy} permission policy crosses the OpenCode authorization boundary`, () =>
       Effect.gen(function* () {
@@ -229,7 +334,7 @@ describe("unified AgentBackend routing", () => {
                 type: "acp",
                 command: [process.execPath, `${import.meta.dir}/../fixture/acp-agent.mjs`],
                 permission: policy,
-                env: { ACP_FIXTURE_SPARSE_PERMISSION: "1" },
+                env: { ACP_FIXTURE_SPARSE_PERMISSION: "1", ACP_FIXTURE_TARGET: "readme.md" },
               },
             },
           }),
@@ -251,7 +356,7 @@ describe("unified AgentBackend routing", () => {
                   toolCall: {
                     title: "Read fixture",
                     kind: "read",
-                    locations: [{ path: "/fixture/readme.md", line: 2 }],
+                    locations: [{ path: "readme.md", line: 2 }],
                     rawInput: { path: "readme.md" },
                   },
                 })

@@ -90,7 +90,7 @@ describe("DSH installed-CLI process invocation", () => {
             })
           }),
       }
-      const result = yield* tool.execute({ prompt: "Initial question" }, ctx)
+      const result = yield* tool.execute({ prompt: "Initial question", permission_mode: "workspace-write" }, ctx)
       expect(result.output).toContain("Follow-up fixture answer")
       const calls: Call[] = (yield* Effect.promise(() => readFile(path.join(config.configHome, "calls.jsonl"), "utf8")))
         .trim()
@@ -111,17 +111,21 @@ describe("DSH installed-CLI process invocation", () => {
           roots,
         ])
       }
-      expect(calls[1].args.slice(-4)).toEqual(["--session-id", "session-dsh-fixture", "--", "Follow-up question"])
+      expect(calls[1].args.slice(-4, -1)).toEqual(["--session-id", "session-dsh-fixture", "--"])
+      expect(calls[1].args.at(-1)).toContain("Follow-up question")
+      expect(calls[1].args.at(-1)).toContain("Workspace-write")
+      expect(requests).toContain("external_consult_write")
       expect(requests).toContain("dsh_consult")
       expect(result.metadata.permission_mode).toBe("workspace-write")
       expect(result.metadata.timeout_ms).toBe(90000)
     }),
   )
 
-  run("single-call overrides clear patches and grants without modifying saved defaults", () =>
+  run("single-call overrides clear patches and grants in a legacy text-only profile", () =>
     Effect.gen(function* () {
       const instance = yield* TestInstance
       const config = yield* Effect.promise(() => fixture(instance.directory))
+      yield* Effect.promise(() => writeFile(path.join(config.configHome, "text-only"), ""))
       const defaults = {
         profile: "review",
         patch: ["[]"],
@@ -154,46 +158,59 @@ describe("DSH installed-CLI process invocation", () => {
         },
       )
       expect(result.output).toContain("Initial fixture answer")
+      expect(result.metadata.json).toBe(false)
       const call: Call = JSON.parse(
         (yield* Effect.promise(() => readFile(path.join(config.configHome, "calls.jsonl"), "utf8"))).trim(),
       )
       expect(call.args.slice(0, 4)).toEqual(["--profile", "headless", "--permission-mode", "read-only"])
       expect(call.args).not.toContain("--patch")
       expect(call.args).not.toContain("--add-dir")
+      expect(call.args).not.toContain("--json")
       expect(defaults.patch).toEqual(["[]"])
     }),
   )
 
-  run("unsupported installed CLI permissions fail before a task is submitted", () =>
-    Effect.gen(function* () {
-      const instance = yield* TestInstance
-      const config = yield* Effect.promise(() => fixture(instance.directory))
-      yield* Effect.promise(() => writeFile(path.join(config.configHome, "legacy"), ""))
-      const tool = yield* (yield* DshConsultTool.pipe(
-        Effect.provide(
-          Layer.mock(Config.Service, {
-            get: () =>
-              Effect.succeed({ external_agents: { dsh: { ...config, defaults: { permission_mode: "read-only" } } } }),
-          }),
-        ),
-      )).init()
-      const result = yield* Effect.exit(
-        tool.execute(
-          { prompt: "Must not be submitted" },
-          {
-            sessionID: SessionID.make("ses_dsh_legacy"),
-            messageID: MessageID.make("msg_dsh_legacy"),
-            agent: "build",
-            messages: [],
-            abort: AbortSignal.timeout(10000),
-            metadata: () => Effect.void,
-            ask: () => Effect.void,
-          },
-        ),
-      )
-      expect(Exit.isFailure(result)).toBe(true)
-      if (Exit.isFailure(result)) expect(Cause.pretty(result.cause)).toContain("--permission-mode")
-      expect(yield* (yield* AppFileSystem.Service).exists(path.join(config.configHome, "calls.jsonl"))).toBe(false)
-    }),
-  )
+  for (const [scenario, diagnostic] of [
+    ["legacy", "does not advertise --permission-mode"],
+    [
+      "help-error",
+      "capability check failed running --help for profile headless: exit code 17: profile failed to initialize",
+    ],
+    ["missing-binary", "capability check failed running --help for profile headless"],
+    ["help-timeout", "capability check timed out after 5000ms"],
+  ] as const) {
+    run(`fails closed before task submission when the DSH probe returns ${scenario}`, () =>
+      Effect.gen(function* () {
+        const instance = yield* TestInstance
+        const config = yield* Effect.promise(() => fixture(instance.directory))
+        yield* Effect.promise(() => writeFile(path.join(config.configHome, scenario), ""))
+        const binaryPath = scenario === "missing-binary" ? path.join(instance.directory, scenario) : config.binaryPath
+        const tool = yield* (yield* DshConsultTool.pipe(
+          Effect.provide(
+            Layer.mock(Config.Service, {
+              get: () => Effect.succeed({ external_agents: { dsh: { ...config, binaryPath } } }),
+            }),
+          ),
+        )).init()
+        const result = yield* Effect.exit(
+          tool.execute(
+            { prompt: "Must not be submitted" },
+            {
+              sessionID: SessionID.make("ses_dsh_legacy"),
+              messageID: MessageID.make("msg_dsh_legacy"),
+              agent: "build",
+              messages: [],
+              abort: AbortSignal.timeout(10000),
+              metadata: () => Effect.void,
+              ask: () => Effect.void,
+            },
+          ),
+        )
+        expect(Exit.isFailure(result)).toBe(true)
+        if (Exit.isFailure(result)) expect(Cause.pretty(result.cause)).toContain(diagnostic)
+        expect(yield* (yield* AppFileSystem.Service).exists(path.join(config.configHome, "calls.jsonl"))).toBe(false)
+      }),
+      12_000,
+    )
+  }
 })

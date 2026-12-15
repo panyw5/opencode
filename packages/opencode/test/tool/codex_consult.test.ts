@@ -19,14 +19,13 @@ const accepts = (schema: Schema.Decoder<unknown>, input: unknown): boolean =>
 
 describe("tool.codex_consult helpers", () => {
   test("buildCodexResumeArgs resumes a read-only consultation thread", () => {
-    expect(
-      buildCodexResumeArgs({
-        threadId: "thr_abc",
-        prompt: "Follow up",
-        workingDirectory: "/tmp/project",
-        model: "gpt-5.4",
-      }),
-    ).toEqual([
+    const args = buildCodexResumeArgs({
+      threadId: "thr_abc",
+      prompt: "Follow up",
+      workingDirectory: "/tmp/project",
+      model: "gpt-5.4",
+    })
+    expect(args.slice(0, -1)).toEqual([
       "exec",
       "--sandbox",
       "read-only",
@@ -40,8 +39,8 @@ describe("tool.codex_consult helpers", () => {
       "-m",
       "gpt-5.4",
       "thr_abc",
-      "Follow up",
     ])
+    expect(args.at(-1)).toMatch(/read-only[\s\S]+Follow up/i)
   })
   test("buildCodexExecArgs forces read-only sandbox and non-interactive approvals", () => {
     const args = buildCodexExecArgs({
@@ -62,7 +61,23 @@ describe("tool.codex_consult helpers", () => {
     const promptArg = args.at(-1)!
     expect(promptArg).toContain("Review auth flow")
     expect(promptArg).toContain("external advisor")
-    expect(promptArg).toContain("read-only")
+    expect(promptArg).toMatch(/read-only/i)
+  })
+
+  test("workspace write uses the scoped sandbox on both turns", () => {
+    const input = { prompt: "Edit a file", workingDirectory: "/repo", mode: "workspace-write" } as const
+    const resume = buildCodexResumeArgs({ ...input, threadId: "thr_abc" })
+    expect(resume.indexOf("--sandbox")).toBeLessThan(resume.indexOf("resume"))
+    for (const args of [buildCodexExecArgs(input), resume]) {
+      expect(args[args.indexOf("--sandbox") + 1]).toBe("workspace-write")
+      expect(args).toContain('approval_policy="never"')
+      expect(args).toContain("sandbox_workspace_write.writable_roots=[]")
+      expect(args).toContain("sandbox_workspace_write.exclude_tmpdir_env_var=true")
+      expect(args).toContain("sandbox_workspace_write.exclude_slash_tmp=true")
+      expect(args).toContain("sandbox_workspace_write.network_access=false")
+      expect(args).not.toContain("--dangerously-bypass-approvals-and-sandbox")
+      expect(args.at(-1)).toMatch(/workspace-write[\s\S]+Edit a file/i)
+    }
   })
 
   test("buildCodexExecArgs omits model flag when unset", () => {
@@ -180,6 +195,7 @@ describe("tool.codex_consult parameters", () => {
       type: "object",
       required: ["prompt"],
       properties: {
+        permission_mode: { enum: ["read-only", "workspace-write"] },
         prompt: { type: "string" },
       },
     })

@@ -1,4 +1,4 @@
-import { For, Index, Show } from "solid-js"
+import { For, Index } from "solid-js"
 import { Button } from "@opencode-ai/ui/button"
 import { Select } from "@opencode-ai/ui/select"
 import { TextField } from "@opencode-ai/ui/text-field"
@@ -73,22 +73,6 @@ export function DshDefaultsEditor(props: {
               : language.t("config.claws.dsh.defaults.timeoutSeconds", { seconds: value }),
       }),
     )
-  const permissions = () =>
-    dshChoiceValues(["", "read-only", "workspace-write", "danger-full-access"], props.form.permissionMode).map(
-      (value) => ({
-        value,
-        label:
-          value === ""
-            ? language.t("config.claws.dsh.defaults.inherit")
-            : value === "read-only"
-              ? language.t("config.claws.dsh.defaults.readOnly")
-              : value === "workspace-write"
-                ? language.t("config.claws.dsh.defaults.workspaceWrite")
-                : value === "danger-full-access"
-                  ? language.t("config.claws.dsh.defaults.fullAccess")
-                  : value,
-      }),
-    )
   return (
     <section class="space-y-4" data-testid="dsh-defaults">
       <div>
@@ -128,16 +112,8 @@ export function DshDefaultsEditor(props: {
           </div>
         </AgentSettingsCard>
         <AgentSettingsCard title={language.t("agentSettings.dsh.permissions")} size="standard">
+          <p class="mb-3 text-12-regular text-text-weak">{language.t("config.claws.dsh.defaults.consultAccess")}</p>
           <div class="flex min-w-0 flex-wrap gap-4">
-            <AgentSettingsField>
-              <DshChoice
-                label={language.t("config.claws.dsh.defaults.permission")}
-                options={permissions()}
-                current={props.form.permissionMode}
-                disabled={props.disabled}
-                onChange={(value) => change("permissionMode", value)}
-              />
-            </AgentSettingsField>
             <AgentSettingsField>
               <DshChoice
                 label={language.t("config.claws.dsh.defaults.approval")}
@@ -150,6 +126,7 @@ export function DshDefaultsEditor(props: {
             <AgentSettingsField wide>
               <div class="min-w-0 space-y-2" data-component="directory-list">
                 <div class="text-12-medium text-text-base">{language.t("config.claws.dsh.defaults.roots")}</div>
+                <p class="text-12-regular text-text-weak">{language.t("config.claws.dsh.defaults.rootsScope")}</p>
                 <Index each={props.form.additionalWritableRoots.split(/\r?\n/)}>
                   {(value, index) => (
                     <div class="flex min-w-0 items-start gap-2">
@@ -203,11 +180,6 @@ export function DshDefaultsEditor(props: {
               </div>
             </AgentSettingsField>
           </div>
-          <Show when={props.form.permissionMode.trim() === "danger-full-access"}>
-            <p role="note" class="mt-3 text-12-regular text-text-strong">
-              {language.t("config.claws.dsh.defaults.fullAccessWarning")}
-            </p>
-          </Show>
         </AgentSettingsCard>
       </AgentSettingsGrid>
       <AgentSettingsDetails title={language.t("agentSettings.help")}>
@@ -219,7 +191,6 @@ export function DshDefaultsEditor(props: {
                 ["config.claws.dsh.defaults.profile", "config.claws.dsh.defaults.profileHint"],
                 ["config.claws.dsh.defaults.timeout", "config.claws.dsh.defaults.timeoutHint"],
                 ["config.claws.dsh.defaults.directory", "config.claws.dsh.defaults.directoryHint"],
-                ["config.claws.dsh.defaults.permission", "config.claws.dsh.defaults.permissionHint"],
                 ["config.claws.dsh.defaults.approval", "config.claws.dsh.defaults.approvalHint"],
                 ["config.claws.dsh.defaults.roots", "config.claws.dsh.defaults.rootsHint"],
               ] as const

@@ -1,6 +1,6 @@
 - Delegate implementation, debugging, review, research, or verification work to the local Cline CLI.
 - Use when a locally authenticated Cline session is useful as an independent agent.
-- Cline can inspect and edit files, execute shell commands, use network tools, and return its response to the current agent.
+- Defaults to read-only in Cline plan mode. Request workspace-write for act mode. Both modes disable Cline's blanket auto-approval and use a prompt instruction for the requested workspace scope. Headless Cline may block tools requiring its approval.
 - Uses the executable and CLINE_DIR configured in Settings > External Agents.
 - Only a zero exit code and a successful terminal run_result event count as success. Interrupted, limited, refused, incomplete, and failed turns retain diagnostics instead of becoming normal answers.
 

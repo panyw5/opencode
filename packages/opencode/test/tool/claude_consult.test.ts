@@ -1,15 +1,29 @@
 import { describe, expect, test } from "bun:test"
+import { readFile, writeFile } from "node:fs/promises"
+import path from "node:path"
 import {
   applyClaudeJsonlLine,
   buildClaudeExecArgs,
   buildClaudeResumeArgs,
+  ClaudeConsultTool,
+  claudeTurnFailure,
   createClaudeLiveState,
   parseClaudeJsonl,
   resolveTimeoutMs,
   Parameters,
 } from "../../src/tool/claude_consult"
-import { Result, Schema } from "effect"
+import { Cause, Effect, Exit, Layer, Result, Schema } from "effect"
+import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
+import { Agent } from "@/agent/agent"
+import { Config } from "@/config/config"
+import { MessageID, SessionID } from "@/session/schema"
+import { Truncate } from "@/tool/truncate"
 import { ToolJsonSchema } from "../../src/tool/json-schema"
+import { TestInstance } from "../fixture/fixture"
+import { testEffect } from "../lib/effect"
+
+const it = testEffect(Layer.mergeAll(Agent.defaultLayer, Truncate.defaultLayer, CrossSpawnSpawner.defaultLayer))
+const run = process.platform === "win32" ? it.instance.skip : it.instance
 
 const parse = <S extends Schema.Decoder<unknown>>(schema: S, input: unknown): S["Type"] =>
   Schema.decodeUnknownSync(schema)(input)
@@ -17,18 +31,84 @@ const parse = <S extends Schema.Decoder<unknown>>(schema: S, input: unknown): S[
 const accepts = (schema: Schema.Decoder<unknown>, input: unknown): boolean =>
   Result.isSuccess(Schema.decodeUnknownResult(schema)(input))
 
+run("an old Claude CLI reports its startup rejection without retrying with fewer restrictions", () =>
+  Effect.gen(function* () {
+    const { directory } = yield* TestInstance
+    const binaryPath = path.join(directory, "legacy-claude")
+    const callsPath = path.join(directory, "calls.jsonl")
+    yield* Effect.promise(() =>
+      writeFile(
+        binaryPath,
+        `#!${process.execPath}
+import { appendFileSync } from "node:fs"
+appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify(process.argv.slice(2)) + "\\n")
+console.error("error: unknown option '--restricted'")
+process.exitCode = 1
+`,
+        { mode: 0o700 },
+      ),
+    )
+    const tool = yield* (yield* ClaudeConsultTool.pipe(
+      Effect.provide(
+        Layer.mock(Config.Service, {
+          get: () => Effect.succeed({ external_agents: { claude: { binaryPath, configHome: directory } } }),
+        }),
+      ),
+    )).init()
+    const result = yield* Effect.exit(
+      tool.execute(
+        { prompt: "Review this project", permission_mode: "workspace-write" },
+        {
+          sessionID: SessionID.make("ses_claude_legacy"),
+          messageID: MessageID.make("msg_claude_legacy"),
+          agent: "build",
+          messages: [],
+          abort: AbortSignal.timeout(10000),
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      ),
+    )
+    expect(Exit.isFailure(result)).toBe(true)
+    if (Exit.isFailure(result)) {
+      expect(Cause.pretty(result.cause)).toContain("unknown option '--restricted'")
+      expect(Cause.pretty(result.cause)).toContain("Update Claude Code")
+    }
+    const calls = (yield* Effect.promise(() => readFile(callsPath, "utf8"))).trim().split("\n")
+    expect(calls).toEqual([
+      JSON.stringify(
+        buildClaudeExecArgs({ prompt: "Review this project", workingDirectory: directory, mode: "workspace-write" }),
+      ),
+    ])
+  }),
+)
+
 describe("tool.claude_consult helpers", () => {
+  test("distinguishes a rejected permission value on stdout from a regular turn failure", () => {
+    const rejection = "error: option '--permission-mode <mode>' argument 'dontAsk' is invalid."
+    const result = { exit: { code: 1 }, stdout: rejection, stderr: "" }
+    expect(claudeTurnFailure(parseClaudeJsonl(result.stdout), result)).toContain("required consultation option")
+
+    const authError = { exit: { code: 1 }, stdout: "", stderr: "Authentication required" }
+    expect(claudeTurnFailure(parseClaudeJsonl(authError.stdout), authError)).toBe(
+      "Claude failed (exit 1): Authentication required",
+    )
+  })
+
   test("buildClaudeResumeArgs keeps the advisor restrictions while resuming", () => {
-    expect(
-      buildClaudeResumeArgs({ sessionId: "sess_abc", prompt: "Follow up", workingDirectory: "/tmp/project" }),
-    ).toEqual([
+    const args = buildClaudeResumeArgs({ sessionId: "sess_abc", prompt: "Follow up", workingDirectory: "/tmp/project" })
+    expect(args.slice(0, -1)).toEqual([
       "-p",
       "--verbose",
       "--output-format",
       "stream-json",
       "--permission-mode",
       "dontAsk",
+      "--permission-prompts",
+      "none",
       "--safe-mode",
+      "--restricted",
+      "--strict-mcp-config",
       "--tools",
       "Read,Grep,Glob,LS",
       "--add-dir",
@@ -36,8 +116,8 @@ describe("tool.claude_consult helpers", () => {
       "--resume",
       "sess_abc",
       "--",
-      "Follow up",
     ])
+    expect(args.at(-1)).toMatch(/read-only[\s\S]+Follow up/i)
   })
   test("buildClaudeExecArgs forces non-interactive read-only tools", () => {
     const args = buildClaudeExecArgs({
@@ -64,7 +144,21 @@ describe("tool.claude_consult helpers", () => {
     const promptArg = args.at(-1)!
     expect(promptArg).toContain("Review auth flow")
     expect(promptArg).toContain("external advisor")
-    expect(promptArg).toContain("read-only")
+    expect(promptArg).toMatch(/read-only/i)
+  })
+
+  test("workspace write grants only file edit tools on both turns", () => {
+    const mode = "workspace-write"
+    const input = { prompt: "Edit a file", workingDirectory: "/repo", mode } as const
+    for (const args of [buildClaudeExecArgs(input), buildClaudeResumeArgs({ ...input, sessionId: "sess_abc" })]) {
+      expect(args[args.indexOf("--tools") + 1]).toBe("Read,Grep,Glob,LS,Edit,Write")
+      expect(args[args.indexOf("--permission-mode") + 1]).toBe("acceptEdits")
+      expect(args[args.indexOf("--permission-prompts") + 1]).toBe("none")
+      expect(args).toContain("--restricted")
+      expect(args).toContain("--strict-mcp-config")
+      expect(args).not.toContain("--dangerously-skip-permissions")
+      expect(args.at(-1)).toMatch(/workspace-write[\s\S]+Edit a file/i)
+    }
   })
 
   test("buildClaudeExecArgs omits model flag when unset", () => {
@@ -181,6 +275,7 @@ describe("tool.claude_consult parameters", () => {
       type: "object",
       required: ["prompt"],
       properties: {
+        permission_mode: { enum: ["read-only", "workspace-write"] },
         prompt: { type: "string" },
       },
     })

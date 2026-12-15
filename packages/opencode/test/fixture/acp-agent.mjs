@@ -218,7 +218,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       reply(id, { stopReason: "end_turn" })
       continue
     }
-    if (prompt === "mcp") {
+    if (prompt === "mcp" || prompt.endsWith("\n\nmcp")) {
       text(`MCP=${mcpNames.join(",") || "none"}`)
       reply(id, { stopReason: "end_turn" })
       continue
@@ -262,7 +262,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         update({
           sessionUpdate: "tool_call_update",
           toolCallId: "read-1",
-          locations: [{ path: "/fixture/readme.md", line: 2 }],
+          locations: [{ path: process.env.ACP_FIXTURE_TARGET || "/fixture/readme.md", line: 2 }],
           rawInput: { path: "readme.md" },
         })
       }
@@ -274,8 +274,8 @@ for await (const line of createInterface({ input: process.stdin })) {
           toolCall: process.env.ACP_FIXTURE_SPARSE_PERMISSION ? { toolCallId: "read-1" } : {
             toolCallId: "read-1",
             title: "Read fixture",
-            kind: "read",
-            locations: process.env.ACP_FIXTURE_EMPTY_LOCATIONS ? [] : [{ path: process.cwd() }],
+            kind: process.env.ACP_FIXTURE_PERMISSION_KIND || "read",
+            locations: process.env.ACP_FIXTURE_EMPTY_LOCATIONS ? [] : [{ path: process.env.ACP_FIXTURE_TARGET || process.cwd() }],
           },
           options: [
             { optionId: "allow", name: "Allow", kind: "allow_once" },

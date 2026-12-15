@@ -9,6 +9,7 @@ import { assertExternalDirectoryEffect } from "./external-directory"
 import { Config } from "@/config/config"
 import { externalTurnFailure, pickModel, resolveExternalCli } from "./external-cli"
 import { registerAdvisorIntervention } from "./advisor-intervention"
+import { askConsult, ConsultModeSchema, frameConsult, type ConsultMode } from "./consult-permission"
 import { attachExternalTranscript, type TranscriptItem } from "@/session/external"
 import * as Log from "@opencode-ai/core/util/log"
 
@@ -21,11 +22,11 @@ const METADATA_THROTTLE_MS = 120
 const MAX_TRANSCRIPT_ITEMS = 80
 const MAX_TRANSCRIPT_TEXT = 8_000
 
-const PERMISSION_MODE = "auto-approve"
-const TOOL_ACCESS = "full"
+const ENFORCEMENT = "prompt"
 const DONE_REASONS = new Set(["completed", "end_turn", "stop", "success"])
 
 export const Parameters = Schema.Struct({
+  permission_mode: ConsultModeSchema,
   prompt: Schema.String.annotate({
     description:
       "Self-contained consultation prompt for local Cline. Include goal, absolute paths, constraints, and the exact form of answer you need. Cline cannot see this conversation.",
@@ -46,6 +47,7 @@ export type ClineConsultParams = Schema.Schema.Type<typeof Parameters>
 
 export type ClineExecBuildInput = {
   prompt: string
+  mode?: ConsultMode
   workingDirectory: string
   configHome: string
   model?: string
@@ -87,41 +89,24 @@ export type ClineJsonlParseResult = {
   preview?: string
 }
 
-/** Build argv for a non-interactive `cline --json` execution with auto-approved tools. */
-export function buildClineExecArgs(input: ClineExecBuildInput): string[] {
-  const framed = [
-    "You are an external implementation agent called by OpenCode.",
-    "You may inspect and modify files, run terminal commands, and use network tools when needed.",
-    "Work directly in the requested working directory. Verify important changes before responding.",
-    "Return a concise summary of changes, verification, risks, and remaining work.",
-    "Be concise and structured.",
-    "",
-    "Consultation request:",
-    input.prompt,
-  ].join("\n")
-
-  const args = ["--json", "--auto-approve", "true", "--config", input.configHome, "--cwd", input.workingDirectory]
+function buildClineArgs(input: ClineExecBuildInput & { sessionId?: string }): string[] {
+  const mode = input.mode ?? "read-only"
+  const args = ["--json", "--auto-approve", "false", "--config", input.configHome, "--cwd", input.workingDirectory]
+  if (mode === "read-only") args.push("--plan")
+  if (input.sessionId) args.push("--id", input.sessionId)
   if (input.model?.trim()) args.push("--model", input.model.trim())
-  args.push("--", framed)
+  args.push("--", frameConsult(input.prompt, mode))
   return args
+}
+
+/** Build argv for a non-interactive `cline --json` execution. */
+export function buildClineExecArgs(input: ClineExecBuildInput): string[] {
+  return buildClineArgs(input)
 }
 
 /** Resume an existing Cline session with the same one-shot JSON mode. */
 export function buildClineResumeArgs(input: ClineExecBuildInput & { sessionId: string }): string[] {
-  const args = [
-    "--json",
-    "--auto-approve",
-    "true",
-    "--config",
-    input.configHome,
-    "--cwd",
-    input.workingDirectory,
-    "--id",
-    input.sessionId,
-  ]
-  if (input.model?.trim()) args.push("--model", input.model.trim())
-  args.push("--", input.prompt)
-  return args
+  return buildClineArgs(input)
 }
 
 export function createClineLiveState(): ClineLiveState {
@@ -401,15 +386,12 @@ export const ClineConsultTool = Tool.define(
           const env = { ...runtime.env }
           log.info("runtime resolved advisor=cline binary=" + bin + " home=" + runtime.home)
 
-          yield* ctx.ask({
-            permission: "cline_consult",
-            patterns: [workingDirectory],
-            always: ["*"],
-            metadata: {
-              working_directory: workingDirectory,
-              model,
-              prompt_preview: params.prompt.slice(0, 200),
-            },
+          const mode = params.permission_mode ?? "read-only"
+          const toolAccess = mode === "read-only" ? "plan mode with CLI approval" : "act mode with CLI approval"
+          yield* askConsult(ctx, "cline", workingDirectory, mode, ENFORCEMENT, {
+            model,
+            tools: toolAccess,
+            prompt_preview: params.prompt.slice(0, 200),
           })
           yield* assertExternalDirectoryEffect(ctx, workingDirectory, { kind: "directory" })
           const prompt = params.prompt.trim()
@@ -442,8 +424,9 @@ export const ClineConsultTool = Tool.define(
                   working_directory: workingDirectory,
                   model,
                   timeout_ms: timeoutMs,
-                  tools: TOOL_ACCESS,
-                  permission_mode: PERMISSION_MODE,
+                  tools: toolAccess,
+                  permission_mode: mode,
+                  enforcement: ENFORCEMENT,
                   prompt,
                   session_id: live.sessionId,
                   stop_reason: live.stopReason,
@@ -531,9 +514,11 @@ export const ClineConsultTool = Tool.define(
             cwd: workingDirectory,
             model,
             timeoutMs,
+            mode,
+            enforcement: ENFORCEMENT,
           })
           let result = yield* runProcess(
-            buildClineExecArgs({ prompt, workingDirectory, configHome: runtime.home, model }),
+            buildClineExecArgs({ prompt, mode, workingDirectory, configHome: runtime.home, model }),
           )
           if (result.exit.kind === "abort") throw new Error("Cline consultation was aborted")
           if (result.exit.kind === "timeout") throw new Error(`Cline consultation timed out after ${timeoutMs}ms`)
@@ -578,6 +563,7 @@ export const ClineConsultTool = Tool.define(
                 buildClineResumeArgs({
                   sessionId,
                   prompt: command.message,
+                  mode,
                   workingDirectory,
                   configHome: runtime.home,
                   model,
@@ -619,8 +605,9 @@ export const ClineConsultTool = Tool.define(
           intervention?.close()
           const header = [
             "<cline_consult>",
-            "tools: full",
-            `permission_mode: ${PERMISSION_MODE}`,
+            `tools: ${toolAccess}`,
+            `permission_mode: ${mode}`,
+            `enforcement: ${ENFORCEMENT}`,
             `working_directory: ${workingDirectory}`,
             sessionId ? `session_id: ${sessionId}` : undefined,
             model ? `model: ${model}` : undefined,
@@ -632,8 +619,9 @@ export const ClineConsultTool = Tool.define(
             title: "Cline execution",
             output: `${header}\n\n${body}`,
             metadata: {
-              tools: TOOL_ACCESS,
-              permission_mode: PERMISSION_MODE,
+              tools: toolAccess,
+              permission_mode: mode,
+              enforcement: ENFORCEMENT,
               working_directory: workingDirectory,
               prompt,
               session_id: sessionId,

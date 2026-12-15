@@ -1,8 +1,9 @@
 - Delegate implementation, debugging, review, research, or verification work to the local Antigravity CLI.
 - Use when a locally authenticated Antigravity (`agy`) session is useful as an independent agent.
-- Antigravity can inspect and edit files, execute shell commands, use network tools, and return its response to the current agent.
+- Defaults to `read-only` with Antigravity's plan mode. Request `workspace-write` explicitly for implementation, which uses `accept-edits` mode. The workspace scope is conveyed in the prompt and applies to follow-ups.
+- Antigravity's request-review policy applies. The optional OS sandbox covers terminal commands on supported hosts. Operations requiring interactive approval can be denied in headless mode.
 - Uses the `agy`/`antigravity` executable and ~/.gemini/antigravity-cli configuration configured in Settings > External Agents.
-- Runs `agy -p` headless with dangerously-skip-permissions; only a zero exit code and a successful result terminal event count as success. Interrupted, limited, refused, incomplete, and failed turns retain diagnostics instead of becoming normal answers.
+- Runs `agy -p` headlessly. Only a zero exit code and a successful result terminal event count as success. Interrupted, limited, refused, incomplete, and failed turns retain diagnostics.
 
 Result handoff:
   - Successful calls include a versioned `external_consultation` block with the OpenCode child `task_id`, summary previews, and intervention flags. The task_id is not the Antigravity native session_id.

@@ -1,4 +1,5 @@
 import path from "node:path"
+import { realpath } from "node:fs/promises"
 import { Effect } from "effect"
 import * as Log from "@opencode-ai/core/util/log"
 import { EffectBridge } from "@/effect/bridge"
@@ -13,6 +14,7 @@ import type { AgentBackend } from "./backend"
 import type { AcpConfig } from "./schema"
 import { AcpAgentClient } from "./acp-client"
 import { AcpPermission } from "./acp-permission"
+import { askConsult, frameConsult } from "@/tool/consult-permission"
 import { AcpTranscript } from "./acp-transcript"
 import { acpMcpServers, type McpConfig } from "./mcp-servers"
 import { AgentToolHost } from "./tool-host"
@@ -34,16 +36,17 @@ export function acpBackend(
           const bridge = yield* EffectBridge.make()
           const prompt = input.prompt.trim()
           if (!prompt) throw new Error("prompt must be a non-empty string")
-          const cwd = path.resolve(instance.directory, input.working_directory?.trim() || ".")
+          const mode = input.permission_mode ?? "read-only"
+          const directory = path.resolve(instance.directory, input.working_directory?.trim() || ".")
+          const cwd = yield* Effect.promise(() => realpath(directory))
           const timeout = Number.isFinite(input.timeout_ms)
             ? Math.min(1800000, Math.max(1000, Math.floor(input.timeout_ms!)))
             : 600000
           log.info(`authorize advisor=${advisor} backend=acp session=${ctx.sessionID} cwd=${cwd}`)
-          yield* ctx.ask({
-            permission: `${advisor}_consult`,
-            patterns: [cwd],
-            always: ["*"],
-            metadata: { backend: "acp", command: config.command, working_directory: cwd },
+          yield* askConsult(ctx, advisor, cwd, mode, "prompt", {
+            backend: "acp",
+            command: config.command,
+            policy: config.permission ?? "deny",
           })
           yield* assertExternalDirectoryEffect(ctx, cwd, { kind: "directory" })
           const live = new AcpTranscript()
@@ -74,6 +77,8 @@ export function acpBackend(
             timeout_ms: timeout,
             timeout_kind: "idle",
             permission: config.permission ?? "deny",
+            permission_mode: mode,
+            enforcement: "prompt",
             capabilities: client.capabilities,
             commands: live.commands.map((item) => ({ name: item.name, description: item.description })),
             preview: live.text.slice(-8000),
@@ -101,14 +106,14 @@ export function acpBackend(
             mcpServers: (capabilities) =>
               acpMcpServers({
                 servers: info?.mcp as McpConfig | undefined,
-                allow: info?.agent_channels?.mcp,
+                allow: mode === "read-only" ? false : info?.agent_channels?.mcp,
                 capabilities,
                 bridge: {
                   advisor,
                   sessionID: ctx.sessionID,
                   directory: instance.directory,
                   depth: typeof ctx.extra?.bridgeDepth === "number" ? ctx.extra.bridgeDepth : 0,
-                  tools: config.tools,
+                  tools: mode === "read-only" ? [] : config.tools,
                 },
               }),
             onEvent: (event) => {
@@ -119,6 +124,7 @@ export function acpBackend(
               AcpPermission.handle(request, AbortSignal.any([signal, ctx.abort]), details, {
                 advisor,
                 policy: config.permission ?? "deny",
+                consult: { mode, cwd },
                 bridge,
                 ask: ctx.ask,
                 onDeny: () => {
@@ -139,7 +145,9 @@ export function acpBackend(
           const run = (message: string) =>
             Effect.gen(function* () {
               live.beginTurn(message)
-              const response = yield* Effect.promise(() => client.prompt(message, ctx.abort, timeout, "idle")).pipe(
+              const response = yield* Effect.promise(() =>
+                client.prompt(frameConsult(message, mode), ctx.abort, timeout, "idle"),
+              ).pipe(
                 Effect.ensuring(
                   Effect.gen(function* () {
                     clearTimeout(timer)
@@ -180,9 +188,7 @@ export function acpBackend(
               }
               if (!live.text.trim()) throw emptyResponseError()
             })
-          yield* runExpectingAnswer(
-            `You are an external advisor consulted by OpenCode. Do not modify files.\n\n${prompt}`,
-          )
+          yield* runExpectingAnswer(prompt)
           while (intervention?.isActive()) {
             log.info(`waiting advisor=${advisor} backend=acp session=${client.sessionID}`)
             const command = yield* Effect.promise(() => intervention.wait(ctx.abort))

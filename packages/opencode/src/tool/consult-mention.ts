@@ -156,9 +156,13 @@ export function buildConsultMentionGuidance(
     if (name === options?.currentAdvisor)
       return [`@${name} refers to the current agent; do not start a separate consultation for it.`]
     if (options?.availableTools && !options.availableTools.has(mention.tool))
-      return [`@${name} requested ${mention.tool}, which is not exposed in this session. Explain that limitation; do not route around it.`]
+      return [
+        `@${name} requested ${mention.tool}, which is not exposed in this session. Explain that limitation; do not route around it.`,
+      ]
     if (name === "gpt-pro") return gptProGuidance(options)
-    return [`For @${name}, use the ${mention.tool} tool if available for the requested consultation.`]
+    return [
+      `For @${name}, use the ${mention.tool} tool if available for the requested consultation. Use read-only for review. When the user delegates file changes, request permission_mode=workspace-write explicitly.`,
+    ]
   })
   if (!instructions.length) return ""
   return [

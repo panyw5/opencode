@@ -4,7 +4,12 @@ import { Button } from "@opencode-ai/ui/button"
 import { DockPrompt } from "@opencode-ai/ui/dock-prompt"
 import { Icon } from "@opencode-ai/ui/icon"
 import { useLanguage } from "@/context/language"
-import { formatAcpPermissionHint, parseAcpPermission } from "./session-permission-dock-helpers"
+import {
+  consultPermissionNotice,
+  consultWriteOnceOnly,
+  formatAcpPermissionHint,
+  parseAcpPermission,
+} from "./session-permission-dock-helpers"
 
 export function SessionPermissionDock(props: {
   request: PermissionRequest
@@ -13,6 +18,8 @@ export function SessionPermissionDock(props: {
 }) {
   const language = useLanguage()
   const acp = createMemo(() => parseAcpPermission(props.request))
+  const consultNotice = () => consultPermissionNotice(props.request)
+  const writeOnceOnly = () => consultWriteOnceOnly(props.request)
 
   const toolDescription = () => {
     const key = `settings.permissions.tool.${props.request.permission}.description`
@@ -70,7 +77,7 @@ export function SessionPermissionDock(props: {
                 size="large"
                 icon="check-double"
                 onClick={() => props.onDecide("always")}
-                disabled={props.responding}
+                disabled={props.responding || writeOnceOnly()}
               >
                 {language.t("ui.permission.allowAlways")}
               </Button>
@@ -88,6 +95,12 @@ export function SessionPermissionDock(props: {
         </>
       }
     >
+      <Show when={consultNotice()}>
+        {(notice) => <p class="ml-7 mr-1 mt-2 text-13-regular text-text-strong">{language.t(notice())}</p>}
+      </Show>
+      <Show when={writeOnceOnly()}>
+        <p class="ml-7 mr-1 mt-2 text-12-regular text-text-weak">{language.t("session.permission.consult.onceOnly")}</p>
+      </Show>
       <Show
         when={acp()}
         fallback={

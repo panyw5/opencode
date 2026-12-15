@@ -126,6 +126,8 @@ export const layer = Layer.effect(
           "*": "allow",
           doom_loop: "ask",
           session_launch: "ask",
+          external_consult_write: "ask",
+          external_consult_operation: "ask",
           external_directory: {
             "*": "ask",
             ...Object.fromEntries(whitelistedDirs.map((dir) => [dir, "allow"])),
@@ -188,6 +190,8 @@ export const layer = Layer.effect(
                 question: "allow",
                 plan_exit: "allow",
                 session_launch: "deny",
+                external_consult_write: "deny",
+                external_consult_operation: "deny",
                 external_directory: {
                   [path.join(Global.Path.data, "plans", "*")]: "allow",
                 },

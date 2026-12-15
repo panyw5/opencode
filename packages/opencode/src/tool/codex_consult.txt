@@ -1,7 +1,6 @@
-- Consult Codex CLI as an external read-only advisor (second opinion / review / analysis)
+- Consult Codex CLI for independent review or an explicitly authorized implementation
 - Spawns a one-shot Codex agent turn via the local `codex` CLI (same substrate as `@openai/codex-sdk`)
-- Always runs with sandbox `read-only` — Codex cannot write to the workspace
-- Use when you want an independent Codex judgment without making it the primary executor
+- `permission_mode` defaults to the `read-only` CLI sandbox. Explicit `workspace-write` uses the CLI's `workspace-write` sandbox, with extra writable roots and shell network access disabled. The sandbox covers local execution and file edits. Codex separately handles any configured external tools.
 
 When to use:
   - User explicitly requests Codex consultation
@@ -11,7 +10,6 @@ When to use:
 
 When NOT to use:
   - Simple file reads/searches you can do with read/grep/glob
-  - Tasks that require writing code (you implement; Codex only advises)
   - When the user did not ask for external consultation and local tools suffice
 
 Usage notes:
@@ -20,6 +18,7 @@ Usage notes:
   - Defaults to the current project directory; optional `working_directory` overrides cwd
   - Requires a working local Codex install (`codex` on PATH) and authenticated credentials
   - Long-running: prefer concise scoped questions over "review the entire monorepo"
+  - Follow-ups use the same sandbox and cannot request elevated CLI execution.
 
 Result handoff:
   - Successful calls include a versioned `external_consultation` block with the OpenCode child `task_id`, summary previews, and intervention flags. The task_id is not the Codex thread_id.

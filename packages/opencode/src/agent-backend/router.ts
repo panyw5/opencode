@@ -41,7 +41,7 @@ export function routeAgentBackend<P extends Schema.Decoder<AgentInput>>(
         if (selection?.type === "acp" && advisor === "dsh") {
           // DSH-specific execution controls must never be silently discarded by ACP.
           const extra = Object.keys(decoded).filter(
-            (key) => !["prompt", "working_directory", "model", "timeout_ms"].includes(key),
+            (key) => !["prompt", "working_directory", "model", "timeout_ms", "permission_mode"].includes(key),
           )
           if (extra.length)
             throw new Error(`DSH ACP backend does not accept CLI-specific parameters: ${extra.join(", ")}`)

@@ -1,8 +1,9 @@
 - Delegate implementation, debugging, review, research, or verification work to the local Qoder CLI.
 - Use when a locally authenticated Qoder session is useful as an independent agent.
-- Qoder can inspect and edit files, execute shell commands, use network tools, and return its response to the current agent.
+- Defaults to `read-only` with Qoder's `Read`, `Grep`, and `Glob` built-ins and an empty MCP configuration. Request `workspace-write` explicitly for implementation. It uses `accept_edits` with Qoder's normal checks for shell and other operations.
+- Qoder enforces tool permissions, with workspace scope requested in the prompt for writes. Qoder's own configuration applies, and operations requiring confirmation may be denied in headless mode. The same scope applies to follow-ups.
 - Uses the `qoder`/`qodercli` executable and ~/.qoder configuration configured in Settings > External Agents.
-- Runs `qoder -p` headless with bypass_permissions; only a zero exit code and a successful result terminal event count as success. Interrupted, limited, refused, incomplete, and failed turns retain diagnostics instead of becoming normal answers.
+- Runs `qoder -p` headlessly. Only a zero exit code and a successful result terminal event count as success. Interrupted, limited, refused, incomplete, and failed turns retain diagnostics.
 
 Result handoff:
   - Successful calls include a versioned `external_consultation` block with the OpenCode child `task_id`, summary previews, and intervention flags. The task_id is not the Qoder native session_id.

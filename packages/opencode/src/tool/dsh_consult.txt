@@ -1,6 +1,6 @@
 - Consult DeepSeek Harness (dsh) as an external coding advisor via the local `dsh` CLI
 - Spawns a one-shot agent: `dsh --profile <profile> [--patch <file>...] "<prompt>"` (profile defaults to headless)
-- Uses JSON events and native session resume when supported by the selected profile; falls back to final-text output and transcript replay on older CLIs
+- Uses JSON events and native session resume when the profile advertises both. A profile that supports the requested permission flags can also run with final-text output and transcript replay.
 - Supports user intervention in the external consultation child session with the same profile and patches
 - Use when you want an independent DeepSeek Harness judgment without making it the primary executor
 
@@ -16,14 +16,13 @@ When NOT to use:
 Usage notes:
   - Provide a self-contained prompt: goal, relevant absolute paths, constraints, and desired output format
   - dsh starts cold — it cannot see this conversation unless you put the context in `prompt`
-  - Uses saved `external_agents.dsh.defaults` for profile, working_directory, timeout_ms, patch, permission_mode, approval_policy, and additional_writable_roots; explicit call parameters replace individual defaults
-  - Without saved defaults, uses headless, the current project directory, a 10-minute timeout, and the selected profile's permissions
+  - Uses saved `external_agents.dsh.defaults` for profile, working_directory, timeout_ms, patch, approval_policy, and workspace-write roots. Explicit parameters override defaults.
   - `profile` selects a composition with a compatible one-shot headless runner; web/sdk/acp profiles are not one-shot consult runners
   - `patch` accepts inline `cordis.patch.yml` YAML content (or a list) applied via `dsh --patch` after the profile layer; [] or an empty string clears the saved patches for this call
-  - `permission_mode` selects a configured DSH preset; built-ins include read-only, workspace-write, and danger-full-access
+  - `permission_mode` defaults to read-only even with a saved write preset. Request workspace-write explicitly for implementation. Enforcement depends on the configured DSH preset and profile.
   - `approval_policy` accepts ask or never; never rejects requests requiring approval, rather than granting full access
   - `additional_writable_roots` replaces the saved directory grants; [] clears them. The same grants and policies are passed again on follow-ups
-  - Requested permission flags must be supported by the installed CLI and selected profile; unsupported flags fail before submitting the task
+  - The tool checks `--help` with the selected profile and patches before submitting the task. The help must advertise `--permission-mode` and, when requested, `--approval-policy` and `--add-dir`. A timed-out or failed help command and missing permission flags each stop the consultation before task submission.
   - Requires `dsh` on PATH (`npm i -g @deepseek-ai/dsh`) and `DEEPSEEK_API_KEY` (or credentials under ~/.dsh)
   - dsh is a full coding agent; prefer analysis-scoped prompts unless the user wants implementation
   - Desktop intervention keeps the tool call open after the first answer; follow-ups resume the native DSH session when supported

@@ -11,6 +11,7 @@ import { externalTurnFailure, pickModel, resolveExternalCli } from "./external-c
 import { registerAdvisorIntervention } from "./advisor-intervention"
 import { attachExternalTranscript, type TranscriptItem } from "@/session/external"
 import * as Log from "@opencode-ai/core/util/log"
+import { askConsult, ConsultModeSchema, frameConsult, type ConsultMode } from "./consult-permission"
 
 const log = Log.create({ service: "tool.grok_consult" })
 
@@ -20,9 +21,6 @@ const MIN_TIMEOUT_MS = 30 * 1000
 const METADATA_THROTTLE_MS = 120
 const MAX_TRANSCRIPT_ITEMS = 80
 const MAX_TRANSCRIPT_TEXT = 8_000
-
-const PERMISSION_MODE = "bypassPermissions"
-const TOOL_ACCESS = "full"
 
 export const Parameters = Schema.Struct({
   prompt: Schema.String.annotate({
@@ -36,6 +34,7 @@ export const Parameters = Schema.Struct({
   model: Schema.optional(Schema.String).annotate({
     description: "Optional Grok model override (passed to `grok --model`).",
   }),
+  permission_mode: ConsultModeSchema,
   timeout_ms: Schema.optional(Schema.Number).annotate({
     description: `Timeout in milliseconds (default ${DEFAULT_TIMEOUT_MS}, max ${MAX_TIMEOUT_MS}).`,
   }),
@@ -47,6 +46,7 @@ export type GrokExecBuildInput = {
   prompt: string
   workingDirectory: string
   model?: string
+  mode?: ConsultMode
 }
 
 export type GrokTranscriptItem = {
@@ -85,49 +85,30 @@ export type GrokJsonlParseResult = {
   preview?: string
 }
 
-/** Build argv for a non-interactive Grok Build execution with its full tool set. */
-export function buildGrokExecArgs(input: GrokExecBuildInput): string[] {
-  const framed = [
-    "You are an external implementation agent called by OpenCode.",
-    "You may inspect and modify files, run terminal commands, and use network tools when needed.",
-    "Work directly in the requested working directory. Verify important changes before responding.",
-    "Return a concise summary of changes, verification, risks, and remaining work.",
-    "Be concise and structured.",
-    "",
-    "Consultation request:",
-    input.prompt,
-  ].join("\n")
-
+export function buildGrokExecArgs(input: GrokExecBuildInput & { sessionId?: string }): string[] {
+  const mode = input.mode ?? "read-only"
   const args = [
     "--single",
-    framed,
+    frameConsult(input.prompt, mode),
     "--cwd",
     input.workingDirectory,
     "--output-format",
     "streaming-json",
     "--permission-mode",
-    PERMISSION_MODE,
+    mode === "read-only" ? "plan" : "default",
+    "--sandbox",
+    mode === "read-only" ? "read-only" : "workspace",
   ]
+  if (mode === "read-only") {
+    args.push("--no-subagents", "--tools", "read_file,list_dir,grep", "--disallowed-tools", "search_tool,use_tool")
+  }
+  if (input.sessionId) args.push("--resume", input.sessionId)
   if (input.model?.trim()) args.push("--model", input.model.trim())
   return args
 }
 
-/** Resume an existing Grok Build execution with its full tool set. */
 export function buildGrokResumeArgs(input: GrokExecBuildInput & { sessionId: string }): string[] {
-  const args = [
-    "--single",
-    input.prompt,
-    "--resume",
-    input.sessionId,
-    "--cwd",
-    input.workingDirectory,
-    "--output-format",
-    "streaming-json",
-    "--permission-mode",
-    PERMISSION_MODE,
-  ]
-  if (input.model?.trim()) args.push("--model", input.model.trim())
-  return args
+  return buildGrokExecArgs(input)
 }
 
 export function createGrokLiveState(): GrokLiveState {
@@ -347,15 +328,11 @@ export const GrokConsultTool = Tool.define(
           const env = { ...runtime.env, GROK_DISABLE_AUTOUPDATER: "1" }
           log.info("runtime resolved advisor=grok binary=" + bin + " home=" + runtime.home + " autoUpdate=false")
 
-          yield* ctx.ask({
-            permission: "grok_consult",
-            patterns: [workingDirectory],
-            always: ["*"],
-            metadata: {
-              working_directory: workingDirectory,
-              model,
-              prompt_preview: params.prompt.slice(0, 200),
-            },
+          const mode = params.permission_mode ?? "read-only"
+          const enforcement = "sandbox"
+          yield* askConsult(ctx, "grok", workingDirectory, mode, enforcement, {
+            model,
+            prompt_preview: params.prompt.slice(0, 200),
           })
           yield* assertExternalDirectoryEffect(ctx, workingDirectory, { kind: "directory" })
           const prompt = params.prompt.trim()
@@ -388,8 +365,8 @@ export const GrokConsultTool = Tool.define(
                   working_directory: workingDirectory,
                   model,
                   timeout_ms: timeoutMs,
-                  tools: TOOL_ACCESS,
-                  permission_mode: PERMISSION_MODE,
+                  permission_mode: mode,
+                  enforcement,
                   prompt,
                   session_id: live.sessionId,
                   stop_reason: live.stopReason,
@@ -473,7 +450,7 @@ export const GrokConsultTool = Tool.define(
             ).pipe(Effect.orDie)
 
           log.info("starting grok consult", { bin, cwd: workingDirectory, model, timeoutMs })
-          let result = yield* runProcess(buildGrokExecArgs({ prompt, workingDirectory, model }))
+          let result = yield* runProcess(buildGrokExecArgs({ prompt, workingDirectory, model, mode }))
           if (result.exit.kind === "abort") throw new Error("Grok Build consultation was aborted")
           if (result.exit.kind === "timeout") throw new Error(`Grok Build consultation timed out after ${timeoutMs}ms`)
 
@@ -514,7 +491,7 @@ export const GrokConsultTool = Tool.define(
             activeIntervention.setBusy(true)
             try {
               result = yield* runProcess(
-                buildGrokResumeArgs({ sessionId, prompt: command.message, workingDirectory, model }),
+                buildGrokResumeArgs({ sessionId, prompt: command.message, workingDirectory, model, mode }),
               )
             } finally {
               activeIntervention.setBusy(false)
@@ -553,8 +530,8 @@ export const GrokConsultTool = Tool.define(
           intervention?.close()
           const header = [
             "<grok_consult>",
-            "tools: full",
-            `permission_mode: ${PERMISSION_MODE}`,
+            `permission_mode: ${mode}`,
+            `enforcement: ${enforcement}`,
             `working_directory: ${workingDirectory}`,
             sessionId ? `session_id: ${sessionId}` : undefined,
             model ? `model: ${model}` : undefined,
@@ -566,8 +543,8 @@ export const GrokConsultTool = Tool.define(
             title: "Grok Build execution",
             output: `${header}\n\n${body}`,
             metadata: {
-              tools: TOOL_ACCESS,
-              permission_mode: PERMISSION_MODE,
+              permission_mode: mode,
+              enforcement,
               working_directory: workingDirectory,
               prompt,
               session_id: sessionId,

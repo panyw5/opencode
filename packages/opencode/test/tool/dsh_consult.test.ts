@@ -37,7 +37,7 @@ describe("tool.dsh_consult helpers", () => {
       patchSources: ["first", "second"],
       permissionMode: "read-only",
       approvalPolicy: "never",
-      additionalWritableRoots: ["/shared"],
+      additionalWritableRoots: [],
     })
     const options = resolveDshConsultOptions(
       {
@@ -56,7 +56,7 @@ describe("tool.dsh_consult helpers", () => {
       workingDirectory: "/other",
       timeoutMs: 60000,
       patchSources: ["replacement"],
-      permissionMode: "workspace-write",
+      permissionMode: "workspace-write" as const,
       approvalPolicy: "ask",
       additionalWritableRoots: ["/new"],
     })
@@ -73,11 +73,13 @@ describe("tool.dsh_consult helpers", () => {
     const options = resolveDshConsultOptions({})
     expect(options.profile).toBe("headless")
     expect(options.timeoutMs).toBe(600000)
-    expect(options.permissionMode).toBeUndefined()
+    expect(options.permissionMode).toBe("read-only")
+    expect(resolveDshConsultOptions({}, { permission_mode: "danger-full-access" }).permissionMode).toBe("read-only")
     expect(options.approvalPolicy).toBeUndefined()
     expect(() => resolveDshConsultOptions({ working_directory: "relative" })).toThrow("absolute")
     expect(() => resolveDshConsultOptions({ additional_writable_roots: ["relative"] })).toThrow("absolute")
-    expect(() => resolveDshConsultOptions({ permission_mode: " " })).toThrow("preset")
+    expect(() => parse(Parameters, { prompt: "review", permission_mode: "danger-full-access" })).toThrow()
+    expect(() => resolveDshConsultOptions({ additional_writable_roots: ["/other"] })).toThrow("workspace-write")
     for (const profile of ["../outside", "/absolute", "--help", "bad profile"]) {
       expect(() => resolveDshConsultOptions({ profile })).toThrow("profile")
     }
@@ -117,8 +119,19 @@ describe("tool.dsh_consult helpers", () => {
       })
       expect(args.slice(0, prefix.length)).toEqual(prefix)
       expect(args).toContain("--")
-      if (sessionId) expect(args.slice(-4)).toEqual(["--session-id", sessionId, "--", "continue"])
+      if (sessionId) expect(args.slice(-4, -1)).toEqual(["--session-id", sessionId, "--"])
+      expect(args.at(-1)).toContain("Workspace-write")
+      expect(args.at(-1)).toContain("continue")
     }
+  })
+
+  test("help accepts short aliases and optional values, ignoring examples", () => {
+    expect(() =>
+      assertDshPolicySupport("  -p, --permission-mode[=MODE]\r\n", { permissionMode: "read-only" }),
+    ).not.toThrow()
+    expect(() =>
+      assertDshPolicySupport("Example: dsh --permission-mode read-only", { permissionMode: "read-only" }),
+    ).toThrow()
   })
 
   test("old installed CLIs cannot silently discard requested permissions", () => {

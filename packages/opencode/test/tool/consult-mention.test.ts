@@ -18,6 +18,7 @@ describe("consult-mention", () => {
     expect(guidance).not.toContain("explore")
     expect(guidance).not.toContain("gpt_pro_consult")
     expect(guidance).toContain("in your own words")
+    expect(guidance).toContain("permission_mode=workspace-write")
     expect(buildConsultMentionGuidance(["explore"])).toBe("")
   })
   test("@gpt-pro produces call guidance instead of forwarding the user's message", () => {

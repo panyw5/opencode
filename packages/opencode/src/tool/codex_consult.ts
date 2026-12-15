@@ -9,6 +9,7 @@ import { assertExternalDirectoryEffect } from "./external-directory"
 import { Config } from "@/config/config"
 import { externalTurnFailure, pickModel, resolveExternalCli } from "./external-cli"
 import { registerAdvisorIntervention } from "./advisor-intervention"
+import { askConsult, ConsultModeSchema, frameConsult, type ConsultMode } from "./consult-permission"
 import { attachExternalTranscript, type TranscriptItem } from "@/session/external"
 import * as Log from "@opencode-ai/core/util/log"
 
@@ -22,6 +23,7 @@ const MAX_TRANSCRIPT_ITEMS = 80
 const MAX_TRANSCRIPT_TEXT = 8_000
 
 export const Parameters = Schema.Struct({
+  permission_mode: ConsultModeSchema,
   prompt: Schema.String.annotate({
     description:
       "Self-contained consultation prompt for Codex. Include goal, absolute paths, constraints, and the exact form of answer you need. Codex cannot see this conversation.",
@@ -44,29 +46,45 @@ export type CodexExecBuildInput = {
   prompt: string
   workingDirectory: string
   model?: string
+  mode?: ConsultMode
 }
 
-export function buildCodexResumeArgs(input: {
-  threadId: string
-  prompt: string
-  workingDirectory: string
-  model?: string
-}): string[] {
+function buildCodexArgs(input: CodexExecBuildInput & { threadId?: string }): string[] {
+  const mode = input.mode ?? "read-only"
   const args = [
     "exec",
     "--sandbox",
-    "read-only",
+    mode,
     "--skip-git-repo-check",
     "-C",
     input.workingDirectory,
+    // Do not request elevated execution from the headless CLI.
     "-c",
     'approval_policy="never"',
-    "resume",
-    "--json",
   ]
+  if (mode === "workspace-write") {
+    args.push(
+      "-c",
+      "sandbox_workspace_write.writable_roots=[]",
+      "-c",
+      "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+      "-c",
+      "sandbox_workspace_write.exclude_slash_tmp=true",
+      "-c",
+      "sandbox_workspace_write.network_access=false",
+    )
+  }
+  // The sandbox option belongs to the parent exec command.
+  if (input.threadId) args.push("resume")
+  args.push("--json")
   if (input.model?.trim()) args.push("-m", input.model.trim())
-  args.push(input.threadId, input.prompt)
+  if (input.threadId) args.push(input.threadId)
+  args.push(frameConsult(input.prompt, mode))
   return args
+}
+
+export function buildCodexResumeArgs(input: CodexExecBuildInput & { threadId: string }): string[] {
+  return buildCodexArgs(input)
 }
 
 export type CodexTranscriptItem = {
@@ -109,35 +127,8 @@ export type CodexLiveState = {
   runSeq?: number
 }
 
-/** Build argv for a read-only one-shot `codex exec` (shared with tests). */
 export function buildCodexExecArgs(input: CodexExecBuildInput): string[] {
-  const framed = [
-    "You are an external advisor consulted by OpenCode.",
-    "Sandbox is read-only: do not attempt to modify files.",
-    "Return analysis, risks, alternatives, and concrete recommendations.",
-    "Be concise and structured.",
-    "",
-    "Consultation request:",
-    input.prompt,
-  ].join("\n")
-
-  const args = [
-    "exec",
-    "--sandbox",
-    "read-only",
-    "--skip-git-repo-check",
-    "-C",
-    input.workingDirectory,
-    // Non-interactive: never block on approval UI.
-    "-c",
-    'approval_policy="never"',
-    "--json",
-  ]
-  if (input.model?.trim()) {
-    args.push("-m", input.model.trim())
-  }
-  args.push(framed)
-  return args
+  return buildCodexArgs(input)
 }
 
 export type CodexJsonlParseResult = {
@@ -437,15 +428,12 @@ export const CodexConsultTool = Tool.define(
           const model = pickModel(params.model, runtime.model)
           log.info("runtime resolved advisor=codex binary=" + bin + " home=" + runtime.home)
 
-          yield* ctx.ask({
-            permission: "codex_consult",
-            patterns: [workingDirectory],
-            always: ["*"],
-            metadata: {
-              working_directory: workingDirectory,
-              model,
-              prompt_preview: params.prompt.slice(0, 200),
-            },
+          const mode = params.permission_mode ?? "read-only"
+          const enforcement = "sandbox"
+          log.info("authorizing Codex consultation", { cwd: workingDirectory, mode, enforcement })
+          yield* askConsult(ctx, "codex", workingDirectory, mode, enforcement, {
+            model,
+            prompt_preview: params.prompt.slice(0, 200),
           })
 
           yield* assertExternalDirectoryEffect(ctx, workingDirectory, { kind: "directory" })
@@ -460,6 +448,7 @@ export const CodexConsultTool = Tool.define(
             prompt,
             workingDirectory,
             model,
+            mode,
           })
 
           const live = createCodexLiveState()
@@ -474,13 +463,15 @@ export const CodexConsultTool = Tool.define(
               yield* ctx.metadata({
                 title: live.preview
                   ? `Codex: ${clip(live.preview, 80).replace(/\s+/g, " ")}`
-                  : "Consulting Codex (read-only)",
+                  : `Consulting Codex (${mode})`,
                 metadata: {
                   bin,
                   working_directory: workingDirectory,
                   model,
                   timeout_ms: timeoutMs,
-                  sandbox: "read-only",
+                  permission_mode: mode,
+                  enforcement,
+                  sandbox: mode,
                   prompt,
                   thread_id: live.threadId,
                   preview: live.preview,
@@ -665,6 +656,7 @@ export const CodexConsultTool = Tool.define(
                 buildCodexResumeArgs({
                   threadId,
                   prompt: command.message,
+                  mode,
                   workingDirectory,
                   model,
                 }),
@@ -734,7 +726,7 @@ export const CodexConsultTool = Tool.define(
 
           const header = [
             "<codex_consult>",
-            `sandbox: read-only`,
+            `sandbox: ${mode}`,
             `working_directory: ${workingDirectory}`,
             threadId ? `thread_id: ${threadId}` : undefined,
             model ? `model: ${model}` : undefined,
@@ -747,10 +739,12 @@ export const CodexConsultTool = Tool.define(
             .join("\n")
 
           return {
-            title: "Codex consult (read-only)",
+            title: `Codex consult (${mode})`,
             output: `${header}\n\n${body}`,
             metadata: {
-              sandbox: "read-only" as const,
+              permission_mode: mode,
+              enforcement,
+              sandbox: mode,
               working_directory: workingDirectory,
               prompt,
               thread_id: threadId,

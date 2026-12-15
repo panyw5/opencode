@@ -1,6 +1,46 @@
 import { describe, expect, test } from "bun:test"
 import type { PermissionRequest } from "@opencode-ai/sdk/v2"
-import { formatAcpPermissionHint, parseAcpPermission } from "./session-permission-dock-helpers"
+import {
+  consultPermissionNotice,
+  consultWriteOnceOnly,
+  formatAcpPermissionHint,
+  parseAcpPermission,
+} from "./session-permission-dock-helpers"
+
+describe("session permission dock Consult helpers", () => {
+  const request: PermissionRequest = {
+    id: "per_1",
+    sessionID: "ses_1",
+    permission: "external_consult_write",
+    patterns: ["grok:/workspace"],
+    always: [],
+    metadata: { enforcement: "prompt", permission_mode: "workspace-write" },
+  }
+
+  test("warns about prompt-only enforcement on both invocation and write approval", () => {
+    expect(consultPermissionNotice(request)).toBe("session.permission.consult.promptScope")
+    expect(
+      consultPermissionNotice({
+        ...request,
+        permission: "grok_consult",
+        metadata: { enforcement: "prompt", permission_mode: "read-only" },
+      }),
+    ).toBe("session.permission.consult.promptReadOnly")
+  })
+
+  test("omits the warning when permission mode is absent or enforcement is not prompt-only", () => {
+    expect(consultPermissionNotice({ ...request, metadata: { enforcement: "prompt" } })).toBeUndefined()
+    for (const enforcement of ["sandbox", "tools", "preset"]) {
+      expect(consultPermissionNotice({ ...request, metadata: { ...request.metadata, enforcement } })).toBeUndefined()
+    }
+  })
+
+  test("disables permanent approval only for writes without persistable patterns", () => {
+    expect(consultWriteOnceOnly(request)).toBe(true)
+    expect(consultWriteOnceOnly({ ...request, always: request.patterns })).toBe(false)
+    expect(consultWriteOnceOnly({ ...request, permission: "grok_consult" })).toBe(false)
+  })
+})
 
 function acpRequest(toolCall: Record<string, unknown>, advisor = "kiro"): PermissionRequest {
   return {

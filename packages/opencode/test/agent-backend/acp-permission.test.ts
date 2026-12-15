@@ -4,6 +4,29 @@ import { AcpPermission } from "../../src/agent-backend/acp-permission"
 import { Permission } from "../../src/permission"
 import { PermissionID } from "../../src/permission/schema"
 import { SessionID } from "../../src/session/schema"
+import { tmpdir } from "../fixture/fixture"
+import { symlink } from "node:fs/promises"
+import path from "node:path"
+
+test("consult checks every reported target, including new files and symlink ancestors", async () => {
+  await using repo = await tmpdir()
+  await using other = await tmpdir()
+  const scope = { mode: "workspace-write", cwd: repo.path } as const
+  const check = (...targets: string[]) =>
+    AcpPermission.consultDecision(scope, {
+      toolCallId: "change",
+      kind: "edit",
+      locations: targets.map((path) => ({ path })),
+    })
+  await symlink(other.path, path.join(repo.path, "outside"), "junction")
+  expect(await check("src/new/file.ts")).toBe("normal")
+  expect(await check("outside/new/file.ts")).toBe("deny")
+  expect(await check("src/a", path.join(other.path, "other.ts"))).toBe("deny")
+  expect(await check("file:///untrusted/path")).toBe("deny")
+  expect(await check()).toBe("confirm")
+  expect(await AcpPermission.consultDecision(scope, { toolCallId: "unknown" })).toBe("confirm")
+  expect(await AcpPermission.consultDecision({ ...scope, mode: "read-only" }, { toolCallId: "unknown" })).toBe("deny")
+})
 
 test("permission details prefer the request and never carry over to the next turn", () => {
   const calls = new AcpPermission.ToolCalls()
