@@ -42,14 +42,16 @@ export function BrowserPanel(props: { class?: string; opened: boolean }) {
     const tab = tabs().find((candidate) => candidate.pageID === active())
     return !!platform.gptPro && tab?.profileID === GPT_PRO_PARTITION
   }
-  const closeUserTab = (partition: string) => {
+  let panel: HTMLDivElement | undefined
+  const closeTab = (partition: string) => {
     console.debug(`[browser-panel] tab close requested partition=${partition}`)
     service.close(partition)
-    console.debug(`[browser-panel] tab close removed partition=${partition}`)
-  }
-  const closeAgentTab = (partition: string) => {
-    service.close(partition)
     setConfirmClose(undefined)
+    // The focused tab button or native WebContentsView may have been removed.
+    if (opened() && tabs().length && !panel?.contains(document.activeElement)) panel?.focus({ preventScroll: true })
+    console.debug(
+      `[browser-panel] tab closed remaining=${tabs().length} focused=${panel?.contains(document.activeElement)}`,
+    )
   }
   let placeholder: HTMLDivElement | undefined
   let floatingPlaceholder: HTMLDivElement | undefined
@@ -194,7 +196,7 @@ export function BrowserPanel(props: { class?: string; opened: boolean }) {
         if (tab.agent) {
           if (maximized()) restore()
           setConfirmClose(tab.partition)
-        } else closeUserTab(tab.partition)
+        } else closeTab(tab.partition)
       },
     },
   ])
@@ -291,7 +293,9 @@ export function BrowserPanel(props: { class?: string; opened: boolean }) {
             console.debug(`[browser-panel] address submit partition=${active()}`)
             go(e.currentTarget.value)
             console.debug(`[browser-panel] address navigation dispatched partition=${active()}`)
-            e.currentTarget.blur()
+            e.currentTarget
+              .closest<HTMLElement>("#browser-panel, [data-browser-maximized]")
+              ?.focus({ preventScroll: true })
             console.debug(
               `[browser-panel] address focus released focused=${document.activeElement === e.currentTarget}`,
             )
@@ -352,6 +356,7 @@ export function BrowserPanel(props: { class?: string; opened: boolean }) {
     <Show when={api}>
       <div
         id="browser-panel"
+        ref={panel}
         role="region"
         aria-label={language.t("command.browser.toggle")}
         aria-hidden={!opened() || maximized()}
@@ -383,7 +388,7 @@ export function BrowserPanel(props: { class?: string; opened: boolean }) {
                   <span class="truncate text-text-strong">{language.t("panel.browser.closeAgentConfirm")}</span>
                   <button
                     type="button"
-                    onClick={() => closeAgentTab(partition)}
+                    onClick={() => closeTab(partition)}
                     class="shrink-0 rounded-full border border-border-weak-base bg-surface-base px-2.5 py-0.5 text-text-strong transition-colors hover:bg-surface-inset-base"
                   >
                     {language.t("panel.browser.closeAction")}
@@ -417,7 +422,7 @@ export function BrowserPanel(props: { class?: string; opened: boolean }) {
                     onAuxClick={(e) => {
                       if (e.button !== 1) return
                       if (tab().agent) setConfirmClose(tab().partition)
-                      else closeUserTab(tab().partition)
+                      else closeTab(tab().partition)
                     }}
                     title={
                       tab().agent
@@ -479,7 +484,7 @@ export function BrowserPanel(props: { class?: string; opened: boolean }) {
                           `[browser-panel] tab close click partition=${tab().partition} agent=${tab().agent}`,
                         )
                         if (tab().agent) setConfirmClose(tab().partition)
-                        else closeUserTab(tab().partition)
+                        else closeTab(tab().partition)
                       }}
                       // Keep both this hit target and its tab stationary between
                       // pointerdown and pointerup; scaling turns edge clicks into tab selection.
