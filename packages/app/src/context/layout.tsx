@@ -207,6 +207,15 @@ export function resolveRailProjects<T>(input: { current: boolean; main: boolean;
 
 export type ReviewDiffStyle = "unified" | "split"
 
+function createGitForm() {
+  return createStore({
+    message: "",
+    overrides: {} as Record<string, boolean>,
+    busy: false,
+    notice: undefined as { text: string; error?: string } | undefined,
+  })
+}
+
 // The project rail should survive OpenClaw toggles even when server-backed contexts hot-swap.
 const [rail, setRail] = createStore({
   projects: [] as LocalProject[],
@@ -946,8 +955,17 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       })
     })
 
+    const gitForms = new Map<string, ReturnType<typeof createGitForm>>()
+
     return {
       ready,
+      gitForm(worktree: string) {
+        const existing = gitForms.get(worktree)
+        if (existing) return existing
+        const form = createGitForm()
+        gitForms.set(worktree, form)
+        return form
+      },
       sessionBar: {
         all: createMemo(() => store.sessionBar?.all ?? []),
         drafts: createMemo(() => store.sessionBar?.drafts ?? []),

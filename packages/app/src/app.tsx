@@ -36,6 +36,7 @@ import { CommentsProvider } from "@/context/comments"
 import { FileProvider } from "@/context/file"
 import { GlobalSDKProvider } from "@/context/global-sdk"
 import { GlobalSyncProvider } from "@/context/global-sync"
+import { OpenAppsProvider } from "@/context/open-apps"
 import { ExtensionHostProvider } from "@/extensions/host"
 import { notifyExtensionPageError } from "@/extensions/safe-mode"
 import { LanguageProvider, type Locale, useLanguage } from "@/context/language"
@@ -709,9 +710,11 @@ export function AppInterface(props: {
 }) {
   return (
     <ServerProvider defaultServer={props.defaultServer} servers={props.servers}>
-      <ServerScopedApp disableHealthCheck={props.disableHealthCheck} router={props.router}>
-        {props.children}
-      </ServerScopedApp>
+      <OpenAppsProvider>
+        <ServerScopedApp disableHealthCheck={props.disableHealthCheck} router={props.router}>
+          {props.children}
+        </ServerScopedApp>
+      </OpenAppsProvider>
     </ServerProvider>
   )
 }

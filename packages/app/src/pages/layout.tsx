@@ -5140,7 +5140,7 @@ export default function Layout(props: ParentProps) {
             </div>
           </div>
         </Show>
-        <Titlebar />
+        <Titlebar workspaceDirectory={onSessionRoute() && (params.id || params.draftID) ? routeDir() : undefined} />
         <div class="flex-1 min-h-0 min-w-0 flex">
           <div class="flex-1 min-h-0 relative">
             <div

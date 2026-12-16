@@ -10,6 +10,7 @@ import { useCommand } from "@/context/command"
 import { useLanguage } from "@/context/language"
 import { dict as enDict } from "@/i18n/en"
 import { SessionTabsBar } from "@/components/session/session-tabs-bar"
+import { TitlebarOpenWorkspace } from "./titlebar-open-workspace"
 import {
   TITLEBAR_CONTROLS_GAP_PX,
   WINDOWS_CAPTION_FALLBACK_PX,
@@ -42,7 +43,7 @@ const tauriApi = () => (window as unknown as { __TAURI__?: TauriApi }).__TAURI__
 const currentDesktopWindow = () => tauriApi()?.window?.getCurrentWindow?.()
 const currentThemeWindow = () => tauriApi()?.webviewWindow?.getCurrentWebviewWindow?.()
 
-export function Titlebar() {
+export function Titlebar(props: { workspaceDirectory?: string }) {
   const layout = useLayout()
   const platform = usePlatform()
   const command = useCommand()
@@ -257,7 +258,9 @@ export function Titlebar() {
           onMouseDown={drag}
         >
           <div id="opencode-titlebar-center-project" class="hidden md:flex shrink-0" />
-          <div id="opencode-titlebar-right" class="flex items-center gap-1 shrink-0 justify-end" />
+          <div id="opencode-titlebar-right" class="flex items-center gap-2 shrink-0 justify-end">
+            <TitlebarOpenWorkspace directory={props.workspaceDirectory ?? ""} />
+          </div>
           <Show when={windows()}>
             <div data-tauri-decorum-tb class="flex flex-row" />
           </Show>

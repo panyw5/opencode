@@ -1,13 +1,7 @@
-import { AppIcon } from "@opencode-ai/ui/app-icon"
 import { Button } from "@opencode-ai/ui/button"
-import { DropdownMenu } from "@opencode-ai/ui/dropdown-menu"
 import { Icon } from "@opencode-ai/ui/icon"
-import { IconButton } from "@opencode-ai/ui/icon-button"
-import { Spinner } from "@opencode-ai/ui/spinner"
-import { showToast } from "@opencode-ai/ui/toast"
 import { Tooltip, TooltipKeybind } from "@opencode-ai/ui/tooltip"
-import { createEffect, createMemo, For, onCleanup, Show } from "solid-js"
-import { createStore } from "solid-js/store"
+import { createMemo, Show } from "solid-js"
 import { createMediaQuery } from "@solid-primitives/media"
 import { Portal } from "solid-js/web"
 import { useCommand } from "@/context/command"
@@ -15,37 +9,14 @@ import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { usePlatform } from "@/context/platform"
 import { useServer } from "@/context/server"
-import { useSync } from "@/context/sync"
 import { useTerminal } from "@/context/terminal"
 import { focusTerminalById } from "@/pages/session/helpers"
 import { browserApi } from "@/pages/session/browser-panel"
 import { useSessionLayout } from "@/pages/session/session-layout"
-import { messageAgentColor } from "@/utils/agent"
 import { decode64 } from "@/utils/base64"
-import { Persist, persisted } from "@/utils/persist"
-import { dict as enDict } from "@/i18n/en"
 import { StatusPopover } from "@/components/status-popover"
-import { OPEN_APPS, apps, getOpenPlan, type OpenApp, type OS } from "./open-app"
 import { useComponentMountProfile } from "@/utils/component-mount-profile"
 import { SessionPanelMenu } from "./session-panel-menu"
-
-const detectOS = (platform: ReturnType<typeof usePlatform>): OS => {
-  if (platform.platform === "desktop" && platform.os) return platform.os
-  if (typeof navigator !== "object") return "unknown"
-  const value = navigator.platform || navigator.userAgent
-  if (/Mac/i.test(value)) return "macos"
-  if (/Win/i.test(value)) return "windows"
-  if (/Linux/i.test(value)) return "linux"
-  return "unknown"
-}
-
-const showRequestError = (language: ReturnType<typeof useLanguage>, err: unknown) => {
-  showToast({
-    variant: "error",
-    title: language.t("common.requestFailed"),
-    description: err instanceof Error ? err.message : String(err),
-  })
-}
 
 export function SessionHeader() {
   const layout = useLayout()
@@ -55,61 +26,15 @@ export function SessionHeader() {
   const tabletWidth = createMediaQuery("(max-width: 1439px)")
   const singlePanel = () => platform.platform === "web" && tabletWidth()
   const language = useLanguage()
-  const sync = useSync()
   const terminal = useTerminal()
   const { params, view } = useSessionLayout()
-  type DictKey = keyof typeof enDict
-  const kw = (...keys: DictKey[]) => (language.locale() === "en" ? undefined : keys.map((k) => enDict[k]).join(" "))
 
-  const projectDirectory = createMemo(() => decode64(params.dir) ?? "")
   useComponentMountProfile(() => ({
     name: "SessionHeader",
     session: params.id,
-    workspace: projectDirectory(),
+    workspace: decode64(params.dir) ?? "",
     surface: "session",
   }))
-  const os = createMemo(() => detectOS(platform))
-
-  const [exists, setExists] = createStore<Partial<Record<OpenApp, boolean>>>({
-    finder: true,
-  })
-
-  const list = createMemo(() => apps(os()))
-
-  const fileManager = createMemo(() => {
-    if (os() === "macos") return { label: "session.header.open.finder", icon: "finder" as const }
-    if (os() === "windows") return { label: "session.header.open.fileExplorer", icon: "file-explorer" as const }
-    return { label: "session.header.open.fileManager", icon: "finder" as const }
-  })
-
-  createEffect(() => {
-    if (platform.platform !== "desktop") return
-    if (!platform.checkAppExists) return
-
-    const next = list()
-
-    setExists(Object.fromEntries(next.map((app) => [app.id, undefined])) as Partial<Record<OpenApp, boolean>>)
-
-    void Promise.all(
-      next.map((app) =>
-        Promise.resolve(platform.checkAppExists?.(app.openWith))
-          .then((value) => Boolean(value))
-          .catch(() => false)
-          .then((ok) => [app.id, ok] as const),
-      ),
-    ).then((entries) => {
-      setExists(Object.fromEntries(entries) as Partial<Record<OpenApp, boolean>>)
-    })
-  })
-
-  const options = createMemo(() => {
-    return [
-      { id: "finder", label: language.t(fileManager().label), icon: fileManager().icon },
-      ...list()
-        .filter((app) => exists[app.id])
-        .map((app) => ({ ...app, label: language.t(app.label) })),
-    ] as const
-  })
 
   const toggleTerminal = () => {
     const next = !view().terminal.opened()
@@ -121,308 +46,96 @@ export function SessionHeader() {
     focusTerminalById(id)
   }
 
-  const [prefs, setPrefs] = persisted(Persist.global("open.app"), createStore({ app: "finder" as OpenApp }))
-  const [menu, setMenu] = createStore({ open: false, copied: false })
-  let copiedTimer: ReturnType<typeof setTimeout> | undefined
-  const [openRequest, setOpenRequest] = createStore({
-    app: undefined as OpenApp | undefined,
-  })
-  const pref = createMemo(() => {
-    if (prefs.app === "finder") {
-      return { id: "finder", label: language.t(fileManager().label), icon: fileManager().icon } as const
-    }
-    const app = list().find((item) => item.id === prefs.app)
-    if (!app) return
-    return { ...app, label: language.t(app.label) } as const
-  })
-
-  const canOpen = createMemo(() => platform.platform === "desktop" && !!platform.openPath && server.isLocal())
-  const current = createMemo(
-    () =>
-      options().find((o) => o.id === prefs.app) ??
-      pref() ??
-      options()[0] ??
-      ({ id: "finder", label: fileManager().label, icon: fileManager().icon } as const),
-  )
-  const opening = createMemo(() => openRequest.app !== undefined)
-  const tint = createMemo(() =>
-    messageAgentColor(params.id ? sync.data.message[params.id] : undefined, sync.data.agent),
-  )
-
-  const selectApp = (app: OpenApp) => {
-    if (!options().some((item) => item.id === app)) return
-    setPrefs("app", app)
-  }
-
-  const openDir = (app: OpenApp) => {
-    if (opening() || !canOpen() || !platform.openPath) return
-    const directory = projectDirectory()
-    if (!directory) return
-    const plan = getOpenPlan(app, options(), !!platform.openInEditor)
-    setOpenRequest("app", app)
-    const task =
-      plan.kind === "editor" ? platform.openInEditor?.(plan.editor, directory) : platform.openPath(directory, plan.app)
-    Promise.resolve(task)
-      .catch((err: unknown) => showRequestError(language, err))
-      .finally(() => {
-        setOpenRequest("app", undefined)
-      })
-  }
-
-  command.register("session-header.open", () => {
-    if (!canOpen()) return []
-
-    return [
-      {
-        id: "terminal.openGhostty",
-        title: language.t("command.terminal.openGhostty"),
-        description: language.t("command.terminal.openGhostty.description"),
-        keywords: kw("command.terminal.openGhostty", "command.terminal.openGhostty.description"),
-        category: language.t("command.category.terminal"),
-        disabled: !options().some((item) => item.id === "ghostty"),
-        onSelect: () => openDir("ghostty"),
-      },
-      {
-        id: "terminal.openWezTerm",
-        title: language.t("command.terminal.openWezTerm"),
-        description: language.t("command.terminal.openWezTerm.description"),
-        keywords: kw("command.terminal.openWezTerm", "command.terminal.openWezTerm.description"),
-        category: language.t("command.category.terminal"),
-        disabled: !options().some((item) => item.id === "wezterm"),
-        onSelect: () => openDir("wezterm"),
-      },
-    ]
-  })
-
-  const copyPath = () => {
-    const directory = projectDirectory()
-    if (!directory) return
-    console.debug(`[session-header] copy project path dir=${directory}`)
-    navigator.clipboard
-      .writeText(directory)
-      .then(() => {
-        console.debug(`[session-header] copied project path dir=${directory}`)
-        setMenu("copied", true)
-        if (copiedTimer) clearTimeout(copiedTimer)
-        copiedTimer = setTimeout(() => setMenu("copied", false), 1_200)
-      })
-      .catch((err: unknown) => {
-        console.debug(
-          `[session-header] copy project path failed dir=${directory} err=${err instanceof Error ? err.message : String(err)}`,
-        )
-        showRequestError(language, err)
-      })
-  }
-
-  onCleanup(() => {
-    if (copiedTimer) clearTimeout(copiedTimer)
-  })
-
   const rightMount = createMemo(() => document.getElementById("opencode-titlebar-right"))
 
   return (
-    <>
-      <Show when={rightMount()}>
-        {(mount) => (
-          <Portal mount={mount()}>
-            <div class="flex items-center gap-2">
-              <Show when={projectDirectory()}>
-                <div class="hidden xl:flex items-center">
-                  <Show
-                    when={canOpen()}
-                    fallback={
-                      <div class="flex h-[24px] box-border items-center rounded-md border border-border-weak-base bg-surface-panel overflow-hidden">
-                        <Button
-                          variant="ghost"
-                          class="rounded-none h-full py-0 pr-3 pl-0.5 gap-1.5 border-none shadow-none"
-                          onClick={copyPath}
-                          aria-label={language.t("session.header.open.copyPath")}
-                        >
-                          <Icon name={menu.copied ? "check" : "copy"} size="small" class="text-icon-base" />
-                          <span class="text-12-regular text-text-strong">
-                            {language.t("session.header.open.copyPath")}
-                          </span>
-                        </Button>
-                      </div>
-                    }
+    <Show when={rightMount()}>
+      {(mount) => (
+        <Portal mount={mount()}>
+          <div class="flex items-center gap-2">
+            <Tooltip placement="bottom" value={language.t("status.popover.trigger")}>
+              <StatusPopover />
+            </Tooltip>
+            <div class="flex items-center gap-1">
+              <Show when={!platform.remoteMode}>
+                <TooltipKeybind
+                  title={language.t("command.terminal.toggle")}
+                  keybind={command.keybind("terminal.toggle")}
+                >
+                  <Button
+                    variant="ghost"
+                    class="group/terminal-toggle titlebar-icon w-8 h-8 p-0 box-border shrink-0"
+                    onClick={toggleTerminal}
+                    aria-label={language.t("command.terminal.toggle")}
+                    aria-expanded={view().terminal.opened()}
+                    aria-controls="terminal-panel"
                   >
-                    <div class="flex items-center">
-                      <div class="flex h-[24px] box-border items-center rounded-md border border-border-weak-base bg-surface-panel overflow-hidden">
-                        <Button
-                          variant="ghost"
-                          class="rounded-none h-full px-0.5 border-none shadow-none disabled:!cursor-default"
-                          classList={{
-                            "bg-surface-raised-base-active": opening(),
-                          }}
-                          onClick={() => openDir(current().id)}
-                          disabled={opening()}
-                          aria-label={language.t("session.header.open.ariaLabel", { app: current().label })}
-                        >
-                          <div class="flex size-5 shrink-0 items-center justify-center [&_[data-component=app-icon]]:size-5">
-                            <Show when={opening()} fallback={<AppIcon id={current().icon} />}>
-                              <Spinner class="size-3.5" style={{ color: tint() ?? "var(--icon-base)" }} />
-                            </Show>
-                          </div>
-                        </Button>
-                        <DropdownMenu
-                          gutter={4}
-                          placement="bottom-end"
-                          open={menu.open}
-                          onOpenChange={(open) => setMenu("open", open)}
-                        >
-                          <DropdownMenu.Trigger
-                            as={IconButton}
-                            icon="chevron-down"
-                            variant="ghost"
-                            disabled={opening()}
-                            class="rounded-none h-full w-[20px] p-0 border-none shadow-none data-[expanded]:bg-surface-raised-base-active disabled:!cursor-default"
-                            classList={{
-                              "bg-surface-raised-base-active": opening(),
-                            }}
-                            aria-label={language.t("session.header.open.menu")}
-                          />
-                          <DropdownMenu.Portal>
-                            <DropdownMenu.Content class="[&_[data-slot=dropdown-menu-item]]:pl-1 [&_[data-slot=dropdown-menu-radio-item]]:pl-1 [&_[data-slot=dropdown-menu-radio-item]+[data-slot=dropdown-menu-radio-item]]:mt-1">
-                              <DropdownMenu.Group>
-                                <DropdownMenu.GroupLabel class="!px-1 !py-1">
-                                  {language.t("session.header.openIn")}
-                                </DropdownMenu.GroupLabel>
-                                <DropdownMenu.RadioGroup
-                                  class="mt-1"
-                                  value={current().id}
-                                  onChange={(value) => {
-                                    if (!OPEN_APPS.includes(value as OpenApp)) return
-                                    selectApp(value as OpenApp)
-                                  }}
-                                >
-                                  <For each={options()}>
-                                    {(o) => (
-                                      <DropdownMenu.RadioItem
-                                        value={o.id}
-                                        disabled={opening()}
-                                        onSelect={() => {
-                                          setMenu("open", false)
-                                          openDir(o.id)
-                                        }}
-                                      >
-                                        <div class="flex size-5 shrink-0 items-center justify-center [&_[data-component=app-icon]]:size-5">
-                                          <AppIcon id={o.icon} />
-                                        </div>
-                                        <DropdownMenu.ItemLabel>{o.label}</DropdownMenu.ItemLabel>
-                                        <DropdownMenu.ItemIndicator>
-                                          <Icon name="check-small" size="small" class="text-icon-weak" />
-                                        </DropdownMenu.ItemIndicator>
-                                      </DropdownMenu.RadioItem>
-                                    )}
-                                  </For>
-                                </DropdownMenu.RadioGroup>
-                              </DropdownMenu.Group>
-                              <DropdownMenu.Separator />
-                              <DropdownMenu.Item
-                                onSelect={() => {
-                                  setMenu("open", false)
-                                  copyPath()
-                                }}
-                              >
-                                <div class="flex size-5 shrink-0 items-center justify-center">
-                                  <Icon name={menu.copied ? "check" : "copy"} size="small" class="text-icon-weak" />
-                                </div>
-                                <DropdownMenu.ItemLabel>
-                                  {language.t("session.header.open.copyPath")}
-                                </DropdownMenu.ItemLabel>
-                              </DropdownMenu.Item>
-                            </DropdownMenu.Content>
-                          </DropdownMenu.Portal>
-                        </DropdownMenu>
-                      </div>
-                    </div>
-                  </Show>
-                </div>
-              </Show>
-              <Tooltip placement="bottom" value={language.t("status.popover.trigger")}>
-                <StatusPopover />
-              </Tooltip>
-              <div class="flex items-center gap-1">
-                <Show when={!platform.remoteMode}>
+                    <Icon size="normal" name={view().terminal.opened() ? "terminal-active" : "terminal"} />
+                  </Button>
+                </TooltipKeybind>
+
+                <Show when={browserApi()}>
                   <TooltipKeybind
-                    title={language.t("command.terminal.toggle")}
-                    keybind={command.keybind("terminal.toggle")}
+                    title={language.t("command.browser.toggle")}
+                    keybind={command.keybind("browser.toggle")}
                   >
                     <Button
                       variant="ghost"
-                      class="group/terminal-toggle titlebar-icon w-8 h-8 p-0 box-border shrink-0"
-                      onClick={toggleTerminal}
-                      aria-label={language.t("command.terminal.toggle")}
-                      aria-expanded={view().terminal.opened()}
-                      aria-controls="terminal-panel"
+                      class="group/browser-toggle titlebar-icon w-8 h-8 p-0 box-border shrink-0"
+                      onClick={() => view().browser.toggle()}
+                      aria-label={language.t("command.browser.toggle")}
+                      aria-expanded={view().browser.opened()}
+                      aria-controls="browser-panel"
                     >
-                      <Icon size="normal" name={view().terminal.opened() ? "terminal-active" : "terminal"} />
+                      <Icon size="normal" name={view().browser.opened() ? "globe-active" : "globe"} />
                     </Button>
                   </TooltipKeybind>
-
-                  <Show when={browserApi()}>
-                    <TooltipKeybind
-                      title={language.t("command.browser.toggle")}
-                      keybind={command.keybind("browser.toggle")}
-                    >
-                      <Button
-                        variant="ghost"
-                        class="group/browser-toggle titlebar-icon w-8 h-8 p-0 box-border shrink-0"
-                        onClick={() => view().browser.toggle()}
-                        aria-label={language.t("command.browser.toggle")}
-                        aria-expanded={view().browser.opened()}
-                        aria-controls="browser-panel"
-                      >
-                        <Icon size="normal" name={view().browser.opened() ? "globe-active" : "globe"} />
-                      </Button>
-                    </TooltipKeybind>
-                  </Show>
                 </Show>
+              </Show>
 
-                <SessionPanelMenu
-                  panels={[
-                    {
-                      id: "fileTree",
-                      icon: "file-tree",
-                      opened: () => layout.fileTree.opened() && !(singlePanel() && layout.rightPanel.wide()),
-                      toggle: () => {
-                        if (singlePanel() && layout.rightPanel.wide()) {
-                          layout.rightPanel.select("none")
-                          layout.fileTree.open()
-                          return
-                        }
-                        layout.fileTree.toggle()
-                      },
+              <SessionPanelMenu
+                panels={[
+                  {
+                    id: "fileTree",
+                    icon: "file-tree",
+                    opened: () => layout.fileTree.opened() && !(singlePanel() && layout.rightPanel.wide()),
+                    toggle: () => {
+                      if (singlePanel() && layout.rightPanel.wide()) {
+                        layout.rightPanel.select("none")
+                        layout.fileTree.open()
+                        return
+                      }
+                      layout.fileTree.toggle()
                     },
-                    {
-                      id: "filePreview",
-                      icon: "file",
-                      opened: () => view().filePreview.opened(),
-                      toggle: () => view().filePreview.toggle(),
-                    },
-                    {
-                      id: "review",
-                      icon: "review",
-                      opened: () => view().reviewPanel.opened(),
-                      toggle: () => view().reviewPanel.toggle(),
-                    },
-                    ...(!platform.remoteMode && server.isLocal() && platform.gitStatus
-                      ? [
-                          {
-                            id: "git",
-                            icon: "branch",
-                            opened: () => layout.rightPanel.active() === "git",
-                            toggle: () => layout.rightPanel.toggle("git"),
-                          } as const,
-                        ]
-                      : []),
-                  ]}
-                />
-              </div>
+                  },
+                  {
+                    id: "filePreview",
+                    icon: "file",
+                    opened: () => view().filePreview.opened(),
+                    toggle: () => view().filePreview.toggle(),
+                  },
+                  {
+                    id: "review",
+                    icon: "review",
+                    opened: () => view().reviewPanel.opened(),
+                    toggle: () => view().reviewPanel.toggle(),
+                  },
+                  ...(!platform.remoteMode && server.isLocal() && platform.gitStatus
+                    ? [
+                        {
+                          id: "git",
+                          icon: "branch",
+                          opened: () => layout.rightPanel.active() === "git",
+                          toggle: () => layout.rightPanel.toggle("git"),
+                        } as const,
+                      ]
+                    : []),
+                ]}
+              />
             </div>
-          </Portal>
-        )}
-      </Show>
-    </>
+          </div>
+        </Portal>
+      )}
+    </Show>
   )
 }

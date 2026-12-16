@@ -4,23 +4,13 @@ import { DropdownMenu } from "@opencode-ai/ui/dropdown-menu"
 import { Icon } from "@opencode-ai/ui/icon"
 import { Spinner } from "@opencode-ai/ui/spinner"
 import { showToast } from "@opencode-ai/ui/toast"
-import { createEffect, createMemo, For, Show } from "solid-js"
+import { createMemo, For, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
 import { useServer } from "@/context/server"
-import { apps, editor, getOpenPlan, type OpenApp, type OS } from "@/components/session/open-app"
-import { Persist, persisted } from "@/utils/persist"
-
-const detectOS = (platform: ReturnType<typeof usePlatform>): OS => {
-  if (platform.platform === "desktop" && platform.os) return platform.os
-  if (typeof navigator !== "object") return "unknown"
-  const value = navigator.platform || navigator.userAgent
-  if (/Mac/i.test(value)) return "macos"
-  if (/Win/i.test(value)) return "windows"
-  if (/Linux/i.test(value)) return "linux"
-  return "unknown"
-}
+import { editor, getOpenPlan, type OpenApp } from "@/components/session/open-app"
+import { useOpenApps } from "@/context/open-apps"
 
 const dirname = (target: string) => {
   const idx = Math.max(target.lastIndexOf("/"), target.lastIndexOf("\\"))
@@ -31,57 +21,11 @@ export function OpenInApp(props: { path: string | undefined; logPrefix?: string 
   const language = useLanguage()
   const platform = usePlatform()
   const server = useServer()
-  const os = createMemo(() => detectOS(platform))
-  const [exists, setExists] = createStore<Partial<Record<OpenApp, boolean>>>({ finder: true })
-  const [prefs, setPrefs] = persisted(Persist.global("open.app"), createStore({ app: "finder" as OpenApp }))
+  const { options: openOptions, installedPreference: current, select } = useOpenApps()
   const [openRequest, setOpenRequest] = createStore({ app: undefined as OpenApp | undefined })
-  const appList = createMemo(() => apps(os()))
-  const openOptions = createMemo(() => {
-    const fileManager =
-      os() === "macos"
-        ? { label: "session.header.open.finder", icon: "finder" as const }
-        : os() === "windows"
-          ? { label: "session.header.open.fileExplorer", icon: "file-explorer" as const }
-          : { label: "session.header.open.fileManager", icon: "finder" as const }
-    return [
-      { id: "finder", label: language.t(fileManager.label), icon: fileManager.icon },
-      ...appList()
-        .filter((app) => exists[app.id])
-        .map((app) => ({ ...app, label: language.t(app.label) })),
-    ] as const
-  })
-  const current = createMemo(
-    () =>
-      openOptions().find((option) => option.id === prefs.app) ??
-      openOptions()[0] ??
-      ({ id: "finder", label: language.t("session.header.open.fileManager"), icon: "finder" } as const),
-  )
   const canOpen = createMemo(() => platform.platform === "desktop" && !!platform.openPath && server.isLocal())
   const opening = createMemo(() => openRequest.app !== undefined)
   const prefix = () => props.logPrefix ?? "open-in-app"
-
-  createEffect(() => {
-    if (platform.platform !== "desktop" || !platform.checkAppExists) return
-    const next = appList()
-    console.debug(`[${prefix()}] check-apps-start count=${next.length}`)
-    setExists(Object.fromEntries(next.map((app) => [app.id, undefined])) as Partial<Record<OpenApp, boolean>>)
-    void Promise.all(
-      next.map((app) =>
-        Promise.resolve(platform.checkAppExists?.(app.openWith))
-          .then((value) => Boolean(value))
-          .catch((error: unknown) => {
-            console.debug(
-              `[${prefix()}] check-app-error app=${app.id} message=${error instanceof Error ? error.message : String(error)}`,
-            )
-            return false
-          })
-          .then((ok) => [app.id, ok] as const),
-      ),
-    ).then((entries) => {
-      setExists(Object.fromEntries(entries) as Partial<Record<OpenApp, boolean>>)
-      console.debug(`[${prefix()}] check-apps-finish available=${entries.filter(([, ok]) => ok).length}`)
-    })
-  })
 
   const openWithApp = (app: OpenApp) => {
     const target = props.path
@@ -94,7 +38,7 @@ export function OpenInApp(props: { path: string | undefined; logPrefix?: string 
       console.debug(`[${prefix()}] open-skipped reason=invalid-app app=${app}`)
       return
     }
-    setPrefs("app", app)
+    select(app)
     setOpenRequest("app", app)
     const plan = getOpenPlan(app, openOptions(), !!platform.openInEditor)
     const value = editor(app) ? target : dirname(target) || target

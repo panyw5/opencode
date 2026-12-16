@@ -5,9 +5,10 @@ import { Icon } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Spinner } from "@opencode-ai/ui/spinner"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
-import { For, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, For, on, onCleanup, onMount, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { useLanguage } from "@/context/language"
+import { useLayout } from "@/context/layout"
 import { usePlatform, type GitPanelStatus } from "@/context/platform"
 import { PanelCollapseButton } from "@/pages/session/panel-collapse-button"
 
@@ -30,15 +31,12 @@ const fromCheckbox = (event: MouseEvent) =>
 
 export function SessionGitPanel(props: { directory: string }) {
   const platform = usePlatform()
+  const layout = useLayout()
   const language = useLanguage()
   const t = language.t
-  const [form, setForm] = createStore({
-    message: "",
-    overrides: {} as Record<string, boolean>,
+  const [groups, setGroups] = createStore({
     trackedOpen: true,
     untrackedOpen: true,
-    busy: false,
-    notice: undefined as { text: string; error?: string } | undefined,
   })
   // Git status is panel-local UI state, not a resource that can suspend the route.
   const [status, setStatus] = createStore({
@@ -73,20 +71,38 @@ export function SessionGitPanel(props: { directory: string }) {
   onMount(() => void loadStatus("open"))
 
   const repo = () => status.repo
-  const selected = (file: Change) => form.overrides[`/${file.path}`] ?? !file.untracked
+  const gitForm = createMemo(() => {
+    const root = repo()?.root
+    if (!root) return
+    console.debug(`[session-git] bind form worktree=${root}`)
+    return layout.gitForm(root)
+  })
+  const form = () => gitForm()?.[0]
+  createEffect(
+    on(
+      () => form()?.busy,
+      (busy, previous) => {
+        if (previous && !busy) void loadStatus("refresh")
+      },
+    ),
+  )
+
+  const selected = (file: Change) => form()?.overrides[`/${file.path}`] ?? !file.untracked
   const files = () => repo()?.files ?? []
   const selectedFiles = () => files().filter(selected)
-  const available = () => !form.busy && !status.loading && status.error === undefined && !!repo()?.branch
-  const canCommit = () => available() && !!form.message.trim() && selectedFiles().length > 0
+  const available = () => !form()?.busy && !status.loading && status.error === undefined && !!repo()?.branch
+  const canCommit = () => available() && !!form()?.message.trim() && selectedFiles().length > 0
   const canPush = () => available() && !!repo()?.upstream
   const refresh = () => {
-    if (!status.loading && !form.busy) void loadStatus("refresh")
+    if (!status.loading && !form()?.busy) void loadStatus("refresh")
   }
 
   const run = async (mode: "commit" | "commitPush" | "push") => {
     if ((mode !== "push" && !canCommit()) || (mode !== "commit" && !canPush())) return
     const current = repo()
-    if (!current?.branch || !platform.gitCommit || !platform.gitPush) return
+    const draft = gitForm()
+    if (!current?.branch || !draft || !platform.gitCommit || !platform.gitPush) return
+    const [form, setForm] = draft
     const branch = current.branch
     const upstream = current.upstream
     const message = form.message.trim()
@@ -97,18 +113,15 @@ export function SessionGitPanel(props: { directory: string }) {
       if (mode !== "push") {
         await platform.gitCommit(props.directory, { paths, message, branch })
         committed = true
-        if (!disposed) {
-          setForm("message", "")
-          setForm("overrides", reconcile({}))
-        }
+        setForm("message", "")
+        setForm("overrides", reconcile({}))
+        console.debug(`[session-git] cleared committed form worktree=${current.root}`)
       }
       if (mode !== "commit" && upstream) await platform.gitPush(props.directory, { branch, upstream })
-      if (disposed) return
       setForm("notice", {
         text: mode === "commit" ? t("session.git.committed") : t("session.git.pushed", { upstream: upstream ?? "" }),
       })
     } catch (err) {
-      if (disposed) return
       setForm("notice", {
         text: committed
           ? t("session.git.pushAfterCommitError")
@@ -116,15 +129,14 @@ export function SessionGitPanel(props: { directory: string }) {
         error: err instanceof Error ? err.message : String(err),
       })
     } finally {
-      await loadStatus(mode)
-      if (!disposed) setForm("busy", false)
+      setForm("busy", false)
     }
   }
 
   const group = (untracked: boolean) => {
     const entries = () => files().filter((entry) => entry.untracked === untracked)
     const count = () => entries().filter(selected).length
-    const open = () => (untracked ? form.untrackedOpen : form.trackedOpen)
+    const open = () => (untracked ? groups.untrackedOpen : groups.trackedOpen)
     const name = () => t(untracked ? "session.git.untracked" : "session.git.tracked")
     return (
       <Show when={entries().length > 0}>
@@ -133,7 +145,7 @@ export function SessionGitPanel(props: { directory: string }) {
             class="mx-1 flex h-8 cursor-pointer select-none items-center gap-1.5 rounded-md px-1 text-12-medium text-text-weak hover:bg-[color-mix(in_srgb,var(--text-strong)_9%,transparent)]"
             onClick={(event) => {
               if (fromCheckbox(event)) return
-              setForm(untracked ? "untrackedOpen" : "trackedOpen", !open())
+              setGroups(untracked ? "untrackedOpen" : "trackedOpen", !open())
             }}
           >
             <span class="grid size-5 shrink-0 place-items-center text-icon-weak" aria-hidden="true">
@@ -145,9 +157,9 @@ export function SessionGitPanel(props: { directory: string }) {
               checked={count() === entries().length}
               indeterminate={count() > 0 && count() < entries().length}
               icon={count() > 0 && count() < entries().length ? indeterminateIcon : undefined}
-              disabled={form.busy}
+              disabled={form()?.busy}
               onChange={(checked) => {
-                setForm("overrides", (previous) => ({
+                gitForm()?.[1]("overrides", (previous) => ({
                   ...previous,
                   ...Object.fromEntries(entries().map((entry) => [`/${entry.path}`, checked])),
                 }))
@@ -175,16 +187,16 @@ export function SessionGitPanel(props: { directory: string }) {
                     class="mx-1 flex h-7 cursor-pointer items-center gap-2 rounded-md pl-7 pr-2 text-12-regular hover:bg-[color-mix(in_srgb,var(--text-strong)_9%,transparent)] focus-within:bg-[color-mix(in_srgb,var(--text-strong)_9%,transparent)]"
                     title={entry.path}
                     onClick={(event) => {
-                      if (fromCheckbox(event) || form.busy) return
-                      setForm("overrides", `/${entry.path}`, !selected(entry))
+                      if (fromCheckbox(event) || form()?.busy) return
+                      gitForm()?.[1]("overrides", `/${entry.path}`, !selected(entry))
                     }}
                   >
                     <Checkbox
                       hideLabel
                       style={{ gap: "0" }}
                       checked={selected(entry)}
-                      disabled={form.busy}
-                      onChange={(checked) => setForm("overrides", `/${entry.path}`, checked)}
+                      disabled={form()?.busy}
+                      onChange={(checked) => gitForm()?.[1]("overrides", `/${entry.path}`, checked)}
                     >
                       {entry.path}
                     </Checkbox>
@@ -211,7 +223,7 @@ export function SessionGitPanel(props: { directory: string }) {
   return (
     <div
       data-component="session-git-panel"
-      aria-busy={status.loading || form.busy}
+      aria-busy={status.loading || form()?.busy}
       class="flex size-full min-h-0 min-w-0 flex-col bg-background-base"
     >
       <header class="shrink-0 pt-2">
@@ -228,7 +240,7 @@ export function SessionGitPanel(props: { directory: string }) {
               variant="ghost"
               class="h-7 w-7 shrink-0"
               aria-label={t("session.git.refresh")}
-              disabled={status.loading || form.busy}
+              disabled={status.loading || form()?.busy}
               onClick={refresh}
             />
           </Tooltip>
@@ -288,7 +300,7 @@ export function SessionGitPanel(props: { directory: string }) {
 
       <Show when={repo()}>
         <footer class="shrink-0 px-3 pb-3 pt-1">
-          <Show when={form.notice}>
+          <Show when={form()?.notice}>
             {(notice) => (
               <div
                 role={notice().error ? "alert" : "status"}
@@ -311,9 +323,9 @@ export function SessionGitPanel(props: { directory: string }) {
               aria-label={t("session.git.message")}
               placeholder={t("session.git.message")}
               class="block h-20 w-full resize-none bg-transparent px-1 py-0.5 text-13-regular text-text-strong outline-none placeholder:text-text-weak"
-              value={form.message}
-              disabled={form.busy || !repo()?.branch}
-              onInput={(event) => setForm("message", event.currentTarget.value)}
+              value={form()?.message ?? ""}
+              disabled={form()?.busy || !repo()?.branch}
+              onInput={(event) => gitForm()?.[1]("message", event.currentTarget.value)}
               onKeyDown={(event) => {
                 if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.isComposing) return
                 event.preventDefault()
@@ -322,7 +334,7 @@ export function SessionGitPanel(props: { directory: string }) {
               }}
             />
             <div class="mt-1.5 flex flex-wrap items-center justify-end gap-2">
-              <Show when={form.busy}>
+              <Show when={form()?.busy}>
                 <Spinner class="mr-auto" />
               </Show>
               <Button
