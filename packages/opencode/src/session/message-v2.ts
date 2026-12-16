@@ -665,7 +665,7 @@ function hydrate(rows: (typeof MessageTable.$inferSelect)[]) {
 
 function providerMeta(metadata: Record<string, any> | undefined) {
   if (!metadata) return undefined
-  const { providerExecuted: _, fileChanges: _fileChanges, ...rest } = metadata
+  const { providerExecuted: _, fileChanges: _fileChanges, historical: _historical, ...rest } = metadata
   return Object.keys(rest).length > 0 ? rest : undefined
 }
 
@@ -919,6 +919,9 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
           })
         if (part.type === "tool") {
           toolNames.add(part.tool)
+          if (!differentModel && part.metadata?.historical !== undefined) {
+            yield* log.debug("excluding historical flag from tool provider metadata", { partID: part.id })
+          }
           if (part.state.status === "completed") {
             const outputText = part.state.time.compacted
               ? "[Old tool result content cleared]"

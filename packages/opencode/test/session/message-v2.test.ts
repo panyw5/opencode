@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { APICallError } from "ai"
+import { APICallError, modelMessageSchema } from "ai"
 import { MessageV2 } from "../../src/session/message-v2"
 import { ProviderTransform } from "@/provider/transform"
 import type { Provider } from "@/provider/provider"
@@ -405,6 +405,7 @@ describe("session.message-v2.toModelMessage", () => {
             },
             metadata: {
               openai: { tool: "meta" },
+              historical: true,
               fileChanges: [{ before: "private baseline", after: "private output" }],
             },
           },
@@ -412,7 +413,9 @@ describe("session.message-v2.toModelMessage", () => {
       },
     ]
 
-    expect(await MessageV2.toModelMessages(input, imageModel)).toStrictEqual([
+    const messages = await MessageV2.toModelMessages(input, imageModel)
+    expect(messages.every((message) => modelMessageSchema.safeParse(message).success)).toBe(true)
+    expect(messages).toStrictEqual([
       {
         role: "user",
         content: [{ type: "text", text: "run tool" }],
