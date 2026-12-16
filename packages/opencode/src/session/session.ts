@@ -47,13 +47,14 @@ import { LocationID, ProjectID } from "../project/schema"
 import { ProjectTaskID } from "../project-task/schema"
 import { WorkspaceID } from "../control-plane/schema"
 import { SessionID, MessageID, PartID } from "./schema"
+import * as RunScope from "./run-scope"
 import { removeSessionArtifacts } from "./presentation"
 import { ModelID, ProviderID } from "@/provider/schema"
 
 import type { Provider } from "@/provider/provider"
 import { Permission } from "@/permission"
 import { Global } from "@opencode-ai/core/global"
-import { Effect, Layer, Option, Context, Schema, Types } from "effect"
+import { Cause, Context, Effect, Exit, Layer, Option, Schema, Types } from "effect"
 import { NonNegativeInt, optionalOmitUndefined } from "@opencode-ai/core/schema"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { ExternalSession } from "./external-schema"
@@ -721,6 +722,7 @@ export const layer: Layer.Layer<
         slug: Slug.create(),
         version: InstallationVersion,
         projectID: ctx.project.id,
+        locationID: ctx.location.id,
         directory: input.directory,
         path: input.path,
         workspaceID: input.workspaceID,
@@ -743,7 +745,22 @@ export const layer: Layer.Layer<
       }
       log.info("created", result)
 
-      yield* sync.run(Event.Created, { sessionID: result.id, info: result })
+      const created = yield* Effect.exit(sync.run(Event.Created, { sessionID: result.id, info: result }))
+      if (Exit.isFailure(created)) {
+        const duplicate =
+          input.id !== undefined &&
+          /SQLITE_CONSTRAINT_(?:PRIMARYKEY|UNIQUE)|UNIQUE constraint failed:\s*session\.id\b/i.test(
+            Cause.pretty(created.cause),
+          )
+        if (duplicate) {
+          const existing = yield* db((d) => d.select().from(SessionTable).where(eq(SessionTable.id, result.id)).get())
+          if (existing) {
+            log.info("create.idempotent-race", { sessionID: result.id })
+            return fromRow({ ...existing, location_id: existing.location_id ?? ctx.location.id })
+          }
+        }
+        return yield* Effect.failCause(created.cause)
+      }
       yield* db((database) =>
         database
           .update(SessionTable)
@@ -1140,10 +1157,6 @@ export const layer: Layer.Layer<
     })
 
     const messages: Interface["messages"] = Effect.fn("Session.messages")(function* (input) {
-      yield* finalizeOrphanedAssistantInner(input.sessionID, new Set(), {
-        staleAfterMs: ORPHANED_ASSISTANT_STALE_AFTER_MS,
-      })
-
       if (input.limit) {
         return (yield* MessageV2.page({ sessionID: input.sessionID, limit: input.limit })).items
       }
@@ -1312,10 +1325,11 @@ export const layer: Layer.Layer<
           if (child) linkedChildren.set(part.id, child)
         }
 
-        yield* Effect.forEach(childCandidates, (child) => finalizeOrphanedAssistantInner(child.id, visited, options), {
-          concurrency: "unbounded",
-          discard: true,
-        })
+        yield* Effect.forEach(
+          childCandidates,
+          (child) => RunScope.recover(child.id, finalizeOrphanedAssistantInner(child.id, visited, options)),
+          { concurrency: "unbounded", discard: true },
+        )
 
         for (const part of message.parts) {
           if (!isActiveTool(part)) continue
@@ -1365,7 +1379,7 @@ export const layer: Layer.Layer<
     const finalizeOrphanedAssistant: Interface["finalizeOrphanedAssistant"] = Effect.fn(
       "Session.finalizeOrphanedAssistant",
     )(function* (sessionID, options) {
-      yield* finalizeOrphanedAssistantInner(sessionID, new Set(), options ?? {})
+      yield* RunScope.recover(sessionID, finalizeOrphanedAssistantInner(sessionID, new Set(), options ?? {}))
     })
 
     return Service.of({

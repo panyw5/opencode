@@ -18,7 +18,7 @@ if (!storage().getItem("settings.v3")) {
   storage().setItem("settings.v3", JSON.stringify({ assistant: { model: { providerID: "qa", modelID: "qa-model" } } }))
 }
 const platform: Platform = {
-  platform: "desktop",
+  platform: params.has("web") ? "web" : "desktop",
   os: "macos",
   openLink: () => {},
   restart: async () => {},

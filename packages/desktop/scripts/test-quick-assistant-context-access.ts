@@ -273,6 +273,20 @@ try {
   await received("QA_OK_TRANSCRIPT")
   assert.match(lastToolResult, /QA_SOURCE_TRANSCRIPT/)
   const contextBlock = `${panel} [data-component="quick-assistant-context"]`
+  const userCopy = `${panel} [data-role="user"]:has([data-component="quick-assistant-context"]) button[aria-label="Copy message"]`
+  const copied = await cdp.evaluate<string>(`(() => {
+    let text;
+    const clipboard = navigator.clipboard;
+    clipboard.writeText = async (value) => { text = value; };
+    try {
+      document.querySelector(${JSON.stringify(userCopy)}).click();
+      return text;
+    } finally {
+      delete clipboard.writeText;
+    }
+  })()`)
+  assert.equal(copied, "QA_TRANSCRIPT")
+  console.log("[context-access-qa] user copy excludes linked context")
   const inspectContext = () =>
     cdp!.evaluate<{
       width: number
@@ -291,8 +305,37 @@ try {
       })()`,
     )
   try {
-    for (const width of [1728, 430]) {
+    await cdp.evaluate(`window.dispatchEvent(new CustomEvent('opencode:presentation-source', {
+      detail: {sessionID: ${JSON.stringify(sourceID)}, path: 'fixture.txt'}
+    }))`)
+    const viewer = '[data-slot="file-preview-actions-layer"]'
+    const timeline = '[data-slot="timeline-keepalive-slot"][data-active="true"]'
+    await rendered(visible(viewer), "file preview mounted")
+    await rendered(visible(timeline), "source timeline mounted")
+    await cdp.evaluate(`(() => {
+      document.querySelector('${viewer}').dataset.qaOriginal = 'viewer';
+      document.querySelector('${timeline}').dataset.qaOriginal = 'timeline';
+    })()`)
+    for (const width of [1728, 430, 768, 767, 1728]) {
       await cdp.call("Emulation.setDeviceMetricsOverride", { width, height: 1000, deviceScaleFactor: 1, mobile: false })
+      const narrow = width < 768
+      await rendered(
+        `!!document.querySelector('[data-slot="session-mobile-tabs"]') === ${narrow} && window.innerWidth === ${width}`,
+        `layout at ${width}px`,
+      )
+      assert.equal(await cdp.evaluate(`document.querySelector('[data-qa-original="viewer"]')?.isConnected`), true)
+      assert.equal(
+        await cdp.evaluate(`getComputedStyle(document.querySelector('#session-side-panel')).display === 'none'`),
+        narrow,
+      )
+      if (narrow) {
+        await click('[data-slot="session-mobile-tabs"] [data-value="changes"] button')
+        assert.equal(await cdp.evaluate(`document.querySelector('[data-qa-original="timeline"]')?.inert`), true)
+        await click('[data-slot="session-mobile-tabs"] [data-value="session"] button')
+      }
+      assert.equal(await cdp.evaluate(`document.querySelector('${timeline}')?.dataset.qaOriginal`), "timeline")
+      console.log(`[context-access-qa] original viewer and timeline retained width=${width}`)
+      if (width !== 1728 && width !== 430) continue
       const compact = await wait(async () => {
         const box = await inspectContext()
         return box.available <= width && box.width > 0 ? box : undefined
@@ -517,6 +560,24 @@ try {
   const logs = await Bun.file(join(scratch, "sidecar-errors.log")).text()
   assert.match(logs, /linked project read authorized/)
   assert.match(logs, /session transcript read completed/)
+  // Web has no background tab cache. Changes must suspend the current view
+  // even when nothing else would retain it.
+  await cdp.call("Emulation.setDeviceMetricsOverride", {
+    width: 900,
+    height: 1000,
+    deviceScaleFactor: 1,
+    mobile: false,
+  })
+  await cdp.call("Page.navigate", { url: `${url}&web` })
+  const mobile = '[data-slot="session-mobile-tabs"]'
+  await rendered(`location.search.includes('&web') && ${visible(mobile)}`, "web mobile layout")
+  await rendered(visible('[data-slot="timeline-keepalive-slot"][data-active="true"]'), "web timeline")
+  await cdp.evaluate(`document.querySelector('[data-slot="timeline-keepalive-slot"]').dataset.qaOriginal = 'web'`)
+  for (const tab of ["changes", "session", "changes", "session"]) {
+    await click(`${mobile} [data-value="${tab}"] button`)
+    assert.equal(await cdp.evaluate(`document.querySelector('[data-qa-original="web"]')?.inert`), tab === "changes")
+  }
+  console.log("[context-access-qa] web changes tab retained the original timeline")
   console.log(`[context-access-qa] PASS; backend logs verified; artifacts=${scratch}`)
 } catch (error) {
   if (cdp) {

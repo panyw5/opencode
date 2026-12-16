@@ -1,11 +1,11 @@
 import { Platform, usePlatform } from "@/context/platform"
-import { makePersisted, type AsyncStorage, type SyncStorage } from "@solid-primitives/storage"
+import { type AsyncStorage, type SyncStorage } from "@solid-primitives/storage"
 import { checksum } from "@opencode-ai/core/util/encode"
 import { Path, isWindowsDrivePath, isWindowsUNCPath, type PathContext } from "@opencode-ai/core/util/path"
 import { createSignal, getOwner, onCleanup, type Accessor } from "solid-js"
-import { unwrap, type SetStoreFunction, type Store } from "solid-js/store"
+import { reconcile, unwrap, type SetStoreFunction, type Store } from "solid-js/store"
 
-type InitType = Promise<string> | string | null
+type InitType = Promise<string | null> | string | null
 type PersistedWithReady<T> = [
   Store<T>,
   SetStoreFunction<T>,
@@ -194,6 +194,13 @@ function clearMigrationStoreKeys() {
 
 function snapshot(value: unknown) {
   return JSON.parse(JSON.stringify(unwrap(value))) as unknown
+}
+
+// structuredClone keeps `undefined` keys (a store "delete"), unlike a JSON round-trip.
+// Functions (updaters, produce, reconcile) cannot be cloned and are queued as is.
+function queuedArg(arg: unknown) {
+  if (arg === null || typeof arg !== "object") return arg
+  return structuredClone(unwrap(arg))
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -510,8 +517,10 @@ export function persisted<T>(
     })
   }
 
-  const defaults = snapshot(store[0])
+  const [state, setStateRaw] = store
+  const defaults = snapshot(state)
   const legacy = config.legacy ?? []
+  let dirtyOnInit = false
 
   const isDesktop = platform.platform === "desktop" && !!platform.storage
 
@@ -541,7 +550,7 @@ export function persisted<T>(
               current.removeItem(key)
               return null
             }
-            if (raw !== next) current.setItem(key, next)
+            if (raw !== next) dirtyOnInit = true
             return next
           }
 
@@ -554,7 +563,7 @@ export function persisted<T>(
               legacyStore.removeItem(legacyKey)
               continue
             }
-            current.setItem(key, next)
+            dirtyOnInit = true
             legacyStore.removeItem(legacyKey)
             return next
           }
@@ -602,7 +611,7 @@ export function persisted<T>(
             await current.removeItem(key).catch(() => undefined)
             return null
           }
-          if (raw !== next) await current.setItem(key, next)
+          if (raw !== next) dirtyOnInit = true
           return next
         }
 
@@ -636,8 +645,7 @@ export function persisted<T>(
         const next = mergeMigrated(migrated.map((item) => item.value))
         if (next === undefined) return null
         const serialized = JSON.stringify(next)
-        invalidateMigrationStoreKeys(resolvedStorage)
-        await current.setItem(key, serialized)
+        dirtyOnInit = true
         persistDebug("legacy-migrated", {
           directory: config.directory,
           fromStorage: migrated.map((item) => `${item.name}:${item.legacyKey}`),
@@ -660,27 +668,104 @@ export function persisted<T>(
     return api
   })()
 
-  const [state, setState, init] = makePersisted(store, { name: config.key, storage })
+  let phase: "loading" | "ready" | "failed" = isDesktop ? "loading" : "ready"
+  const pre: unknown[][] = []
+  const apply = setStateRaw as (...args: unknown[]) => void
 
-  const isAsync = init instanceof Promise
   // Signal-based readiness: a createResource read inside JSX/memos (e.g.
-  // `<Show when={prompt.ready()}>` or `<Show when={terminal.ready()}>`)
-  // suspends @solidjs/router's startTransition until desktop IPC resolves,
-  // stalling both route commit and tab highlight on uncached sessions.
-  const [ready, setReady] = createSignal(!isAsync)
-  if (isAsync) {
-    let alive = true
-    if (getOwner()) onCleanup(() => (alive = false))
-    void init
+  // `<Show when={terminal.ready()}>`) suspends @solidjs/router's
+  // startTransition until desktop IPC resolves, stalling route commit and
+  // tab highlight on uncached sessions.
+  const [ready, setReady] = createSignal(!isDesktop)
+  let alive = true
+  if (getOwner()) onCleanup(() => (alive = false))
+
+  const fail = (error: unknown) => {
+    phase = "failed"
+    pre.length = 0
+    console.warn(
+      `[persist] init/write failed; writes locked key=${config.key} error=${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+
+  // Capture each value immediately while serializing asynchronous disk writes.
+  let pendingWrite = Promise.resolve()
+  const flush = () => {
+    const value = JSON.stringify(unwrap(state))
+    if (!isDesktop) {
+      ;(storage as SyncStorage).setItem(config.key, value)
+      return
+    }
+    pendingWrite = pendingWrite
+      .then(async () => {
+        if (phase !== "failed") await (storage as AsyncStorage).setItem(config.key, value)
+      })
+      .catch(fail)
+    return pendingWrite
+  }
+
+  const setState = ((...args: unknown[]) => {
+    // Object args become live store state, and hydrate's reconcile rewrites them
+    // in place; queue a copy so the replay carries the value as written.
+    if (phase === "loading") pre.push(args.map(queuedArg))
+    apply(...args)
+    if (phase === "failed") {
+      persistDebug("write-blocked", { key: config.key, phase })
+      return
+    }
+    if (phase !== "ready") return
+    try {
+      void flush()
+    } catch (error) {
+      fail(error)
+    }
+  }) as SetStoreFunction<T>
+
+  const hydrate = (raw: string | null) => {
+    const count = pre.length
+    if (raw !== null) {
+      setStateRaw(reconcile(JSON.parse(raw) as T))
+    } else if (count > 0) {
+      // Reset to defaults before replaying so functional updates during loading execute once.
+      setStateRaw(reconcile(snapshot(defaults) as T))
+    }
+    if (count > 0) {
+      persistDebug("pre-replay", { key: config.key, count })
+      for (const args of pre) apply(...args)
+      pre.length = 0
+    }
+    phase = "ready"
+    if (count > 0 || dirtyOnInit) {
+      persistDebug("init-flush", { key: config.key, count, dirtyOnInit })
+      return flush()
+    }
+  }
+
+  let init: InitType
+  if (isDesktop) {
+    init = Promise.resolve()
+      .then(() => (storage as AsyncStorage).getItem(config.key))
+      .then(async (raw) => {
+        await hydrate(raw)
+        return raw
+      })
       .catch((error) => {
-        console.warn(
-          `[persist] init failed key=${config.key} error=${error instanceof Error ? error.message : String(error)}`,
-        )
+        fail(error)
+        return null
       })
       .finally(() => {
         if (!alive) return
         setReady(true)
       })
+  } else {
+    let raw: string | null = null
+    try {
+      raw = (storage as SyncStorage).getItem(config.key)
+      hydrate(raw)
+    } catch (error) {
+      fail(error)
+    }
+    init = raw
   }
 
   return [
@@ -688,7 +773,7 @@ export function persisted<T>(
     setState,
     init,
     Object.assign(() => ready(), {
-      promise: isAsync ? init : undefined,
+      promise: isDesktop ? (init as Promise<string | null>) : undefined,
     }),
   ]
 }

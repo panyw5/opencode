@@ -112,6 +112,9 @@ export const dict = {
   "ui.presentation.openPreview": "打开文件预览",
   "ui.presentation.loadError": "无法加载预览",
   "ui.presentation.retry": "重试",
+  "ui.presentation.save": "保存",
+  "ui.presentation.saveError": "无法保存图片",
+  "ui.presentation.group": "已呈现图片组",
   "ui.diagram.title": "图表",
   "ui.diagram.renderError": "无法渲染图表",
   "ui.diagram.zoomIn": "放大",
@@ -190,6 +193,7 @@ export const dict = {
   "ui.messagePart.reasoning.thought": "思考完成",
 
   "ui.messagePart.questions.dismissed": "问题已忽略",
+  "ui.messagePart.questions.timedOut": "已超时",
   "ui.messagePart.compaction": "会话已压缩",
   "ui.messagePart.context.read.one": "{{count}} 次读取",
   "ui.messagePart.context.read.other": "{{count}} 次读取",
@@ -220,6 +224,8 @@ export const dict = {
   "ui.imagePreview.zoomOut": "缩小",
   "ui.imagePreview.reset": "重置缩放",
   "ui.imagePreview.save": "保存",
+  "ui.imagePreview.previous": "上一张图片",
+  "ui.imagePreview.next": "下一张图片",
   "ui.scrollView.ariaLabel": "可滚动内容",
 
   "ui.tool.read": "读取",

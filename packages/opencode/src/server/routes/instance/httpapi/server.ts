@@ -109,6 +109,7 @@ import { presentationHandlers } from "./handlers/presentation"
 import { instanceContextLayer, instanceRouterMiddleware } from "./middleware/instance-context"
 import { workspaceRouterMiddleware, workspaceRoutingLayer } from "./middleware/workspace-routing"
 import { disposeMiddleware } from "./lifecycle"
+import * as RunMonitor from "@/session/run-monitor"
 import { memoMap } from "@opencode-ai/core/effect/memo-map"
 import { compressionLayer } from "./middleware/compression"
 import { corsVaryFix } from "./middleware/cors-vary"
@@ -277,6 +278,7 @@ export function createRoutes(
       SessionHistory.defaultLayer,
       SessionCompaction.defaultLayer,
       SessionPrompt.defaultLayer,
+      RunMonitor.defaultLayer,
       SessionChannel.defaultLayer,
       SessionRevert.defaultLayer,
       SessionShare.defaultLayer,

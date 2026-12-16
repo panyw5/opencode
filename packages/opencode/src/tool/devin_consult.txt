@@ -1,8 +1,8 @@
 - Delegate implementation, debugging, review, research, or verification work to the local Devin CLI.
 - Use when a locally authenticated Devin session is useful as an independent agent.
-- Devin can inspect and edit files, execute shell commands, use network tools, and return its response to the current agent.
+- Defaults to read-only. Request workspace-write for edits. Both modes use Devin's normal permission mode and respect workspace trust. The requested scope is a prompt instruction. Headless Devin may block actions requiring its approval.
 - Uses the `devin` executable and ~/.config/devin configuration configured in Settings > External Agents.
-- Runs `devin -p` headless with the dangerous permission mode; only a zero exit code and a non-empty printed response count as success. Interrupted, limited, refused, incomplete, and failed turns retain diagnostics instead of becoming normal answers.
+- Runs `devin -p` headless. A zero exit code and non-empty printed response are required for success. Interrupted, limited, refused, incomplete, and failed turns retain diagnostics.
 
 Result handoff:
   - Successful calls include a versioned `external_consultation` block with the OpenCode child `task_id`, summary previews, and intervention flags. The task_id is not the Devin native session_id.

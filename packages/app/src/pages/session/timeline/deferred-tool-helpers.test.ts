@@ -129,4 +129,27 @@ describe("tool hydration cache", () => {
     expect(isToolPartHydrated(upgradedKey)).toBe(true)
     clearToolPartHydration()
   })
+
+  test("group expansion marks survive unmount, release on collapse, and never downgrade user marks", () => {
+    clearToolPartHydration()
+    const groupKey = toolHydrationKey("ses_a", "part_group")
+    const userKey = toolHydrationKey("ses_a", "part_user_in_group")
+
+    markToolPartHydrated(groupKey, "group")
+    markToolPartHydrated(userKey, "user")
+    markToolPartHydrated(userKey, "group")
+    // A viewport pass must not weaken the group mark.
+    markToolPartHydrated(groupKey, "viewport")
+
+    // Row unmount (scrolled away inside an open group) keeps the group mark.
+    releaseToolPartHydration(groupKey)
+    expect(isToolPartHydrated(groupKey)).toBe(true)
+
+    // Collapsing the group drops group marks only.
+    releaseToolPartHydration(groupKey, "group")
+    releaseToolPartHydration(userKey, "group")
+    expect(isToolPartHydrated(groupKey)).toBe(false)
+    expect(isToolPartHydrated(userKey)).toBe(true)
+    clearToolPartHydration()
+  })
 })

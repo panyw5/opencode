@@ -147,6 +147,29 @@ describe("collectSessionChildAgentEntries", () => {
     ])
   })
 
+  test("omits the advisor prefix from external child titles while keeping the agent badge", () => {
+    const externalChild = (advisor: "kiro" | "antigravity", title: string, created: number): Session => ({
+      ...session({ id: `ses_${advisor}`, parentID: "ses_parent", title, agent: advisor, created }),
+      external: { advisor, sourceMessageID: "msg_1", sourcePartID: "prt_1", callID: "call_1", historical: false },
+    })
+    const entries = collectSessionChildAgentEntries({
+      sessionID: "ses_parent",
+      messages: [],
+      parts: {},
+      sessions: [
+        externalChild("kiro", "kiro: 只读审计", 10),
+        externalChild("antigravity", "antigravity: 审查 OpenCode: 前端", 20),
+        session({ id: "ses_local", parentID: "ses_parent", title: "kiro: 本地任务标题", agent: "kiro", created: 30 }),
+      ],
+    })
+
+    expect(entries.map(({ title, agent }) => ({ title, agent }))).toEqual([
+      { title: "只读审计", agent: "kiro" },
+      { title: "审查 OpenCode: 前端", agent: "antigravity" },
+      { title: "kiro: 本地任务标题", agent: "kiro" },
+    ])
+  })
+
   test("does not duplicate a direct child session already represented by a task tool", () => {
     const message = assistant({ id: "msg_1", sessionID: "ses_parent", created: 10 })
     const entries = collectSessionChildAgentEntries({

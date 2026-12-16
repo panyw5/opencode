@@ -157,6 +157,17 @@ const api: ElectronAPI = {
     startServer: (id) => ipcRenderer.invoke("wsl-servers-start", id),
   },
   sshServers: {
+    listKeys: () => ipcRenderer.invoke("ssh-keys-list"),
+    generateKey: (label) => ipcRenderer.invoke("ssh-keys-generate", label),
+    removeKey: (id) => ipcRenderer.invoke("ssh-keys-remove", id),
+    connectOnce: (input) => ipcRenderer.invoke("ssh-connect-once", input),
+    installKey: (input, id) => ipcRenderer.invoke("ssh-keys-install", input, id),
+    answerAuthPrompt: (id, answer) => ipcRenderer.invoke("ssh-auth-answer", id, answer),
+    onAuthPrompt: (cb) => {
+      const listener = (_: unknown, prompt: Parameters<typeof cb>[0]) => cb(prompt)
+      ipcRenderer.on("ssh-auth-prompt", listener)
+      return () => { ipcRenderer.removeListener("ssh-auth-prompt", listener) }
+    },
     getState: () => ipcRenderer.invoke("ssh-servers-get-state"),
     subscribe: (cb) => {
       const handler = (_: unknown, event: unknown) => cb(event as any)
@@ -170,9 +181,15 @@ const api: ElectronAPI = {
     probeHost: (target) => ipcRenderer.invoke("ssh-servers-probe-host", target),
     probeOpencode: (target) => ipcRenderer.invoke("ssh-servers-probe-opencode", target),
     installOpencode: (target) => ipcRenderer.invoke("ssh-servers-install-opencode", target),
-    addServer: (target, autoStart) => ipcRenderer.invoke("ssh-servers-add", target, autoStart),
+    addServer: (input, autoStart) => ipcRenderer.invoke("ssh-servers-add", input, autoStart),
+    updateServer: (id, input) => ipcRenderer.invoke("ssh-servers-update", id, input),
     removeServer: (id) => ipcRenderer.invoke("ssh-servers-remove", id),
     startServer: (id) => ipcRenderer.invoke("ssh-servers-start", id),
+    stopServer: (id) => ipcRenderer.invoke("ssh-servers-stop", id),
+    stopRemote: (id) => ipcRenderer.invoke("ssh-servers-stop-remote", id),
+    restartRemote: (id) => ipcRenderer.invoke("ssh-servers-restart-remote", id),
+    testConnection: (input) => ipcRenderer.invoke("ssh-servers-test", input),
+    homeDirectory: (target) => ipcRenderer.invoke("ssh-servers-home", target),
     listRemoteDirectory: (target, path) => ipcRenderer.invoke("ssh-servers-list-directory", target, path),
     validateRemoteDirectory: (target, path) => ipcRenderer.invoke("ssh-servers-validate-directory", target, path),
   },

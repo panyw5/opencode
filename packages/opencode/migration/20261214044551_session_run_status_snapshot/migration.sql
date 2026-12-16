@@ -1,0 +1,1 @@
+ALTER TABLE `session_run_owner` ADD `status_snapshot` text;

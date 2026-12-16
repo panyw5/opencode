@@ -20,6 +20,7 @@ export function createSessionTodoService(deps: SessionControllerDeps) {
   const load = (directory: string, sessionID: string, force = false) => {
     const child = deps.child(directory)
     const existing = child[0].todo[sessionID]
+    if (deps.provisional?.(directory, sessionID)) return Promise.resolve(existing)
     if (existing !== undefined && !force) return Promise.resolve(existing)
 
     const key = keyFor(directory, sessionID)

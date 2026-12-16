@@ -29,8 +29,11 @@ import {
 } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { CronExpressionField } from "@/components/cron-expression-field"
+import { boundFields, parseBounds, ScheduleBounds, scheduleLabel } from "@/components/schedule-bounds"
 import { TimezoneSelectField } from "@/components/timezone-select-field"
 import { MarkdownEditorField } from "@/components/markdown-editor-field"
+import { ScheduledModelSelect } from "@/components/scheduled-model-select"
+import "../task-editor.css"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
 import { useLanguage } from "@/context/language"
@@ -48,17 +51,6 @@ import {
 } from "./scheduled-tasks-panel-scope"
 
 const formatDate = (value?: number) => (value ? new Date(value).toLocaleString() : "-")
-
-function scheduleLabel(
-  schedule: ScheduledTaskSchedule,
-  t: (key: string, vars?: Record<string, string | number>) => string,
-) {
-  if (schedule.kind === "at") return formatDate(schedule.at)
-  if (schedule.kind === "every") {
-    return t("scheduled.schedule.every.interval", { count: Math.round(schedule.interval / 60_000) })
-  }
-  return `${schedule.expression}${schedule.timezone ? ` · ${schedule.timezone}` : ""}`
-}
 
 function statusTone(status?: ScheduledTask["lastStatus"] | ScheduledTaskRun["status"]) {
   if (status === "ok") return "text-text-success"
@@ -145,15 +137,6 @@ function executionModeKey(mode: ExecutionMode) {
   return "scheduled.execution.existing" as const
 }
 
-type ModelOption = {
-  key: string
-  providerID: string
-  modelID: string
-  name: string
-  providerName: string
-  variants?: Record<string, Record<string, unknown>>
-}
-
 /** Form fields worth carrying across a minimize/restore round-trip. */
 export type ScheduledTaskFormSnapshot = {
   name: string
@@ -166,6 +149,8 @@ export type ScheduledTaskFormSnapshot = {
   sessionID: string
   scheduleKind: ScheduleKind
   at: string
+  startAt: string
+  endAt: string
   intervalMinutes: string
   cron: string
   timezone: string
@@ -193,6 +178,8 @@ function formSnapshot(state: {
   sessionID: string
   scheduleKind: ScheduleKind
   at: string
+  startAt: string
+  endAt: string
   intervalMinutes: string
   cron: string
   timezone: string
@@ -210,6 +197,8 @@ function formSnapshot(state: {
     sessionID: state.sessionID,
     scheduleKind: state.scheduleKind,
     at: state.at,
+    startAt: state.startAt,
+    endAt: state.endAt,
     intervalMinutes: state.intervalMinutes,
     cron: state.cron,
     timezone: state.timezone,
@@ -248,6 +237,7 @@ export function ScheduledTaskFormDialog(props: {
     executionMode: restored?.executionMode ?? task?.executionMode ?? ("automatic_session" as ExecutionMode),
     sessionID: restored?.sessionID ?? task?.sessionID ?? "",
     scheduleKind: restored?.scheduleKind ?? task?.schedule.kind ?? ("every" as ScheduleKind),
+    ...(restored ? { startAt: restored.startAt, endAt: restored.endAt } : boundFields(task?.schedule)),
     at:
       restored?.at ??
       (task?.schedule.kind === "at"
@@ -279,14 +269,12 @@ export function ScheduledTaskFormDialog(props: {
   const dialogContainerStyle = createMemo(() =>
     task && maximized()
       ? {
-          width: "90vw",
-          "max-width": "90vw",
-          height: "95vh",
-          "max-height": "95vh",
+          width: "calc(100vw - 16px)",
+          height: "calc(100vh - 16px)",
         }
       : {
-          width: task ? "min(calc(100vw - 32px), 1480px)" : "min(calc(100vw - 32px), 1120px)",
-          height: "min(calc(100vh - 32px), 860px)",
+          width: task ? "min(calc(100vw - 32px), 1600px)" : "min(calc(100vw - 32px), 1320px)",
+          height: "min(calc(100vh - 32px), 980px)",
         },
   )
 
@@ -319,55 +307,7 @@ export function ScheduledTaskFormDialog(props: {
     return names.length > 0 ? names : state.agent ? [state.agent] : ["build"]
   })
 
-  const modelOptions = createMemo((): ModelOption[] => {
-    const list: ModelOption[] = models
-      .list()
-      .filter((item) => models.visible({ modelID: item.id, providerID: item.provider.id }))
-      .map((item) => ({
-        key: `${item.provider.id}/${item.id}`,
-        providerID: item.provider.id,
-        modelID: item.id,
-        name: item.name,
-        providerName: item.provider.name,
-        variants: item.variants,
-      }))
-
-    if (state.providerID && state.modelID) {
-      const key = `${state.providerID}/${state.modelID}`
-      if (!list.some((item) => item.key === key)) {
-        const found = models.find({ providerID: state.providerID, modelID: state.modelID })
-        list.unshift({
-          key,
-          providerID: state.providerID,
-          modelID: state.modelID,
-          name: found?.name ?? state.modelID,
-          providerName: found?.provider.name ?? state.providerID,
-          variants: found?.variants,
-        })
-      }
-    }
-    return list
-  })
-
-  const currentModel = createMemo(() =>
-    modelOptions().find((item) => item.providerID === state.providerID && item.modelID === state.modelID),
-  )
-
-  const variantOptions = createMemo(() => {
-    const keys = currentModel()?.variants ? Object.keys(currentModel()!.variants!) : []
-    return ["default", ...keys]
-  })
-
-  createEffect(() => {
-    if (state.providerID && state.modelID) return
-    const recent = models.recent.list()[0]
-    if (recent) {
-      setState({ providerID: recent.providerID, modelID: recent.modelID })
-      return
-    }
-    const first = modelOptions()[0]
-    if (first) setState({ providerID: first.providerID, modelID: first.modelID })
-  })
+  const variantOptions = createMemo(() => ["default", ...Object.keys(models.find(state)?.variants ?? {})])
 
   createEffect(() => {
     const agents = agentOptions()
@@ -514,12 +454,14 @@ export function ScheduledTaskFormDialog(props: {
       const at = parseDateTimeLocal(state.at, timezone)
       return Number.isFinite(at) ? { kind: "at", at, timezone } : undefined
     }
+    const bounds = parseBounds(state)
+    if (!bounds) return
     if (state.scheduleKind === "every") {
       const interval = Number(state.intervalMinutes) * 60_000
-      return Number.isSafeInteger(interval) && interval > 0 ? { kind: "every", interval } : undefined
+      return Number.isSafeInteger(interval) && interval > 0 ? { kind: "every", interval, ...bounds } : undefined
     }
     if (!state.cron.trim()) return
-    return { kind: "cron", expression: state.cron.trim(), timezone: state.timezone.trim() || undefined }
+    return { kind: "cron", expression: state.cron.trim(), timezone: state.timezone.trim() || undefined, ...bounds }
   }
 
   async function save(event: SubmitEvent) {
@@ -601,6 +543,9 @@ export function ScheduledTaskFormDialog(props: {
       <style
         // eslint-disable-next-line solid/no-innerhtml
         innerHTML={`
+          [data-scheduled-task-dialog] [data-slot="dialog-title"] {
+            min-width: 0;
+          }
           [data-component="dialog"][data-scheduled-task-dialog][data-maximized] [data-slot="dialog-container"] {
             display: flex;
             flex-direction: column;
@@ -622,9 +567,9 @@ export function ScheduledTaskFormDialog(props: {
         title={
           <div class="flex min-w-0 flex-col pl-1">
             <div class="flex min-w-0 items-center gap-3">
-              <span class="min-w-0 flex-1 truncate leading-6">{task?.name ?? language.t("scheduled.create")}</span>
+              <span class="min-w-0 truncate leading-6">{task?.name ?? language.t("scheduled.create")}</span>
               <Show when={props.projectName || props.directory}>
-                <span class="max-w-[40%] shrink-0 truncate rounded-full bg-surface-base px-2.5 py-0.5 text-16-medium leading-6 text-text-weak">
+                <span class="min-w-0 truncate rounded-full bg-surface-base px-2.5 py-0.5 text-16-medium leading-6 text-text-weak">
                   {props.projectName || getFilename(props.directory ?? "") || props.directory}
                 </span>
               </Show>
@@ -637,7 +582,7 @@ export function ScheduledTaskFormDialog(props: {
         size="x-large"
         transition
         containerStyle={dialogContainerStyle()}
-        data-scheduled-task-dialog={task?.id}
+        data-scheduled-task-dialog={task?.id ?? "new"}
         data-maximized={task && maximized() ? "" : undefined}
         action={
           task || props.onMinimize ? (
@@ -694,11 +639,11 @@ export function ScheduledTaskFormDialog(props: {
               preview
               placeholder={language.t("scheduled.prompt.placeholder")}
               onInput={(value) => setState("prompt", value)}
-              class="min-h-[320px] h-full min-w-0 bg-background-base lg:min-h-0"
+              class="task-editor-markdown min-h-[320px] h-full min-w-0 lg:min-h-0"
             />
 
-            <div class="config-scrollbar flex min-h-0 min-w-0 flex-col gap-4 overflow-y-auto px-1">
-              <section class="rounded-xl border border-border-weak-base bg-surface-raised-base p-4">
+            <div class="scheduled-task-settings config-scrollbar flex min-h-0 min-w-0 flex-col gap-4 overflow-y-auto px-1">
+              <section class="task-editor-group border border-border-weak-base p-4">
                 <div class="grid gap-4">
                   <div>
                     <TextField
@@ -716,23 +661,7 @@ export function ScheduledTaskFormDialog(props: {
                     />
                   </FieldLabel>
                   <FieldLabel label={language.t("scheduled.model")}>
-                    <Select
-                      options={modelOptions()}
-                      current={currentModel()}
-                      value={(item) => item.key}
-                      label={(item) => `${item.providerName} / ${item.name}`}
-                      groupBy={(item) => item.providerName}
-                      onSelect={(item) => {
-                        if (!item) return
-                        const variants = item.variants ? Object.keys(item.variants) : []
-                        setState({
-                          providerID: item.providerID,
-                          modelID: item.modelID,
-                          variant: state.variant && variants.includes(state.variant) ? state.variant : "",
-                        })
-                      }}
-                      class="max-w-full"
-                    />
+                    <ScheduledModelSelect value={state} onChange={(next) => setState(next)} />
                   </FieldLabel>
                   <Show when={variantOptions().length > 1}>
                     <FieldLabel label={language.t("scheduled.variant")}>
@@ -748,7 +677,7 @@ export function ScheduledTaskFormDialog(props: {
                 </div>
               </section>
 
-              <section class="rounded-xl border border-border-weak-base bg-surface-raised-base p-4">
+              <section class="task-editor-group border border-border-weak-base p-4">
                 <div class="grid gap-4">
                   <FieldLabel label={language.t("scheduled.execution")}>
                     <Select
@@ -815,10 +744,13 @@ export function ScheduledTaskFormDialog(props: {
                       onChange={(value) => setState("timezone", value)}
                     />
                   </Show>
+                  <Show when={state.scheduleKind !== "at"}>
+                    <ScheduleBounds fields={state} onChange={(key, value) => setState(key, value)} />
+                  </Show>
                 </div>
               </section>
 
-              <section class="rounded-xl border border-border-weak-base bg-surface-raised-base p-4">
+              <section class="task-editor-group border border-border-weak-base p-4">
                 <Checkbox
                   checked={state.unattended}
                   onChange={(value) => setState("unattended", value)}
@@ -837,10 +769,7 @@ export function ScheduledTaskFormDialog(props: {
 
             <Show when={task}>
               <aside class="config-scrollbar min-h-0 min-w-0 overflow-y-auto px-1">
-                <section
-                  data-slot="scheduled-task-runs"
-                  class="rounded-xl border border-border-weak-base bg-surface-raised-base p-4"
-                >
+                <section data-slot="scheduled-task-runs" class="task-editor-group border border-border-weak-base p-4">
                   <div class="mb-3 flex items-center justify-between gap-2">
                     <div class="text-12-medium text-text-weak">{language.t("scheduled.history")}</div>
                     <span class="text-11-regular text-text-weaker">{state.runs.length}</span>
@@ -921,7 +850,11 @@ export function ScheduledTaskFormDialog(props: {
               <Button type="button" variant="ghost" onClick={() => dialog.close()}>
                 {language.t("common.cancel")}
               </Button>
-              <Button type="submit" variant="primary" disabled={state.saving || state.pendingAction}>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={state.saving || state.pendingAction || (state.scheduleKind !== "at" && !parseBounds(state))}
+              >
                 {state.saving ? language.t("common.saving") : language.t("common.save")}
               </Button>
             </div>

@@ -6,8 +6,13 @@ import { setTimeout as delay } from "node:timers/promises"
 let sessionId = `acp-fixture-${process.pid}`
 let turn = 0
 let pendingPermission
+/** A prompt left open by the "stall-*" scenarios; answered on cancel (ack) or only when the next prompt arrives (ignore). */
+let stalled
+/** Spec-compliant "hang": answers session/prompt only after session/cancel. */
+let hanging
 let authenticated = false
 let mcpNames = []
+let model = "fixture/default"
 let prompted = false
 let loaded = false
 const lease = (id) => path.join(process.env.ACP_FIXTURE_LEASE_DIR, encodeURIComponent(id))
@@ -157,9 +162,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     own(sessionId)
     mcpNames = (params.mcpServers ?? []).map((server) => server.name)
     if (process.env.ACP_FIXTURE_CONFIG_OPTIONS) {
-      reply(id, {
-        sessionId,
-        configOptions: [
+      const configOptions = [
           {
             id: "model",
             category: "model",
@@ -177,8 +180,18 @@ for await (const line of createInterface({ input: process.stdin })) {
               },
             ],
           },
-        ],
-      })
+      ]
+      const timing = process.env.ACP_FIXTURE_CONFIG_OPTIONS
+      const notification = { sessionUpdate: "config_option_update", configOptions }
+      if (timing === "early") update(notification)
+      reply(id, { sessionId, configOptions: timing === "1" ? configOptions : [] })
+      // Outlasts the client's startup wait without blocking the request loop.
+      if (timing === "slow") setTimeout(() => update(notification), 800)
+      if (timing === "late") {
+        await delay(50)
+        update(notification, "foreign-session")
+        update(notification)
+      }
       continue
     }
     reply(id, {
@@ -201,10 +214,27 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === "authenticate") {
     authenticated = true
     reply(id, {})
-  } else if (method === "session/set_model" || method === "session/set_mode") reply(id, {})
-  else if (method === "session/set_config_option") reply(id, { configOptions: [] })
-  else if (method === "session/cancel") record({ cancelled: true })
-  else if (method === "session/close") {
+  } else if (method === "session/set_model" || method === "session/set_mode") {
+    if (params.modelId) model = params.modelId
+    reply(id, {})
+  } else if (method === "session/set_config_option") {
+    if (params.configId === "model") model = params.value
+    reply(id, { configOptions: [] })
+  } else if (method === "session/cancel") {
+    record({ cancelled: true })
+    if (hanging !== undefined) {
+      reply(hanging, { stopReason: "cancelled" })
+      hanging = undefined
+    }
+    if (stalled?.mode === "ack") {
+      const pending = stalled
+      stalled = undefined
+      setTimeout(() => {
+        text("OLD_A_LATE")
+        reply(pending.id, { stopReason: "cancelled" })
+      }, 150)
+    }
+  } else if (method === "session/close") {
     if (process.env.ACP_FIXTURE_CLOSE_FAIL === "1") {
       send({ id, error: { code: -32603, message: "Release refused" } })
       continue
@@ -233,12 +263,33 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (process.env.ACP_FIXTURE_PROMPT_EXIT === "1") process.exit(7)
     const prompt = params.prompt[0].text
     turn++
+    if (stalled) {
+      // Reproduces an agent that only finishes the cancelled prompt once the next one arrives.
+      text("OLD_A_LATE")
+      reply(stalled.id, { stopReason: "cancelled" })
+      stalled = undefined
+    }
+    if (prompt === "stall-ack" || prompt === "stall-ignore") {
+      stalled = { id, mode: prompt === "stall-ack" ? "ack" : "ignore" }
+      text(`OLD_A_START pid=${process.pid}`)
+      continue
+    }
+    if (prompt === "pid") {
+      text(`PID=${process.pid}`)
+      reply(id, { stopReason: "end_turn" })
+      continue
+    }
     if (prompt === "exit") process.exit(3)
     if (prompt === "bad") {
       process.stdout.write("not-json\n")
       continue
     }
-    if (prompt === "mcp") {
+    if (prompt === "model") {
+      text(`MODEL=${model}`)
+      reply(id, { stopReason: "end_turn" })
+      continue
+    }
+    if (prompt === "mcp" || prompt.endsWith("\n\nmcp")) {
       text(`MCP=${mcpNames.join(",") || "none"}`)
       reply(id, { stopReason: "end_turn" })
       continue
@@ -249,6 +300,15 @@ for await (const line of createInterface({ input: process.stdin })) {
       continue
     }
     const scenario = prompt.split("\n\n").at(-1)
+    if (["fixture-acp-reauth", "fixture-acp-forbidden", "fixture-acp-unknown"].includes(scenario)) {
+      const details = {
+        "fixture-acp-reauth": "Cline requires re-authentication",
+        "fixture-acp-forbidden": "Upstream HTTP 403 Forbidden",
+        "fixture-acp-unknown": "Unexpected upstream failure",
+      }[scenario]
+      send({ id, error: { code: -32603, message: "Internal error", data: { details: `${details}; token=fixture-private` } } })
+      continue
+    }
     if (["slow-progress", "slow-foreign", "slow-metadata"].includes(scenario)) {
       for (const event of [
         { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Thinking" } },
@@ -279,7 +339,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         update({
           sessionUpdate: "tool_call_update",
           toolCallId: "read-1",
-          locations: [{ path: "/fixture/readme.md", line: 2 }],
+          locations: [{ path: process.env.ACP_FIXTURE_TARGET || "/fixture/readme.md", line: 2 }],
           rawInput: { path: "readme.md" },
         })
       }
@@ -293,8 +353,10 @@ for await (const line of createInterface({ input: process.stdin })) {
             : {
                 toolCallId: "read-1",
                 title: "Read fixture",
-                kind: "read",
-                locations: process.env.ACP_FIXTURE_EMPTY_LOCATIONS ? [] : [{ path: process.cwd() }],
+                kind: process.env.ACP_FIXTURE_PERMISSION_KIND || "read",
+                locations: process.env.ACP_FIXTURE_EMPTY_LOCATIONS
+                  ? []
+                  : [{ path: process.env.ACP_FIXTURE_TARGET || process.cwd() }],
               },
           options: [
             { optionId: "allow", name: "Allow", kind: "allow_once" },
@@ -308,7 +370,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (process.env.ACP_FIXTURE_SESSION_TITLE) {
       update({ sessionUpdate: "session_info_update", title: process.env.ACP_FIXTURE_SESSION_TITLE })
     }
-    if (prompt === "hang") continue
+    if (prompt === "hang") {
+      hanging = id
+      continue
+    }
     update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "FOREIGN" } }, "foreign")
     text(`ACP_REPLY_${turn}: `)
     update({

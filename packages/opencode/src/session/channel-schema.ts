@@ -87,3 +87,42 @@ export const AgentSessionPreview = Schema.Struct({
   unavailable: Schema.optional(Schema.String),
 }).annotate({ identifier: "AgentSessionPreview" })
 export type AgentSessionPreview = Schema.Schema.Type<typeof AgentSessionPreview>
+
+/** One rate-limit window, credit pool, or balance entry for an ACP agent account. */
+export const AgentQuotaWindow = Schema.Struct({
+  /** Stable identifier (e.g. "primary", "five_hour", "gemini-weekly", "plan", "balance"). */
+  id: Schema.String,
+  /** Human-readable label shown in the quota tooltip. */
+  label: Schema.String,
+  /** Remaining capacity percentage in [0, 100]. */
+  remainingPercent: Schema.Number,
+  /** Consumed capacity percentage in [0, 100]. */
+  usedPercent: Schema.Number,
+  /** Optional ISO-8601 reset timestamp. */
+  resetAt: Schema.optional(Schema.String),
+  /** Optional formatted detail (e.g. credits remaining or currency balance). */
+  detail: Schema.optional(Schema.String),
+}).annotate({ identifier: "AgentQuotaWindow" })
+export type AgentQuotaWindow = Schema.Schema.Type<typeof AgentQuotaWindow>
+
+/** Account-level quota or balance snapshot for an external ACP agent. */
+export const AgentQuota = Schema.Struct({
+  advisor: Advisor,
+  /** True when live quota or balance data was retrieved for this account. */
+  available: Schema.Boolean,
+  /** Overall health state controlling the status ring color. */
+  status: Schema.Literals(["ok", "warning", "critical", "unknown"]),
+  /** Primary remaining capacity percentage in [0, 100] driving the ring fill. */
+  remainingPercent: Schema.optional(Schema.Number),
+  /** Subscription plan or billing tier label when reported by the provider. */
+  plan: Schema.optional(Schema.String),
+  /** Short primary summary (e.g. "59%" or "¥10.29"). */
+  summary: Schema.optional(Schema.String),
+  /** Per-window / per-pool breakdown displayed in the hover card. */
+  windows: Schema.Array(AgentQuotaWindow),
+  /** Epoch milliseconds when this snapshot was collected. */
+  checkedAt: Schema.Number,
+  /** Diagnostic reason when quota is unavailable. */
+  reason: Schema.optional(Schema.String),
+}).annotate({ identifier: "AgentQuota" })
+export type AgentQuota = Schema.Schema.Type<typeof AgentQuota>

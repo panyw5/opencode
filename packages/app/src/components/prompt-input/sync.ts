@@ -3,17 +3,22 @@ import { createEffect, on, type Accessor } from "solid-js"
 export function createEditorSync<T>(input: {
   editor: Accessor<HTMLElement | undefined>
   current: Accessor<T>
+  // Persisted hydration reconciles the prompt array in place, so `current()`
+  // keeps its reference. Tracking readiness re-syncs the DOM once disk data lands.
+  ready?: Accessor<boolean>
   sync: (current: T) => void
 }) {
   createEffect(
     on(
-      () => [input.editor(), input.current()] as const,
-      ([editor, current]) => {
+      () => [input.editor(), input.current(), input.ready?.() ?? true] as const,
+      ([editor, current, ready], previous) => {
         if (!editor) {
           console.debug("[prompt-editor-sync] deferred reason=editor-unmounted")
           return
         }
-        console.debug("[prompt-editor-sync] syncing mounted=true")
+        console.debug(
+          `[prompt-editor-sync] syncing mounted=true ready=${String(ready)} hydrated=${String(previous?.[2] === false && ready)}`,
+        )
         input.sync(current)
       },
     ),

@@ -8,6 +8,7 @@ import { EffectBridge } from "@/effect/bridge"
 import { InstanceState } from "@/effect/instance-state"
 import { attachExternalTranscript, type TranscriptItem } from "@/session/external"
 import { registerAdvisorIntervention } from "./advisor-intervention"
+import { askConsult, ConsultModeSchema, frameConsult, type ConsultMode } from "./consult-permission"
 import { externalTurnFailure, pickModel, resolveExternalCli } from "./external-cli"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import DESCRIPTION from "./kiro_consult.txt"
@@ -22,6 +23,7 @@ const MAX_PREVIEW = 8_000
 const TRUNCATION = "\n\n[Kiro output truncated]"
 
 export const Parameters = Schema.Struct({
+  permission_mode: ConsultModeSchema,
   prompt: Schema.String.annotate({ description: "Self-contained prompt for the local Kiro CLI." }),
   working_directory: Schema.optional(Schema.String).annotate({
     description: "Directory Kiro should run in. Defaults to the current project directory.",
@@ -32,11 +34,17 @@ export const Parameters = Schema.Struct({
   }),
 })
 
-export function buildKiroArgs(input: { prompt: string; model?: string; sessionId?: string }) {
+function kiroTrustedTools(mode: ConsultMode) {
+  return mode === "workspace-write" ? "fs_write" : ""
+}
+
+export function buildKiroArgs(input: { prompt: string; model?: string; sessionId?: string; mode?: ConsultMode }) {
+  const mode = input.mode ?? "read-only"
   const args = ["chat", "--v3", "--no-interactive", "--output-format", "stream-json"]
+  args.push(`--trust-tools=${kiroTrustedTools(mode)}`)
   if (input.model) args.push("--model", input.model)
   if (input.sessionId) args.push("--resume-id", input.sessionId)
-  return [...args, "--", input.prompt]
+  return [...args, "--", frameConsult(input.prompt, mode)]
 }
 
 export type KiroRun = {
@@ -166,12 +174,23 @@ export const KiroConsultTool = Tool.define(
               ? Math.min(MAX_TIMEOUT_MS, Math.max(30_000, Math.floor(params.timeout_ms)))
               : DEFAULT_TIMEOUT_MS
 
-          log.info("authorizing Kiro consultation", { cwd, binary: runtime.binary, model, timeout })
-          yield* ctx.ask({
-            permission: "kiro_consult",
-            patterns: [cwd],
-            always: ["*"],
-            metadata: { working_directory: cwd, model, prompt_preview: prompt.slice(0, 200) },
+          const mode = params.permission_mode ?? "read-only"
+          // Kiro's trust list grants tools in addition to its existing policy and is not path-scoped.
+          const enforcement = "prompt"
+          const trustedTools = kiroTrustedTools(mode)
+          log.info("authorizing Kiro consultation", {
+            cwd,
+            binary: runtime.binary,
+            model,
+            timeout,
+            mode,
+            enforcement,
+            trustedTools,
+          })
+          yield* askConsult(ctx, "kiro", cwd, mode, enforcement, {
+            model,
+            prompt_preview: prompt.slice(0, 200),
+            trusted_tools: trustedTools,
           })
           yield* assertExternalDirectoryEffect(ctx, cwd, { kind: "directory" })
 
@@ -185,6 +204,9 @@ export const KiroConsultTool = Tool.define(
           let lastPublish = 0
           const metadata = () => ({
             mode: "kiro",
+            permission_mode: mode,
+            enforcement,
+            trusted_tools: trustedTools,
             working_directory: cwd,
             model,
             timeout_ms: timeout,
@@ -193,7 +215,7 @@ export const KiroConsultTool = Tool.define(
             transcript: transcript.slice(),
             intervention: intervention?.snapshot(),
           })
-          const publish = () => ctx.metadata({ title: "Kiro consultation", metadata: metadata() })
+          const publish = () => ctx.metadata({ title: `Kiro consultation (${mode})`, metadata: metadata() })
           const record = (item: TranscriptItem) => {
             live.onTranscript?.(item)
             const clipped = { ...item, text: item.text?.slice(0, MAX_PREVIEW) }
@@ -237,7 +259,7 @@ export const KiroConsultTool = Tool.define(
                 yield* publish()
                 log.info("starting Kiro turn", { turn, cwd, sessionId })
                 const handle = yield* spawner.spawn(
-                  ChildProcess.make(runtime.binary, buildKiroArgs({ prompt: message, model, sessionId }), {
+                  ChildProcess.make(runtime.binary, buildKiroArgs({ prompt: message, model, sessionId, mode }), {
                     cwd,
                     extendEnv: true,
                     env: runtime.env,
@@ -300,9 +322,7 @@ export const KiroConsultTool = Tool.define(
               }),
             )
 
-          let result = yield* runTurn(
-            `You are an external advisor consulted by OpenCode. Do not modify files.\n\n${prompt}`,
-          )
+          let result = yield* runTurn(prompt)
           while (intervention?.isActive()) {
             const command = yield* Effect.promise(() => intervention.wait(ctx.abort))
             if (command.type === "abort") throw new Error("Kiro consultation was aborted")
@@ -314,7 +334,7 @@ export const KiroConsultTool = Tool.define(
             )
           }
           return {
-            title: "Kiro consultation",
+            title: `Kiro consultation (${mode})`,
             output: result.answer,
             metadata: { ...metadata(), exit_code: result.exitCode },
           }

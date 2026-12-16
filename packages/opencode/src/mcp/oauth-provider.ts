@@ -26,14 +26,34 @@ export interface McpOAuthCallbacks {
   onRedirect: (url: URL) => void | Promise<void>
 }
 
+interface Flow {
+  state?: string
+  credentialIdentity: string
+  run: <A>(effect: Effect.Effect<A>) => Promise<A>
+}
+
 export class McpOAuthProvider implements OAuthClientProvider {
+  private verifier?: string
+  private oauthState?: string
+
   constructor(
     private mcpName: string,
     private serverUrl: string,
     private config: McpOAuthConfig,
     private callbacks: McpOAuthCallbacks,
     private auth: McpAuth.Interface,
-  ) {}
+    private flow?: Flow,
+  ) {
+    this.oauthState = flow?.state
+  }
+
+  private get credentialIdentity() {
+    return this.flow?.credentialIdentity ?? this.serverUrl
+  }
+
+  private run<A>(effect: Effect.Effect<A>) {
+    return this.flow ? this.flow.run(effect) : Effect.runPromise(effect)
+  }
 
   get redirectUrl(): string {
     if (this.config.redirectUri) {
@@ -66,7 +86,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
 
     // Check stored client info (from dynamic registration)
     // Use getForUrl to validate credentials are for the current server URL
-    const entry = await Effect.runPromise(this.auth.getForUrl(this.mcpName, this.serverUrl))
+    const entry = await this.run(this.auth.getForUrl(this.mcpName, this.credentialIdentity))
     if (entry?.clientInfo) {
       // Check if client secret has expired
       if (entry.clientInfo.clientSecretExpiresAt && entry.clientInfo.clientSecretExpiresAt < Date.now() / 1000) {
@@ -84,7 +104,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
   }
 
   async saveClientInformation(info: OAuthClientInformationFull): Promise<void> {
-    await Effect.runPromise(
+    await this.run(
       this.auth.updateClientInfo(
         this.mcpName,
         {
@@ -93,7 +113,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
           clientIdIssuedAt: info.client_id_issued_at,
           clientSecretExpiresAt: info.client_secret_expires_at,
         },
-        this.serverUrl,
+        this.credentialIdentity,
       ),
     )
     log.info("saved dynamically registered client", {
@@ -104,7 +124,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
 
   async tokens(): Promise<OAuthTokens | undefined> {
     // Use getForUrl to validate tokens are for the current server URL
-    const entry = await Effect.runPromise(this.auth.getForUrl(this.mcpName, this.serverUrl))
+    const entry = await this.run(this.auth.getForUrl(this.mcpName, this.credentialIdentity))
     if (!entry?.tokens) return undefined
 
     return {
@@ -119,7 +139,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
   }
 
   async saveTokens(tokens: OAuthTokens): Promise<void> {
-    await Effect.runPromise(
+    await this.run(
       this.auth.updateTokens(
         this.mcpName,
         {
@@ -128,7 +148,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
           expiresAt: tokens.expires_in ? Date.now() / 1000 + tokens.expires_in : undefined,
           scope: tokens.scope,
         },
-        this.serverUrl,
+        this.credentialIdentity,
       ),
     )
     log.info("saved oauth tokens", { mcpName: this.mcpName })
@@ -140,10 +160,16 @@ export class McpOAuthProvider implements OAuthClientProvider {
   }
 
   async saveCodeVerifier(codeVerifier: string): Promise<void> {
+    if (this.flow) {
+      this.verifier = codeVerifier
+      return
+    }
     await Effect.runPromise(this.auth.updateCodeVerifier(this.mcpName, codeVerifier))
   }
 
   async codeVerifier(): Promise<string> {
+    if (this.flow && this.verifier) return this.verifier
+    if (this.flow) throw new Error("No code verifier saved for this OAuth flow")
     const entry = await Effect.runPromise(this.auth.get(this.mcpName))
     if (!entry?.codeVerifier) {
       throw new Error(`No code verifier saved for MCP server: ${this.mcpName}`)
@@ -152,10 +178,15 @@ export class McpOAuthProvider implements OAuthClientProvider {
   }
 
   async saveState(state: string): Promise<void> {
+    if (this.flow) {
+      this.oauthState = state
+      return
+    }
     await Effect.runPromise(this.auth.updateOAuthState(this.mcpName, state))
   }
 
   async state(): Promise<string> {
+    if (this.flow) return (this.oauthState ??= crypto.randomUUID())
     const entry = await Effect.runPromise(this.auth.get(this.mcpName))
     if (entry?.oauthState) {
       return entry.oauthState
@@ -174,24 +205,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
 
   async invalidateCredentials(type: "all" | "client" | "tokens"): Promise<void> {
     log.info("invalidating credentials", { mcpName: this.mcpName, type })
-    const entry = await Effect.runPromise(this.auth.get(this.mcpName))
-    if (!entry) {
-      return
-    }
-
-    switch (type) {
-      case "all":
-        await Effect.runPromise(this.auth.remove(this.mcpName))
-        break
-      case "client":
-        delete entry.clientInfo
-        await Effect.runPromise(this.auth.set(this.mcpName, entry))
-        break
-      case "tokens":
-        delete entry.tokens
-        await Effect.runPromise(this.auth.set(this.mcpName, entry))
-        break
-    }
+    await this.run(this.auth.invalidate(this.mcpName, this.credentialIdentity, type))
   }
 }
 

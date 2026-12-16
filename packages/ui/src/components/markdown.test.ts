@@ -15,6 +15,7 @@ import {
 } from "./markdown"
 import {
   healPunctuationEmphasis,
+  markdownLinkRenderer,
   normalizeAutolink,
   normalizeCodeLanguage,
   preserveCodeLanguage,
@@ -684,6 +685,33 @@ describe("markdown autolinks", () => {
     expect(normalizeAutolink("https://a.com", "label")).toBeUndefined()
     expect(normalizeAutolink("/local/path，后文", "/local/path，后文")).toBeUndefined()
   })
+})
+
+describe("markdown link labels", () => {
+  const parsers = {
+    local: (source: string) => new Marked(markdownLinkRenderer).parse(source),
+    native: parseNativeMarkdown,
+  }
+
+  for (const [name, parse] of Object.entries(parsers)) {
+    test(`${name}: renders emphasis and inline math inside a bibliography link`, async () => {
+      const source = "1. Kaidi 等, [*Classification of 4d $\\mathcal N=2$ SCFTs*](https://arxiv.org/abs/2202.06959)，§3。"
+      const html = renderMathExpressions(await parse(prepareMarkdown(source)), "html")
+
+      expect(html).toContain('href="https://arxiv.org/abs/2202.06959"')
+      expect(html).toContain('class="external-link" target="_blank" rel="noopener noreferrer"')
+      expect(html).toContain("<em>Classification of 4d ")
+      expect(html).toContain('class="katex"')
+      expect(html).toContain(" SCFTs</em></a>，§3。")
+    })
+
+    test(`${name}: keeps intentionally escaped stars and code spans literal`, async () => {
+      const html = await parse(prepareMarkdown("[\\*literal\\* and `a*b`](https://example.com)"))
+
+      expect(html).toContain(">*literal* and <code>a*b</code></a>")
+      expect(html).not.toContain("<em>")
+    })
+  }
 })
 
 describe("markdown punctuation emphasis", () => {

@@ -15,6 +15,17 @@ const permission = (sessionID: string) =>
   }) as Pick<PermissionRequest, "sessionID">
 
 describe("autoRespondsPermission", () => {
+  test("external writes require separate approval even with inherited auto-accept", () => {
+    const sessions = [session({ id: "child", parentID: "parent" })]
+    const request = { sessionID: "child", permission: "external_consult_write" }
+    expect(autoRespondsPermission({ parent: true }, sessions, request)).toBe(false)
+    expect(autoRespondsPermission({ child: true }, sessions, request)).toBe(false)
+    expect(
+      autoRespondsPermission({ parent: true }, sessions, { ...request, permission: "external_consult_operation" }),
+    ).toBe(false)
+    expect(autoRespondsPermission({ [`${base64Encode("/repo")}/*`]: true }, sessions, request, "/repo")).toBe(false)
+  })
+
   test("uses a parent session's directory-scoped auto-accept", () => {
     const directory = "/tmp/project"
     const sessions = [session({ id: "root" }), session({ id: "child", parentID: "root" })]

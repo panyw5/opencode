@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { Cause, Context, Deferred, Effect, Exit, Layer, Option, Semaphore } from "effect"
+import { ulid } from "ulid"
 import type { AvailableCommand, ContentBlock } from "@agentclientprotocol/sdk"
 import * as Log from "@opencode-ai/core/util/log"
 import { BackgroundShell } from "@/background/shell"
@@ -14,7 +15,6 @@ import { Plugin } from "@/plugin"
 import { LocationLifecycle } from "@/project/location-lifecycle"
 import { ModelID, ProviderID } from "@/provider/schema"
 import type { ChannelOptions, SessionChannel as SessionChannelInfo } from "@/session/channel-schema"
-import { ConsultMentions } from "@/session/consult-mentions"
 import type { Advisor } from "@/session/external-schema"
 import { MessageV2 } from "@/session/message-v2"
 import { MessageID, PartID, SessionID } from "@/session/schema"
@@ -22,18 +22,23 @@ import { Session } from "@/session/session"
 import { SessionStatus } from "@/session/status"
 import { SessionLineage } from "@/session/lineage"
 import { SessionHistory } from "@/session/history"
+import * as RunScope from "@/session/run-scope"
+import * as RunOwner from "@/session/run-owner"
+import * as RunRequest from "@/session/run-request"
 import { makeTranscriptProjector } from "@/session/transcript-projector"
-import { buildConsultMentionGuidance } from "@/tool/consult-mention"
+import { buildConsultMentionGuidance, gptProBackgroundChoice, gptProMentionFiles } from "@/tool/consult-mention"
 import * as ExternalAttachment from "@/tool/external-attachment"
 import { pickModel, resolveAdvisorConfig } from "@/tool/external-cli"
 import { ToolRegistry } from "@/tool/registry"
 import type { PromptInput } from "@/session/prompt"
-import { AcpAgentClient, AcpAuthenticationRequired, AcpSessionBusy } from "./acp-client"
+import { AcpAgentClient, AcpSessionBusy } from "./acp-client"
 import { ForkError } from "@/session/fork-schema"
+import { AcpChannelError } from "./channel-error"
 import { AcpPermission } from "./acp-permission"
 import { AcpTranscript } from "./acp-transcript"
+import { KiroNarration } from "./kiro-narration"
 import { applyAdapterLease, managedAgents } from "./install"
-import { AgentToolHost } from "./tool-host"
+import { AcpTurn } from "./turn"
 import { acpMcpServers, type McpConfig } from "./mcp-servers"
 import { BRIDGE_SERVER_NAME, ToolExposure } from "./tool-exposure"
 import { commandOptions, modeOptions, modelOptions } from "./options"
@@ -47,14 +52,24 @@ const PROJECTION_THROTTLE_MS = 120
 
 type Projector = ReturnType<typeof makeTranscriptProjector>
 
+/** What a turn's close needs from its body; filled in as the body progresses. */
+type TurnWork = { live?: AcpTranscript; projector?: Projector; failure?: string; closed?: boolean }
+
 type Entry = {
   advisor: Advisor
   client: AcpAgentClient
-  semaphore: Semaphore.Semaphore
+  /** Token of this agent process; the tool bridge echoes it so calls from a retired process are refused. */
+  connection: string
+  /** Turn currently using this client; it alone may stop a dead client it still owns. */
+  turn?: AcpTurn.Turn
+  /** stopEntry ran; the process and adapter lease are released exactly once. */
+  stopped?: boolean
   consultTools: ReadonlySet<string>
   permissionPolicy: "deny" | "ask"
   ruleset: Permission.Ruleset
   live?: AcpTranscript
+  /** Kiro only: relabels thought chunks its session file records as user-facing narration. */
+  narration?: KiroNarration.Reader
   projector?: Projector
   /** Resolves the assistant message that receives opencode-tools bridge calls for the live turn. */
   sink?: () => Effect.Effect<MessageID>
@@ -80,6 +95,13 @@ type State = {
   entries: Map<string, Entry>
   /** In-flight spawn attempts keyed by session id. */
   pending: Map<string, Pending>
+  recovery: Semaphore.Semaphore
+  /**
+   * One admission gate per session, independent of the client entry. A turn
+   * keeps its permit until it has fully closed, so retiring and replacing the
+   * client can never let a queued turn run beside the previous owner.
+   */
+  gates: Map<string, Semaphore.Semaphore>
 }
 
 export interface PromptOptions {
@@ -93,6 +115,7 @@ export interface PromptOptions {
 export interface Interface {
   readonly prompt: (input: PromptInput, options?: PromptOptions) => Effect.Effect<MessageV2.WithParts>
   readonly cancel: (sessionID: SessionID) => Effect.Effect<void>
+  readonly recover: (sessionID: SessionID) => Effect.Effect<void>
   readonly options: (sessionID: SessionID) => Effect.Effect<ChannelOptions>
   readonly update: (input: { sessionID: SessionID; model?: string; mode?: string }) => Effect.Effect<void>
   readonly dispose: (sessionID: SessionID) => Effect.Effect<void>
@@ -114,19 +137,19 @@ export const layer = Layer.effect(
 
     const state = yield* InstanceState.make<State>(
       Effect.fn("SessionChannel.state")(function* () {
-        const current: State = { entries: new Map(), pending: new Map() }
+        const current: State = {
+          entries: new Map(),
+          pending: new Map(),
+          recovery: Semaphore.makeUnsafe(1),
+          gates: new Map(),
+        }
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* () {
             log.info(`state finalizer entries=${current.entries.size} pending=${current.pending.size}`)
             for (const pending of current.pending.values()) pending.abort.abort()
             for (const pending of current.pending.values()) yield* Effect.exit(Deferred.await(pending.settled))
             current.pending.clear()
-            for (const entry of current.entries.values()) {
-              entry.abort?.abort()
-              if (entry.timer) clearTimeout(entry.timer)
-              yield* Effect.promise(() => entry.client.stop().catch(() => {}))
-              if (entry.release) yield* Effect.promise(() => entry.release!().catch(() => {}))
-            }
+            for (const entry of current.entries.values()) yield* stopEntry(entry)
             current.entries.clear()
           }),
         )
@@ -136,6 +159,8 @@ export const layer = Layer.effect(
 
     const stopEntry = (entry: Entry) =>
       Effect.gen(function* () {
+        if (entry.stopped) return
+        entry.stopped = true
         entry.abort?.abort()
         if (entry.timer) clearTimeout(entry.timer)
         yield* Effect.promise(() => entry.client.stop().catch(() => {}))
@@ -182,14 +207,21 @@ export const layer = Layer.effect(
         if (pending) {
           const joined = yield* Effect.exit(Deferred.await(pending.settled))
           if (Exit.isSuccess(joined)) return joined.value
+          if (Cause.hasInterruptsOnly(joined.cause)) return yield* Effect.interrupt
           const error = Cause.squash(joined.cause)
           throw error instanceof Error ? error : new Error(String(error))
         }
         if (entry) {
           if (entry.client.alive) return entry
-          log.warn(`replacing dead channel session=${session.id} advisor=${entry.advisor}`)
           current.entries.delete(session.id)
-          yield* stopEntry(entry)
+          // A dead client still owned by a closing turn is stopped by that turn,
+          // after its prompt settled; stopping it here would cut its close short.
+          log.warn("replacing dead channel", {
+            sessionID: session.id,
+            advisor: entry.advisor,
+            owner: entry.turn?.id ?? "none",
+          })
+          if (!entry.turn) yield* stopEntry(entry)
           continue
         }
         const record: Pending = { settled: Deferred.makeUnsafe(), abort: new AbortController() }
@@ -236,7 +268,8 @@ export const layer = Layer.effect(
         ...(channel.mode ? { mode: channel.mode } : {}),
       }
 
-      const holder: { entry?: Entry } = {}
+      const holder: { entry?: Entry; ready?: boolean; dropped?: number } = {}
+      const connection = ulid()
       const consultTools = new Set<string>()
       // session/load replays history before the first live turn exists; buffer
       // it here and project it once startup finishes. user chunks are captured
@@ -258,6 +291,7 @@ export const layer = Layer.effect(
               sessionID: session.id,
               directory: session.directory,
               tools: selection.tools,
+              connection,
             },
           })
           if (servers.some((server) => server.name === BRIDGE_SERVER_NAME)) {
@@ -307,7 +341,18 @@ export const layer = Layer.effect(
             return
           }
           if (!target?.live) {
-            replay.apply(event)
+            // Only session/load history is buffered. After startup, an update
+            // with no open turn cannot be attributed to any turn (ACP carries
+            // no turn id), so it is dropped instead of growing the replay buffer.
+            if (!holder.ready) replay.apply(event)
+            else {
+              holder.dropped = (holder.dropped ?? 0) + 1
+              log.debug("update outside turn dropped", {
+                sessionID: session.id,
+                type: event.update.sessionUpdate,
+                dropped: holder.dropped,
+              })
+            }
             return
           }
           target.live.apply(event)
@@ -319,13 +364,21 @@ export const layer = Layer.effect(
             const active = target.projector
             if (!active) return
             target.publishing = target.publishing
+              .then(() => (target.narration && target.live ? target.narration.relabel(target.live, false) : 0))
               .then(() => bridge.promise(active.apply(target.live?.transcript ?? [])))
               .catch((error) => log.warn(`projection failed session=${session.id} error=${String(error)}`))
           }, PROJECTION_THROTTLE_MS)
         },
         requestPermission: (request, signal, details) => {
           const target = holder.entry
-          if (!target) return Promise.resolve({ outcome: { outcome: "cancelled" as const } })
+          if (!target || target.turn?.phase !== "open" || target.turn.abort.signal.aborted) {
+            log.info("agent permission cancelled outside open turn", {
+              sessionID: session.id,
+              turn: target?.turn?.id ?? "none",
+              phase: target?.turn?.phase ?? "none",
+            })
+            return Promise.resolve({ outcome: { outcome: "cancelled" as const } })
+          }
           return AcpPermission.handle(request, signal, details, {
             advisor: target.advisor,
             policy: target.permissionPolicy,
@@ -338,7 +391,7 @@ export const layer = Layer.effect(
       const entry: Entry = {
         advisor: channel.advisor,
         client,
-        semaphore: Semaphore.makeUnsafe(1),
+        connection,
         consultTools,
         permissionPolicy: selection.permission ?? "deny",
         ruleset: session.permission ? [...session.permission] : [],
@@ -363,9 +416,16 @@ export const layer = Layer.effect(
         ),
       )
       if (Exit.isFailure(result)) {
-        yield* stopEntry(entry)
-        const error = Cause.squash(result.cause)
-        if (error instanceof AcpSessionBusy) {
+        const cancelled = signal.aborted || Cause.hasInterruptsOnly(result.cause)
+        if (cancelled) {
+          log.info(
+            `spawn cancelled session=${session.id} advisor=${channel.advisor} aborted=${signal.aborted} interrupted=${Cause.hasInterruptsOnly(result.cause)}`,
+          )
+        }
+        yield* Effect.uninterruptible(stopEntry(entry))
+        if (cancelled) return yield* Effect.interrupt
+        const cause = Cause.squash(result.cause)
+        if (cause instanceof AcpSessionBusy) {
           log.warn(
             `activation busy session=${session.id} remote=${channel.acpSessionID} fork=${fork?.id ?? "none"} inputSent=false`,
           )
@@ -376,15 +436,22 @@ export const layer = Layer.effect(
               "Another ACP writer currently owns this session. No input was sent. Retry this same session explicitly after that writer releases it; OpenCode will not close another client or create a replacement.",
           })
         }
-        if (error instanceof AcpAuthenticationRequired)
-          throw new Error(
-            `Authentication is required for ${channel.advisor}. Complete it on the backend machine, then retry.`,
-          )
-        throw error instanceof Error ? error : new Error(String(error))
+        const error = AcpChannelError.from(channel.advisor, "start", cause)
+        log.warn(
+          `ACP failed session=${session.id} advisor=${error.advisor} stage=${error.stage} reason=${error.reason} rpcCode=${error.rpcCode ?? "none"}`,
+        )
+        throw error
       }
       log.info(
         `ready session=${session.id} advisor=${channel.advisor} acpSession=${client.sessionID ?? "none"} ms=${Date.now() - started}`,
       )
+      if (channel.advisor === "kiro" && client.sessionID) {
+        const root = acpConfig.env?.KIRO_HOME
+        entry.narration = root
+          ? new KiroNarration.Reader(client.sessionID, root)
+          : new KiroNarration.Reader(client.sessionID)
+        log.info(`kiro narration reader session=${session.id} acpSession=${client.sessionID} root=${root ?? "default"}`)
+      }
       if (client.sessionID && client.sessionID !== channel.acpSessionID) {
         yield* sessions.setChannel({
           sessionID: session.id,
@@ -424,30 +491,144 @@ export const layer = Layer.effect(
           userItems: "turns",
           finalIdle: false,
         })
+        if (entry.narration) yield* Effect.promise(() => entry.narration!.relabel(replay, true))
         yield* projector.apply(replay.transcript, true)
         log.info(`replayed session=${session.id} advisor=${channel.advisor} items=${replay.transcript.length}`)
       }
+      holder.ready = true
       current.entries.set(session.id, entry)
       yield* enforceLimit(current, session.id, info)
       return entry
     })
 
+    const finalizeInterruptedTurn = Effect.fn("SessionChannel.finalizeInterruptedTurn")(function* (
+      sessionID: SessionID,
+      source: "orphan-finalizer" | "user-cancel",
+    ) {
+      const latest = yield* sessions.findMessage(sessionID, (item) => item.info.role === "assistant").pipe(Effect.orDie)
+      if (Option.isNone(latest) || latest.value.info.role !== "assistant" || latest.value.info.time.completed) return
+      log.info(`finalizing interrupted ACP turn session=${sessionID} message=${latest.value.info.id} source=${source}`)
+      yield* sessions.finalizeOrphanedAssistant(sessionID, { abortSource: source })
+      log.info(`finalized interrupted ACP turn session=${sessionID} message=${latest.value.info.id}`)
+    })
+
+    const recover = Effect.fn("SessionChannel.recover")(function* (sessionID: SessionID, cancelled = false) {
+      const current = yield* InstanceState.get(state)
+      yield* current.recovery.withPermit(
+        Effect.gen(function* () {
+          // session/load can open an idle client, but it cannot reattach the old
+          // prompt. Only a turn owned by this runtime may keep writing its reply.
+          const owner = AcpTurn.current(sessionID)
+          if (owner || RunOwner.active(sessionID)) {
+            log.debug("recover skipped: turn owns session", { sessionID, turn: owner?.id, phase: owner?.phase })
+            return
+          }
+          if (current.pending.has(sessionID)) {
+            log.debug("recover skipped: channel is loading or projecting history", { sessionID })
+            return
+          }
+          yield* finalizeInterruptedTurn(sessionID, cancelled ? "user-cancel" : "orphan-finalizer")
+          yield* status.set(sessionID, { type: "idle" })
+        }),
+      )
+    })
+
+    /**
+     * Owns one prompt from admission to release. Stop (abort), Effect
+     * interruption and normal completion all reach the same close: AcpTurn.close
+     * stops admission, waits for session/prompt to settle (or the client to be
+     * retired) and drains admitted host tool calls; only then is the final
+     * reply written, a dead client stopped, the status set idle and the
+     * session gate (held by the caller) released.
+     */
     const runTurn = Effect.fn("SessionChannel.runTurn")(function* (
+      current: State,
       entry: Entry,
       session: Session.Info,
       info: Config.Info,
       input: PromptInput,
       options?: PromptOptions,
     ) {
-      const channel = session.channel!
+      const turn = AcpTurn.open({ sessionID: session.id, connection: entry.connection, writer: yield* RunScope.Writer })
+      entry.turn = turn
       entry.busy = true
+      entry.abort = turn.abort
+      const work: TurnWork = {}
+      const close = (reason: AcpTurn.CloseReason) =>
+        Effect.gen(function* () {
+          if (work.closed) return
+          work.closed = true
+          yield* AcpTurn.close(turn, reason)
+          if (entry.timer) {
+            clearTimeout(entry.timer)
+            entry.timer = undefined
+          }
+          yield* Effect.promise(() => entry.publishing)
+          if (entry.narration && work.live) yield* Effect.promise(() => entry.narration!.settle(work.live!))
+          if (work.projector && work.live)
+            yield* work.projector.apply(work.live.transcript, true, work.failure).pipe(
+              Effect.catchCause((cause) =>
+                Effect.sync(() =>
+                  log.warn("final projection failed", {
+                    sessionID: session.id,
+                    turn: turn.id,
+                    cause: Cause.pretty(cause),
+                  }),
+                ),
+              ),
+            )
+          entry.abort = undefined
+          entry.bridge = undefined
+          entry.live = undefined
+          entry.projector = undefined
+          entry.sink = undefined
+          entry.lastUsed = Date.now()
+          if (!entry.client.alive) {
+            if (current.entries.get(session.id) === entry) current.entries.delete(session.id)
+            log.warn("retiring channel after turn", { sessionID: session.id, turn: turn.id, advisor: entry.advisor })
+            yield* stopEntry(entry)
+          }
+          yield* status.set(session.id, { type: "idle" })
+          entry.busy = false
+          entry.turn = undefined
+          AcpTurn.release(turn)
+          log.info("turn closed", { sessionID: session.id, turn: turn.id, reason, failed: Boolean(work.failure) })
+        }).pipe(Effect.uninterruptible)
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const scope = yield* Effect.scope
+          yield* RunRequest.listen(scope, (control) =>
+            control.action === "full" || control.action === "pause" ? AcpTurn.stop(turn) : Effect.void,
+          )
+          return yield* turnBody(current, entry, turn, work, close, session, info, input, options)
+        }),
+      ).pipe(
+        Effect.onExit((exit) =>
+          close(Exit.isSuccess(exit) ? "completed" : Cause.hasInterrupts(exit.cause) ? "interrupted" : "failed"),
+        ),
+      )
+    })
+
+    const turnBody = Effect.fnUntraced(function* (
+      current: State,
+      entry: Entry,
+      turn: AcpTurn.Turn,
+      work: TurnWork,
+      close: (reason: AcpTurn.CloseReason) => Effect.Effect<void>,
+      session: Session.Info,
+      info: Config.Info,
+      input: PromptInput,
+      options?: PromptOptions,
+    ) {
+      const channel = session.channel!
       entry.lastUsed = Date.now()
       entry.ruleset = session.permission ? [...session.permission] : []
+      const started = Date.now()
+      // Serialize with history reads or Stop that may already be repairing the
+      // previous reply. The turn is registered first, so recover() leaves it alone.
+      yield* current.recovery.withPermit(finalizeInterruptedTurn(session.id, "orphan-finalizer"))
       const bridge = yield* EffectBridge.make()
       entry.bridge = bridge
-      const abort = new AbortController()
-      entry.abort = abort
-      const started = Date.now()
 
       const text = promptText(input.parts)
       const userID = input.messageID ?? MessageID.ascending()
@@ -470,7 +651,7 @@ export const layer = Layer.effect(
         type: "text",
         text,
       })
-      yield* status.set(session.id, { type: "busy" })
+      yield* status.set(session.id, { type: "busy" }, { activeUserMessageID: userID, queuedUserMessageIDs: [] })
 
       if (input.noReply) {
         const found = yield* sessions.findMessage(session.id, (msg) => msg.info.id === userID).pipe(Effect.orDie)
@@ -495,31 +676,24 @@ export const layer = Layer.effect(
       }
 
       const names = input.parts.flatMap((part) => (part.type === "agent" ? [part.name] : []))
-      let context = ""
-      if (names.includes("gpt-pro")) {
-        const result = yield* ConsultMentions.runConsultMentions(
-          { sessions, registry, permission, plugin, directory: session.directory, worktree: session.directory },
-          {
-            session,
-            lastUser: user,
-            msgs: yield* sessions.messages({ sessionID: session.id }).pipe(Effect.orDie),
-            lastUserParts: input.parts as unknown as MessageV2.Part[],
-            names: ["gpt-pro"],
-            agent: { name: channel.advisor, permission: session.permission ?? [] },
-            model: { id: modelID, providerID },
-            mode: "channel",
-          },
-        )
-        context = consultContext(result)
-      }
+      const gptProMentioned = names.includes("gpt-pro")
+      const gptProFiles = gptProMentioned ? gptProMentionFiles(input.parts) : undefined
+      const gptProBackground = gptProMentioned ? gptProBackgroundChoice(input.parts) : undefined
       const consultGuidance = buildConsultMentionGuidance(names, {
         currentAdvisor: channel.advisor,
         availableTools: entry.consultTools,
+        gptProFiles,
+        gptProBackground,
       })
+      if (gptProMentioned)
+        log.info(
+          `gpt-pro mention guidance session=${session.id} advisor=${channel.advisor} exposed=${entry.consultTools.has("gpt_pro_consult")} files=${gptProFiles?.paths.length ?? 0} pasted=${gptProFiles?.pasted.length ?? 0} background=${gptProBackground ?? "unset"}`,
+        )
 
       const live = new AcpTranscript()
       live.beginTurn(text)
       entry.live = live
+      work.live = live
       const projector = makeTranscriptProjector({
         sessions,
         statuses: status,
@@ -529,41 +703,47 @@ export const layer = Layer.effect(
         model,
         initialText: "",
         initialMessageID: userID,
+        live: true,
         writeInitialUser: false,
         userItems: "ignore",
-        finalIdle: true,
+        finalIdle: false,
       })
       entry.projector = projector
+      work.projector = projector
       entry.sink = () => projector.ensureAssistant()
-      AgentToolHost.registerSink(session.id, entry.sink)
+      turn.sink = entry.sink
 
       const questionGuidance = entry.consultTools.has("question")
         ? "When you need the user to choose between options, use the question tool from the opencode-tools MCP server instead of your native ask_question tool or a numbered list in chat. Continue based on the tool result."
         : undefined
       const seed = SessionLineage.admitSeed(session.id, userID, "unknown")
-      const prompt = [seed, text || "Continue.", consultGuidance, questionGuidance, context]
-        .filter(Boolean)
-        .join("\n\n")
+      const prompt = [seed, text || "Continue.", consultGuidance, questionGuidance].filter(Boolean).join("\n\n")
       const supportsImage = Boolean(entry.client.capabilities?.promptCapabilities?.image)
       const blocks = yield* promptBlocks(input.parts, prompt, supportsImage)
       const timeout = info.agent_channels?.timeout_ms
+      if (timeout) turn.expiresAt = Date.now() + timeout
       log.info(
         `prompt session=${session.id} advisor=${channel.advisor} chars=${prompt.length} blocks=${blocks.length} consultGuidance=${Boolean(consultGuidance)} model=${modelID} timeoutMs=${timeout ?? "none"}`,
       )
-      const outcome = yield* Effect.exit(Effect.promise(() => entry.client.prompt(blocks, abort.signal, timeout)))
+      const settled = entry.client.prompt(blocks, turn.abort.signal, timeout)
+      // close() waits on this before releasing anything, also when the fiber is
+      // interrupted while awaiting the prompt below.
+      turn.settled = settled.then(
+        () => {},
+        () => {},
+      )
+      const outcome = yield* Effect.exit(Effect.promise(() => settled))
       if (Exit.isSuccess(outcome)) SessionLineage.settleSeed(session.id)
-
-      if (entry.timer) {
-        clearTimeout(entry.timer)
-        entry.timer = undefined
-      }
-      yield* Effect.promise(() => entry.publishing)
+      const abort = turn.abort
 
       let failure: string | undefined
+      let channelError: AcpChannelError | undefined
       if (Exit.isFailure(outcome) && !abort.signal.aborted) {
-        const error = Cause.squash(outcome.cause)
-        failure = error instanceof Error ? error.message : String(error)
-        log.warn(`turn failed session=${session.id} advisor=${channel.advisor} error=${failure}`)
+        channelError = AcpChannelError.from(channel.advisor, "prompt", Cause.squash(outcome.cause))
+        failure = channelError.message
+        log.warn(
+          `ACP failed session=${session.id} advisor=${channelError.advisor} stage=${channelError.stage} reason=${channelError.reason} rpcCode=${channelError.rpcCode ?? "none"}`,
+        )
       } else if (Exit.isSuccess(outcome)) {
         const reason = outcome.value.stopReason
         if (reason !== "end_turn" && reason !== "cancelled") failure = `ACP turn stopped: ${reason}`
@@ -571,16 +751,53 @@ export const layer = Layer.effect(
           `turn finished session=${session.id} advisor=${channel.advisor} reason=${reason} ms=${Date.now() - started}`,
         )
       } else {
-        log.info(`turn cancelled session=${session.id} advisor=${channel.advisor} ms=${Date.now() - started}`)
+        log.info(
+          `turn cancelled session=${session.id} advisor=${channel.advisor} ms=${Date.now() - started} clientAlive=${entry.client.alive}`,
+        )
       }
 
-      yield* projector.apply(live.transcript, true, failure)
+      work.failure = failure
+      yield* close(failure ? "failed" : abort.signal.aborted ? "cancelled" : "completed")
+      if (channelError) throw channelError
       if (failure) throw new Error(failure)
 
       const found = yield* sessions
         .findMessage(session.id, (msg) => msg.info.role === "assistant" && msg.info.parentID === userID)
         .pipe(Effect.orDie)
       return Option.getOrElse(found, () => ({ info: user, parts: [] }))
+    })
+
+    // A failed spawn never reaches runTurn, so persist the user's message with
+    // an errored reply; otherwise the prompt silently disappears from history.
+    const recordStartFailure = Effect.fn("SessionChannel.recordStartFailure")(function* (
+      session: Session.Info,
+      input: PromptInput,
+      error: AcpChannelError,
+    ) {
+      const channel = session.channel!
+      log.info(
+        `start failure recording session=${session.id} advisor=${channel.advisor} message=${input.messageID ?? "new"} reason=${error.reason}`,
+      )
+      const projector = makeTranscriptProjector({
+        sessions,
+        statuses: status,
+        session,
+        agent: channel.advisor,
+        model: {
+          providerID: ProviderID.make(`external-${channel.advisor}`),
+          modelID: ModelID.make(channel.model ?? "default"),
+        },
+        initialText: promptText(input.parts),
+        initialMessageID: input.messageID,
+        userItems: "ignore",
+        finalIdle: true,
+      })
+      yield* projector.apply([], true, error.message).pipe(
+        Effect.tap(() => Effect.sync(() => log.info(`start failure recorded session=${session.id}`))),
+        Effect.catchCause((cause) =>
+          Effect.sync(() => log.warn(`start failure record failed session=${session.id} cause=${Cause.pretty(cause)}`)),
+        ),
+      )
     })
 
     // Hold a location lease for the complete external channel prompt (spawn,
@@ -596,69 +813,69 @@ export const layer = Layer.effect(
         { directory: ctx.directory, purpose: "session-run" },
         Effect.gen(function* () {
           log.info(`lease acquired session=${input.sessionID} directory=${ctx.directory}`)
-          const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
-          if (session.directory !== ctx.directory) throw new Error("Channel input belongs to another session location")
-          const admitted = SessionLineage.byTarget(session.id)?.seed
-          if (input.messageID && admitted?.messageID === input.messageID && admitted.delivery === "admitted") {
-            const replay = yield* sessions
-              .findMessage(
-                session.id,
-                (m) =>
-                  m.info.id === input.messageID || (m.info.role === "assistant" && m.info.parentID === input.messageID),
-              )
-              .pipe(Effect.orDie)
-            if (Option.isSome(replay)) return replay.value
-          }
-          const channel = session.channel
-          if (!channel) throw new Error("Session is not bound to an external channel")
-          if (session.external) throw new Error("External CLI sessions cannot use a channel")
-          if (session.time.archived) throw new Error("Session is archived")
-          const info = yield* config.get()
           const current = yield* InstanceState.get(state)
-          yield* reap(current, info)
-          const entry = yield* history.withLock(
-            session.id,
-            Effect.gen(function* () {
-              SessionLineage.assertReady(session.id)
-              yield* status.set(session.id, { type: "busy" })
-              return yield* ensure(current, session, channel, info).pipe(
-                Effect.onExit((exit) =>
-                  Exit.isFailure(exit) ? status.set(session.id, { type: "idle" }) : Effect.void,
-                ),
-              )
-            }),
-          )
-          return yield* entry.semaphore.withPermit(
-            history
-              .withLock(
-                session.id,
-                Effect.gen(function* () {
-                  SessionLineage.assertReady(session.id)
-                  SessionLineage.seedText(session.id)
-                  yield* status.set(session.id, { type: "busy" })
-                }),
-              )
-              .pipe(
-                Effect.andThen(runTurn(entry, session, info, input, options)),
-                Effect.ensuring(
+          const gate = sessionGate(current, input.sessionID)
+          const execute = Effect.gen(function* () {
+            for (let attempt = 1; ; attempt++) {
+              // Re-read each attempt: a respawn may have stored a new acpSessionID.
+              const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
+              if (session.directory !== ctx.directory) throw new Error("Channel input belongs to another session location")
+              const admitted = SessionLineage.byTarget(session.id)?.seed
+              if (input.messageID && admitted?.messageID === input.messageID && admitted.delivery === "admitted") {
+                const replay = yield* sessions
+                  .findMessage(
+                    session.id,
+                    (m) =>
+                      m.info.id === input.messageID || (m.info.role === "assistant" && m.info.parentID === input.messageID),
+                  )
+                  .pipe(Effect.orDie)
+                if (Option.isSome(replay)) return replay.value
+              }
+              const channel = session.channel
+              if (!channel) throw new Error("Session is not bound to an external channel")
+              if (session.external) throw new Error("External CLI sessions cannot use a channel")
+              if (session.time.archived) throw new Error("Session is archived")
+              const info = yield* config.get()
+              yield* reap(current, info)
+              const started = yield* Effect.exit(
+                history.withLock(
+                  session.id,
                   Effect.gen(function* () {
-                    entry.busy = false
-                    entry.abort = undefined
-                    entry.bridge = undefined
-                    entry.live = undefined
-                    entry.projector = undefined
-                    AgentToolHost.unregisterSink(session.id, entry.sink)
-                    entry.sink = undefined
-                    entry.lastUsed = Date.now()
-                    if (entry.timer) {
-                      clearTimeout(entry.timer)
-                      entry.timer = undefined
-                    }
-                    yield* status.set(session.id, { type: "idle" })
+                    SessionLineage.assertReady(session.id)
+                    SessionLineage.seedText(session.id)
+                    yield* status.set(session.id, { type: "busy" })
+                    return yield* Effect.gen(function* () {
+                      const entry = yield* ensure(current, session, channel, info)
+                      SessionLineage.assertReady(session.id)
+                      SessionLineage.seedText(session.id)
+                      return entry
+                    }).pipe(
+                      Effect.onExit((exit) =>
+                        Exit.isFailure(exit) ? status.set(session.id, { type: "idle" }) : Effect.void,
+                      ),
+                    )
                   }),
                 ),
-              ),
-          )
+              )
+              if (Exit.isFailure(started)) {
+                const error = Cause.squash(started.cause)
+                if (error instanceof AcpChannelError) yield* recordStartFailure(session, input, error)
+                return yield* Effect.failCause(started.cause)
+              }
+              const entry = started.value
+              // A turn queued behind a cancelled or timed-out turn must not reuse a
+              // client that turn retired; fetch a live one instead.
+              if (entry.client.alive) return yield* runTurn(current, entry, session, info, input, options)
+              log.info("queued turn found retired channel; reacquiring", {
+                sessionID: session.id,
+                advisor: entry.advisor,
+                attempt,
+              })
+              yield* status.set(session.id, { type: "idle" })
+              if (attempt >= 3) throw new Error("ACP channel was retired repeatedly before the turn could start")
+            }
+          })
+          return yield* gate.withPermit(RunScope.execute(input.sessionID, "acp", execute))
         }).pipe(
           Effect.ensuring(
             Effect.sync(() => {
@@ -669,6 +886,14 @@ export const layer = Layer.effect(
       )
     })
 
+    const sessionGate = (current: State, sessionID: string) => {
+      const existing = current.gates.get(sessionID)
+      if (existing) return existing
+      const created = Semaphore.makeUnsafe(1)
+      current.gates.set(sessionID, created)
+      return created
+    }
+
     const cancel = Effect.fn("SessionChannel.cancel")(function* (sessionID: SessionID) {
       const current = yield* InstanceState.get(state)
       const pending = current.pending.get(sessionID)
@@ -676,11 +901,13 @@ export const layer = Layer.effect(
         log.info(`cancel pending spawn session=${sessionID}`)
         pending.abort.abort()
       }
+      const turn = AcpTurn.current(sessionID)
+      if (!turn) return yield* recover(sessionID, true)
       const entry = current.entries.get(sessionID)
-      if (!entry) return
-      log.info(`cancel session=${sessionID} advisor=${entry.advisor}`)
-      entry.abort?.abort()
-      yield* Effect.promise(() => entry.client.cancel().catch(() => {}))
+      log.info("cancel", { sessionID, turn: turn.id, phase: turn.phase, client: entry?.turn === turn })
+      // The prompt owns the final join and release. Start withdrawing host
+      // work now: some agents wait for the MCP result before acknowledging.
+      yield* AcpTurn.stop(turn)
     })
 
     const options = Effect.fn("SessionChannel.options")(function* (sessionID: SessionID) {
@@ -725,6 +952,7 @@ export const layer = Layer.effect(
       const current = yield* InstanceState.get(state)
       const pending = current.pending.get(sessionID)
       if (pending) {
+        log.info(`dispose pending spawn session=${sessionID}`)
         pending.abort.abort()
         yield* Effect.exit(Deferred.await(pending.settled))
       }
@@ -735,7 +963,7 @@ export const layer = Layer.effect(
       yield* stopEntry(entry)
     })
 
-    return Service.of({ prompt, cancel, options, update, dispose })
+    return Service.of({ prompt, cancel, recover, options, update, dispose })
   }),
 )
 
@@ -855,16 +1083,6 @@ function promptBlocks(parts: PromptInput["parts"], text: string, supportsImage: 
       Effect.sync(() => log.info(`attachments images=${images.length} sent=${blocks.length - 1}`)),
     ),
   )
-}
-
-function consultContext(result: ConsultMentions.Result) {
-  if (!result.names.length) return ""
-  const blocks = result.outcomes.map((outcome) =>
-    outcome.returned && outcome.output
-      ? `<consultation advisor="${outcome.name}">\n${outcome.output}\n</consultation>`
-      : `<consultation advisor="${outcome.name}" status="failed">${outcome.error ?? "no result"}</consultation>`,
-  )
-  return [...blocks, result.summary].filter(Boolean).join("\n\n")
 }
 
 export * as SessionChannel from "./channel"

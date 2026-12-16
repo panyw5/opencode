@@ -4,6 +4,8 @@ import { describe, expect, mock, test } from "bun:test"
 import { createComponent, createSignal } from "solid-js"
 import { render } from "solid-js/web"
 import type {
+  AgentBackendPrepareData,
+  AgentBackendPrepareResponse,
   AgentBackendProbeResponse,
   AgentBackendStatusResponse,
   Config,
@@ -15,7 +17,9 @@ import type { AdvisorID } from "../../src/components/agent-backend-settings"
 // Do not import the context modules: loading their real exports pulls in the
 // application/router/plugin graph even though only AgentBackendSettings renders.
 mock.module("@/context/language", () => ({
-  useLanguage: () => ({ t: (key: string) => key }),
+  useLanguage: () => ({
+    t: (key: string, values?: Record<string, string>) => [key, ...Object.values(values ?? {})].join(" "),
+  }),
 }))
 mock.module("@/context/global-sdk", () => ({
   useGlobalSDK: () => {
@@ -41,6 +45,7 @@ type ProbeRequest = {
 }
 type RequestOptions = { signal: AbortSignal; throwOnError: boolean }
 type ProbeCall = { request: ProbeRequest; options: RequestOptions }
+type PrepareRequest = NonNullable<AgentBackendPrepareData["body"]>
 
 const ready = (): AgentBackendProbeResponse => ({ status: "ready", message: "Adapter ready", authMethods: [] })
 const status = (): AgentBackendStatusResponse => ({
@@ -87,12 +92,17 @@ function clientMock(
   options: {
     probe?: (request: ProbeRequest, options: RequestOptions) => Promise<AgentBackendProbeResponse>
     status?: () => Promise<AgentBackendStatusResponse>
+    prepare?: (request: PrepareRequest) => Promise<AgentBackendPrepareResponse>
+    commit?: (token: string) => Promise<AgentBackendStatusResponse>
   } = {},
 ) {
   const calls: ProbeCall[] = []
   const inspections: RequestOptions[] = []
+  const preparations: { request: PrepareRequest; options: RequestOptions }[] = []
+  const commits: string[] = []
   const client = {
-    agentBackend: {
+      agentBackend: {
+      tools: async () => ({ data: [] }),
       status: async (_: unknown, requestOptions: RequestOptions) => {
         inspections.push(requestOptions)
         return { data: await (options.status?.() ?? Promise.resolve(status())) }
@@ -103,15 +113,19 @@ function clientMock(
         // stale successes even when the transport resolves after being aborted.
         return { data: await (options.probe?.(request, requestOptions) ?? Promise.resolve(ready())) }
       },
-      prepare: () => {
-        throw new Error("Saving must not prepare an adapter installation")
+      prepare: async (request: PrepareRequest, requestOptions: RequestOptions) => {
+        preparations.push({ request, options: requestOptions })
+        if (!options.prepare) throw new Error("Unexpected prepare")
+        return { data: await options.prepare(request) }
       },
-      commit: () => {
-        throw new Error("Saving must not commit an adapter installation")
+      commit: async ({ token }: { token: string }) => {
+        commits.push(token)
+        if (!options.commit) throw new Error("Unexpected commit")
+        return { data: await options.commit(token) }
       },
     },
   } as unknown as OpencodeClient
-  return { client, calls, inspections }
+  return { client, calls, inspections, preparations, commits }
 }
 
 function mount(options: {
@@ -163,6 +177,14 @@ function mount(options: {
       container.remove()
     },
   }
+}
+
+// Exercise validation on an actual change to the stored connection, not a tools-only edit.
+function editConnection(container: HTMLElement, initial = backend()) {
+  expect(button(container, "activate").disabled).toBe(true)
+  typeInto(field(container, "mode"), "plan")
+  expect(button(container, "activate").disabled).toBe(false)
+  return normalized({ ...initial, mode: "plan" })
 }
 
 const settle = async () => {
@@ -231,6 +253,205 @@ const typeInto = (element: HTMLInputElement | HTMLTextAreaElement, value: string
 const alerts = (container: HTMLElement) =>
   [...container.querySelectorAll('[role="alert"]')].map((item) => item.textContent).join("\n")
 
+describe("managed ACP version operations", () => {
+  const recommended = "1.2.3"
+  const latest = "1.10.0"
+  const source = "https://registry.npmjs.org/@test%2Fclaude-acp/latest"
+  const integrity = "sha512-example"
+  const command = (version: string) => [`/test/managed/${version}`, "--acp"]
+  const managed = (version: string) => backend({ managed: { advisor: "claude", version }, command: command(version) })
+  const inspected = (...versions: string[]): AgentBackendStatusResponse => ({
+    ...status(),
+    adapters: [
+      {
+        advisor: "claude",
+        package: "@test/claude-acp",
+        source,
+        loginHelp: "Log in",
+        requires: ["node", "npm"],
+        recommended,
+        releases: [recommended],
+        installed: versions.map((version) => ({ version, installedAt: 1, command: command(version) })),
+      },
+    ],
+  })
+  const prepared = (version: string, action: PrepareRequest["action"] = "install"): AgentBackendPrepareResponse => ({
+    advisor: "claude",
+    action,
+    version,
+    package: "@test/claude-acp",
+    token: `pinned-${action}-${version}`,
+    source,
+    integrity,
+    target: "local-test-server",
+    directory: "/test/agent-backends",
+    expiresAt: Date.now() + 60000,
+  })
+
+  test("looks up latest even on the recommended pin, confirms a concrete release, then probes only on save", async () => {
+    const mock = clientMock({
+      status: async () => inspected(recommended),
+      prepare: async () => prepared(latest),
+      commit: async () => inspected(recommended, latest),
+    })
+    const { container, saves, update, dispose } = mount({ client: mock.client, config: configuration(managed(recommended)) })
+    try {
+      await settle()
+      expect(button(container, "install").disabled).toBe(true)
+      expect(button(container, "update").disabled).toBe(false)
+      button(container, "update").click()
+      await settle()
+      expect(mock.preparations.map(({ request }) => request)).toEqual([
+        { advisor: "claude", action: "install", version: "latest" },
+      ])
+      const dialog = container.querySelector('[role="alertdialog"]')
+      expect(dialog?.textContent).toContain(`@test/claude-acp@${latest}`)
+      expect(dialog?.textContent).toContain(source)
+      expect(dialog?.textContent).toContain(integrity)
+      expect(select(container, "version").textContent).toContain(recommended)
+      expect(mock.commits).toEqual([])
+      button(container, "confirm").click()
+      await settle()
+      expect(mock.commits).toEqual([prepared(latest).token])
+      expect(select(container, "version").textContent).toContain(latest)
+      expect(mock.calls).toHaveLength(0)
+      expect(saves).toHaveLength(0)
+      button(container, "activate").click()
+      await settle()
+      expect(mock.calls[0]?.request).toEqual({ advisor: "claude", config: normalized(managed(latest)), message: false })
+      expect(saves[0]?.agent_backends?.claude).toEqual(normalized(managed(latest)))
+      update({ config: configuration(managed(latest)) })
+      await choose(select(container, "version"), `${recommended} (agentBackend.recommended) · agentBackend.installed`)
+      button(container, "activate").click()
+      await settle()
+      expect(saves[1]?.agent_backends?.claude).toEqual(normalized(managed(recommended)))
+    } finally {
+      dispose()
+    }
+  })
+
+  for (const [active, resolved, selected, notice] of [
+    [recommended, latest, latest, "latestInstalled"],
+    [latest, latest, latest, "latestInstalled"],
+    [latest, recommended, latest, "latestOlder"],
+  ] as const) {
+    test(`resolves ${resolved} from active ${active}: ${notice}, without committing`, async () => {
+      const mock = clientMock({ status: async () => inspected(recommended, latest), prepare: async () => prepared(resolved) })
+      const { container, saves, dispose } = mount({ client: mock.client, config: configuration(managed(active)) })
+      try {
+        await settle()
+        button(container, "update").click()
+        await settle()
+        expect(container.textContent).toContain(`agentBackend.${notice} ${resolved}`)
+        expect(select(container, "version").textContent).toContain(selected)
+        expect(maybeButton(container, "confirm")).toBeUndefined()
+        expect(mock.commits).toEqual([])
+        expect(saves).toHaveLength(0)
+      } finally {
+        dispose()
+      }
+    })
+  }
+
+  test("removes a selected dynamic release, then still allows installing the chosen catalog version", async () => {
+    let installedStatus = inspected(latest)
+    const mock = clientMock({
+      status: async () => installedStatus,
+      prepare: async ({ action, version }) => prepared(version === "latest" ? latest : version, action),
+      commit: async (token) => {
+        installedStatus = token === prepared(latest, "remove").token ? inspected() : inspected(recommended)
+        return installedStatus
+      },
+    })
+    const { container, dispose } = mount({ client: mock.client, config: {} })
+    try {
+      await settle()
+      chooseTransport(container, "acp")
+      button(container, "update").click()
+      await settle()
+      button(container, "remove").click()
+      await settle()
+      button(container, "confirm").click()
+      await settle()
+      expect(select(container, "version").textContent).toContain(recommended)
+      expect(button(container, "remove").disabled).toBe(true)
+      button(container, "install").click()
+      await settle()
+      button(container, "confirm").click()
+      await settle()
+      expect(mock.preparations.map(({ request }) => request)).toEqual([
+        { advisor: "claude", action: "install", version: "latest" },
+        { advisor: "claude", action: "remove", version: latest },
+        { advisor: "claude", action: "install", version: recommended },
+      ])
+      expect(mock.commits).toEqual([prepared(latest, "remove").token, prepared(recommended).token])
+      expect(select(container, "version").textContent).toContain("agentBackend.installed")
+    } finally {
+      dispose()
+    }
+  })
+
+  test("a lookup error clears an old confirmation and a cancelled lookup ignores a late success", async () => {
+    const pending = deferred<AgentBackendPrepareResponse>()
+    let lookups = 0
+    const mock = clientMock({
+      status: async () => inspected(recommended),
+      prepare: async () => {
+        if (++lookups === 1) return prepared(latest)
+        if (lookups === 2) throw { message: "Registry unavailable" }
+        return pending.promise
+      },
+    })
+    const { container, dispose } = mount({ client: mock.client, config: configuration(managed(recommended)) })
+    try {
+      await settle()
+      button(container, "update").click()
+      await settle()
+      expect(maybeButton(container, "confirm")).toBeDefined()
+      button(container, "update").click()
+      await settle()
+      expect(alerts(container)).toContain("Registry unavailable")
+      expect(maybeButton(container, "confirm")).toBeUndefined()
+      button(container, "update").click()
+      button(container, "common.cancel").click()
+      expect(mock.preparations[2]?.options.signal.aborted).toBe(true)
+      pending.resolve(prepared(latest))
+      await settle()
+      expect(alerts(container)).toContain("agentBackend.cancelled")
+      expect(maybeButton(container, "confirm")).toBeUndefined()
+      expect(mock.commits).toEqual([])
+      expect(select(container, "version").textContent).toContain(recommended)
+    } finally {
+      dispose()
+    }
+  })
+
+  test("a failed commit keeps the active selection and requires a new confirmation to retry", async () => {
+    const mock = clientMock({
+      status: async () => inspected(recommended),
+      prepare: async () => prepared(latest),
+      commit: async () => {
+        throw new Error("Installation failed")
+      },
+    })
+    const { container, saves, dispose } = mount({ client: mock.client, config: configuration(managed(recommended)) })
+    try {
+      await settle()
+      button(container, "update").click()
+      await settle()
+      button(container, "confirm").click()
+      await settle()
+      expect(alerts(container)).toContain("Installation failed")
+      expect(maybeButton(container, "confirm")).toBeUndefined()
+      expect(select(container, "version").textContent).toContain(recommended)
+      expect(button(container, "update").disabled).toBe(false)
+      expect(saves).toHaveLength(0)
+    } finally {
+      dispose()
+    }
+  })
+})
+
 async function manuallyTest(container: HTMLElement) {
   button(container, "test").click()
   await settle()
@@ -287,8 +508,11 @@ describe("AgentBackendSettings save and probe contracts", () => {
       advanced.open = false
       runtime.open = false
       button(view.container, "activate").click()
+      expect(mock.calls).toHaveLength(0)
+      const edited = editConnection(view.container)
+      button(view.container, "activate").click()
       await settle()
-      expect(mock.calls[0]!.request.config).toEqual(normalized())
+      expect(mock.calls[0]!.request.config).toEqual(edited)
       expect(view.saves).toHaveLength(1)
     } finally {
       view.dispose()
@@ -323,11 +547,11 @@ describe("AgentBackendSettings save and probe contracts", () => {
       inspecting.resolve(status())
       await settle()
       expect(mock.calls).toHaveLength(0)
-      expect(button(view.container, "activate").disabled).toBe(false)
+      const edited = editConnection(view.container)
       button(view.container, "activate").click()
       button(view.container, "activate").click()
       expect(mock.calls).toHaveLength(1)
-      expect(mock.calls[0]!.request).toEqual({ advisor: "claude", config: normalized(), message: false })
+      expect(mock.calls[0]!.request).toEqual({ advisor: "claude", config: edited, message: false })
       expect(mock.calls[0]!.options.throwOnError).toBe(true)
       expect(mock.calls[0]!.options.signal.aborted).toBe(false)
       expect(button(view.container, "activate").disabled).toBe(true)
@@ -337,7 +561,7 @@ describe("AgentBackendSettings save and probe contracts", () => {
       expect(events).toEqual(["probe", "ready", "save"])
       expect(view.saves).toEqual([
         {
-          agent_backends: { ...current.agent_backends, claude: normalized() },
+          agent_backends: { ...current.agent_backends, claude: edited },
         },
       ])
       expect(button(view.container, "activate").disabled).toBe(true)
@@ -355,11 +579,12 @@ describe("AgentBackendSettings save and probe contracts", () => {
     }
   })
 
-  test("saving an unchanged, manually ready ACP draft does not probe again", async () => {
+  test("saving an edited ACP draft after manually testing it does not probe again", async () => {
     const mock = clientMock()
     const view = mount({ client: mock.client })
     try {
       await settle()
+      const edited = editConnection(view.container)
       await manuallyTest(view.container)
       expect(mock.calls).toHaveLength(1)
       expect(mock.calls[0]!.request.message).toBe(false)
@@ -368,7 +593,7 @@ describe("AgentBackendSettings save and probe contracts", () => {
       await settle()
       expect(mock.calls).toHaveLength(1)
       expect(view.saves).toHaveLength(1)
-      expect(view.saves[0]!.agent_backends?.claude).toEqual(normalized())
+      expect(view.saves[0]!.agent_backends?.claude).toEqual(edited)
     } finally {
       view.dispose()
     }
@@ -443,7 +668,7 @@ describe("AgentBackendSettings save and probe contracts", () => {
     const view = mount({ client: mock.client })
     try {
       await settle()
-      expect(button(view.container, "activate").disabled).toBe(false)
+      editConnection(view.container)
       button(view.container, "activate").click()
       await settle()
       expect(mock.calls).toHaveLength(1)
@@ -470,6 +695,7 @@ describe("AgentBackendSettings save and probe contracts", () => {
     const view = mount({ client: mock.client })
     try {
       await settle()
+      editConnection(view.container)
       button(view.container, "activate").click()
       await settle()
       expect(mock.calls).toHaveLength(1)
@@ -494,6 +720,7 @@ describe("AgentBackendSettings save and probe contracts", () => {
     const view = mount({ client: mock.client })
     try {
       await settle()
+      editConnection(view.container)
       button(view.container, "activate").click()
       await settle()
       expect(view.saves).toHaveLength(0)
@@ -696,6 +923,7 @@ describe("AgentBackendSettings save and probe contracts", () => {
     const view = mount({ client: mock.client })
     try {
       await settle()
+      editConnection(view.container)
       button(view.container, "activate").click()
       expect(mock.calls).toHaveLength(1)
       button(view.container, "common.cancel").click()
@@ -722,6 +950,7 @@ describe("AgentBackendSettings save and probe contracts", () => {
     const view = mount({ client: mock.client })
     try {
       await settle()
+      editConnection(view.container)
       button(view.container, "activate").click()
       expect(mock.calls).toHaveLength(1)
       view.dispose()
@@ -746,6 +975,7 @@ describe("AgentBackendSettings save and probe contracts", () => {
     const view = mount({ client: mock.client, config: current })
     try {
       await settle()
+      editConnection(view.container)
       button(view.container, "activate").click()
       expect(mock.calls).toHaveLength(1)
       view.update({ advisor: "codex" })
@@ -756,12 +986,13 @@ describe("AgentBackendSettings save and probe contracts", () => {
       expect(view.saves).toHaveLength(0)
       expect(view.container.querySelector("section")?.getAttribute("data-agent-backend")).toBe("codex")
       expect(button(view.container, "messageTest").disabled).toBe(true)
+      const edited = editConnection(view.container, other)
       button(view.container, "activate").click()
       await settle()
       expect(mock.calls).toHaveLength(2)
-      expect(mock.calls[1]!.request).toEqual({ advisor: "codex", config: normalized(other), message: false })
+      expect(mock.calls[1]!.request).toEqual({ advisor: "codex", config: edited, message: false })
       expect(view.saves).toHaveLength(1)
-      expect(view.saves[0]!.agent_backends?.codex).toEqual(normalized(other))
+      expect(view.saves[0]!.agent_backends?.codex).toEqual(edited)
       expect(view.saves[0]!.agent_backends?.claude).toEqual(current.agent_backends?.claude)
     } finally {
       pending.resolve(ready())
@@ -777,6 +1008,7 @@ describe("AgentBackendSettings save and probe contracts", () => {
     const view = mount({ client: mock.client })
     try {
       await settle()
+      editConnection(view.container)
       button(view.container, "activate").click()
       expect(mock.calls).toHaveLength(1)
       view.update({ config: configuration(other) })
@@ -787,12 +1019,13 @@ describe("AgentBackendSettings save and probe contracts", () => {
       expect(view.saves).toHaveLength(0)
       expect(field(view.container, "command").value).toBe(JSON.stringify(other.command))
       expect(button(view.container, "messageTest").disabled).toBe(true)
+      const edited = editConnection(view.container, other)
       button(view.container, "activate").click()
       await settle()
       expect(mock.calls).toHaveLength(2)
-      expect(mock.calls[1]!.request.config).toEqual(normalized(other))
+      expect(mock.calls[1]!.request.config).toEqual(edited)
       expect(view.saves).toHaveLength(1)
-      expect(view.saves[0]!.agent_backends?.claude).toEqual(normalized(other))
+      expect(view.saves[0]!.agent_backends?.claude).toEqual(edited)
     } finally {
       pending.resolve(ready())
       view.dispose()
@@ -806,6 +1039,7 @@ describe("AgentBackendSettings save and probe contracts", () => {
     const view = mount({ client: original.client })
     try {
       await settle()
+      editConnection(view.container)
       button(view.container, "activate").click()
       expect(original.calls).toHaveLength(1)
       view.update({ client: replacement.client })
@@ -816,11 +1050,12 @@ describe("AgentBackendSettings save and probe contracts", () => {
       expect(view.saves).toHaveLength(0)
       expect(replacement.calls).toHaveLength(0)
       expect(button(view.container, "messageTest").disabled).toBe(true)
+      const edited = editConnection(view.container)
       button(view.container, "activate").click()
       await settle()
       expect(original.calls).toHaveLength(1)
       expect(replacement.calls).toHaveLength(1)
-      expect(replacement.calls[0]!.request).toEqual({ advisor: "claude", config: normalized(), message: false })
+      expect(replacement.calls[0]!.request).toEqual({ advisor: "claude", config: edited, message: false })
       expect(view.saves).toHaveLength(1)
     } finally {
       pending.resolve(ready())
@@ -852,9 +1087,11 @@ describe("AgentBackendSettings save and probe contracts", () => {
   test("Pi Native RPC saves directly and never probes ACP", async () => {
     const mock = clientMock()
     const current = configuration()
+    current.agent_backends = { ...current.agent_backends, pi: backend() }
     const view = mount({ client: mock.client, config: current, advisor: "pi" })
     try {
       await settle()
+      chooseTransport(view.container, "native-rpc")
       expect(transportTab(view.container, "native-rpc").getAttribute("aria-selected")).toBe("true")
       expect(maybeButton(view.container, "test")).toBeUndefined()
       expect(button(view.container, "activate").disabled).toBe(false)
@@ -885,6 +1122,7 @@ describe("AgentBackendSettings save and probe contracts", () => {
       await settle()
       expect(button(view.container, "messageTest").disabled).toBe(true)
       expect(maybeButton(view.container, "confirmMessage")).toBeUndefined()
+      const edited = editConnection(view.container)
       button(view.container, "activate").click()
       await settle()
       expect(view.saves).toHaveLength(1)
@@ -902,7 +1140,7 @@ describe("AgentBackendSettings save and probe contracts", () => {
       expect(mock.calls).toHaveLength(2)
       expect(mock.calls[1]!.request).toEqual({
         advisor: "claude",
-        config: normalized(),
+        config: edited,
         message: true,
         authMethod: undefined,
       })
@@ -915,6 +1153,28 @@ describe("AgentBackendSettings save and probe contracts", () => {
       await settle()
       expect(mock.calls).toHaveLength(2)
       expect(view.saves).toHaveLength(2)
+    } finally {
+      view.dispose()
+    }
+  })
+
+  test("cancelling a test message keeps the connection ready and a new confirmation sends only once", async () => {
+    const mock = clientMock()
+    const view = mount({ client: mock.client })
+    try {
+      await settle()
+      await manuallyTest(view.container)
+      button(view.container, "messageTest").click()
+      button(view.container, "common.cancel").click()
+      expect(maybeButton(view.container, "confirmMessage")).toBeUndefined()
+      expect(mock.calls.map((call) => call.request.message)).toEqual([false])
+      button(view.container, "messageTest").click()
+      const confirm = button(view.container, "confirmMessage")
+      confirm.click()
+      confirm.click()
+      await settle()
+      expect(mock.calls.map((call) => call.request.message)).toEqual([false, true])
+      expect(view.saves).toHaveLength(0)
     } finally {
       view.dispose()
     }
@@ -949,6 +1209,7 @@ describe("AgentBackendSettings save and probe contracts", () => {
     const view = mount({ client: mock.client })
     try {
       await settle()
+      editConnection(view.container)
       button(view.container, "test").click()
       expect(mock.calls).toHaveLength(1)
       button(view.container, "common.cancel").click()
@@ -988,6 +1249,7 @@ describe("AgentBackendSettings save and probe contracts", () => {
     })
     try {
       await settle()
+      editConnection(view.container)
       button(view.container, "activate").click()
       await settle()
       expect(mock.calls).toHaveLength(1)

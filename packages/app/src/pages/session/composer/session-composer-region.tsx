@@ -1,5 +1,5 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js"
-import { createStore } from "solid-js/store"
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, type JSX } from "solid-js"
+import { createStore, reconcile } from "solid-js/store"
 import { Button } from "@opencode-ai/ui/button"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { Dialog } from "@opencode-ai/ui/dialog"
@@ -22,13 +22,14 @@ import { useComposerAttachments } from "@/components/prompt-input/use-composer-a
 import { useSDK } from "@/context/sdk"
 import { useServer } from "@/context/server"
 import { domainFromDirectory } from "@/pages/layout/extra-agents"
-import { getSessionHandoff, setSessionHandoff, takeSessionContextHandoff } from "@/pages/session/handoff"
+import { takeSessionContextHandoff } from "@/pages/session/handoff"
 import { useSessionKey } from "@/pages/session/session-layout"
 import {
   listBackgroundShells,
   stopBackgroundShell,
   type BackgroundShellInfo,
 } from "@/pages/session/background-shell-api"
+import { createBackgroundShellRefresh, watchBackgroundShellRefresh } from "./background-shell-refresh"
 import { SessionPermissionDock } from "@/pages/session/composer/session-permission-dock"
 import { SessionQuestionDock } from "@/pages/session/composer/session-question-dock"
 import { SessionSkippedQuestionsDialog } from "@/pages/session/composer/session-skipped-questions-dialog"
@@ -57,7 +58,7 @@ const externalAdvisorIcons = {
   qoder: "qoder",
   antigravity: "antigravity",
   devin: "devin",
-  kiro: "synthetic",
+  kiro: "kiro",
 } satisfies Record<NonNullable<Session["external"]>["advisor"], string>
 
 const externalAdvisorNames = {
@@ -168,9 +169,10 @@ function formatChildAgentTime(value: number, locale: string): string | undefined
 }
 
 type BackgroundShellEventName = "background.shell.created" | "background.shell.updated" | "background.shell.exited"
+type BackgroundShellEvent = { properties: { info: BackgroundShellInfo } }
 
 type BackgroundShellEventSource = {
-  on(type: BackgroundShellEventName, handler: () => void): VoidFunction
+  on(type: BackgroundShellEventName, handler: (event: BackgroundShellEvent) => void): VoidFunction
 }
 
 function isBackgroundShellEventSource(value: unknown): value is BackgroundShellEventSource {
@@ -289,8 +291,9 @@ function shellOutputMarkdown(output: string) {
 
 function SessionBackgroundShellDialog(props: {
   entry: BackgroundShellInfo
-  load: (id: string) => Promise<BackgroundShellInfo>
-  stop: (id: string) => Promise<boolean>
+  visible: () => boolean
+  load: (signal: AbortSignal) => Promise<BackgroundShellInfo>
+  stop: () => Promise<boolean>
 }) {
   const dialog = useDialog()
   const [current, setCurrent] = createSignal(props.entry)
@@ -299,9 +302,8 @@ function SessionBackgroundShellDialog(props: {
     stopping: false,
     error: undefined as string | undefined,
   })
-  let request = 0
+  let disposed = false
 
-  const currentID = createMemo(() => current().id)
   const currentStatus = createMemo(() => current().status)
   const title = createMemo(() => current().description || current().command)
   const output = createMemo(() => current().outputTail || "(no output)")
@@ -311,48 +313,55 @@ function SessionBackgroundShellDialog(props: {
     return entry.status
   })
 
-  const refresh = async (quiet = false, id = currentID()) => {
-    const active = ++request
-    if (!quiet) setState("loading", true)
-    setState("error", undefined)
-    try {
-      const next = await props.load(id)
-      if (active === request) setCurrent(next)
-    } catch (e) {
-      if (active !== request) return
-      setState("error", e instanceof Error ? e.message : String(e))
-    } finally {
-      if (active === request) setState("loading", false)
-    }
-  }
+  const request = createBackgroundShellRefresh({
+    kind: "detail",
+    load: (signal) => props.load(signal),
+    apply: (next) => {
+      setCurrent(next)
+      setState("error", undefined)
+    },
+    onLoading: (loading) => setState("loading", loading),
+    onError: (error) => setState("error", error instanceof Error ? error.message : String(error)),
+  })
+  const visible = () => !disposed && props.visible() && !document.hidden
 
   const stop = async () => {
-    const id = currentID()
-    if (current().observed || currentStatus() !== "running" || state.stopping) return
+    if (!visible() || current().observed || currentStatus() !== "running" || state.stopping) return
+    request.cancel()
     setState({ stopping: true, error: undefined })
+    console.debug("[background-shell] detail stop started")
     try {
-      const stopped = await props.stop(id)
-      if (!stopped) throw new Error("背景 shell 未能停止")
-      await refresh(true, id)
+      if (!(await props.stop())) throw new Error("背景 shell 未能停止")
+      console.debug("[background-shell] detail stop succeeded")
+      if (visible()) await request.refresh("stop", { quiet: true })
     } catch (e) {
-      setState("error", e instanceof Error ? e.message : String(e))
+      console.debug("[background-shell] detail stop failed")
+      if (visible()) setState("error", e instanceof Error ? e.message : String(e))
     } finally {
-      setState("stopping", false)
+      if (!disposed) setState("stopping", false)
     }
   }
 
-  onMount(() => {
-    void refresh()
+  onCleanup(() => {
+    disposed = true
+    request.cancel()
   })
 
-  createEffect(() => {
-    const id = currentID()
-    if (currentStatus() !== "running") return
-    const timer = window.setInterval(() => {
-      void refresh(true, id)
-    }, 2_000)
-    onCleanup(() => window.clearInterval(timer))
-  })
+  createEffect(
+    on(props.visible, (active) => {
+      if (!active) return
+      onCleanup(
+        watchBackgroundShellRefresh({
+          interval: 2_000,
+          refresh: (reason) => {
+            if (!visible() || state.stopping || (reason === "poll" && currentStatus() !== "running")) return
+            void request.refresh(reason, { quiet: reason !== "visible" })
+          },
+          cancel: request.cancel,
+        }),
+      )
+    }),
+  )
 
   return (
     <Dialog
@@ -392,7 +401,9 @@ function SessionBackgroundShellDialog(props: {
                 icon="refresh"
                 class="rounded-md"
                 disabled={state.loading || state.stopping}
-                onClick={() => void refresh()}
+                onClick={() => {
+                  if (visible()) void request.refresh("manual", { replace: true })
+                }}
               >
                 {state.loading ? "刷新中" : "刷新"}
               </Button>
@@ -658,6 +669,7 @@ function SessionChildAgentMenu(props: {
 }
 
 export function SessionComposerRegion(props: {
+  backgroundShellHost: HTMLDivElement | undefined
   state: SessionComposerState
   ready: boolean
   centered: boolean
@@ -715,27 +727,12 @@ export function SessionComposerRegion(props: {
   const server = useServer()
   const route = useSessionKey()
 
-  const handoffPrompt = createMemo(() => getSessionHandoff(route.sessionKey())?.prompt)
-
-  const previewPrompt = () =>
-    prompt
-      .current()
-      .map((part) => {
-        if (part.type === "file") return `[file:${part.path}]`
-        if (part.type === "agent") return `@${part.name}`
-        if (part.type === "image") return `[image:${part.filename}]`
-        return part.content
-      })
-      .join("")
-      .trim()
-
+  // Writes made before the prompt store hydrates are replayed on top of disk data, so no ready() gate is needed.
   createEffect(() => {
-    if (!prompt.ready()) return
     for (const item of takeSessionContextHandoff(route.sessionKey())) {
       attachments.add({ kind: "session", reference: item }, { source: "session-handoff" })
       console.debug(`[session-reference-new] attached id=${item.sessionID} target=${route.sessionKey()}`)
     }
-    setSessionHandoff(route.sessionKey(), { prompt: previewPrompt() })
   })
 
   const [store, setStore] = createStore({
@@ -747,11 +744,8 @@ export function SessionComposerRegion(props: {
   const [heldPermission, setHeldPermission] = createSignal<PermissionRequest | undefined>()
   // Keep prompt hidden while dock exit fade is still on screen
   const [exitVisible, setExitVisible] = createStore({ question: false, permission: false })
-  const [backgroundShells, setBackgroundShells] = createSignal<BackgroundShellInfo[]>([])
-  const [backgroundShellsLoading, setBackgroundShellsLoading] = createSignal(false)
   let timer: number | undefined
   let frame: number | undefined
-  let backgroundRequest = 0
 
   createEffect(() => {
     const next = props.state.questionRequest()
@@ -836,11 +830,126 @@ export function SessionComposerRegion(props: {
   const showTodoHover = createMemo(
     () => platform.platform === "desktop" && !props.externalSession && props.state.todos().length > 0,
   )
+  const backgroundScope = createMemo(() => {
+    const sessionID = route.params.id
+    if (!sessionID || platform.platform !== "desktop" || platform.remoteMode) return undefined
+    const directory = sdk.directory
+    return {
+      sessionID,
+      sdk: { url: sdk.url, directory },
+      platform,
+      auth: server.currentFor(domainFromDirectory(directory))?.http,
+    }
+  })
+  const backgroundList = createMemo(() => {
+    const scope = backgroundScope()
+    if (!scope) return undefined
+    const [state, setState] = createStore({ entries: [] as BackgroundShellInfo[], loading: false })
+    const request = createBackgroundShellRefresh({
+      kind: "list",
+      load: (signal) => listBackgroundShells({ ...scope, signal }),
+      apply: (entries) => setState("entries", reconcile(entries, { key: "id" })),
+      onLoading: (loading) => setState("loading", loading),
+    })
+    onCleanup(request.cancel)
+    return { scope, state, ...request }
+  })
+
+  const [backgroundPanelVisible, setBackgroundPanelVisible] = createSignal(false)
+  createEffect(() => {
+    const host = props.backgroundShellHost
+    if (!host || !backgroundScope()) return
+    // Cached session panels can stay mounted when another panel is shown.
+    let observing = true
+    const observer = new IntersectionObserver((entries) => {
+      if (observing) setBackgroundPanelVisible(entries.some((entry) => entry.isIntersecting))
+    })
+    observer.observe(host)
+    onCleanup(() => {
+      observing = false
+      observer.disconnect()
+      setBackgroundPanelVisible(false)
+    })
+  })
+
+  const backgroundVisible = () => {
+    const host = props.backgroundShellHost
+    return (
+      backgroundPanelVisible() && !!host?.isConnected && (host.checkVisibility?.({ visibilityProperty: true }) ?? true)
+    )
+  }
+
+  createEffect(() => {
+    const list = backgroundList()
+    if (!list || !backgroundPanelVisible()) return
+    onCleanup(
+      watchBackgroundShellRefresh({
+        interval: 15_000,
+        refresh: (reason) => {
+          if (backgroundVisible()) void list.refresh(reason, { quiet: reason === "poll" })
+        },
+        cancel: list.cancel,
+      }),
+    )
+
+    const event = sdk.event
+    if (!isBackgroundShellEventSource(event)) return
+    let eventRefresh: number | undefined
+    const handler = (event: BackgroundShellEvent) => {
+      if (event.properties?.info?.sessionID !== list.scope.sessionID || document.hidden || !backgroundVisible()) return
+      if (eventRefresh !== undefined) return
+      eventRefresh = window.setTimeout(() => {
+        eventRefresh = undefined
+        if (!document.hidden && backgroundVisible()) void list.refresh("event", { replace: true, quiet: true })
+      }, 100)
+    }
+    const offCreated = event.on("background.shell.created", handler)
+    const offUpdated = event.on("background.shell.updated", handler)
+    const offExited = event.on("background.shell.exited", handler)
+    onCleanup(() => {
+      window.clearTimeout(eventRefresh)
+      offCreated()
+      offUpdated()
+      offExited()
+    })
+  })
+
+  const refreshBackgroundShells = () => {
+    if (!document.hidden && backgroundVisible()) void backgroundList()?.refresh("manual", { replace: true })
+  }
+
+  const openBackgroundShell = (entry: BackgroundShellInfo) => {
+    const scope = backgroundScope()
+    if (!scope || entry.sessionID !== scope.sessionID) return
+    const initial = { ...entry }
+    const visible = () => backgroundScope() === scope && backgroundVisible()
+    dialog.showForOwner(() => (
+      <SessionBackgroundShellDialog
+        entry={initial}
+        visible={visible}
+        load={async (signal) => {
+          const items = await listBackgroundShells({ ...scope, signal })
+          const info = items.find((item) => item.id === initial.id)
+          if (!info) throw new Error("Background shell not found")
+          return info
+        }}
+        stop={async () => {
+          if (!visible()) return false
+          const stopped = await stopBackgroundShell({ ...scope, id: initial.id })
+          if (stopped && visible() && !document.hidden) {
+            void backgroundList()?.refresh("stop", { replace: true, quiet: true })
+          }
+          return stopped
+        }}
+      />
+    ))
+  }
+
   const showPromptToolbar = createMemo(
     () =>
       !!props.subagentTitle ||
       (childAgentMenu()?.entries.length ?? 0) > 0 ||
-      (platform.platform === "desktop" && backgroundShells().length > 0) ||
+      (backgroundList()?.state.entries.length ?? 0) > 0 ||
       !!visibleSubagentNavigation() ||
       skippedQuestionCount() > 0 ||
       showTodoHover(),
@@ -852,99 +961,10 @@ export function SessionComposerRegion(props: {
     )
   })
 
-  const refreshBackgroundShells = () => {
-    if (platform.remoteMode) {
-      backgroundRequest++
-      setBackgroundShells([])
-      setBackgroundShellsLoading(false)
-      console.info("[background-shell] refresh skipped reason=remote-mode")
-      return
-    }
-    const sessionID = route.params.id
-    if (!sessionID) {
-      setBackgroundShells([])
-      return
-    }
-    const request = ++backgroundRequest
-    setBackgroundShellsLoading(true)
-    void listBackgroundShells({
-      sdk,
-      platform,
-      auth: server.currentFor(domainFromDirectory(sdk.directory))?.http,
-      sessionID,
-    })
-      .then((items) => {
-        if (request !== backgroundRequest) return
-        setBackgroundShells(items)
-      })
-      .catch(() => {
-        if (request !== backgroundRequest) return
-        setBackgroundShells([])
-      })
-      .finally(() => {
-        if (request === backgroundRequest) setBackgroundShellsLoading(false)
-      })
-  }
-
-  const loadBackgroundShell = async (id: string) => {
-    if (platform.remoteMode) throw new Error("Background shells are unavailable in remote sessions")
-    const sessionID = route.params.id
-    if (!sessionID) throw new Error("Background shell session is not available")
-    const items = await listBackgroundShells({
-      sdk,
-      platform,
-      auth: server.currentFor(domainFromDirectory(sdk.directory))?.http,
-      sessionID,
-    })
-    const info = items.find((item) => item.id === id)
-    if (!info) throw new Error("Background shell not found")
-    setBackgroundShells(items)
-    return info
-  }
-
-  const stopSessionBackgroundShell = (id: string) => {
-    if (platform.remoteMode) return Promise.reject(new Error("Background shells are unavailable in remote sessions"))
-    return stopBackgroundShell({
-      sdk,
-      platform,
-      auth: server.currentFor(domainFromDirectory(sdk.directory))?.http,
-      id,
-    })
-  }
-
-  const openBackgroundShell = (entry: BackgroundShellInfo) => {
-    dialog.showForOwner(() => (
-      <SessionBackgroundShellDialog entry={entry} load={loadBackgroundShell} stop={stopSessionBackgroundShell} />
-    ))
-  }
-
-  createEffect(() => {
-    route.params.id
-    sdk.directory
-    setBackgroundShells([])
-    refreshBackgroundShells()
-  })
-
-  createEffect(() => {
-    const handler = () => refreshBackgroundShells()
-    const event = sdk.event
-    if (!isBackgroundShellEventSource(event)) return
-    const offCreated = event.on("background.shell.created", handler)
-    const offUpdated = event.on("background.shell.updated", handler)
-    const offExited = event.on("background.shell.exited", handler)
-    onCleanup(() => {
-      offCreated?.()
-      offUpdated?.()
-      offExited?.()
-    })
-  })
-
   const openSkippedQuestions = () => {
     dialog.showForOwner(() => (
       <SessionSkippedQuestionsDialog
         requests={props.state.skippedQuestionRequests}
-        invalidation={props.state.skippedQuestionInvalidation}
-        sessionEnded={props.state.skippedQuestionSessionEnded}
         onClear={props.state.clearSkippedQuestions}
       />
     ))
@@ -1050,280 +1070,254 @@ export function SessionComposerRegion(props: {
         </ComposerDockExit>
 
         <ComposerDockExit active={!promptCovered()} animate={promptWasCovered()}>
-          <Show
-            when={prompt.ready()}
-            fallback={
-              <>
-                <Show when={rolled()} keyed>
-                  {(revert) => (
-                    <div class="pb-2">
-                      <SessionRevertDock
-                        items={revert.items}
-                        restoring={revert.restoring}
-                        disabled={revert.disabled}
-                        onRestore={revert.onRestore}
-                      />
-                    </div>
-                  )}
-                </Show>
-                <div class="w-full min-h-32 md:min-h-40 rounded-md border border-border-weak-base bg-background-base/50 px-4 py-3 text-text-weak whitespace-pre-wrap pointer-events-none">
-                  {handoffPrompt() || language.t("prompt.loading")}
-                </div>
-              </>
-            }
-          >
-            <Show when={showPromptToolbar()}>
-              {/* The full-width toolbar overlaps Jump to latest. Only its controls should capture pointers. */}
+          <Show when={showPromptToolbar()}>
+            {/* The full-width toolbar overlaps Jump to latest. Only its controls should capture pointers. */}
+            <div
+              data-component="session-prompt-toolbar"
+              classList={{
+                "pointer-events-none absolute inset-x-0 bottom-full z-20 mb-2 min-h-7 items-center gap-2": true,
+                "grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]": !!visibleSubagentNavigation(),
+                flex: !visibleSubagentNavigation(),
+              }}
+            >
               <div
-                data-component="session-prompt-toolbar"
                 classList={{
-                  "pointer-events-none absolute inset-x-0 bottom-full z-20 mb-2 min-h-7 items-center gap-2": true,
-                  "grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]": !!visibleSubagentNavigation(),
-                  flex: !visibleSubagentNavigation(),
+                  "min-w-0 flex items-center gap-2 [&>*]:pointer-events-auto": true,
+                  "flex-1": !visibleSubagentNavigation(),
+                  "overflow-hidden": !!visibleSubagentNavigation(),
                 }}
               >
-                <div
-                  classList={{
-                    "min-w-0 flex items-center gap-2 [&>*]:pointer-events-auto": true,
-                    "flex-1": !visibleSubagentNavigation(),
-                    "overflow-hidden": !!visibleSubagentNavigation(),
-                  }}
-                >
-                  <Show when={props.subagentTitle} keyed>
-                    {(title) => (
-                      <span
-                        data-testid="subagent-session-prompt-badge"
-                        class="inline-flex min-w-0 max-w-full shrink items-center gap-1.5 overflow-hidden rounded-full border border-border-weak-base bg-surface-base px-4 py-2 text-11-medium font-medium text-text-interactive-base shadow-sm"
-                        title={title}
-                      >
-                        <Show when={props.externalSession?.external}>
-                          {(external) => (
-                            <ProviderIcon
-                              id={externalAdvisorIcons[external().advisor]}
-                              class="size-3.5 shrink-0"
-                              aria-hidden="true"
-                            />
-                          )}
+                <Show when={props.subagentTitle} keyed>
+                  {(title) => (
+                    <span
+                      data-testid="subagent-session-prompt-badge"
+                      class="inline-flex min-w-0 max-w-full shrink items-center gap-1.5 overflow-hidden rounded-full border border-border-weak-base bg-surface-base px-4 py-2 text-11-medium font-medium text-text-interactive-base shadow-sm"
+                      title={title}
+                    >
+                      <Show when={props.externalSession?.external}>
+                        {(external) => (
+                          <ProviderIcon
+                            id={externalAdvisorIcons[external().advisor]}
+                            class="size-3.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </Show>
+                      <span class="min-w-0 truncate">
+                        <Show
+                          when={props.externalSession?.external}
+                          fallback={language.t("session.childAgents.promptBadge", { title })}
+                        >
+                          {(external) => externalAdvisorNames[external().advisor]}
                         </Show>
-                        <span class="min-w-0 truncate">
-                          <Show
-                            when={props.externalSession?.external}
-                            fallback={language.t("session.childAgents.promptBadge", { title })}
-                          >
-                            {(external) => externalAdvisorNames[external().advisor]}
-                          </Show>
-                        </span>
                       </span>
-                    )}
-                  </Show>
-                  <Show when={inlineSubagentBack()} keyed>
-                    {(navigation) => (
-                      <button
-                        type="button"
-                        data-testid="subagent-session-back"
-                        class="inline-flex shrink-0 items-center gap-1 rounded-full border border-border-weak-base bg-surface-base px-3 py-2 text-11-medium font-medium text-text-interactive-base shadow-sm"
+                    </span>
+                  )}
+                </Show>
+                <Show when={inlineSubagentBack()} keyed>
+                  {(navigation) => (
+                    <button
+                      type="button"
+                      data-testid="subagent-session-back"
+                      class="inline-flex shrink-0 items-center gap-1 rounded-full border border-border-weak-base bg-surface-base px-3 py-2 text-11-medium font-medium text-text-interactive-base shadow-sm"
+                      aria-label={language.t("command.session.back")}
+                      onClick={() => navigation.onNavigate(navigation.parentID)}
+                    >
+                      <Icon name="arrow-up" size="small" />
+                      <span>{language.t("command.session.back")}</span>
+                    </button>
+                  )}
+                </Show>
+                {/* Keep the open menu mounted when live child-session data changes. */}
+                <Show when={childAgentMenu()}>
+                  {(menu) => <SessionChildAgentMenu entries={menu().entries} onOpen={menu().onOpen} />}
+                </Show>
+                <Show when={backgroundList()?.state.entries.length ? backgroundList() : undefined} keyed>
+                  {(list) => (
+                    <SessionBackgroundShellMenu
+                      entries={list.state.entries}
+                      loading={list.state.loading}
+                      onRefresh={refreshBackgroundShells}
+                      onOpen={openBackgroundShell}
+                    />
+                  )}
+                </Show>
+              </div>
+              <Show when={visibleSubagentNavigation()} keyed>
+                {(navigation) => (
+                  <div class="flex justify-center" data-testid="subagent-session-navigation">
+                    <div class="pointer-events-auto flex items-center gap-0.5 rounded-lg border border-border-weak-base bg-background-stronger px-1 py-0.5 shadow-sm">
+                      <Button
+                        size="small"
+                        variant="ghost"
+                        class="rounded-md font-mono text-11-medium tabular-nums text-text-weak hover:text-text-strong disabled:pointer-events-none disabled:opacity-40"
+                        disabled={!navigation.previous}
+                        aria-label={language.t("command.session.previous")}
+                        onClick={() => {
+                          if (navigation.previous) navigation.onNavigate(navigation.previous)
+                        }}
+                      >
+                        <Icon name="arrow-left" size="small" />
+                        <span class="min-w-4 text-center">{navigation.earlierCount}</span>
+                      </Button>
+                      <div class="mx-0.5 h-4 w-px bg-border-weak-base" />
+                      <Button
+                        size="small"
+                        variant="ghost"
+                        class="rounded-md text-11-medium text-text-weak hover:text-text-strong"
                         aria-label={language.t("command.session.back")}
                         onClick={() => navigation.onNavigate(navigation.parentID)}
                       >
                         <Icon name="arrow-up" size="small" />
                         <span>{language.t("command.session.back")}</span>
-                      </button>
-                    )}
-                  </Show>
-                  {/* Keep the open menu mounted when live child-session data changes. */}
-                  <Show when={childAgentMenu()}>
-                    {(menu) => <SessionChildAgentMenu entries={menu().entries} onOpen={menu().onOpen} />}
-                  </Show>
-                  <Show when={platform.platform === "desktop" && backgroundShells().length > 0}>
-                    <SessionBackgroundShellMenu
-                      entries={backgroundShells()}
-                      loading={backgroundShellsLoading()}
-                      onRefresh={refreshBackgroundShells}
-                      onOpen={openBackgroundShell}
-                    />
-                  </Show>
-                </div>
-                <Show when={visibleSubagentNavigation()} keyed>
-                  {(navigation) => (
-                    <div class="flex justify-center" data-testid="subagent-session-navigation">
-                      <div class="pointer-events-auto flex items-center gap-0.5 rounded-lg border border-border-weak-base bg-background-stronger px-1 py-0.5 shadow-sm">
-                        <Button
-                          size="small"
-                          variant="ghost"
-                          class="rounded-md font-mono text-11-medium tabular-nums text-text-weak hover:text-text-strong disabled:pointer-events-none disabled:opacity-40"
-                          disabled={!navigation.previous}
-                          aria-label={language.t("command.session.previous")}
-                          onClick={() => {
-                            if (navigation.previous) navigation.onNavigate(navigation.previous)
-                          }}
-                        >
-                          <Icon name="arrow-left" size="small" />
-                          <span class="min-w-4 text-center">{navigation.earlierCount}</span>
-                        </Button>
-                        <div class="mx-0.5 h-4 w-px bg-border-weak-base" />
-                        <Button
-                          size="small"
-                          variant="ghost"
-                          class="rounded-md text-11-medium text-text-weak hover:text-text-strong"
-                          aria-label={language.t("command.session.back")}
-                          onClick={() => navigation.onNavigate(navigation.parentID)}
-                        >
-                          <Icon name="arrow-up" size="small" />
-                          <span>{language.t("command.session.back")}</span>
-                        </Button>
-                        <div class="mx-0.5 h-4 w-px bg-border-weak-base" />
-                        <Button
-                          size="small"
-                          variant="ghost"
-                          class="rounded-md font-mono text-11-medium tabular-nums text-text-weak hover:text-text-strong disabled:pointer-events-none disabled:opacity-40"
-                          disabled={!navigation.next}
-                          aria-label={language.t("command.session.next")}
-                          onClick={() => {
-                            if (navigation.next) navigation.onNavigate(navigation.next)
-                          }}
-                        >
-                          <span class="min-w-4 text-center">{navigation.laterCount}</span>
-                          <Icon name="arrow-right" size="small" />
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-                </Show>
-                <Show when={!!visibleSubagentNavigation() || skippedQuestionCount() > 0 || showTodoHover()}>
-                  <div
-                    classList={{
-                      "min-w-0 flex items-center justify-end gap-2 [&>*]:pointer-events-auto": true,
-                      "flex-1": !visibleSubagentNavigation(),
-                    }}
-                  >
-                    <Show when={skippedQuestionCount() > 0}>
-                      <Button
-                        variant="ghost"
-                        size="small"
-                        class="h-auto! shrink-0 rounded-full! px-4! py-2! text-text-weak hover:text-text-strong"
-                        onClick={openSkippedQuestions}
-                      >
-                        {language.t(
-                          props.state.skippedQuestionSessionEnded()
-                            ? "session.question.skipped.ended.button"
-                            : "session.question.skipped.button",
-                          { count: skippedQuestionCount() },
-                        )}
                       </Button>
-                    </Show>
-                    {/* Session todo capsule: shares the toolbar row with the
-                        child-agent / shell chips, hover reveals the list. */}
-                    <Show when={showTodoHover()}>
-                      <div data-slot="session-todo-hover-anchor" class="shrink-0">
-                        <SessionTodoHover sessionID={route.params.id} todos={props.state.todos()} />
-                      </div>
-                    </Show>
+                      <div class="mx-0.5 h-4 w-px bg-border-weak-base" />
+                      <Button
+                        size="small"
+                        variant="ghost"
+                        class="rounded-md font-mono text-11-medium tabular-nums text-text-weak hover:text-text-strong disabled:pointer-events-none disabled:opacity-40"
+                        disabled={!navigation.next}
+                        aria-label={language.t("command.session.next")}
+                        onClick={() => {
+                          if (navigation.next) navigation.onNavigate(navigation.next)
+                        }}
+                      >
+                        <span class="min-w-4 text-center">{navigation.laterCount}</span>
+                        <Icon name="arrow-right" size="small" />
+                      </Button>
+                    </div>
                   </div>
-                </Show>
-              </div>
-            </Show>
-            <Show when={dock() && platform.platform !== "desktop"}>
-              <div
-                classList={{
-                  "overflow-hidden": true,
-                  "pointer-events-none": value() < 0.98,
-                }}
-                style={{
-                  "max-height": `${full() * value()}px`,
-                }}
-              >
-                <div ref={(el) => setStore("body", el)}>
-                  <SessionTodoDock
-                    sessionID={route.params.id}
-                    todos={props.state.todos()}
-                    collapseLabel={language.t("session.todo.collapse")}
-                    expandLabel={language.t("session.todo.expand")}
-                    dockProgress={value()}
-                  />
-                </div>
-              </div>
-            </Show>
-            <Show when={rolled()} keyed>
-              {(revert) => (
-                <div
-                  style={{
-                    "margin-top": `${-36 * value()}px`,
-                  }}
-                >
-                  <SessionRevertDock
-                    items={revert.items}
-                    restoring={revert.restoring}
-                    disabled={revert.disabled}
-                    onRestore={revert.onRestore}
-                  />
-                </div>
-              )}
-            </Show>
-            <div
-              classList={{
-                "relative z-30": true,
-              }}
-              style={{
-                "margin-top": `${-lift()}px`,
-              }}
-            >
-              <Show when={props.mathModeActive}>
-                <div
-                  data-testid="math-mode-badge"
-                  class="pointer-events-none absolute bottom-full left-1/2 z-20 mb-2 -translate-x-1/2"
-                >
-                  <span class="inline-flex items-center gap-1.5 rounded-full border border-text-interactive-base/40 bg-surface-base px-4 py-2 text-11-medium font-medium text-text-interactive-base shadow-sm">
-                    <Markdown
-                      text="$\sum$"
-                      math="full"
-                      highlight="defer"
-                      class="[&>p]:m-0 [&>p]:flex [&>p]:items-center [&_.katex]:text-[13px] [&_.katex]:leading-none [&_.katex]:text-text-interactive-base"
-                      style={{ display: "contents" }}
-                      aria-hidden="true"
-                    />
-                    {language.t("session.mathMode.badge")}
-                  </span>
-                </div>
-              </Show>
-              <Show when={props.followup?.items.length ? props.followup : undefined}>
-                {(followup) => (
-                  <SessionFollowupDock
-                    items={followup().items}
-                    sending={followup().sending}
-                    onSend={followup().onSend}
-                    onEdit={followup().onEdit}
-                  />
                 )}
               </Show>
-              <Show
-                when={props.externalSession}
-                fallback={
-                  <PromptInput
-                    ref={props.inputRef}
-                    newSessionWorktree={props.newSessionWorktree}
-                    onNewSessionWorktreeReset={props.onNewSessionWorktreeReset}
-                    edit={props.followup?.edit}
-                    onEditLoaded={props.followup?.onEditLoaded}
-                    shouldQueue={props.followup?.queue}
-                    onQueue={props.followup?.onQueue}
-                    canIntervene={() => !props.state.blocked()}
-                    onAbort={async () => {
-                      props.followup?.onAbort()
-                      await props.onAbort?.()
-                    }}
-                    transformPromptText={props.transformPromptText}
-                    onSubmit={props.onSubmit}
-                    onSubmitFailed={props.onSubmitFailed}
-                    onUserMessageCreated={props.onUserMessageCreated}
-                    onSubmitted={props.onSubmitted}
-                    onScrollToBottom={props.onScrollToBottom}
-                  />
-                }
-              >
-                {(session) => <ExternalSessionComposer session={session()} />}
+              <Show when={!!visibleSubagentNavigation() || skippedQuestionCount() > 0 || showTodoHover()}>
+                <div
+                  classList={{
+                    "min-w-0 flex items-center justify-end gap-2 [&>*]:pointer-events-auto": true,
+                    "flex-1": !visibleSubagentNavigation(),
+                  }}
+                >
+                  <Show when={skippedQuestionCount() > 0}>
+                    <Button
+                      variant="ghost"
+                      size="small"
+                      class="h-auto! shrink-0 rounded-full! px-4! py-2! text-text-weak hover:text-text-strong"
+                      onClick={openSkippedQuestions}
+                    >
+                      {language.t("session.question.skipped.ended.button", { count: skippedQuestionCount() })}
+                    </Button>
+                  </Show>
+                  {/* Session todo capsule: shares the toolbar row with the
+                      child-agent / shell chips, hover reveals the list. */}
+                  <Show when={showTodoHover()}>
+                    <div data-slot="session-todo-hover-anchor" class="shrink-0">
+                      <SessionTodoHover sessionID={route.params.id} todos={props.state.todos()} />
+                    </div>
+                  </Show>
+                </div>
               </Show>
             </div>
           </Show>
+          <Show when={dock() && platform.platform !== "desktop"}>
+            <div
+              classList={{
+                "overflow-hidden": true,
+                "pointer-events-none": value() < 0.98,
+              }}
+              style={{
+                "max-height": `${full() * value()}px`,
+              }}
+            >
+              <div ref={(el) => setStore("body", el)}>
+                <SessionTodoDock
+                  sessionID={route.params.id}
+                  todos={props.state.todos()}
+                  collapseLabel={language.t("session.todo.collapse")}
+                  expandLabel={language.t("session.todo.expand")}
+                  dockProgress={value()}
+                />
+              </div>
+            </div>
+          </Show>
+          <Show when={rolled()} keyed>
+            {(revert) => (
+              <div
+                style={{
+                  "margin-top": `${-36 * value()}px`,
+                }}
+              >
+                <SessionRevertDock
+                  items={revert.items}
+                  restoring={revert.restoring}
+                  disabled={revert.disabled}
+                  onRestore={revert.onRestore}
+                />
+              </div>
+            )}
+          </Show>
+          <div
+            classList={{
+              "relative z-30": true,
+            }}
+            style={{
+              "margin-top": `${-lift()}px`,
+            }}
+          >
+            <Show when={props.mathModeActive}>
+              <div
+                data-testid="math-mode-badge"
+                class="pointer-events-none absolute bottom-full left-1/2 z-20 mb-2 -translate-x-1/2"
+              >
+                <span class="inline-flex items-center gap-1.5 rounded-full border border-text-interactive-base/40 bg-surface-base px-4 py-2 text-11-medium font-medium text-text-interactive-base shadow-sm">
+                  <Markdown
+                    text="$\sum$"
+                    math="full"
+                    highlight="defer"
+                    class="[&>p]:m-0 [&>p]:flex [&>p]:items-center [&_.katex]:text-[13px] [&_.katex]:leading-none [&_.katex]:text-text-interactive-base"
+                    style={{ display: "contents" }}
+                    aria-hidden="true"
+                  />
+                  {language.t("session.mathMode.badge")}
+                </span>
+              </div>
+            </Show>
+            <Show when={props.followup?.items.length ? props.followup : undefined}>
+              {(followup) => (
+                <SessionFollowupDock
+                  items={followup().items}
+                  sending={followup().sending}
+                  onSend={followup().onSend}
+                  onEdit={followup().onEdit}
+                />
+              )}
+            </Show>
+            <Show
+              when={props.externalSession}
+              fallback={
+                <PromptInput
+                  ref={props.inputRef}
+                  newSessionWorktree={props.newSessionWorktree}
+                  onNewSessionWorktreeReset={props.onNewSessionWorktreeReset}
+                  edit={props.followup?.edit}
+                  onEditLoaded={props.followup?.onEditLoaded}
+                  shouldQueue={props.followup?.queue}
+                  onQueue={props.followup?.onQueue}
+                  canIntervene={() => !props.state.blocked()}
+                  onAbort={async () => {
+                    props.followup?.onAbort()
+                    await props.onAbort?.()
+                  }}
+                  transformPromptText={props.transformPromptText}
+                  onSubmit={props.onSubmit}
+                  onSubmitFailed={props.onSubmitFailed}
+                  onUserMessageCreated={props.onUserMessageCreated}
+                  onSubmitted={props.onSubmitted}
+                  onScrollToBottom={props.onScrollToBottom}
+                />
+              }
+            >
+              {(session) => <ExternalSessionComposer session={session()} />}
+            </Show>
+          </div>
         </ComposerDockExit>
       </div>
     </div>

@@ -1,14 +1,19 @@
 import { test, expect } from "bun:test"
 import os from "os"
 import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
+import { Agent } from "../../src/agent/agent"
 import { Bus } from "../../src/bus"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
+import { type IMTransport, NormalizedMessage, Target, messageRecordID } from "../../src/im/model"
+import { IM } from "../../src/im/service"
+import { registry, transportCapabilities } from "../../src/im/transport"
 import { Permission } from "../../src/permission"
+import { askConsult, type ConsultMode } from "../../src/tool/consult-permission"
 import { PermissionID } from "../../src/permission/schema"
 import { InstanceBootstrap } from "../../src/project/bootstrap-service"
 import { InstanceStore } from "../../src/project/instance-store"
 import { TestInstance, tmpdirScoped } from "../fixture/fixture"
-import { testEffect } from "../lib/effect"
+import { pollWithTimeout, testEffect } from "../lib/effect"
 import { MessageID, SessionID } from "../../src/session/schema"
 import { ScheduledTaskUnattended } from "../../src/scheduled-task/unattended"
 import { InstanceState } from "../../src/effect/instance-state"
@@ -25,6 +30,67 @@ const env = Layer.mergeAll(
   InstanceStore.defaultLayer.pipe(Layer.provide(noopBootstrap)),
 )
 const it = testEffect(env)
+const itBuild = testEffect(Layer.mergeAll(env, Agent.defaultLayer))
+const itIM = testEffect(Layer.mergeAll(env, IM.defaultLayer))
+const explicitConsultPermissions = ["external_consult_write", "external_consult_operation"] as const
+
+test("only an explicit delegated write grant can authorize external writes", () => {
+  const write = "external_consult_write"
+  const scope = "kiro:/one"
+  const broad = Permission.fromConfig({ "*": "allow", "external_*": "allow", kiro_consult: "allow" })
+  expect(Permission.evaluate(write, scope, broad).action).toBe("ask")
+  expect(Permission.evaluate(write, scope, Permission.fromConfig({ [write]: "deny" }), broad).action).toBe("deny")
+  expect(Permission.evaluate(write, scope, broad, Permission.fromConfig({ [write]: "allow" })).action).toBe("allow")
+  expect(Permission.evaluate("kiro_consult", scope, broad).action).toBe("allow")
+})
+
+it.instance("consult grants are scoped to mode, advisor and directory and respect later denials", () =>
+  Effect.gen(function* () {
+    const service = yield* Permission.Service
+    const sessionID = SessionID.make("session_consult_scope")
+    const run = (advisor: string, cwd: string, mode: ConsultMode, action: "ask" | "deny" = "ask") =>
+      askConsult(
+        {
+          ask: (input) =>
+            service
+              .ask({
+                ...input,
+                sessionID,
+                ruleset: [
+                  { permission: `${advisor}_consult`, pattern: "*", action: "allow" },
+                  { permission: "external_consult_write", pattern: "*", action },
+                ],
+              })
+              .pipe(Effect.orDie),
+        },
+        advisor,
+        cwd,
+        mode,
+        "prompt",
+        {},
+      )
+
+    yield* run("kiro", "/one", "read-only")
+    const pending = yield* Effect.forkChild(run("kiro", "/one", "workspace-write"))
+    const [request] = yield* waitForPending(1)
+    expect(request.permission).toBe("external_consult_write")
+    expect(request.always).toEqual(["kiro:/one"])
+    expect(request.metadata.enforcement).toBe("prompt")
+    yield* service.reply({ requestID: request.id, reply: "always" })
+    yield* Fiber.join(pending)
+    yield* run("kiro", "/one", "workspace-write")
+    expect(yield* fail(run("kiro", "/one", "workspace-write", "deny"))).toBeInstanceOf(Permission.DeniedError)
+    for (const [advisor, cwd] of [
+      ["kiro", "/two"],
+      ["codex", "/one"],
+    ] as const) {
+      const error = yield* fail(
+        run(advisor, cwd, "workspace-write").pipe(Effect.provideService(ScheduledTaskUnattended.ContextRef, true)),
+      )
+      expect(error).toBeInstanceOf(Permission.DeniedError)
+    }
+  }),
+)
 
 const rejectAll = (message?: string) =>
   Effect.gen(function* () {
@@ -79,6 +145,113 @@ const list = () =>
     const permission = yield* Permission.Service
     return yield* permission.list()
   })
+
+for (const permission of explicitConsultPermissions) {
+  itBuild.instance(
+    `Build wildcard allows still require approval for ${permission} and remembered approval respects deny`,
+    () =>
+      Effect.gen(function* () {
+        const agent = yield* Agent.Service
+        const build = yield* agent.get("build")
+        const plan = yield* agent.get("plan")
+        const scope = "kiro:/one"
+        const request = {
+          sessionID: SessionID.make("session_consult_build"),
+          permission,
+          patterns: [scope],
+          metadata: {},
+          always: [scope],
+          ruleset: build.permission,
+        }
+        expect(Permission.evaluate("kiro_consult", "/one", build.permission).action).toBe("allow")
+        const scheduled = ask(request).pipe(Effect.provideService(ScheduledTaskUnattended.ContextRef, true))
+        expect(yield* fail(scheduled)).toBeInstanceOf(Permission.DeniedError)
+        expect(yield* list()).toEqual([])
+
+        const pending = yield* Effect.forkChild(ask(request))
+        const [approval] = yield* waitForPending(1)
+        expect(approval.permission).toBe(permission)
+        yield* reply({ requestID: approval.id, reply: "always" })
+        yield* Fiber.join(pending)
+        yield* scheduled
+        expect(yield* fail(ask({ ...request, ruleset: plan.permission }))).toBeInstanceOf(Permission.DeniedError)
+      }),
+    { config: { permission: { "*": "allow", "external_*": "allow", kiro_consult: "allow" } } },
+  )
+
+  itIM.instance(`IM replies to the original message when ${permission} is denied`, () =>
+    Effect.gen(function* () {
+      const im = yield* IM.Service
+      const channelName = `permission-test-${crypto.randomUUID()}`
+      const eventID = "original-message"
+      const target = {
+        platform: "feishu",
+        channelName,
+        scope: "chat",
+        conversationID: "original-chat",
+        replyTo: eventID,
+      } as const
+      const sent: Array<Parameters<IMTransport["sendText"]>[0]> = []
+      const transport: IMTransport = {
+        platform: "feishu",
+        channelName,
+        capabilities: transportCapabilities("feishu"),
+        sendText: async (message) => {
+          sent.push(message)
+          return { providerMessageID: "receipt" }
+        },
+      }
+      yield* Effect.acquireRelease(
+        Effect.sync(() => registry.register(transport)),
+        () => Effect.sync(() => registry.unregister(channelName, transport)),
+      )
+      const inbound = yield* im.ingest({
+        message: new NormalizedMessage({
+          id: messageRecordID("feishu", channelName, eventID),
+          platform: "feishu",
+          channelName,
+          eventID,
+          target: new Target(target),
+          text: "probe",
+        }),
+      })
+      const scope = "kiro:/one"
+      const broad = Permission.fromConfig({ "*": "allow", "external_*": "allow", kiro_consult: "allow" })
+      const request = (ruleset: Permission.Ruleset, callID: string) =>
+        ask({
+          sessionID: SessionID.make("session_consult_im"),
+          permission,
+          patterns: [scope],
+          metadata: {},
+          always: [scope],
+          tool: { messageID: MessageID.make("msg_consult_im"), callID },
+          ruleset,
+        }).pipe(
+          Effect.provideService(ScheduledTaskUnattended.IMContextRef, true),
+          Effect.provideService(ScheduledTaskUnattended.IMMessageRef, inbound.message.id),
+        )
+
+      const implicitDenial = request(broad, "implicit-denial")
+      expect(yield* fail(implicitDenial)).toBeInstanceOf(Permission.DeniedError)
+      expect(yield* fail(implicitDenial)).toBeInstanceOf(Permission.DeniedError)
+      expect(sent).toHaveLength(1)
+      const deny = Permission.fromConfig({ [permission]: "deny" })
+      expect(yield* fail(request(Permission.merge(broad, deny), "explicit-denial"))).toBeInstanceOf(
+        Permission.DeniedError,
+      )
+      expect(sent).toHaveLength(2)
+      const allow = Permission.fromConfig({ [permission]: { [scope]: "allow" } })
+      yield* request(Permission.merge(broad, allow), "explicit-allow")
+
+      expect(sent).toHaveLength(2)
+      for (const receipt of sent) {
+        expect(receipt.target).toEqual(target)
+        expect(receipt.text).toContain(permission)
+      }
+      expect(yield* list()).toEqual([])
+    }),
+  )
+}
 
 it.instance(
   "loads explicit scopes in global, project, then location precedence",
@@ -1290,6 +1463,84 @@ it.instance(
       const exit = yield* Fiber.await(fiber)
       expect(Exit.isFailure(exit)).toBe(true)
       if (Exit.isFailure(exit)) expect(Cause.squash(exit.cause)).toBeInstanceOf(Permission.RejectedError)
+    }),
+  { git: true },
+)
+
+// Bus callbacks run asynchronously in publish order; a sentinel published
+// after the action proves every earlier event has already been delivered.
+const drainReplied = (seen: ReadonlyArray<{ requestID: PermissionID }>) =>
+  Effect.gen(function* () {
+    const bus = yield* Bus.Service
+    const marker = PermissionID.make("per_sentinel")
+    yield* bus.publish(Permission.Event.Replied, {
+      sessionID: SessionID.make("session_sentinel"),
+      requestID: marker,
+      reply: "reject",
+    })
+    yield* pollWithTimeout(
+      Effect.sync(() => (seen.some((item) => item.requestID === marker) ? true : undefined)),
+      "sentinel replied event was not delivered",
+    )
+    return seen.filter((item) => item.requestID !== marker)
+  })
+
+it.instance(
+  "withdrawing an unanswered ask publishes exactly one replied event and blocks late replies",
+  () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const seen: Array<{ requestID: PermissionID; reply: Permission.Reply }> = []
+      const unsub = yield* bus.subscribeCallback(Permission.Event.Replied, (event) => {
+        seen.push({ requestID: event.properties.requestID, reply: event.properties.reply })
+      })
+      yield* Effect.addFinalizer(() => Effect.sync(unsub))
+
+      const fiber = yield* ask({
+        id: PermissionID.make("per_withdraw"),
+        sessionID: SessionID.make("session_withdraw"),
+        permission: "bash",
+        patterns: ["ls"],
+        metadata: {},
+        always: [],
+        ruleset: [],
+      }).pipe(Effect.forkScoped)
+      yield* waitForPending(1)
+
+      yield* Fiber.interrupt(fiber)
+      expect(yield* list()).toHaveLength(0)
+      const late = yield* reply({ requestID: PermissionID.make("per_withdraw"), reply: "once" }).pipe(Effect.exit)
+      expect(Exit.isFailure(late)).toBe(true)
+      expect(yield* drainReplied(seen)).toEqual([{ requestID: PermissionID.make("per_withdraw"), reply: "reject" }])
+    }),
+  { git: true },
+)
+
+it.instance(
+  "an answered ask that is later interrupted does not publish a second replied event",
+  () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const seen: Array<{ requestID: PermissionID; reply: Permission.Reply }> = []
+      const unsub = yield* bus.subscribeCallback(Permission.Event.Replied, (event) => {
+        seen.push({ requestID: event.properties.requestID, reply: event.properties.reply })
+      })
+      yield* Effect.addFinalizer(() => Effect.sync(unsub))
+
+      const fiber = yield* ask({
+        id: PermissionID.make("per_answered"),
+        sessionID: SessionID.make("session_answered"),
+        permission: "bash",
+        patterns: ["ls"],
+        metadata: {},
+        always: [],
+        ruleset: [],
+      }).pipe(Effect.forkScoped)
+      yield* waitForPending(1)
+
+      yield* reply({ requestID: PermissionID.make("per_answered"), reply: "once" })
+      yield* Fiber.interrupt(fiber)
+      expect(yield* drainReplied(seen)).toEqual([{ requestID: PermissionID.make("per_answered"), reply: "once" }])
     }),
   { git: true },
 )

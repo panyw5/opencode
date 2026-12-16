@@ -4,7 +4,7 @@ import type { Message, QuestionRequest } from "@opencode-ai/sdk/v2/client"
 let questionAnswered: typeof import("./session-question-dock-helpers").questionAnswered
 let createQuestionSubmissionGuard: typeof import("./session-question-dock-helpers").createQuestionSubmissionGuard
 let questionAttachments: typeof import("./session-question-dock-helpers").questionAttachments
-let questionInvalidation: typeof import("./session-question-dock-helpers").questionInvalidation
+let questionSessionEnded: typeof import("./session-question-dock-helpers").questionSessionEnded
 let questionReply: typeof import("./session-question-dock-helpers").questionReply
 let questionRequestNotFound: typeof import("./session-question-dock-helpers").questionRequestNotFound
 let permissionRequestNotFound: typeof import("./session-question-dock-helpers").permissionRequestNotFound
@@ -15,7 +15,7 @@ beforeAll(async () => {
   createQuestionSubmissionGuard = mod.createQuestionSubmissionGuard
   questionAnswered = mod.questionAnswered
   questionAttachments = mod.questionAttachments
-  questionInvalidation = mod.questionInvalidation
+  questionSessionEnded = mod.questionSessionEnded
   questionReply = mod.questionReply
   questionRequestNotFound = mod.questionRequestNotFound
   permissionRequestNotFound = mod.permissionRequestNotFound
@@ -190,38 +190,34 @@ describe("session question dock helpers", () => {
     expect(permissionRequestNotFound(error, "per_2")).toBe(false)
   })
 
-  test("does not invalidate a question without a source message", () => {
-    expect(questionInvalidation(request(), [message({ id: "msg_1" })])).toBeUndefined()
-    expect(questionInvalidation(request("msg_missing"), [message({ id: "msg_1" })])).toBeUndefined()
+  test("keeps questions pending when the source message is missing", () => {
+    const history = [message({ id: "msg_1", error: true })]
+    expect(questionSessionEnded(request(), history)).toBe(false)
+    expect(questionSessionEnded(request("msg_missing"), history)).toBe(false)
   })
 
-  test("invalidates a question when a later message supersedes its source", () => {
-    expect(
-      questionInvalidation(request("msg_z"), [
-        message({ id: "msg_z", created: 1 }),
-        message({ id: "msg_a", created: 2 }),
-      ]),
-    ).toEqual({
-      type: "superseded",
-      messageID: "msg_a",
-    })
+  test("keeps a pending question when later user messages arrive", () => {
+    const source = message({ id: "msg_1" })
+    const queued = message({ id: "msg_2", role: "user", created: 2 })
+    const delivered = message({ id: "msg_3", role: "user", created: 3 })
+    expect(questionSessionEnded(request(source.id), [source, queued, delivered])).toBe(false)
   })
 
-  test("does not treat an older descending-id message as newer than an ascending-id source", () => {
-    const newer = message({ id: "msg_001a0039f61410018IaCpOi16U", created: 1786767171905 })
-    const older = message({ id: "msg_ff9e07b9b001AqmZ4LvhS2Iue3", created: 1786603666374 })
-
-    expect(questionInvalidation(request(newer.id), [newer, older])).toBeUndefined()
-    expect(questionInvalidation(request(older.id), [newer, older])).toEqual({
-      type: "superseded",
-      messageID: newer.id,
-    })
+  test("keeps a pending question when a later assistant message fails", () => {
+    const source = message({ id: "msg_z" })
+    const later = message({ id: "msg_a", created: 2, error: true })
+    expect(questionSessionEnded(request(source.id), [later, source])).toBe(false)
   })
 
-  test("invalidates a question when the source assistant session ended", () => {
-    expect(questionInvalidation(request("msg_1"), [message({ id: "msg_1", error: true })])).toEqual({
-      type: "session-ended",
-      messageID: "msg_1",
-    })
+  test("keeps a pending question when a background notification is injected", () => {
+    const source = message({ id: "msg_1" })
+    const background = message({ id: "msg_inbox_synthetic", role: "user", created: 2 })
+    expect(questionSessionEnded(request(source.id), [source, background])).toBe(false)
+  })
+
+  test("marks a question ready for cleanup when its own assistant message fails", () => {
+    const source = message({ id: "msg_1", error: true })
+    const later = message({ id: "msg_2", role: "user", created: 2 })
+    expect(questionSessionEnded(request(source.id), [source, later])).toBe(true)
   })
 })

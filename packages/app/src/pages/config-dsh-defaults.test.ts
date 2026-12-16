@@ -2,12 +2,20 @@ import { describe, expect, test } from "bun:test"
 import { dshChoiceValues, dshDefaultsForm, dshDefaultsInput } from "./config-dsh-defaults"
 
 describe("DSH default invocation form", () => {
-  test("choice lists preserve custom profiles, timeouts and presets without duplicate defaults", () => {
+  test("choice lists preserve custom profiles and timeouts without duplicate defaults", () => {
     expect(dshChoiceValues(["", "headless", "review", "headless"], "review")).toEqual(["", "headless", "review"])
     expect(dshChoiceValues(["", "headless"], "custom-review")).toContain("custom-review")
     expect(dshChoiceValues(["", "60", "600"], "123.5")).toContain("123.5")
-    expect(dshChoiceValues(["", "read-only", "workspace-write"], "custom-policy")).toContain("custom-policy")
     expect(dshChoiceValues(["", "headless"], "")).toEqual(["", "headless"])
+  })
+
+  test("retains a legacy permission preset when saving edits to other settings", () => {
+    const form = dshDefaultsForm({ permission_mode: "custom-policy", additional_writable_roots: ["/shared"] })
+    expect(dshDefaultsInput({ ...form, profile: "review" })).toEqual({
+      profile: "review",
+      permission_mode: "custom-policy",
+      additional_writable_roots: ["/shared"],
+    })
   })
   test("empty fields inherit DSH behavior without pinning implicit defaults", () => {
     expect(dshDefaultsInput(dshDefaultsForm())).toEqual({})

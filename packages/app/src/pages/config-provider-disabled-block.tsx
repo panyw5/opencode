@@ -21,7 +21,7 @@ export default function ProviderDisabledBlock(props: {
       <div class="rounded-xl border border-border-weak-base bg-surface-base px-3 py-2 text-12-regular text-text-weak">
         {props.existingNote}
       </div>
-      <div class="flex flex-col gap-2.5">
+      <div class="config-provider-group">
         <For each={props.items}>
           {(item) => (
             <ProviderListButton

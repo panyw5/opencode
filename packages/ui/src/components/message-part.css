@@ -1536,6 +1536,16 @@ html[data-color-scheme="dark"] [data-component="reasoning-part"] [data-component
     margin: 4px 4px 0 28px;
   }
 
+  [data-slot="permission-patterns"][data-wrap="true"] {
+    flex-direction: column;
+    gap: 6px;
+    white-space: pre-wrap;
+    overflow-x: hidden;
+    overflow-y: auto;
+    max-height: 10rem;
+    overflow-wrap: anywhere;
+  }
+
   [data-slot="permission-pattern"] {
     font-family: var(--font-family-mono);
     color: var(--text-base);

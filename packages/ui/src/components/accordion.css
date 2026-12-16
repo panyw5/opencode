@@ -66,15 +66,17 @@
       }
     }
 
+    /* Class targets keep first/last-child invalidation local to accordion parts.
+       Chromium indexes attribute targets by name, which also matches unrelated data-slot nodes. */
     &:first-child {
-      [data-slot="accordion-header"] [data-slot="accordion-trigger"] {
+      [data-slot="accordion-header"] .oc-accordion-trigger {
         border-top-left-radius: var(--radius-lg);
         border-top-right-radius: var(--radius-lg);
       }
     }
 
     &:last-child:not([data-expanded]) {
-      [data-slot="accordion-header"] [data-slot="accordion-trigger"] {
+      [data-slot="accordion-header"] .oc-accordion-trigger {
         border-bottom-left-radius: var(--radius-lg);
         border-bottom-right-radius: var(--radius-lg);
       }
@@ -89,7 +91,7 @@
     }
 
     &:last-child[data-expanded] {
-      [data-slot="accordion-content"] {
+      .oc-accordion-content {
         border-bottom-left-radius: var(--radius-lg);
         border-bottom-right-radius: var(--radius-lg);
       }

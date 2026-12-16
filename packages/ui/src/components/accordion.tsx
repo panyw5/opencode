@@ -61,6 +61,7 @@ function AccordionTrigger(props: ParentProps<AccordionTriggerProps>) {
       classList={{
         ...(split.classList ?? {}),
         [split.class ?? ""]: !!split.class,
+        "oc-accordion-trigger": true,
       }}
     >
       {split.children}
@@ -77,6 +78,7 @@ function AccordionContent(props: ParentProps<AccordionContentProps>) {
       classList={{
         ...(split.classList ?? {}),
         [split.class ?? ""]: !!split.class,
+        "oc-accordion-content": true,
       }}
     >
       {split.children}

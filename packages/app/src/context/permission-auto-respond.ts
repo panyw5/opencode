@@ -61,6 +61,8 @@ export function autoRespondsPermission(
   permission: { sessionID: string; permission?: string; metadata?: { [key: string]: unknown } },
   directory?: string,
 ) {
+  if (permission.permission === "external_consult_write" || permission.permission === "external_consult_operation")
+    return false
   if (
     permission.permission !== undefined &&
     isInteractiveBrowserPermission(permission as { permission: string; metadata?: { [key: string]: unknown } })

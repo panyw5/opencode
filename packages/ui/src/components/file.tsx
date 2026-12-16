@@ -22,7 +22,9 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  For,
   type JSX,
+  mergeProps,
   on,
   onCleanup,
   onMount,
@@ -58,9 +60,11 @@ import { acquireVirtualizer, virtualMetrics } from "../pierre/virtualizer"
 import { getWorkerPool } from "../pierre/worker"
 import { Button } from "./button"
 import { Dialog } from "./dialog"
+import { DropdownMenu } from "./dropdown-menu"
 import { codeFileLanguage } from "./file-language"
 import { FileMedia, type FileMediaOptions } from "./file-media"
 import { FileSearchBar } from "./file-search"
+import { Icon, type IconName } from "./icon"
 import { IconButton } from "./icon-button"
 import { Markdown } from "./markdown"
 import { RadioGroup } from "./radio-group"
@@ -132,6 +136,7 @@ export type TextFileProps<T = {}> = FileOptions<T> &
     file: FileContents
     annotations?: LineAnnotation<T>[]
     preloadedDiff?: PreloadMultiFileDiffResult<T>
+    lineNumberActions?: (line: number) => { label: string; icon: IconName; onSelect: () => void }[]
   }
 
 export type DiffFileProps<T = {}> = FileDiffOptions<T> &
@@ -939,6 +944,7 @@ function ViewerShell(props: {
   class: string | undefined
   classList: ComponentProps<"div">["classList"] | undefined
   head?: JSX.Element
+  onContextMenu?: JSX.EventHandler<HTMLDivElement, MouseEvent>
 }) {
   return (
     <FileRoot mode={props.mode} class={props.class} classList={props.classList}>
@@ -947,8 +953,12 @@ function ViewerShell(props: {
         class="relative outline-none"
         ref={(el) => (props.viewer.wrapper = el)}
         tabIndex={0}
-        onPointerDown={props.viewer.find.onPointerDown}
+        onPointerDown={(event) => {
+          // Solid delegates portal events through this shell, but menu clicks must keep menu focus.
+          if (event.composedPath().includes(event.currentTarget)) props.viewer.find.onPointerDown()
+        }}
         onFocus={props.viewer.find.onFocus}
+        on:contextmenu={props.onContextMenu}
       >
         {props.head}
         <Show when={props.viewer.find.open()}>
@@ -984,7 +994,27 @@ function SourceViewer<T>(props: SourceProps<T>) {
   let instance: PierreFile<T> | VirtualizedFile<T> | undefined
   let viewer!: Viewer
 
-  const [local, others] = splitProps(props, [...textKeys, "head"] as const)
+  const [local, others] = splitProps(props, [...textKeys, "head", "lineNumberActions"] as const)
+  const [menu, setMenu] = createSignal<{
+    x: number
+    y: number
+    actions: ReturnType<NonNullable<TextFileProps<T>["lineNumberActions"]>>
+  }>()
+
+  const openLineMenu: JSX.EventHandler<HTMLDivElement, MouseEvent> = (event) => {
+    if (!local.lineNumberActions) return
+    const target = event
+      .composedPath()
+      .find((node) => node instanceof HTMLElement && node.hasAttribute("data-column-number"))
+    if (!(target instanceof HTMLElement)) return
+    const line = Number(target.dataset.columnNumber)
+    if (!Number.isInteger(line) || line < 1) return
+    const actions = local.lineNumberActions(line)
+    if (!actions.length) return
+    event.preventDefault()
+    event.stopPropagation()
+    setMenu({ x: event.clientX, y: event.clientY, actions })
+  }
 
   const text = () => fileText(local.file)
   const md = () => markdownFile(local.file.name)
@@ -1149,11 +1179,14 @@ function SourceViewer<T>(props: SourceProps<T>) {
     onLineNumberSelectionEnd: (range) => local.onLineNumberSelectionEnd?.(range),
   })
 
-  const options = createMemo(() => ({
-    ...createDefaultOptions<T>("unified"),
-    ...others,
-    ...lineCallbacks,
-  }))
+  const options = createMemo(() => {
+    const options = { ...createDefaultOptions<T>("unified"), ...others, ...lineCallbacks }
+    if (!local.lineNumberActions) return options
+    return {
+      ...options,
+      unsafeCSS: `${options.unsafeCSS ?? ""}\n[data-file] [data-column-number][data-line-index] { cursor: pointer !important; }`,
+    }
+  })
 
   const notify = () => {
     notifyRendered({
@@ -1183,6 +1216,7 @@ function SourceViewer<T>(props: SourceProps<T>) {
     const isVirtual = virtual()
 
     const virtualizer = virtuals.get()
+    console.debug(`[file-viewer] full-render name=${local.file.name} bytes=${String(text().length)}`)
 
     renderViewer({
       viewer,
@@ -1220,7 +1254,43 @@ function SourceViewer<T>(props: SourceProps<T>) {
     virtuals.cleanup()
   })
 
-  return <ViewerShell mode="text" viewer={viewer} class={local.class} classList={local.classList} head={local.head} />
+  return (
+    <ViewerShell
+      mode="text"
+      viewer={viewer}
+      class={local.class}
+      classList={local.classList}
+      onContextMenu={openLineMenu}
+      head={
+        <>
+          {local.head}
+          <Show when={local.lineNumberActions}>
+            <DropdownMenu
+              open={!!menu()}
+              onOpenChange={(open) => !open && setMenu(undefined)}
+              getAnchorRect={menu}
+              placement="right-start"
+              gutter={2}
+              modal={false}
+            >
+              <DropdownMenu.Portal>
+                <DropdownMenu.Content>
+                  <For each={menu()?.actions}>
+                    {(action) => (
+                      <DropdownMenu.Item textValue={action.label} onSelect={action.onSelect}>
+                        <Icon name={action.icon} size="small" />
+                        <DropdownMenu.ItemLabel>{action.label}</DropdownMenu.ItemLabel>
+                      </DropdownMenu.Item>
+                    )}
+                  </For>
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            </DropdownMenu>
+          </Show>
+        </>
+      }
+    />
+  )
 }
 
 function TextViewer<T>(props: TextFileProps<T>) {
@@ -1316,7 +1386,9 @@ function TextViewer<T>(props: TextFileProps<T>) {
           </>
         </FloatingFileActions>
       )
-    return SourceViewer<T>({ ...props, head: sourceBar })
+    // Object spread would snapshot every prop getter: the viewer would miss content updates, and the eager
+    // reads would subscribe the caller's scope so each new content object rebuilt this whole viewer.
+    return SourceViewer<T>(mergeProps(props, { head: sourceBar }))
   }
 
   const [mode, setMode] = createSignal<"preview" | "source">("preview")
@@ -1754,17 +1826,29 @@ export function File<T>(props: FileProps<T>) {
     if (mediaKindFromPath(props.file.name) === "svg") {
       return TextViewer(props)
     }
+    // TextViewer picks its markdown or source layout once at setup, so rebuild it only when that choice flips.
+    // Building it untracked keeps setup reads (props.file, props.media) from rebuilding it on every content load.
+    const markdown = createMemo(() => markdownFile(props.file.name))
     return (
-      <FileMedia
-        media={props.media}
-        fallback={() => TextViewer(props)}
-        openFolder={props.openFolder}
-        openWith={props.openWith}
-        copyPath={props.copyPath}
-        copyContent={props.copyContent}
-        copyPathCopied={props.copyPathCopied}
-        copyContentCopied={props.copyContentCopied}
-      />
+      <Show when={markdown() ? "markdown" : "source"} keyed>
+        {(layout) => (
+          <FileMedia
+            media={props.media}
+            fallback={() =>
+              untrack(() => {
+                console.debug(`[file-viewer] text-viewer-build name=${props.file.name} layout=${layout}`)
+                return TextViewer(props)
+              })
+            }
+            openFolder={props.openFolder}
+            openWith={props.openWith}
+            copyPath={props.copyPath}
+            copyContent={props.copyContent}
+            copyPathCopied={props.copyPathCopied}
+            copyContentCopied={props.copyContentCopied}
+          />
+        )}
+      </Show>
     )
   }
 

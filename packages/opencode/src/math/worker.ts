@@ -538,6 +538,21 @@ const ensureMathWorkerUnlocked = Effect.fn("MathWorker.ensureUnlocked")(function
     } satisfies EnsureResult
   }
 
+  // A validated restart holds the worker lock. Discovery and status readers
+  // cannot make a recovery decision from a potentially stale process snapshot.
+  if (existing && existing.parentSessionID === parent.id) {
+    const latest = yield* sessions.findMessage(input.sessionID, (message) => message.info.role === "assistant")
+    if (Option.isSome(latest) && latest.value.info.role === "assistant" && !latest.value.info.time.completed) {
+      log.info("recovering detached worker before restart", {
+        sessionID: input.sessionID,
+        generation: existing.generation,
+      })
+      yield* sessions.finalizeOrphanedAssistant(input.sessionID, {
+        abortSource: "orphan-finalizer",
+        abortReason: "Detached math-worker process is no longer alive.",
+      })
+    }
+  }
   mkdirSync(layout(input.projectDir).logs, { recursive: true })
   const generation = (existing?.generation ?? 0) + 1
   const argv = selfArgv([
@@ -775,49 +790,9 @@ export const discoverMathWorkers = Effect.fn("MathWorker.discover")(function* (i
       ...summary,
     })
   }
-  const result = [...rows.values()]
+  return [...rows.values()]
     .map((row) => ({ ...row, ...summary }))
     .sort((a, b) => a.sessionID.localeCompare(b.sessionID))
-  yield* Effect.forEach(
-    result.filter((row) => row.state === "dead" && !row.alive),
-    (row) =>
-      Effect.gen(function* () {
-        const sessionID = SessionID.make(row.sessionID)
-        const latest = yield* sessions.findMessage(sessionID, (message) => message.info.role === "assistant")
-        if (Option.isNone(latest)) return
-        if (latest.value.info.role !== "assistant" || latest.value.info.time.completed) return
-        log.info("math worker death reconcile start", {
-          sessionID: row.sessionID,
-          parentSessionID: input.parentSessionID,
-          pid: row.pid,
-          round: row.round,
-          messageID: latest.value.info.id,
-        })
-        yield* sessions.finalizeOrphanedAssistant(sessionID, {
-          abortSource: "orphan-finalizer",
-          abortReason: "Detached math-worker process is no longer alive.",
-        })
-        log.info("math worker death reconcile finish", {
-          sessionID: row.sessionID,
-          parentSessionID: input.parentSessionID,
-          pid: row.pid,
-          messageID: latest.value.info.id,
-        })
-      }).pipe(
-        Effect.catchCause((cause) =>
-          Effect.sync(() =>
-            log.warn("math worker death reconcile failed", {
-              sessionID: row.sessionID,
-              parentSessionID: input.parentSessionID,
-              pid: row.pid,
-              cause,
-            }),
-          ),
-        ),
-      ),
-    { concurrency: "unbounded", discard: true },
-  )
-  return result
 })
 
 export function readMathWorkerTask(projectDir: string, sessionID: string): MathWorkerTaskInfo {

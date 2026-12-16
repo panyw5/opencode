@@ -42,7 +42,10 @@ const LEASE_MS = 60_000
 const LEASE_HEARTBEAT = "20 seconds"
 const MISSED_GRACE_MS = 5_000
 
-const isMissed = (scheduledAt: number, now: number) => scheduledAt < now - MISSED_GRACE_MS
+const expired = (task: Info, now: number) =>
+  task.schedule.kind !== "at" && task.schedule.endAt !== undefined && now >= task.schedule.endAt
+const isMissed = (task: Info, scheduledAt: number, now: number) =>
+  scheduledAt < now - MISSED_GRACE_MS || expired(task, now)
 
 export interface Interface {
   readonly list: (input?: { projectID?: string; locationID?: LocationID; enabled?: boolean }) => Effect.Effect<Info[]>
@@ -377,7 +380,7 @@ export const layer = Layer.effect(
     const startOccurrence = Effect.fn("ScheduledTask.startOccurrence")(function* (
       task: Info,
       scheduledAt: number,
-      options?: { advance?: boolean },
+      source: "schedule" | "recovery" | "manual" = "schedule",
     ) {
       const claim = yield* ScheduledTaskRepository.claim({
         taskID: task.id,
@@ -386,10 +389,14 @@ export const layer = Layer.effect(
         leaseUntil: Date.now() + LEASE_MS,
       })
       if (claim.type === "duplicate") return undefined
-      if (options?.advance !== false) yield* ScheduledTaskRepository.advance(task, scheduledAt)
+      if (source === "schedule") yield* ScheduledTaskRepository.advance(task, scheduledAt)
       if (claim.type === "overlap") {
         yield* ScheduledTaskRepository.recordStatus({ taskID: task.id, status: "skipped" })
         yield* emitRun(task, claim.run)
+        return claim.run
+      }
+      if (source !== "manual" && expired(task, Date.now())) {
+        yield* complete(task, claim.run.id, "missed", {})
         return claim.run
       }
       yield* executeClaimed(task, claim.run).pipe(Effect.forkIn(scope))
@@ -406,13 +413,13 @@ export const layer = Layer.effect(
         if (!task) continue
         recovered.add(task.id)
         yield* ScheduledTaskRepository.advance(task, run.scheduledAt, now)
-        yield* startOccurrence(task, run.scheduledAt, { advance: false })
+        yield* startOccurrence(task, run.scheduledAt, "recovery")
       }
 
       for (const task of yield* ScheduledTaskRepository.due(now)) {
         if (recovered.has(task.id) || task.nextRunAt === undefined) continue
         const scheduledAt = task.nextRunAt
-        const missed = isMissed(scheduledAt, now)
+        const missed = isMissed(task, scheduledAt, now)
         log.info("scheduled task startup occurrence classified", {
           taskID: task.id,
           scheduledAt,
@@ -436,7 +443,7 @@ export const layer = Layer.effect(
         const now = Date.now()
         for (const task of yield* ScheduledTaskRepository.due(now)) {
           if (task.nextRunAt === undefined) continue
-          if (isMissed(task.nextRunAt, now)) {
+          if (isMissed(task, task.nextRunAt, now)) {
             const missed = yield* ScheduledTaskRepository.markMissed({
               taskID: task.id,
               scheduledAt: task.nextRunAt,
@@ -481,7 +488,7 @@ export const layer = Layer.effect(
       }),
       runNow: Effect.fn("ScheduledTask.runNow")(function* (id) {
         const task = yield* find(id)
-        const run = yield* startOccurrence(task, Date.now(), { advance: false })
+        const run = yield* startOccurrence(task, Date.now(), "manual")
         if (!run) return (yield* ScheduledTaskRepository.listRuns(id, 1))[0]!
         return run
       }),

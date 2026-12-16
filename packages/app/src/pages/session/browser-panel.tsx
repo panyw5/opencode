@@ -9,7 +9,6 @@ import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
 import { useLayout } from "@/context/layout"
 import { useCommand } from "@/context/command"
-import { useSessionLayout } from "@/pages/session/session-layout"
 import { GPT_PRO_PARTITION } from "@opencode-ai/util/gpt-pro"
 import { OPEN_TAB_EVENT, type BrowserTab } from "@/browser/tabs"
 import { createBrowserDisplay } from "@/browser/display"
@@ -26,32 +25,33 @@ export function openInBrowserTab(url: string) {
   window.dispatchEvent(new CustomEvent(OPEN_TAB_EVENT, { detail: url }))
 }
 
-export function BrowserPanel(props: { class?: string }) {
+export function BrowserPanel(props: { class?: string; opened: boolean }) {
   const language = useLanguage()
   const platform = usePlatform()
   const layout = useLayout()
   const dialog = useDialog()
   const command = useCommand()
-  const { view } = useSessionLayout()
   const service = layout.browserTabs
   const api = service.api
   const { active, address, setAddress, activeAgent, activeUserTab, go, addUserTab } = service
   const setActive = service.activate
   const tabs = createMemo(service.tabs)
-  const opened = createMemo(() => view().browser.opened())
+  const opened = createMemo(() => props.opened)
   const loading = createMemo(() => service.loading())
   const showGptProLogin = () => {
     const tab = tabs().find((candidate) => candidate.pageID === active())
     return !!platform.gptPro && tab?.profileID === GPT_PRO_PARTITION
   }
-  const closeUserTab = (partition: string) => {
+  let panel: HTMLDivElement | undefined
+  const closeTab = (partition: string) => {
     console.debug(`[browser-panel] tab close requested partition=${partition}`)
     service.close(partition)
-    console.debug(`[browser-panel] tab close removed partition=${partition}`)
-  }
-  const closeAgentTab = (partition: string) => {
-    service.close(partition)
     setConfirmClose(undefined)
+    // The focused tab button or native WebContentsView may have been removed.
+    if (opened() && tabs().length && !panel?.contains(document.activeElement)) panel?.focus({ preventScroll: true })
+    console.debug(
+      `[browser-panel] tab closed remaining=${tabs().length} focused=${panel?.contains(document.activeElement)}`,
+    )
   }
   let placeholder: HTMLDivElement | undefined
   let floatingPlaceholder: HTMLDivElement | undefined
@@ -196,7 +196,7 @@ export function BrowserPanel(props: { class?: string }) {
         if (tab.agent) {
           if (maximized()) restore()
           setConfirmClose(tab.partition)
-        } else closeUserTab(tab.partition)
+        } else closeTab(tab.partition)
       },
     },
   ])
@@ -293,7 +293,9 @@ export function BrowserPanel(props: { class?: string }) {
             console.debug(`[browser-panel] address submit partition=${active()}`)
             go(e.currentTarget.value)
             console.debug(`[browser-panel] address navigation dispatched partition=${active()}`)
-            e.currentTarget.blur()
+            e.currentTarget
+              .closest<HTMLElement>("#browser-panel, [data-browser-maximized]")
+              ?.focus({ preventScroll: true })
             console.debug(
               `[browser-panel] address focus released focused=${document.activeElement === e.currentTarget}`,
             )
@@ -327,7 +329,7 @@ export function BrowserPanel(props: { class?: string }) {
       <IconButton
         icon="close-small"
         variant="ghost"
-        onClick={() => (props.floating ? restore() : view().browser.close())}
+        onClick={() => (props.floating ? restore() : layout.rightPanel.select("none"))}
         aria-label={language.t("common.close")}
       />
       <Show when={loading()}>
@@ -354,6 +356,7 @@ export function BrowserPanel(props: { class?: string }) {
     <Show when={api}>
       <div
         id="browser-panel"
+        ref={panel}
         role="region"
         aria-label={language.t("command.browser.toggle")}
         aria-hidden={!opened() || maximized()}
@@ -385,7 +388,7 @@ export function BrowserPanel(props: { class?: string }) {
                   <span class="truncate text-text-strong">{language.t("panel.browser.closeAgentConfirm")}</span>
                   <button
                     type="button"
-                    onClick={() => closeAgentTab(partition)}
+                    onClick={() => closeTab(partition)}
                     class="shrink-0 rounded-full border border-border-weak-base bg-surface-base px-2.5 py-0.5 text-text-strong transition-colors hover:bg-surface-inset-base"
                   >
                     {language.t("panel.browser.closeAction")}
@@ -419,7 +422,7 @@ export function BrowserPanel(props: { class?: string }) {
                     onAuxClick={(e) => {
                       if (e.button !== 1) return
                       if (tab().agent) setConfirmClose(tab().partition)
-                      else closeUserTab(tab().partition)
+                      else closeTab(tab().partition)
                     }}
                     title={
                       tab().agent
@@ -481,7 +484,7 @@ export function BrowserPanel(props: { class?: string }) {
                           `[browser-panel] tab close click partition=${tab().partition} agent=${tab().agent}`,
                         )
                         if (tab().agent) setConfirmClose(tab().partition)
-                        else closeUserTab(tab().partition)
+                        else closeTab(tab().partition)
                       }}
                       // Keep both this hit target and its tab stationary between
                       // pointerdown and pointerup; scaling turns edge clicks into tab selection.

@@ -237,6 +237,30 @@ it.instance("ask - applies default deadline and honors a model supplied timeout"
   }),
 )
 
+it.instance("a fixed deadline survives focus, blur and pause without extending a shorter requested timeout", () =>
+  Effect.gen(function* () {
+    const question = yield* Question.Service
+    const sessionID = SessionID.make("ses_fixed_deadline")
+    const deadline = Date.now() + 60_000
+    for (const timeout of [300, 10]) {
+      const fiber = yield* question.ask({ sessionID, questions: [], timeout, deadline }).pipe(Effect.forkScoped)
+      const [request] = yield* waitForPending(1)
+      expect(request.fixedDeadline).toBe(true)
+      if (timeout === 300) expect(request.expiresAt).toBe(deadline)
+      else expect(request.expiresAt!).toBeLessThanOrEqual(Date.now() + 10_000)
+      const requestID = request.id
+      expect(yield* question.focus({ requestID, focused: true })).toEqual(request)
+      expect(yield* question.pause({ requestID, paused: true })).toEqual(request)
+      expect(yield* question.focus({ requestID, focused: false })).toEqual(request)
+      yield* question.reply({ requestID, answers: [["ok"]] })
+      expect(yield* Fiber.join(fiber)).toEqual([["ok"]])
+    }
+    const late = yield* question.ask({ sessionID, questions: [], deadline: Date.now() }).pipe(Effect.flip)
+    expect(late.timedOut).toBe(true)
+    expect(yield* question.list()).toEqual([])
+  }),
+)
+
 it.instance("timeout - expires without a browser or list polling and rejects late answers", () =>
   Effect.gen(function* () {
     const question = yield* Question.Service
@@ -1127,10 +1151,10 @@ persistentIt.instance(
   { git: true },
 )
 
-// expireSuperseded tests
+// New messages leave live and recovered questions pending.
 
 persistentIt.instance(
-  "expireSuperseded - removes superseded persisted question from list",
+  "recovery - a later message preserves the question until the user answers",
   () =>
     Effect.gen(function* () {
       const question = yield* Question.Service
@@ -1138,11 +1162,11 @@ persistentIt.instance(
 
       // Create a question with a persisted tool part (assistant message with question tool)
       const tool = yield* createAssistantQuestionToolPart({
-        requestID: QuestionID.make("que_superseded_1"),
+        requestID: QuestionID.make("que_recovered_after_input"),
         questions: [
           {
-            question: "Will be superseded?",
-            header: "Superseded",
+            question: "Keep this choice?",
+            header: "Choice",
             options: [{ label: "Yes", description: "Yes" }],
           },
         ],
@@ -1152,7 +1176,7 @@ persistentIt.instance(
       const before = yield* question.list()
       expect(before.map((r) => r.id)).toContain(tool.request.id)
 
-      // Add a newer user message (superseding the question's assistant)
+      // A later user message does not answer the recovered request.
       yield* session.updateMessage({
         id: MessageID.ascending(),
         sessionID: tool.sessionID,
@@ -1163,9 +1187,8 @@ persistentIt.instance(
         tools: {},
       } satisfies MessageV2.User)
 
-      // Expire superseded questions
-      const expired = yield* question.expireSuperseded({ sessionID: tool.sessionID })
-      expect(expired).toBe(1)
+      expect(yield* question.list()).toEqual(before)
+      yield* question.reply({ requestID: tool.request.id, answers: [["Yes"]] })
 
       // Question should no longer appear in list
       const after = yield* question.list()
@@ -1179,6 +1202,8 @@ persistentIt.instance(
       })
       expect(part?.type).toBe("tool")
       if (part?.type === "tool") {
+        expect(part.state.status).toBe("completed")
+        expect(part.state.metadata?.answers).toEqual([["Yes"]])
         expect(part.state.metadata?.questionRequest).toBeUndefined()
       }
 
@@ -1194,7 +1219,7 @@ persistentIt.instance(
 )
 
 persistentIt.instance(
-  "expireSuperseded - rejects in-memory deferred for superseded question",
+  "a later user message leaves an in-memory question and its deadline intact",
   () =>
     Effect.gen(function* () {
       const question = yield* Question.Service
@@ -1205,7 +1230,7 @@ persistentIt.instance(
       const userMsgID = MessageID.ascending()
       const assistantMsgID = MessageID.ascending()
       const partID = PartID.ascending()
-      const callID = "test-superseded-inmem"
+      const callID = "test-pending-after-input"
 
       yield* session.updateMessage({
         id: userMsgID,
@@ -1250,14 +1275,13 @@ persistentIt.instance(
       const fiber = yield* question
         .ask({
           sessionID: info.id,
-          questions: [{ question: "Superseded?", header: "Test", options: [] }],
+          questions: [{ question: "Continue?", header: "Test", options: [] }],
           tool: { messageID: assistantMsgID, callID },
         })
         .pipe(Effect.forkScoped)
 
-      yield* waitForPending(1)
+      const [request] = yield* waitForPending(1)
 
-      // Add a newer user message to supersede the question
       yield* session.updateMessage({
         id: MessageID.ascending(),
         sessionID: info.id,
@@ -1268,14 +1292,9 @@ persistentIt.instance(
         tools: {},
       } satisfies MessageV2.User)
 
-      // Expire superseded
-      const expired = yield* question.expireSuperseded({ sessionID: info.id })
-      expect(expired).toBe(1)
-
-      // The deferred should have been rejected
-      const exit = yield* Fiber.await(fiber)
-      expect(exit._tag).toBe("Failure")
-      if (exit._tag === "Failure") expect(exit.cause.toString()).toContain("QuestionRejectedError")
+      expect(yield* question.list()).toEqual([request])
+      yield* question.reply({ requestID: request.id, answers: [["Yes"]] })
+      expect(yield* Fiber.join(fiber)).toEqual([["Yes"]])
 
       // List should be empty
       const after = yield* question.list()
@@ -1285,14 +1304,13 @@ persistentIt.instance(
 )
 
 persistentIt.instance(
-  "expireSuperseded - no-op when no questions are superseded",
+  "recovery - repeated listing keeps the same deadline until explicit dismissal",
   () =>
     Effect.gen(function* () {
       const question = yield* Question.Service
 
-      // Create a question that is NOT superseded (no later message)
       const tool = yield* createAssistantQuestionToolPart({
-        requestID: QuestionID.make("que_not_superseded"),
+        requestID: QuestionID.make("que_pending_again"),
         questions: [
           {
             question: "Still active?",
@@ -1305,13 +1323,7 @@ persistentIt.instance(
       const before = yield* question.list()
       expect(before.map((r) => r.id)).toContain(tool.request.id)
 
-      // Expire superseded — should not affect this question
-      const expired = yield* question.expireSuperseded({ sessionID: tool.sessionID })
-      expect(expired).toBe(0)
-
-      // Question should still be in list
-      const after = yield* question.list()
-      expect(after.map((r) => r.id)).toContain(tool.request.id)
+      expect(yield* question.list()).toEqual(before)
 
       // Clean up
       yield* question.reject(tool.request.id)

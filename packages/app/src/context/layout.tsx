@@ -1,4 +1,5 @@
 import { createStore, produce } from "solid-js/store"
+import { base64Encode } from "@opencode-ai/core/util/encode"
 import { batch, createEffect, createMemo, createSignal, onCleanup, onMount, untrack, type Accessor } from "solid-js"
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import {
@@ -10,7 +11,7 @@ import {
 import { showToast } from "@opencode-ai/ui/toast"
 import { useGlobalSync } from "./global-sync"
 import { useGlobalSDK } from "./global-sdk"
-import { useServer } from "./server"
+import { projectsKey, ServerConnection, useServer } from "./server"
 import { usePlatform } from "./platform"
 import { Project } from "@opencode-ai/sdk/v2"
 import { Persist, persisted, removePersisted } from "@/utils/persist"
@@ -18,6 +19,7 @@ import { decode64 } from "@/utils/base64"
 import { same } from "@/utils/same"
 import { isExtraAgentDirectory, mainDomain } from "@/pages/layout/extra-agents"
 import { sameWorkspacePath, workspaceKey, workspacePathContext } from "@/pages/layout/helpers"
+import { sessionTabServer } from "./session-tab-owner"
 import { createScrollPersistence, type SessionScroll } from "./layout-scroll"
 import { useLanguage } from "@/context/language"
 import { createPathHelpers } from "./file/path"
@@ -60,12 +62,16 @@ export type SessionBarTab = {
   id: string
   title?: string
   parentID?: string | null
+  /** Connection key of the server that owns the session (see session-tab-owner.ts) */
+  server?: string
 }
 
 /** A local-only new-session tab. It becomes a SessionBarTab after the first successful submit. */
 export type SessionBarDraft = {
   id: string
   directory: string
+  /** Connection key of the server the session will be created on */
+  server?: string
 }
 
 // Session IDs are database primary keys and are globally unique. Including the
@@ -135,9 +141,12 @@ export function openSessionBarTab(tabs: SessionBarTab[], tab: SessionBarTab, lim
     const current = tabs[index]
     const title = tab.title ?? current.title
     const parentID = tab.parentID === undefined ? current.parentID : tab.parentID
-    if (title === current.title && parentID === current.parentID) return tabs
+    // The first known owner sticks: session ids are unique per server, and a
+    // route observed mid server-switch must not re-home an existing tab.
+    const server = current.server ?? tab.server
+    if (title === current.title && parentID === current.parentID && server === current.server) return tabs
     const next = tabs.slice()
-    next[index] = { ...current, title, parentID }
+    next[index] = { ...current, title, parentID, ...(server ? { server } : {}) }
     return next
   }
 
@@ -182,7 +191,12 @@ type TabHandoff = {
   draftDir?: string
 }
 
-export type LocalProject = Partial<Project> & { worktree: string; expanded: boolean }
+export type LocalProject = Partial<Project> & {
+  worktree: string
+  expanded: boolean
+  /** Rail only: which server the tile belongs to when several servers are merged */
+  railServer?: { key: string; label: string; ssh: boolean; active: boolean }
+}
 
 export function resolveRailProjects<T>(input: { current: boolean; main: boolean; live: T[]; cached: T[] }) {
   // The live list is authoritative in the main OpenCode domain. Using the
@@ -196,6 +210,8 @@ export type ReviewDiffStyle = "unified" | "split"
 // The project rail should survive OpenClaw toggles even when server-backed contexts hot-swap.
 const [rail, setRail] = createStore({
   projects: [] as LocalProject[],
+  /** Last enriched rail per server bucket, shown for servers that are not active */
+  byBucket: {} as Record<string, LocalProject[]>,
 })
 
 export function ensureSessionKey(key: string, touch: (key: string) => void, seed: (key: string) => void) {
@@ -428,6 +444,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
         cleanBrowser === value.browser &&
         migratedRightPanel === rightPanel &&
         !("filePreview" in value) &&
+        !("handoff" in value) &&
         migratedFileTree === fileTree &&
         migratedSessionTabs === sessionTabs &&
         migratedSessionBar === sessionBar
@@ -435,7 +452,8 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
         return value
       }
 
-      const { filePreview: _, ...rest } = value
+      // `handoff` was persisted before it moved to memory; drop the stale copy.
+      const { filePreview: _, handoff: _handoff, ...rest } = value
       return {
         ...rest,
         sidebar: migratedSidebar,
@@ -487,9 +505,6 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
         sessionBar: {
           all: [] as SessionBarTab[],
           drafts: [] as SessionBarDraft[],
-        },
-        handoff: {
-          tabs: undefined as TabHandoff | undefined,
         },
       }),
     )
@@ -823,6 +838,8 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       // a colour fallback inside list() and the colour-assignment effect below.
       const before = rail.projects.length
       setRail("projects", projects)
+      const bucket = projectsKey(ServerConnection.key(current))
+      if (bucket) setRail("byBucket", bucket, projects)
       if (before !== projects.length) {
         console.debug(
           `[project-rail] cache-sync before=${before} after=${projects.length} worktrees=${projects.map((p) => p.worktree).join("|")}`,
@@ -913,6 +930,10 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       }
     })
 
+    // Main-domain tabs belong to the active main server; extra-agent tabs are
+    // routed by directory instead (see domainFromDirectory).
+    const currentTabServer = () => (server.domain === mainDomain && server.current ? server.key : undefined)
+
     const railProjects = createMemo(() => {
       const current = server.current
       const next = list()
@@ -927,21 +948,12 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
 
     return {
       ready,
-      handoff: {
-        tabs: createMemo(() => store.handoff?.tabs),
-        setTabs(dir: string, id: string, draftID: string, draftDir?: string) {
-          setStore("handoff", "tabs", { dir, id, at: Date.now(), draftID, draftDir })
-        },
-        clearTabs() {
-          if (!store.handoff?.tabs) return
-          setStore("handoff", "tabs", undefined)
-        },
-      },
       sessionBar: {
         all: createMemo(() => store.sessionBar?.all ?? []),
         drafts: createMemo(() => store.sessionBar?.drafts ?? []),
         /** Open (or focus) a session tab. Session IDs are globally unique. */
-        open(directory: string, id: string, title?: string, parentID?: string | null) {
+        open(directory: string, id: string, title?: string, parentID?: string | null, owner?: string) {
+          const stamp = owner ?? currentTabServer()
           setStore("sessionBar", "all", (prev) => {
             const current = prev ?? []
             const key = sessionBarKey({ directory, id })
@@ -953,10 +965,26 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
                 )
               }
             }
-            return openSessionBarTab(current, { directory, id, title, parentID })
+            return openSessionBarTab(current, { directory, id, title, parentID, ...(stamp ? { server: stamp } : {}) })
           })
         },
-        openDraft(draft: SessionBarDraft) {
+        /** Owning server of a tab or draft; undefined when it cannot be determined. */
+        owner(tab: { directory: string; server?: string }) {
+          return sessionTabServer(tab, server.projects.buckets())
+        },
+        /** Record the owner of tabs that predate the `server` field once a server confirms them. */
+        claim(ids: string[], owner: string) {
+          const wanted = new Set(ids)
+          const all = store.sessionBar?.all ?? []
+          if (!all.some((tab) => wanted.has(tab.id) && !tab.server)) return
+          console.debug(`[session-bar] claim owner=${owner} ids=${ids.join(",")}`)
+          setStore("sessionBar", "all", (prev) =>
+            (prev ?? []).map((tab) => (wanted.has(tab.id) && !tab.server ? { ...tab, server: owner } : tab)),
+          )
+        },
+        openDraft(input: SessionBarDraft) {
+          const stamp = input.server ?? currentTabServer()
+          const draft = stamp ? { ...input, server: stamp } : input
           const before = store.sessionBar?.drafts ?? []
           const next = addSessionBarDraft(before, draft)
           if (next.length === before.length) {
@@ -970,6 +998,27 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
           )
           setStore("sessionBar", "drafts", next)
           return draft
+        },
+        moveDraftTabs(draft: SessionBarDraft, tab: SessionBarTab) {
+          const from = `${base64Encode(draft.directory)}/${draft.id}`
+          const to = `${base64Encode(tab.directory)}/${tab.id}`
+          const source = store.sessionTabs[from]
+          if (!source || (source.all.length === 0 && !source.active)) return
+          const target = store.sessionTabs[to]
+          if (target && (target.all.length > 0 || target.active)) {
+            console.debug(`[draft-handoff] keep session file tabs session=${tab.id} draft=${draft.id}`)
+            return
+          }
+          const next = normalizeStoredSessionTabs(sessionPath(to, pathContext), source)
+          const active = next.active && next.all.includes(next.active) ? next.active : next.all[0]
+          setStore(
+            "sessionTabs",
+            produce((all) => {
+              all[to] = { all: next.all, active }
+              delete all[from]
+            }),
+          )
+          console.debug(`[draft-handoff] moved file tabs session=${tab.id} draft=${draft.id} count=${next.all.length}`)
         },
         closeDraft(id: string) {
           const before = store.sessionBar?.drafts ?? []
@@ -1044,6 +1093,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       projects: {
         list,
         rail: railProjects,
+        railCache: (bucket: string) => rail.byBucket[bucket] ?? [],
         visible: createMemo(() => {
           // Deprecated alias. Prefer rail() for the normal OpenCode project rail,
           // and keep list() for the plain filtered project collection.

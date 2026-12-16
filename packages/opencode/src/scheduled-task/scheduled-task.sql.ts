@@ -25,6 +25,8 @@ export const ScheduledTaskTable = sqliteTable(
     schedule_kind: text().$type<"at" | "every" | "cron">().notNull(),
     schedule_value: text().notNull(),
     schedule_timezone: text(),
+    schedule_start_at: integer(),
+    schedule_end_at: integer(),
     execution_mode: text().$type<ExecutionMode>().notNull(),
     session_id: text()
       .$type<SessionID>()

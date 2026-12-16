@@ -272,25 +272,42 @@ test("a transient loading spinner reuses fresh same-document evidence at the dis
   expect(f.requests()).toBe(1)
 })
 
-test("a source that never settles returns unverified after the settle budget without fetching", async () => {
+test("a source whose subframes never stop loading is still checked live after the settle budget", async () => {
   const f = fixture({ budgetMs: 40, pollMs: 5 })
   f.views[0].loading = true
-  expect((await f.coordinator.verify("valid")).phase).toBe("unverified")
-  expect(f.requests()).toBe(0)
+  const result = await f.coordinator.verify("valid")
+  expect(result.phase).toBe("authenticated")
+  expect(result.source?.documentEpoch).toBe(1)
+  expect(f.requests()).toBe(1)
 })
 
-test("loading with a changed document never reuses evidence and re-checks after settling", async () => {
+test("loading with a changed document never reuses evidence and checks the new document", async () => {
   const f = fixture({ budgetMs: 40, pollMs: 5 })
   await f.coordinator.verify("valid")
   f.views[0].loading = true
   f.views[0].documentEpoch!++
-  expect((await f.coordinator.verify("valid")).phase).toBe("unverified")
-  expect(f.requests()).toBe(1)
-  f.views[0].loading = false
-  const settled = await f.coordinator.verify("valid")
-  expect(settled.phase).toBe("authenticated")
-  expect(settled.source?.documentEpoch).toBe(2)
+  const result = await f.coordinator.verify("valid")
+  expect(result.phase).toBe("authenticated")
+  expect(result.source?.documentEpoch).toBe(2)
   expect(f.requests()).toBe(2)
+})
+
+test("a same-document loading flip during an in-flight check keeps the authenticated result", async () => {
+  const f = fixture()
+  let release!: () => void
+  f.pause(
+    new Promise<void>((resolve) => {
+      release = resolve
+    }),
+  )
+  const pending = f.coordinator.verify("valid")
+  await f.networkStarted
+  f.views[0].loading = true
+  release()
+  const result = await pending
+  expect(result.phase).toBe("authenticated")
+  expect(result.accountID).toBeDefined()
+  expect(f.coordinator.snapshot().authentication.phase).toBe("authenticated")
 })
 
 test("force bypasses fresh evidence reuse", async () => {
@@ -314,7 +331,14 @@ test("Retry-After is shared across pages and explicit clock advance permits a fr
   expect(f.requests()).toBe(2)
 })
 
-test.each(["credential", "close", "document", "loading", "loop"])(
+test("promotion survives a same-document loading flip", async () => {
+  const f = fixture()
+  const evidence = await f.coordinator.verify("valid")
+  f.views[0].loading = true
+  expect(() => f.coordinator.assertAuthentication(evidence)).not.toThrow()
+})
+
+test.each(["credential", "close", "document", "loop"])(
   "promotion rejects %s changes after successful authentication",
   async (change) => {
     const f = fixture()
@@ -323,7 +347,6 @@ test.each(["credential", "close", "document", "loading", "loop"])(
     if (change === "credential") f.coordinator.credentialsChanged()
     if (change === "close") f.views.splice(0, 1)
     if (change === "document") f.views[0].documentEpoch!++
-    if (change === "loading") f.views[0].loading = true
     if (change === "loop") f.views[0].authRedirectLoop = true
     expect(() => f.coordinator.assertAuthentication(evidence)).toThrow("page_changed")
   },

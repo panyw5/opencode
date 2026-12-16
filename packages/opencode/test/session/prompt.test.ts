@@ -9,6 +9,7 @@ import { Agent as AgentSvc } from "../../src/agent/agent"
 import { BackgroundJob } from "@/background/job"
 import { BackgroundShell } from "@/background/shell"
 import { BackgroundGptPro } from "@/background/gpt-pro"
+import { Pty } from "@/pty"
 import { Bus } from "../../src/bus"
 import { GlobalBus } from "../../src/bus/global"
 import { Command } from "../../src/command"
@@ -218,6 +219,7 @@ function makePrompt(input?: { processor?: "blocking"; browser?: Layer.Layer<Brow
     AppFileSystem.defaultLayer,
     BackgroundJob.defaultLayer,
     BackgroundShell.defaultLayer,
+    Pty.defaultLayer,
     SessionInput.defaultLayer,
     status,
     SyncEvent.defaultLayer,
@@ -525,7 +527,7 @@ it.instance("an explicit consult call sends the model's curated prompt to the co
 )
 
 directMentionIt.instance(
-  "direct @gpt-pro passes local and pasted files as named, short-lived attachments",
+  "@gpt-pro gives the agent call guidance and never forwards the user's message to the browser",
   () =>
     Effect.gen(function* () {
       directGptProCalls.length = 0
@@ -533,245 +535,42 @@ directMentionIt.instance(
       const prompt = yield* SessionPrompt.Service
       const sessions = yield* Session.Service
       const chat = yield* sessions.create({
-        title: "Direct GPT-Pro attachments",
+        title: "GPT-Pro mention guidance",
         permission: [{ permission: "*", pattern: "*", action: "allow" }],
       })
       const localFile = path.join(dir, "local-note.txt")
-      yield* writeText(localFile, "local source file")
-      yield* llm.push(reply().text("Summarize the attached review.").stop())
-      const photon = yield* Effect.promise(() => import("@silvia-odwyer/photon-node"))
-      const source = new photon.PhotonImage(new Uint8Array([255, 255, 255, 255]), 1, 1)
-      const png = Buffer.from(source.get_bytes())
-      source.free()
-      const markdown = Buffer.from("# pasted markdown\n")
-      const pdf = Buffer.from("%PDF-1.4\nminimal fixture\n")
+      yield* writeText(localFile, "LOCAL_FILE_MARKER")
+      const original = "@gpt-pro Review the note. Keep USER_ONLY_MARKER in this conversation."
+      yield* llm.push(reply().text("Planning the consultation.").stop())
       yield* prompt.prompt({
         sessionID: chat.id,
         agent: "build",
+        model: ref,
         parts: [
-          { type: "text", text: "Review these files" },
-          { type: "agent", name: "gpt-pro" },
-          {
-            type: "file",
-            mime: "text/plain",
-            filename: "local-note.txt",
-            url: pathToFileURL(localFile).href,
-          },
-          {
-            type: "file",
-            mime: "image/png",
-            filename: "pasted image.png",
-            url: `data:image/png;base64,${png.toString("base64")}`,
-          },
-          {
-            type: "file",
-            mime: "text/markdown",
-            filename: "pasted.md",
-            url: `data:text/markdown;base64,${markdown.toString("base64")}`,
-          },
-          {
-            type: "file",
-            mime: "application/pdf",
-            filename: "pasted.pdf",
-            url: `data:application/pdf;base64,${pdf.toString("base64")}`,
-          },
+          { type: "text", text: original, metadata: { gptProBackground: true } },
+          { type: "agent", name: "gpt-pro", source: { value: "@gpt-pro", start: 0, end: 8 } },
+          { type: "file", mime: "text/plain", filename: "local-note.txt", url: pathToFileURL(localFile).href },
+          { type: "file", mime: "text/markdown", filename: "pasted.md", url: `data:text/markdown;base64,${Buffer.from("# pasted\n").toString("base64")}` },
         ],
       })
-      const consult = directGptProCalls.find((call) => call.action === "consult")
-      expect(consult?.attachments?.map(({ name, mime }) => ({ name, mime }))).toEqual([
-        { name: "local-note.txt", mime: "text/plain" },
-        { name: "pasted image.png", mime: "image/png" },
-        { name: "pasted.md", mime: "text/markdown" },
-        { name: "pasted.pdf", mime: "application/pdf" },
-      ])
-      const pastedPath = consult?.attachments?.[1]?.path
-      expect(yield* Effect.promise(() => Bun.file(pastedPath!).exists())).toBe(false)
-      expect(yield* Effect.promise(() => Bun.file(localFile).text())).toBe("local source file")
+      expect(directGptProCalls).toHaveLength(0)
+      expect(yield* llm.calls).toBe(1)
+      const input = JSON.stringify((yield* llm.inputs)[0]?.messages)
+      expect(input).toContain("USER_ONLY_MARKER")
+      expect(input).toContain("LOCAL_FILE_MARKER")
+      expect(input).toContain("call the gpt_pro_consult tool with action=consult")
+      expect(input).toContain(JSON.stringify(`- ${localFile}`).slice(1, -1))
+      expect(input).toContain("Pasted attachments without a local path (pasted.md)")
+      expect(input).toContain("background=true")
       const messages = yield* sessions.messages({ sessionID: chat.id })
-      const user = messages.find(
-        (message) =>
-          message.info.role === "user" &&
-          message.parts.some((part) => part.type === "agent" && part.name === "gpt-pro"),
-      )
-      const fileParts = user?.parts.filter((part): part is MessageV2.FilePart => part.type === "file") ?? []
-      expect(fileParts.map((part) => ({ filename: part.filename, mime: part.mime, url: part.url }))).toEqual([
-        { filename: "local-note.txt", mime: "text/plain", url: pathToFileURL(localFile).href },
-        { filename: "pasted image.png", mime: "image/png", url: `data:image/png;base64,${png.toString("base64")}` },
-        {
-          filename: "pasted.md",
-          mime: "text/markdown",
-          url: `data:text/markdown;base64,${markdown.toString("base64")}`,
-        },
-        {
-          filename: "pasted.pdf",
-          mime: "application/pdf",
-          url: `data:application/pdf;base64,${pdf.toString("base64")}`,
-        },
-      ])
-      expect(user?.parts.some((part) => part.type === "text" && part.text.startsWith("Called the Read tool"))).toBe(
-        false,
-      )
-      const consultPart = messages
-        .flatMap((message) => message.parts)
-        .find((part) => part.type === "tool" && part.tool === "gpt_pro_consult")
-      expect(consultPart?.type).toBe("tool")
-      if (consultPart?.type === "tool") {
-        expect(consultPart.state.input).not.toHaveProperty("files")
-        expect(JSON.stringify(consultPart.state.input)).not.toContain(localFile)
-      }
+      expect(messages.map((message) => message.info.role)).toEqual(["user", "assistant"])
+      expect(messages.flatMap((message) => message.parts).some((part) => part.type === "tool")).toBe(false)
     }),
   { config: cfg },
 )
 
 directMentionIt.instance(
-  "direct @gpt-pro does not dispatch when an explicitly attached file disappears before resolution",
-  () =>
-    Effect.gen(function* () {
-      directGptProCalls.length = 0
-      const { dir, llm } = yield* useServerConfig(providerCfg)
-      const prompt = yield* SessionPrompt.Service
-      const sessions = yield* Session.Service
-      const chat = yield* sessions.create({ title: "Missing direct GPT-Pro attachment" })
-      const existing = path.join(dir, "available-file.txt")
-      const missing = path.join(dir, "vanishing-file.txt")
-      yield* writeText(existing, "available content")
-      yield* llm.push(reply().text("Continue without the rejected attachment.").stop())
-      yield* prompt.prompt({
-        sessionID: chat.id,
-        agent: "build",
-        parts: [
-          { type: "text", text: "Review this file" },
-          { type: "agent", name: "gpt-pro" },
-          {
-            type: "file",
-            mime: "text/plain",
-            filename: "available-file.txt",
-            url: pathToFileURL(existing).href,
-          },
-          {
-            type: "file",
-            mime: "text/plain",
-            filename: "vanishing-file.txt",
-            url: pathToFileURL(missing).href,
-          },
-        ],
-      })
-      expect(directGptProCalls).toHaveLength(0)
-      const parts = (yield* sessions.messages({ sessionID: chat.id })).flatMap((message) => message.parts)
-      const failed = parts.find((part) => part.type === "tool" && part.tool === "gpt_pro_consult")
-      const followup = parts.find(
-        (part) => part.type === "text" && part.synthetic && part.text.includes("GPT-Pro consultation failed"),
-      )
-      expect(failed?.type).toBe("tool")
-      expect(followup?.type).toBe("text")
-      if (failed?.type === "tool") {
-        expect(failed.state.status).toBe("error")
-        if (failed.state.status === "error") {
-          expect(failed.state.error).toContain("GPT-Pro attachment not found: vanishing-file.txt")
-        }
-      }
-      if (followup?.type === "text") {
-        expect(followup.text).toContain("No advisor answer was returned")
-        expect(followup.text).not.toContain("tool result is already in this conversation")
-        expect(followup.text).toContain("Do not automatically retry or resend the request")
-        expect(followup.text).toContain("do not upload only the remaining files")
-        expect(followup.text).toContain("do not replace the consultation with a local Read")
-      }
-    }),
-  { config: cfg },
-)
-
-directMentionIt.instance(
-  "direct @gpt-pro allows attachment text that mentions the read-failure message",
-  () =>
-    Effect.gen(function* () {
-      directGptProCalls.length = 0
-      const { dir, llm } = yield* useServerConfig(providerCfg)
-      const prompt = yield* SessionPrompt.Service
-      const sessions = yield* Session.Service
-      const chat = yield* sessions.create({ title: "Read-failure phrase in attachment" })
-      const localFile = path.join(dir, "quoted-error.txt")
-      yield* writeText(localFile, "Read tool failed to read is just quoted text.")
-      yield* llm.push(reply().text("The file is readable.").stop())
-      yield* prompt.prompt({
-        sessionID: chat.id,
-        agent: "build",
-        parts: [
-          { type: "text", text: "Review this file" },
-          { type: "agent", name: "gpt-pro" },
-          { type: "file", mime: "text/plain", filename: "quoted-error.txt", url: pathToFileURL(localFile).href },
-        ],
-      })
-      const consult = directGptProCalls.find((call) => call.action === "consult")
-      expect(consult?.attachments?.map((attachment) => attachment.name)).toEqual(["quoted-error.txt"])
-    }),
-  { config: cfg },
-)
-
-directMentionIt.instance(
-  "direct @gpt-pro allows a question without attachments",
-  () =>
-    Effect.gen(function* () {
-      directGptProCalls.length = 0
-      const { llm } = yield* useServerConfig(providerCfg)
-      const prompt = yield* SessionPrompt.Service
-      const sessions = yield* Session.Service
-      const chat = yield* sessions.create({ title: "Direct GPT-Pro without attachments" })
-      yield* llm.push(reply().text("No file attachments were provided.").stop())
-      yield* prompt.prompt({
-        sessionID: chat.id,
-        agent: "build",
-        parts: [
-          { type: "text", text: "What is the main risk here?" },
-          { type: "agent", name: "gpt-pro" },
-        ],
-      })
-      const consult = directGptProCalls.find((call) => call.action === "consult")
-      expect(consult).toBeDefined()
-      expect(consult?.attachments ?? []).toEqual([])
-    }),
-  { config: cfg },
-)
-
-directMentionIt.instance(
-  "direct @gpt-pro records malformed attachments as a tool error without calling the browser",
-  () =>
-    Effect.gen(function* () {
-      directGptProCalls.length = 0
-      const { llm } = yield* useServerConfig(providerCfg)
-      const prompt = yield* SessionPrompt.Service
-      const sessions = yield* Session.Service
-      const chat = yield* sessions.create({ title: "Malformed direct GPT-Pro attachment" })
-      yield* llm.push(reply().text("Continue without the rejected attachment.").stop())
-      yield* prompt.prompt({
-        sessionID: chat.id,
-        agent: "build",
-        parts: [
-          { type: "text", text: "Review this" },
-          { type: "agent", name: "gpt-pro" },
-          {
-            type: "file",
-            mime: "text/plain",
-            filename: "remote.txt",
-            url: "https://example.invalid/remote.txt",
-          },
-        ],
-      })
-      expect(directGptProCalls).toHaveLength(0)
-      const parts = (yield* sessions.messages({ sessionID: chat.id })).flatMap((message) => message.parts)
-      const failed = parts.find((part) => part.type === "tool" && part.tool === "gpt_pro_consult")
-      expect(failed?.type).toBe("tool")
-      if (failed?.type === "tool") {
-        expect(failed.state.status).toBe("error")
-        if (failed.state.status === "error")
-          expect(failed.state.error).toContain("GPT-Pro attachment source is unsupported: remote.txt")
-      }
-    }),
-  { config: cfg },
-)
-
-directMentionIt.instance(
-  "direct @gpt-pro permission denial records an error and dispatches no browser command",
+  "@gpt-pro consults only through the agent's own gpt_pro_consult call",
   () =>
     Effect.gen(function* () {
       directGptProCalls.length = 0
@@ -779,28 +578,41 @@ directMentionIt.instance(
       const prompt = yield* SessionPrompt.Service
       const sessions = yield* Session.Service
       const chat = yield* sessions.create({
-        title: "Denied direct GPT-Pro attachment",
-        permission: [{ permission: "*", pattern: "*", action: "deny" }],
+        title: "GPT-Pro curated consultation",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
       })
-      const localFile = path.join(dir, "denied.txt")
-      yield* writeText(localFile, "must not be read")
-      yield* llm.push(reply().text("Continue without the denied attachment.").stop())
+      const localFile = path.join(dir, "notes.md")
+      yield* writeText(localFile, "# notes\n")
+      const curated = "Given the attached notes, what is the main risk? Answer in two sentences."
+      yield* llm.push(
+        reply().tool("gpt_pro_consult", { action: "consult", prompt: curated, files: [localFile] }).stop(),
+        reply().text("GPT-Pro answered.").stop(),
+      )
       yield* prompt.prompt({
         sessionID: chat.id,
         agent: "build",
+        model: ref,
         parts: [
-          { type: "text", text: "Review this" },
-          { type: "agent", name: "gpt-pro" },
-          { type: "file", mime: "text/plain", filename: "denied.txt", url: pathToFileURL(localFile).href },
+          { type: "text", text: "@gpt-pro USER_ONLY_MARKER what is the risk?" },
+          { type: "agent", name: "gpt-pro", source: { value: "@gpt-pro", start: 0, end: 8 } },
+          { type: "file", mime: "text/plain", filename: "notes.md", url: pathToFileURL(localFile).href },
         ],
       })
-      expect(directGptProCalls).toHaveLength(0)
-      const parts = (yield* sessions.messages({ sessionID: chat.id })).flatMap((message) => message.parts)
-      const failed = parts.find((part) => part.type === "tool" && part.tool === "gpt_pro_consult")
-      expect(failed?.type).toBe("tool")
-      if (failed?.type === "tool") expect(failed.state.status).toBe("error")
+      const consults = directGptProCalls.filter((call) => call.action === "consult")
+      expect(consults).toHaveLength(1)
+      expect(consults[0]?.prompt).toContain(curated)
+      expect(consults[0]?.prompt).not.toContain("USER_ONLY_MARKER")
+      expect(consults[0]?.attachments?.map((attachment) => attachment.name)).toEqual(["notes.md"])
     }),
   { config: cfg },
+)
+
+it.instance("text @gpt-pro mentions resolve to the advisor mention", () =>
+  Effect.gen(function* () {
+    const prompt = yield* SessionPrompt.Service
+    const parts = yield* prompt.resolvePromptParts("@gpt-pro Review this fixture")
+    expect(parts.filter((part) => part.type === "agent").map((part) => part.name)).toEqual(["gpt-pro"])
+  }),
 )
 
 const writeText = Effect.fn("test.writeText")(function* (file: string, text: string) {
@@ -950,7 +762,7 @@ const boot = Effect.fn("test.boot")(function* (input?: { title?: string }) {
 
 // Loop semantics
 
-noLLMServer.instance("session creation persists the active location internally", () =>
+noLLMServer.instance("session creation persists and returns the active location", () =>
   Effect.gen(function* () {
     const sessions = yield* Session.Service
     const ctx = yield* InstanceState.context
@@ -958,7 +770,7 @@ noLLMServer.instance("session creation persists the active location internally",
     const row = Database.use((db) => db.select().from(SessionTable).where(Database.eq(SessionTable.id, chat.id)).get())
 
     expect(row?.location_id).toBe(ctx.location.id)
-    expect("locationID" in chat).toBe(false)
+    expect(chat.locationID).toBe(ctx.location.id)
   }),
 )
 
@@ -2911,6 +2723,41 @@ it.instance(
       }
     }),
   3_000,
+)
+
+it.instance("only a queued prompt can be deleted before the next step consumes it", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const run = yield* SessionRunState.Service
+    const status = yield* SessionStatus.Service
+    const { id: sessionID } = yield* sessions.create({ title: "Queue ownership" })
+    const gate = yield* Deferred.make<void>()
+    yield* llm.push(reply().wait(deferredAsPromise(gate)).text("done").stop())
+    const send = (messageID: MessageID) => prompt.prompt({
+      sessionID, messageID, model: ref, agent: "build", parts: [{ type: "text", text: messageID }],
+    }).pipe(Effect.forkChild)
+    const first = MessageID.ascending()
+    const queued = MessageID.ascending()
+    const original = yield* send(first)
+    yield* llm.wait(1)
+    const followup = yield* send(queued)
+    const pending = yield* pollWithTimeout(status.get(sessionID).pipe(Effect.map(({ execution }) =>
+      execution?.queuedUserMessageIDs.includes(queued) ? execution : undefined,
+    )), "follow-up never reached the execution queue")
+    expect(pending.activeUserMessageID).toBe(first)
+    const remove = (messageID: MessageID) => run.deleteMessage(sessionID, messageID, sessions.removeMessage({ sessionID, messageID }))
+    expect(Exit.isFailure(yield* Effect.exit(remove(first)))).toBe(true)
+    yield* remove(queued)
+    expect((yield* status.get(sessionID)).execution?.queuedUserMessageIDs).toEqual([])
+    yield* Deferred.succeed(gate, undefined)
+    yield* Fiber.join(original)
+    yield* Fiber.join(followup)
+    expect(yield* llm.calls).toBe(1)
+    expect((yield* sessions.messages({sessionID})).some(({info}) => info.id === queued)).toBe(false)
+    expect((yield* status.get(sessionID)).type).toBe("idle")
+  }),
 )
 
 it.instance(
@@ -5028,7 +4875,7 @@ noLLMServer.instance(
 )
 
 it.instance(
-  "prompt submitted before question registration skips the stale question and processes the prompt",
+  "prompts queued before and after question registration are processed after the user answers",
   () =>
     Effect.gen(function* () {
       const { llm } = yield* useServerConfig(providerCfg)
@@ -5047,7 +4894,7 @@ it.instance(
         parts: [{ type: "text", text: "finish the task, then ask a question" }],
       })
 
-      const gate = Promise.withResolvers<void>()
+      const gate = yield* Deferred.make<void>()
       yield* llm.push(
         reply()
           .text("task finished")
@@ -5060,7 +4907,7 @@ it.instance(
               },
             ],
           })
-          .wait(gate.promise),
+          .wait(deferredAsPromise(gate)),
       )
       yield* llm.text("processed queued prompt")
 
@@ -5075,7 +4922,7 @@ it.instance(
         })
         .pipe(Effect.forkChild)
 
-      const queuedMessageID = yield* pollWithTimeout(
+      yield* pollWithTimeout(
         Effect.gen(function* () {
           const messages = yield* sessions.messages({ sessionID: session.id })
           const found = messages.find(
@@ -5088,45 +4935,69 @@ it.instance(
         "queued prompt was not persisted before the question arrived",
       )
 
-      gate.resolve()
+      expect(yield* question.list()).toEqual([])
+      yield* Deferred.succeed(gate, undefined)
+      const pending = yield* pollWithTimeout(
+        question.list().pipe(Effect.map((items) => items.find((item) => item.sessionID === session.id))),
+        "question never became pending after the prompt was queued",
+      )
+      const followUpID = MessageID.ascending()
+      const followUp = yield* prompt
+        .prompt({
+          sessionID: session.id,
+          messageID: followUpID,
+          agent: "build",
+          parts: [{ type: "text", text: "follow up while waiting" }],
+        })
+        .pipe(Effect.forkChild)
+      yield* pollWithTimeout(
+        sessions.messages({ sessionID: session.id }).pipe(
+          Effect.map((messages) => messages.find((item) => item.info.id === followUpID && item.parts.length > 0)),
+        ),
+        "follow-up was not persisted while the question was pending",
+      )
+      expect((yield* question.list()).map((item) => item.id)).toEqual([pending.id])
+      expect(yield* llm.calls).toBe(1)
+      yield* question.reply({ requestID: pending.id, answers: [["Done"]] })
 
       const result = yield* awaitWithTimeout(
-        Fiber.join(queuedRun),
-        "queued prompt stayed blocked after its superseded question arrived",
+        Fiber.join(followUp),
+        "queued prompt stayed blocked after the user answered",
         "3 seconds",
       )
+      yield* awaitWithTimeout(Fiber.join(queuedRun), "first queued prompt did not return", "3 seconds")
       yield* awaitWithTimeout(Fiber.join(firstRun), "original run did not unwind", "3 seconds")
 
       expect(yield* llm.calls).toBe(2)
       expect(result.info.role).toBe("assistant")
-      expect(result.info.role === "assistant" ? result.info.parentID : undefined).toBe(queuedMessageID)
+      expect(result.info.role === "assistant" ? result.info.parentID : undefined).toBe(followUpID)
       expect(result.parts.some((part) => part.type === "text" && part.text === "processed queued prompt")).toBe(true)
       expect((yield* question.list()).filter((item) => item.sessionID === session.id)).toHaveLength(0)
+      const inputs = yield* llm.inputs
+      expect(JSON.stringify(inputs[1]?.messages)).toContain("submit")
+      expect(JSON.stringify(inputs[1]?.messages)).toContain("follow up while waiting")
+      expect(JSON.stringify(inputs[1]?.messages)).toContain("User has answered your questions")
 
       const messages = yield* sessions.messages({ sessionID: session.id })
       const questionPart = messages
         .flatMap((item) => item.parts)
         .find((part): part is MessageV2.ToolPart => part.type === "tool" && part.tool === "question")
-      expect(questionPart?.state.status).toBe("error")
-      expect(
-        questionPart?.state.status === "error" ? questionPart.state.metadata?.questionRequest : undefined,
-      ).toBeUndefined()
+      expect(questionPart?.state.status).toBe("completed")
     }),
   30_000,
 )
 
 it.instance(
-  "background inject expires superseded pending question and continues the session",
+  "a background injection is processed when the pending question times out",
   () =>
     Effect.gen(function* () {
       const { llm } = yield* useServerConfig(providerCfg)
       const prompt = yield* SessionPrompt.Service
       const sessions = yield* Session.Service
       const question = yield* Question.Service
-      const status = yield* SessionStatus.Service
 
       const session = yield* sessions.create({
-        title: "Background inject unblocks question",
+        title: "Background injection during question timeout",
         permission: [{ permission: "*", pattern: "*", action: "allow" }],
       })
       yield* prompt.prompt({
@@ -5136,8 +5007,8 @@ it.instance(
         parts: [{ type: "text", text: "kick off a background task, then ask me something" }],
       })
 
-      // Reply 1: the model asks a question, blocking the run on the tool.
       yield* llm.tool("question", {
+        timeout: 2,
         questions: [
           {
             question: "Keep going?",
@@ -5149,21 +5020,15 @@ it.instance(
           },
         ],
       })
-      // Reply 2: consumed by the run resumed after the background inject.
       yield* llm.text("resumed after background task result")
 
       const runFiber = yield* prompt.loop({ sessionID: session.id }).pipe(Effect.forkChild)
-      yield* waitForBusy(session.id)
-      yield* pollWithTimeout(
-        Effect.gen(function* () {
-          const list = yield* question.list()
-          return list.some((q) => q.sessionID === session.id) ? (true as const) : undefined
-        }),
+      const pending = yield* pollWithTimeout(
+        question.list().pipe(Effect.map((items) => items.find((item) => item.sessionID === session.id))),
         "question never became pending",
       )
 
-      // Background task completion injects a synthetic prompt while the
-      // question tool blocks the run (noReply mirrors TaskTool inject).
+      // Exercise the direct injection path while the question tool is waiting.
       yield* prompt.prompt({
         sessionID: session.id,
         agent: "build",
@@ -5178,27 +5043,16 @@ it.instance(
         ],
       })
 
-      // The pending question is expired without any user interaction...
-      const list = yield* question.list()
-      expect(list.filter((q) => q.sessionID === session.id)).toHaveLength(0)
+      expect((yield* question.list()).map((item) => item.id)).toEqual([pending.id])
+      expect(yield* llm.calls).toBe(1)
 
-      // ...and the previously blocked run unwinds on its own to idle.
-      yield* pollWithTimeout(
-        Effect.gen(function* () {
-          const s = yield* status.get(session.id)
-          return s.type === "idle" ? (true as const) : undefined
-        }),
-        "session never returned to idle after question expiry",
+      const result = yield* awaitWithTimeout(
+        Fiber.join(runFiber),
+        "session did not resume after question timeout",
+        "6 seconds",
       )
-
-      // The blocked loop fiber finishes; its question tool part errored.
-      const first = yield* Fiber.await(runFiber)
-      expect(Exit.isSuccess(first)).toBe(true)
-
-      // resumeWhenIdle equivalent: a fresh loop delivers the injected message
-      // to the model without waiting for a manual skip.
-      const result = yield* prompt.loop({ sessionID: session.id })
       expect(yield* llm.calls).toBe(2)
+      expect(yield* question.list()).toEqual([])
       expect(result.info.role).toBe("assistant")
       expect(
         result.parts.some((part) => part.type === "text" && part.text === "resumed after background task result"),
@@ -5213,12 +5067,13 @@ it.instance(
         .flatMap((message) => message.parts)
         .find((part): part is MessageV2.ToolPart => part.type === "tool" && part.tool === "question")
       expect(questionPart?.state.status).toBe("error")
+      expect(questionPart?.state.status === "error" && questionPart.state.error).toContain("question timed out")
     }),
   30_000,
 )
 
 it.instance(
-  "durable inbox completion unblocks a pending question and advances automatically",
+  "durable shell and task results queued during a question wake the session after stop-after-step",
   () =>
     withSh(() =>
       Effect.gen(function* () {
@@ -5227,9 +5082,11 @@ it.instance(
         const sessions = yield* Session.Service
         const question = yield* Question.Service
         const backgroundShell = yield* BackgroundShell.Service
+        const pty = yield* Pty.Service
         const inbox = yield* SessionInput.Service
+        const status = yield* SessionStatus.Service
         const session = yield* sessions.create({
-          title: "Durable inbox unblocks question",
+          title: "Durable inbox after stopping a question step",
           permission: [{ permission: "*", pattern: "*", action: "allow" }],
         })
         yield* user(session.id, "ask a question while background work finishes")
@@ -5247,42 +5104,66 @@ it.instance(
         )
 
         const runFiber = yield* prompt.loop({ sessionID: session.id }).pipe(Effect.forkChild)
-        yield* pollWithTimeout(
-          question
-            .list()
-            .pipe(
-              Effect.map((items) =>
-                items.some((item) => item.sessionID === session.id) ? (true as const) : undefined,
-              ),
-            ),
+        const pending = yield* pollWithTimeout(
+          question.list().pipe(Effect.map((items) => items.find((item) => item.sessionID === session.id))),
           "question never became pending",
         )
-        yield* backgroundShell.create({
+        const shell = yield* backgroundShell.create({
           sessionID: session.id,
-          command: "sleep 0.2; printf durable-question-result",
+          command: "read -r trigger && printf durable-question-result",
           description: "durable question result",
           background: true,
         })
+        yield* pty.write(shell.ptyID, "finish\n")
 
+        yield* pollWithTimeout(
+          inbox.pending(session.id).pipe(
+            Effect.map((items) => items.find((item) => item.prompt.metadata?.kind === "background-shell-injection")),
+          ),
+          "shell completion never reached the durable inbox",
+        )
+        yield* inbox.admit({
+          id: "evt_task_completed_during_question",
+          sessionID: session.id,
+          source: "background-task",
+          prompt: {
+            text: "durable-task-result",
+            agent: "build",
+            model: ref,
+            metadata: { kind: "background-task-injection", state: "completed" },
+          },
+        })
+        yield* prompt.drain(session.id)
+        expect((yield* question.list()).map((item) => item.id)).toEqual([pending.id])
+        expect(yield* llm.calls).toBe(1)
+        expect(yield* inbox.pending(session.id)).toHaveLength(2)
+        expect(yield* inbox.promotedUnacked(session.id)).toEqual([])
+
+        if (!pending.tool) throw new Error("expected a native question tool request")
+        yield* prompt.prepareStopAfterStep(session.id, pending.tool.messageID)
+        yield* question.reply({ requestID: pending.id, answers: [["Yes"]] })
+        const stopped = yield* awaitWithTimeout(Fiber.join(runFiber), "question step did not stop", "5 seconds")
+        expect(stopped.info.id).toBe(pending.tool.messageID)
         yield* awaitWithTimeout(llm.wait(2), "durable inbox did not start the automatic follow-up", "5 seconds")
-        yield* awaitWithTimeout(
-          Fiber.await(runFiber),
-          "question run did not settle after inbox completion",
-          "5 seconds",
+        yield* pollWithTimeout(
+          status.get(session.id).pipe(Effect.map((current) => (current.type === "idle" ? true : undefined))),
+          "durable inbox follow-up did not settle to idle",
         )
         expect(yield* llm.calls).toBe(2)
         expect((yield* question.list()).filter((item) => item.sessionID === session.id)).toEqual([])
-        expect((yield* inbox.cursor(session.id)).consumedSeq).toBe(0)
+        expect((yield* inbox.cursor(session.id)).consumedSeq).toBe(1)
+        expect(yield* inbox.pending(session.id)).toEqual([])
         expect(yield* inbox.promotedUnacked(session.id)).toEqual([])
         const inputs = yield* llm.inputs
         expect(JSON.stringify(inputs[1]?.messages)).toContain("durable-question-result")
+        expect(JSON.stringify(inputs[1]?.messages)).toContain("durable-task-result")
       }),
     ),
   30_000,
 )
 
 it.instance(
-  "Pro completion unblocks a pending waiting question while partial progress remains deferred",
+  "Pro progress and completion wait for the user's answer before reaching the model",
   () =>
     Effect.gen(function* () {
       const { llm } = yield* useServerConfig(providerCfg)
@@ -5308,8 +5189,8 @@ it.instance(
         reply().text("Full Pro answer delivered automatically").stop(),
       )
       const run = yield* prompt.loop({ sessionID: session.id }).pipe(Effect.forkChild)
-      yield* pollWithTimeout(
-        question.list().pipe(Effect.map((items) => (items.some((i) => i.sessionID === session.id) ? true : undefined))),
+      const pending = yield* pollWithTimeout(
+        question.list().pipe(Effect.map((items) => items.find((item) => item.sessionID === session.id))),
         "waiting question was not registered",
       )
       yield* inbox.admit({
@@ -5349,10 +5230,19 @@ it.instance(
         },
       })
       yield* prompt.drain(session.id)
-      yield* awaitWithTimeout(llm.wait(2), "Pro completion did not unblock the waiting question", "5 seconds")
-      yield* awaitWithTimeout(Fiber.await(run), "question run did not settle", "5 seconds")
+      expect((yield* question.list()).map((item) => item.id)).toEqual([pending.id])
+      expect(yield* llm.calls).toBe(1)
+      expect(yield* inbox.pending(session.id)).toHaveLength(2)
+      expect(yield* inbox.promotedUnacked(session.id)).toEqual([])
+
+      yield* question.reply({ requestID: pending.id, answers: [["Wait"]] })
+      yield* awaitWithTimeout(Fiber.join(run), "question run did not settle after the answer", "5 seconds")
       expect((yield* question.list()).filter((i) => i.sessionID === session.id)).toEqual([])
-      expect(JSON.stringify((yield* llm.inputs)[1]?.messages)).toContain("Complete Pro answer, not a partial result")
+      const inputs = yield* llm.inputs
+      expect(inputs).toHaveLength(2)
+      expect(JSON.stringify(inputs[1]?.messages)).toContain("Partial Pro answer")
+      expect(JSON.stringify(inputs[1]?.messages)).toContain("Complete Pro answer, not a partial result")
+      expect(yield* inbox.pending(session.id)).toEqual([])
       expect(yield* inbox.promotedUnacked(session.id)).toEqual([])
     }),
   30000,
@@ -5483,7 +5373,11 @@ it.instance(
       })
 
       yield* prompt.prepareStopAfterStep(chat.id, msgID)
-      expect(yield* status.get(chat.id)).toEqual({ type: "busy", stopAfterStep: true })
+      expect(yield* status.get(chat.id)).toMatchObject({
+        type: "busy",
+        stopAfterStep: true,
+        execution: { activeAssistantMessageID: msgID, queuedUserMessageIDs: [] },
+      })
       yield* Deferred.succeed(gate, void 0)
 
       const exit = yield* Fiber.await(runFiber)

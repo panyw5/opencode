@@ -150,6 +150,14 @@ describe("file/index Filesystem patterns", () => {
         expect(result.content).toBe("")
       }),
     )
+
+    it.instance("keeps PDF bytes out of the text content endpoint", () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        yield* Effect.promise(() => fs.writeFile(path.join(test.directory, "document.PDF"), "%PDF-1.7\n"))
+        expect(yield* read("document.PDF")).toEqual({ type: "binary", content: "" })
+      }),
+    )
   })
 
   describe("read() - Filesystem.mimeType()", () => {

@@ -77,6 +77,8 @@ export interface Interface {
   readonly list: () => Effect.Effect<Info[]>
   readonly defaultInfo: () => Effect.Effect<Info>
   readonly defaultAgent: () => Effect.Effect<string>
+  readonly invalidateDirectory: () => Effect.Effect<void>
+  readonly invalidate: () => Effect.Effect<void>
   readonly generate: (input: {
     description: string
     model?: { providerID: ProviderID; modelID: ModelID }
@@ -90,7 +92,7 @@ export interface Interface {
   >
 }
 
-type State = Omit<Interface, "generate">
+type State = Pick<Interface, "get" | "list" | "defaultInfo" | "defaultAgent">
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Agent") {}
 
@@ -124,6 +126,8 @@ export const layer = Layer.effect(
           "*": "allow",
           doom_loop: "ask",
           session_launch: "ask",
+          external_consult_write: "ask",
+          external_consult_operation: "ask",
           external_directory: {
             "*": "ask",
             ...Object.fromEntries(whitelistedDirs.map((dir) => [dir, "allow"])),
@@ -186,6 +190,8 @@ export const layer = Layer.effect(
                 question: "allow",
                 plan_exit: "allow",
                 session_launch: "deny",
+                external_consult_write: "deny",
+                external_consult_operation: "deny",
                 external_directory: {
                   [path.join(Global.Path.data, "plans", "*")]: "allow",
                 },
@@ -509,6 +515,10 @@ export const layer = Layer.effect(
       defaultAgent: Effect.fn("Agent.defaultAgent")(function* () {
         return yield* InstanceState.useEffect(state, (s) => s.defaultAgent())
       }),
+      invalidateDirectory: Effect.fn("Agent.invalidateDirectory")(function* () {
+        yield* InstanceState.invalidate(state)
+      }),
+      invalidate: () => InstanceState.invalidateAll(state),
       generate: Effect.fn("Agent.generate")(function* (input: {
         description: string
         model?: { providerID: ProviderID; modelID: ModelID }

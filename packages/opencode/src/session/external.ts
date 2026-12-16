@@ -17,6 +17,7 @@ import { Session } from "./session"
 import { SessionStatus } from "./status"
 import { MessageV2 } from "./message-v2"
 import { MessageID, PartID, SessionID } from "./schema"
+import * as RunScope from "./run-scope"
 import type { Advisor, ExternalSessionState } from "./external-schema"
 import { ModelID, ProviderID } from "@/provider/schema"
 import { externalConversationOutput } from "./external-handoff"
@@ -95,7 +96,7 @@ export function makeExternalSessions(
       }),
     )
 
-  const project = (child: Session.Info, source: MessageV2.WithParts, prompt: string, selectedModel?: string) => {
+  const project = (child: Session.Info, source: MessageV2.WithParts, prompt: string, selectedModel?: string, live = false) => {
     const sourcePart = source.parts.find((part) => part.id === child.external?.sourcePartID)
     const modelName =
       selectedModel ??
@@ -115,6 +116,7 @@ export function makeExternalSessions(
       agent: child.agent!,
       model,
       initialText: prompt,
+      live,
       userItems: "turns",
       finalIdle: true,
     })
@@ -144,141 +146,152 @@ export function makeExternalSessions(
             (part): part is MessageV2.ToolPart => part.type === "tool" && part.callID === ctx.callID,
           )
           if (!part) throw new Error("External consultation source tool part is missing")
-          const bridge = yield* EffectBridge.make()
-          const directory = yield* InstanceState.directory
-          const controller = new AbortController()
-          const abort = () => controller.abort(ctx.abort.reason)
-          if (ctx.abort.aborted) abort()
-          ctx.abort.addEventListener("abort", abort, { once: true })
-          let child: Session.Info | undefined
-          let projection: ReturnType<typeof project> | undefined
-          const captured = new Map<string, TranscriptItem>()
-          let lastMetadata: Record<string, any> = {}
-          let closed = false
-          let streamCaptured = false
-          const key = `${pathIdentityKey(directory)}:${externalSessionID(parent.id, part.id)}`
-          const initialize = yield* Effect.cached(
+          const childID = externalSessionID(parent.id, part.id)
+          return yield* RunScope.execute(
+            childID,
+            "external",
             Effect.gen(function* () {
-              active.set(key, { abort: controller, parentID: parent.id, callID: part.callID, intervened: false })
-              child = yield* ensure(parent, source, part, false)
-              projection = project(
-                child,
-                source,
-                String((args as Record<string, unknown>).prompt ?? ""),
-                typeof lastMetadata.model === "string" ? lastMetadata.model : undefined,
-              )
-              yield* statuses.set(child.id, { type: "busy" })
-              return child
-            }),
-          )
-          const metadata: Tool.Context["metadata"] = (value) =>
-            Effect.promise(() =>
-              bridge.promise(
+              const bridge = yield* EffectBridge.make()
+              const directory = yield* InstanceState.directory
+              const controller = new AbortController()
+              const abort = () => controller.abort(ctx.abort.reason)
+              if (ctx.abort.aborted) abort()
+              ctx.abort.addEventListener("abort", abort, { once: true })
+              let child: Session.Info | undefined
+              let projection: ReturnType<typeof project> | undefined
+              const captured = new Map<string, TranscriptItem>()
+              let lastMetadata: Record<string, any> = {}
+              let closed = false
+              let streamCaptured = false
+              const key = `${pathIdentityKey(directory)}:${childID}`
+              const initialize = yield* Effect.cached(
                 Effect.gen(function* () {
-                  if (closed) return
-                  lastMetadata = { ...lastMetadata, ...value.metadata }
-                  const current = yield* initialize
-                  for (const item of streamCaptured ? [] : (lastMetadata.transcript ?? [])) {
-                    if (!captured.has(item.id)) captured.set(item.id, item)
-                  }
-                  const details = [
-                    "model",
-                    "sandbox",
-                    "permission_mode",
-                    "thread_id",
-                    "session_id",
-                    "working_directory",
-                  ]
-                    .filter((key) => typeof lastMetadata[key] === "string")
-                    .map((key) => `${key}: ${lastMetadata[key]}`)
-                    .join("\n")
-                  if (details)
-                    captured.set("external-metadata", {
-                      id: "external-metadata",
-                      kind: "status",
-                      title: "Consultation",
-                      text: details,
-                    })
-                  yield* projection!.flush([...captured.values()])
-                  yield* ctx.metadata({ ...value, metadata: { ...value.metadata, externalSessionID: current.id } })
+                  active.set(key, { abort: controller, parentID: parent.id, callID: part.callID, intervened: false })
+                  child = yield* ensure(parent, source, part, false)
+                  projection = project(
+                    child,
+                    source,
+                    String((args as Record<string, unknown>).prompt ?? ""),
+                    typeof lastMetadata.model === "string" ? lastMetadata.model : undefined,
+                    true,
+                  )
+                  yield* statuses.set(child.id, { type: "busy" })
+                  return child
                 }),
-              ),
-            )
-          const extra = {
-            ...ctx.extra,
-            externalTranscript: (item: TranscriptItem) => {
-              streamCaptured = true
-              captured.set(item.id, { ...captured.get(item.id), ...item })
-            },
-          }
-          log.info(`execute parent=${parent.id} call=${part.callID} advisor=${advisors[tool.id]}`)
-          return yield* tool.execute(args, { ...ctx, abort: controller.signal, metadata, extra }).pipe(
-            Effect.flatMap((result) =>
-              Effect.gen(function* () {
-                const current = yield* initialize
-                closed = true
-                for (const item of streamCaptured ? [] : (result.metadata.transcript ?? []))
-                  if (!captured.has(item.id)) captured.set(item.id, item)
-                if (![...captured.values()].some((item) => item.kind === "message")) {
-                  captured.set("final", {
-                    id: "final",
-                    kind: "message",
-                    text: String(result.metadata.preview ?? result.output).replace(
-                      /^<\w+_consult>[\s\S]*?<\/\w+_consult>\s*/,
-                      "",
-                    ),
-                    status: "completed",
-                  })
-                }
-                yield* projection!.flush([...captured.values()], true)
-                const messages = yield* sessions.messages({ sessionID: current.id }).pipe(Effect.orDie)
-                log.info(`handoff read child=${current.id} parent=${parent.id} messages=${messages.length}`)
-                const history = externalConversationOutput({
-                  advisor: current.external!.advisor,
-                  sessionID: current.id,
-                  messages,
-                  output: result.output,
-                  userIntervened: active.get(key)?.intervened,
-                  transcriptAvailable: canReadTranscript ? yield* canReadTranscript(ctx, parent) : true,
-                })
-                log.info(
-                  `handoff assembled child=${current.id} version=${history.handoff.version} turns=${history.turns} intervened=${history.handoff.user_intervened} delivery=${history.handoff.delivery} readBeforeSummary=${history.handoff.read_before_summary} chars=${history.output.length}`,
+              )
+              const metadata: Tool.Context["metadata"] = (value) =>
+                Effect.promise(() =>
+                  bridge.promise(
+                    Effect.gen(function* () {
+                      if (closed) return
+                      lastMetadata = { ...lastMetadata, ...value.metadata }
+                      const current = yield* initialize
+                      for (const item of streamCaptured ? [] : (lastMetadata.transcript ?? [])) {
+                        if (!captured.has(item.id)) captured.set(item.id, item)
+                      }
+                      const details = [
+                        "model",
+                        "sandbox",
+                        "permission_mode",
+                        "thread_id",
+                        "session_id",
+                        "working_directory",
+                      ]
+                        .filter((key) => typeof lastMetadata[key] === "string")
+                        .map((key) => `${key}: ${lastMetadata[key]}`)
+                        .join("\n")
+                      if (details)
+                        captured.set("external-metadata", {
+                          id: "external-metadata",
+                          kind: "status",
+                          title: "Consultation",
+                          text: details,
+                        })
+                      yield* projection!.flush([...captured.values()])
+                      yield* ctx.metadata({ ...value, metadata: { ...value.metadata, externalSessionID: current.id } })
+                    }),
+                  ),
                 )
-                const normalized = normalizeOutput
-                  ? yield* normalizeOutput(history.output, ctx)
-                  : { content: history.output, truncated: false as const }
-                const metadata: Record<string, unknown> = {
-                  ...result.metadata,
-                  externalSessionID: current.id,
-                  interventionTurns: history.turns,
-                  task_id: current.id,
-                  externalHandoff: history.handoff,
-                  truncated:
-                    normalized.truncated || (!history.handoff.user_intervened && result.metadata.truncated === true),
-                }
-                if (normalized.truncated) metadata.outputPath = normalized.outputPath
-                else if (history.handoff.user_intervened || result.metadata.truncated !== true)
-                  delete metadata.outputPath
-                log.info(
-                  `handoff ready child=${current.id} turns=${history.turns} truncated=${normalized.truncated} chars=${normalized.content.length}`,
-                )
-                return { ...result, output: normalized.content, metadata }
-              }),
-            ),
-            Effect.onExit((exit) =>
-              Effect.gen(function* () {
-                closed = true
-                active.delete(key)
-                ctx.abort.removeEventListener("abort", abort)
-                closeAdvisorIntervention({ sessionID: parent.id, callID: part.callID })
-                if (exit._tag === "Failure" && projection) {
-                  const error = controller.signal.aborted ? "External consultation stopped" : Cause.pretty(exit.cause)
-                  yield* projection.flush([...captured.values()], true, error)
-                  log.warn(`failed child=${child?.id} stopped=${controller.signal.aborted} error=${error}`)
-                }
-                log.info(`closed child=${child?.id ?? "none"} call=${part.callID}`)
-              }),
-            ),
+              const extra = {
+                ...ctx.extra,
+                externalTranscript: (item: TranscriptItem) => {
+                  streamCaptured = true
+                  captured.set(item.id, { ...captured.get(item.id), ...item })
+                },
+              }
+              log.info(`execute parent=${parent.id} call=${part.callID} advisor=${advisors[tool.id]}`)
+              return yield* tool.execute(args, { ...ctx, abort: controller.signal, metadata, extra }).pipe(
+                Effect.flatMap((result) =>
+                  Effect.gen(function* () {
+                    const current = yield* initialize
+                    closed = true
+                    for (const item of streamCaptured ? [] : (result.metadata.transcript ?? []))
+                      if (!captured.has(item.id)) captured.set(item.id, item)
+                    if (![...captured.values()].some((item) => item.kind === "message")) {
+                      captured.set("final", {
+                        id: "final",
+                        kind: "message",
+                        text: String(result.metadata.preview ?? result.output).replace(
+                          /^<\w+_consult>[\s\S]*?<\/\w+_consult>\s*/,
+                          "",
+                        ),
+                        status: "completed",
+                      })
+                    }
+                    yield* projection!.flush([...captured.values()], true)
+                    const messages = yield* sessions.messages({ sessionID: current.id }).pipe(Effect.orDie)
+                    log.info(`handoff read child=${current.id} parent=${parent.id} messages=${messages.length}`)
+                    const history = externalConversationOutput({
+                      advisor: current.external!.advisor,
+                      sessionID: current.id,
+                      messages,
+                      output: result.output,
+                      userIntervened: active.get(key)?.intervened,
+                      transcriptAvailable: canReadTranscript ? yield* canReadTranscript(ctx, parent) : true,
+                    })
+                    log.info(
+                      `handoff assembled child=${current.id} version=${history.handoff.version} turns=${history.turns} intervened=${history.handoff.user_intervened} delivery=${history.handoff.delivery} readBeforeSummary=${history.handoff.read_before_summary} chars=${history.output.length}`,
+                    )
+                    const normalized = normalizeOutput
+                      ? yield* normalizeOutput(history.output, ctx)
+                      : { content: history.output, truncated: false as const }
+                    const metadata: Record<string, unknown> = {
+                      ...result.metadata,
+                      externalSessionID: current.id,
+                      interventionTurns: history.turns,
+                      task_id: current.id,
+                      externalHandoff: history.handoff,
+                      truncated:
+                        normalized.truncated ||
+                        (!history.handoff.user_intervened && result.metadata.truncated === true),
+                    }
+                    if (normalized.truncated) metadata.outputPath = normalized.outputPath
+                    else if (history.handoff.user_intervened || result.metadata.truncated !== true)
+                      delete metadata.outputPath
+                    log.info(
+                      `handoff ready child=${current.id} turns=${history.turns} truncated=${normalized.truncated} chars=${normalized.content.length}`,
+                    )
+                    return { ...result, output: normalized.content, metadata }
+                  }),
+                ),
+                Effect.onExit((exit) =>
+                  Effect.gen(function* () {
+                    closed = true
+                    active.delete(key)
+                    ctx.abort.removeEventListener("abort", abort)
+                    closeAdvisorIntervention({ sessionID: parent.id, callID: part.callID })
+                    if (exit._tag === "Failure" && projection) {
+                      const error = controller.signal.aborted
+                        ? "External consultation stopped"
+                        : Cause.pretty(exit.cause)
+                      yield* projection.flush([...captured.values()], true, error)
+                      log.warn(`failed child=${child?.id} stopped=${controller.signal.aborted} error=${error}`)
+                    }
+                    log.info(`closed child=${child?.id ?? "none"} call=${part.callID}`)
+                  }),
+                ),
+              )
+            }),
           )
         }).pipe(Effect.orDie),
     }
@@ -360,19 +373,6 @@ export function makeExternalSessions(
         log.info(`control child=${child.id} action=${action} accepted=${accepted}`)
       }
       const current = entry && advisorInterventionSnapshot(input)
-      const ownerPID = child.external.ownerPID
-      let ownerAlive = ownerPID !== undefined && ownerPID !== process.pid
-      if (ownerAlive) {
-        try {
-          process.kill(ownerPID!, 0)
-        } catch (error) {
-          // EPERM means another live process owns it; never finalize that process's work.
-          ownerAlive = (error as NodeJS.ErrnoException).code !== "ESRCH"
-        }
-      }
-      if (!entry && !child.external.historical && ownerPID !== undefined && !ownerAlive) {
-        yield* sessions.finalizeOrphanedAssistant(child.id, { abortSource: "orphan-finalizer" })
-      }
       return {
         available: !!entry && !child.external.historical && !entry.abort.signal.aborted,
         active: current?.active ?? false,

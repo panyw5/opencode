@@ -1,3 +1,5 @@
 Consult the locally authenticated Kiro CLI as an external advisor. Send a self-contained prompt with the goal, relevant paths, constraints, and expected answer; Kiro cannot see this conversation.
 
-Requires a Kiro CLI with V3 JSON streaming and a stored login or KIRO_API_KEY. OpenCode does not bypass Kiro's workspace or tool approvals. Headless Kiro cannot prompt for approval, so its existing permission policy controls tool access. Desktop intervention can send follow-ups after a turn finishes, using the exact Kiro session ID reported by that run.
+Requires a Kiro CLI with V3 JSON streaming and a stored login or KIRO_API_KEY. `permission_mode` defaults to `read-only`, which adds no tool trust to Kiro's existing policy. Explicit `workspace-write` adds Kiro's `fs_write` capability, which can allow file edits and deletions, including outside the working directory. The prompt specifies the approved scope, and Kiro's own policies and saved permissions still apply. The trust list grants permissions to the named capability and does not disable other tools already allowed by Kiro.
+
+Desktop follow-ups use the same permission mode and exact Kiro session ID reported by the prior turn.

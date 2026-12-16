@@ -63,10 +63,17 @@ import { Cause, Effect, Exit, Latch, Layer, Option, Scope, Context, Schema, Type
 import * as EffectLogger from "@opencode-ai/core/effect/logger"
 import { InstanceState } from "@/effect/instance-state"
 import { TaskTool, type TaskPromptOps } from "@/tool/task"
-import { buildConsultMentionGuidance, CONSULT_MENTION_GUIDANCE_KIND, isConsultMention } from "@/tool/consult-mention"
+import {
+  buildConsultMentionGuidance,
+  CONSULT_MENTION_GUIDANCE_KIND,
+  gptProBackgroundChoice,
+  gptProMentionFiles,
+  isConsultMention,
+} from "@/tool/consult-mention"
 import { SessionChannel } from "@/agent-backend/channel"
-import { ConsultMentions } from "./consult-mentions"
 import { SessionRunState } from "./run-state"
+import * as RunScope from "./run-scope"
+import * as RunRequest from "./run-request"
 import { SessionHistory } from "./history"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { EventV2Bridge } from "@/event-v2-bridge"
@@ -119,10 +126,6 @@ function latestUserIsTerminallyHandled(input: {
     MessageV2.compareMessageInfo(input.lastUser, assistant) < 0
   )
 }
-
-// How long prompt() waits for a run, unblocked by expiring its superseded
-// question, to unwind and report idle.
-const SUPERSEDED_UNWIND_TIMEOUT_MS = 2000
 
 const STRUCTURED_OUTPUT_DESCRIPTION = `Use this tool to return your final response in the requested structured format.
 
@@ -282,6 +285,7 @@ export const layer = Layer.effect(
       opts?: { readonly mode?: SessionRunState.StopMode },
     ) {
       const mode: SessionRunState.StopMode = opts?.mode ?? "full"
+      if (yield* RunRequest.forward(sessionID, { action: mode })) return
       yield* ensureDrainRegistered()
       if (mode === "full") {
         yield* backgroundPro.suppress(sessionID, true)
@@ -435,7 +439,7 @@ export const layer = Layer.effect(
 
           const info = yield* fsys.stat(filepath).pipe(Effect.option)
           if (Option.isNone(info)) {
-            if (isConsultMention(name) && name !== "gpt-pro") {
+            if (isConsultMention(name)) {
               parts.push({ type: "agent", name, source: mentionSource(match) })
               return
             }
@@ -765,6 +769,7 @@ export const layer = Layer.effect(
         providerID: taskModel.providerID,
         time: { created: Date.now() },
       })
+      yield* state.startStep(assistantMessage)
       let part: MessageV2.ToolPart = yield* sessions.updatePart({
         id: PartID.ascending(),
         messageID: assistantMessage.id,
@@ -930,41 +935,6 @@ export const layer = Layer.effect(
       } satisfies MessageV2.TextPart)
     })
 
-    /** Browser GPT-Pro has a separate direct flow for attachment consent. */
-    const handleDirectGptPro = Effect.fn("SessionPrompt.handleDirectGptPro")(function* (input: {
-      model: Provider.Model
-      lastUser: MessageV2.User
-      sessionID: SessionID
-      session: Session.Info
-      msgs: MessageV2.WithParts[]
-      lastUserParts: MessageV2.Part[]
-    }) {
-      const { model, lastUser, session, msgs, lastUserParts } = input
-      const ctx = yield* InstanceState.context
-      const agent = yield* agents.get(lastUser.agent)
-      if (!agent) {
-        const available = (yield* agents.list()).filter((a) => !a.hidden).map((a) => a.name)
-        const hint = available.length ? ` Available agents: ${available.join(", ")}` : ""
-        const error = new NamedError.Unknown({ message: `Agent not found: "${lastUser.agent}".${hint}` })
-        yield* bus.publish(Session.Event.Error, { sessionID: input.sessionID, error: error.toObject() })
-        throw error
-      }
-
-      yield* ConsultMentions.runConsultMentions(
-        { sessions, registry, permission, plugin, directory: ctx.directory, worktree: ctx.worktree },
-        {
-          session,
-          lastUser,
-          msgs,
-          lastUserParts,
-          names: ["gpt-pro"],
-          agent: { name: agent.name, permission: agent.permission },
-          model: { id: model.id, providerID: model.providerID },
-          mode: "native",
-        },
-      )
-    })
-
     const shellImpl = Effect.fn("SessionPrompt.shellImpl")(function* (input: ShellInput, ready?: Latch.Latch) {
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
@@ -1017,6 +987,7 @@ export const layer = Layer.effect(
               providerID: model.providerID,
             }
             yield* sessions.updateMessage(msg)
+            yield* state.startStep(msg)
             const started = Date.now()
             const part: MessageV2.ToolPart = {
               type: "tool",
@@ -1340,25 +1311,10 @@ export const layer = Layer.effect(
         })
       })
 
-      const directGptProTurn = input.parts.some((part) => part.type === "agent" && part.name === "gpt-pro")
-      if (directGptProTurn) {
-        const files = input.parts.filter((part) => part.type === "file")
-        log.info("direct GPT-Pro file resolution bypassed", {
-          phase: "resolve-input",
-          sessionID: input.sessionID,
-          messageID: info.id,
-          count: files.length,
-          partIDs: files.flatMap((part) => (part.id ? [part.id] : [])),
-        })
-      }
-
       const resolvePart: (part: PromptInput["parts"][number]) => Effect.Effect<Draft<MessageV2.Part>[]> = Effect.fn(
         "SessionPrompt.resolveUserPart",
       )(function* (part) {
         if (part.type === "file") {
-          if (directGptProTurn) {
-            return [{ ...part, messageID: info.id, sessionID: input.sessionID }]
-          }
           if (part.source?.type === "resource") {
             const { clientName, uri } = part.source
             log.info("mcp resource", { clientName, uri, mime: part.mime })
@@ -1679,11 +1635,20 @@ export const layer = Layer.effect(
       const resolvedParts = yield* Effect.forEach(input.parts, resolvePart, { concurrency: "unbounded" }).pipe(
         Effect.map((x) => x.flat().map(assign)),
       )
-      const consultGuidance = buildConsultMentionGuidance(
-        resolvedParts.flatMap((part) => (part.type === "agent" ? [part.name] : [])),
-      )
+      const mentionNames = resolvedParts.flatMap((part) => (part.type === "agent" ? [part.name] : []))
+      const gptProMentioned = mentionNames.includes("gpt-pro")
+      const gptProFiles = gptProMentioned ? gptProMentionFiles(input.parts) : undefined
+      const gptProBackground = gptProMentioned ? gptProBackgroundChoice(input.parts) : undefined
+      const consultGuidance = buildConsultMentionGuidance(mentionNames, { gptProFiles, gptProBackground })
       if (consultGuidance) {
-        log.info("injecting external consult guidance", { sessionID: input.sessionID, messageID: info.id })
+        log.info("injecting external consult guidance", {
+          sessionID: input.sessionID,
+          messageID: info.id,
+          mentions: mentionNames.join(","),
+          gptProFiles: gptProFiles?.paths.length ?? 0,
+          gptProPasted: gptProFiles?.pasted.length ?? 0,
+          gptProBackground: gptProBackground ?? "unset",
+        })
         resolvedParts.push(
           assign({
             type: "text",
@@ -1695,19 +1660,6 @@ export const layer = Layer.effect(
           }),
         )
       }
-      const directGptProFileIDs = directGptProTurn
-        ? new Set(resolvedParts.flatMap((part) => (part.type === "file" ? [part.id] : [])))
-        : undefined
-      if (directGptProFileIDs?.size) {
-        log.info("direct GPT-Pro image normalization bypassed", {
-          phase: "post-hook-normalize",
-          sessionID: input.sessionID,
-          messageID: info.id,
-          count: directGptProFileIDs.size,
-          partIDs: [...directGptProFileIDs],
-        })
-      }
-
       const beforeChatMessageHook = structuredClone(resolvedParts)
       yield* plugin.trigger(
         "chat.message",
@@ -1723,7 +1675,7 @@ export const layer = Layer.effect(
       const hookSeparatedParts = separateHookInjectedText(beforeChatMessageHook, resolvedParts).map(assign)
 
       const parts = yield* Effect.forEach(hookSeparatedParts, (part) =>
-        part.type === "file" && !directGptProFileIDs?.has(part.id) && part.mime.startsWith("image/")
+        part.type === "file" && part.mime.startsWith("image/")
           ? image.normalize(part).pipe(
               Effect.catchIf(
                 (error) => error instanceof Image.ResizerUnavailableError,
@@ -1851,21 +1803,6 @@ export const layer = Layer.effect(
 
       return { info, parts }
     }, Effect.scoped)
-
-    // Bounded poll for the runner to report idle. Rejecting a superseded
-    // question unblocks the run that was awaiting its answer, so the run is
-    // guaranteed to unwind on its own; this only paces the caller until it does.
-    const waitForRunIdle = Effect.fn("SessionPrompt.waitForRunIdle")(function* (
-      sessionID: SessionID,
-      timeoutMs: number,
-    ) {
-      const deadline = Date.now() + timeoutMs
-      while (true) {
-        if ((yield* status.get(sessionID)).type === "idle") return true
-        if (Date.now() >= deadline) return false
-        yield* Effect.sleep("25 millis")
-      }
-    })
 
     const sessionInputIDs = (messages: MessageV2.WithParts[]) => [
       ...new Set(
@@ -2041,13 +1978,18 @@ export const layer = Layer.effect(
         })
         return
       }
-      const { ctx, session } = match
-      if (session.time.archived) return
+      if (match.session.time.archived) return
       const outstanding = [...(yield* inbox.pending(sessionID)), ...(yield* inbox.promotedUnacked(sessionID))]
       if (outstanding.length === 0) return
       const onlyPro =
         outstanding.length > 0 && outstanding.every((row) => row.prompt.metadata?.kind === gptProNotificationKind)
       if (onlyPro && (yield* backgroundPro.suppressed(sessionID))) return
+      return yield* RunScope.execute(sessionID, "native", drainOwned(sessionID, source))
+    })
+
+    const drainOwned = Effect.fn("SessionPrompt.drainOwned")(function* (sessionID: SessionID, source: string) {
+      const { ctx, session } = yield* requireSessionOwner(sessionID, "inbox-drain")
+      if (session.time.archived) return
       yield* elog.info("inbox drain owner verified", {
         sessionID,
         source,
@@ -2058,55 +2000,27 @@ export const layer = Layer.effect(
       while (true) {
         const runnerBusy = yield* state.isBusy(sessionID)
         const currentStatus = yield* status.get(sessionID)
-        const activeAssistant = yield* sessions
-          .findMessage(
-            sessionID,
-            (item) => item.info.role === "assistant" && typeof item.info.time.completed !== "number",
-          )
-          .pipe(Effect.orDie)
-        if (runnerBusy || currentStatus.type !== "idle" || Option.isSome(activeAssistant)) {
-          const pendingQuestion = (yield* question.list()).some((item) => item.sessionID === sessionID)
+        // drainOwned already holds the run lease. Historical rows cannot own it.
+        if (runnerBusy || currentStatus.type !== "idle") {
           const inputs = [...(yield* inbox.pending(sessionID)), ...(yield* inbox.promotedUnacked(sessionID))]
           const hasPro = inputs.some((row) => row.prompt.metadata?.kind === gptProNotificationKind)
-          const onlyProInputs =
-            inputs.length > 0 && inputs.every((row) => row.prompt.metadata?.kind === gptProNotificationKind)
-          const proCompleted = inputs.some(
-            (row) =>
-              row.prompt.metadata?.kind === gptProNotificationKind &&
-              row.prompt.metadata?.notificationType === "completed" &&
-              row.prompt.metadata?.phase === "completed",
-          )
-          // Partial Pro updates must not disturb a user's question. A
-          // finished answer, however, supersedes a stale waiting question.
-          if (pendingQuestion && onlyProInputs && !proCompleted) {
-            yield* elog.info("background Pro progress deferred for pending question", { sessionID })
-            return
-          }
-          if (hasPro && !pendingQuestion) {
+          if (hasPro) {
+            const pendingQuestion = (yield* question.list()).some((item) => item.sessionID === sessionID)
+            if (pendingQuestion) {
+              // The next loop boundary or idle drain will consume these rows.
+              yield* elog.info("inbox drain deferred", { sessionID, source, reason: "pending-question" })
+              return
+            }
             const materialized = yield* promoteInbox(sessionID)
             yield* elog.info("background Pro progress materialized without interrupting active run", {
               sessionID,
               materialized,
             })
           }
-          if (pendingQuestion) {
-            const materialized = yield* promoteInbox(sessionID)
-            if (materialized > 0) {
-              const expired = yield* question.expireSuperseded({ sessionID })
-              yield* elog.info("inbox materialized to unblock pending question", {
-                sessionID,
-                source,
-                materialized,
-                expired,
-                proCompleted,
-              })
-              return
-            }
-          }
           yield* elog.info("inbox drain deferred", {
             sessionID,
             source,
-            reason: runnerBusy || currentStatus.type !== "idle" ? "busy" : "active-assistant",
+            reason: "busy",
           })
           return
         }
@@ -2212,6 +2126,7 @@ export const layer = Layer.effect(
       }
       if (existing.channel) {
         yield* requireSessionOwner(input.sessionID, "channel-prompt")
+        yield* ensureBackgroundProSubscription()
         yield* elog.info("prompt routed to external channel", {
           sessionID: input.sessionID,
           advisor: existing.channel.advisor,
@@ -2245,7 +2160,11 @@ export const layer = Layer.effect(
             }),
         })
       }
-      let revision = yield* state.revision(input.sessionID, lastAssistant(input.sessionID))
+      return yield* RunScope.execute(input.sessionID, "native", prepareNative(input))
+    })
+
+    const prepareNative = Effect.fn("SessionPrompt.prepareNative")(function* (input: PromptInput) {
+      const revision = yield* state.revision(input.sessionID, lastAssistant(input.sessionID))
       yield* elog.info("prompt preparation registered", { sessionID: input.sessionID, revision })
       yield* ensureBackgroundShellSubscription()
       if (!input.noReply) {
@@ -2270,17 +2189,6 @@ export const layer = Layer.effect(
         yield* sessions.finalizeOrphanedAssistant(input.sessionID, {
           staleAfterMs: Session.ORPHANED_ASSISTANT_STALE_AFTER_MS,
         })
-        yield* question.expireSuperseded({ sessionID: input.sessionID })
-      } else {
-        // If there are superseded questions, pause the stale run (preserving
-        // sibling background jobs) so ensureRunning can start a fresh provider
-        // run for the incoming prompt.
-        const expired = yield* question.expireSuperseded({ sessionID: input.sessionID })
-        if (expired > 0) {
-          yield* state.cancel(input.sessionID, { mode: "pause" })
-          yield* sessions.finalizeOrphanedAssistant(input.sessionID, {})
-          revision = yield* state.revision(input.sessionID, lastAssistant(input.sessionID))
-        }
       }
       const message = yield* history.withLock(
         input.sessionID,
@@ -2298,41 +2206,13 @@ export const layer = Layer.effect(
           yield* promoteInbox(input.sessionID)
           const message = yield* createUserMessage(input)
           SessionLineage.admitSeed(input.sessionID, message.info.id)
+          if (!input.noReply) yield* state.enqueue(input.sessionID, message.info.id)
           yield* sessions.touch(input.sessionID)
           yield* elog.info("prompt message written", { sessionID: input.sessionID, messageID: message.info.id })
           return message
         }),
       )
       if (!message) return yield* lastAssistant(input.sessionID)
-
-      // The message written above may supersede a question that is still
-      // blocking the active run (e.g. a background task result injected while
-      // the question tool awaits an answer). The pre-write check above cannot
-      // see this yet, so expire again now. Rejecting the question unblocks the
-      // run without cancelling it (and without tearing down sibling background
-      // jobs); wait briefly for it to unwind so ensureRunning starts a fresh
-      // run for the new message instead of awaiting the stale one.
-      const superseded = yield* question.expireSuperseded({ sessionID: input.sessionID })
-      yield* elog.info("prompt post-write question sweep", {
-        sessionID: input.sessionID,
-        messageID: message.info.id,
-        superseded,
-        status: (yield* status.get(input.sessionID)).type,
-      })
-      if (superseded > 0) {
-        yield* elog.info("expired superseded questions after writing prompt", {
-          sessionID: input.sessionID,
-          count: superseded,
-        })
-        if ((yield* status.get(input.sessionID)).type !== "idle") {
-          const settled = yield* waitForRunIdle(input.sessionID, SUPERSEDED_UNWIND_TIMEOUT_MS)
-          if (!settled) {
-            yield* elog.warn("run did not unwind after expiring superseded questions", {
-              sessionID: input.sessionID,
-            })
-          }
-        }
-      }
 
       const permissions: Permission.Rule[] = []
       for (const [t, enabled] of Object.entries(input.tools ?? {})) {
@@ -2355,11 +2235,8 @@ export const layer = Layer.effect(
       })
       if (responseParentID === message.info.id) return response
 
-      // loop() coalesces concurrent callers onto the active runner. If this
-      // prompt arrived before that runner registered its final question, the
-      // first await returns the old turn's response. Retry once the old runner
-      // is idle, but only while this remains the newest user message; a newer
-      // prompt has its own caller responsible for advancing the session.
+      // An active runner can finish before selecting this queued prompt.
+      // Retry while this remains the newest user message.
       const latest = yield* sessions
         .findMessage(input.sessionID, (item) => item.info.role === "user")
         .pipe(Effect.orDie)
@@ -2382,6 +2259,11 @@ export const layer = Layer.effect(
 
     const runLoop: (sessionID: SessionID) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.run")(
       function* (sessionID: SessionID) {
+        yield* RunRequest.listen(scope, (request) => {
+          if (request.action === "after-step") return state.armStopAfterStep(sessionID, request.messageID)
+          if (request.action === "clear-step") return state.clearStopAfterStep(sessionID)
+          return cancel(sessionID, { mode: request.action })
+        })
         const { ctx, session: ownedSession } = yield* requireSessionOwner(sessionID, "run-loop")
         const slog = elog.with({ sessionID })
         let structured: unknown
@@ -2403,7 +2285,13 @@ export const layer = Layer.effect(
             yield* promoteInbox(sessionID)
           }
 
-          let msgs = yield* MessageV2.filterCompactedEffect(sessionID)
+          const snapshot = yield* history.withLock(sessionID, Effect.gen(function* () {
+            const messages = yield* MessageV2.filterCompactedEffect(sessionID)
+            const latest = MessageV2.latest(messages)
+            if (latest.user) yield* state.selectTurn(sessionID, latest.user.id)
+            return { messages, latest }
+          }))
+          let msgs = snapshot.messages
           const materializedSessionInputIDs = sessionInputIDs(msgs)
           // Materialized IDs remain in message history after claim. Only rows that are
           // still promoted-unacked may keep the loop alive and enter the next model input.
@@ -2415,7 +2303,7 @@ export const layer = Layer.effect(
             pendingCount: pendingSessionInputIDs.length,
           })
 
-          const { user: lastUser, assistant: lastAssistant, finished: lastFinished, tasks } = MessageV2.latest(msgs)
+          const { user: lastUser, assistant: lastAssistant, finished: lastFinished, tasks } = snapshot.latest
           const truncatedResponses = outputLimitStreak(msgs)
 
           if (!lastUser) throw new Error("No user message found in stream. This should never happen.")
@@ -2505,19 +2393,6 @@ export const layer = Layer.effect(
               Effect.provideService(ScheduledTaskUnattended.IMContextRef, imSource),
               Effect.provideService(ScheduledTaskUnattended.IMMessageRef, imMessageID),
             )
-            continue
-          }
-
-          if (task?.type === "consult") {
-            const lastUserMsg = msgs.find((m) => m.info.id === lastUser.id)
-            yield* handleDirectGptPro({
-              model,
-              lastUser,
-              sessionID,
-              session,
-              msgs,
-              lastUserParts: lastUserMsg?.parts ?? [],
-            })
             continue
           }
 
@@ -2700,6 +2575,7 @@ export const layer = Layer.effect(
             .pipe(Effect.onInterrupt(() => finalizeInterruptedAssistant))
 
           const outcome: "break" | "continue" = yield* Effect.gen(function* () {
+            yield* state.startStep(msg)
             const lastUserMsg = msgs.findLast((m) => m.info.role === "user")
             const bypassAgentCheck =
               lastUserMsg?.parts.some((part) => part.type === "agent" && !isConsultMention(part.name)) ?? false
@@ -2922,13 +2798,7 @@ export const layer = Layer.effect(
       yield* ensureBackgroundShellSubscription()
       yield* ensureInboxRecovery()
       const currentStatus = yield* status.get(input.sessionID)
-      const activeAssistant = yield* sessions
-        .findMessage(
-          input.sessionID,
-          (item) => item.info.role === "assistant" && typeof item.info.time.completed !== "number",
-        )
-        .pipe(Effect.orDie)
-      if (currentStatus.type === "idle" && Option.isNone(activeAssistant)) yield* promoteInbox(input.sessionID)
+      if (currentStatus.type === "idle") yield* promoteInbox(input.sessionID)
       const unattended = yield* ScheduledTaskUnattended.ContextRef
       const imSource = yield* ScheduledTaskUnattended.IMContextRef
       const imMessageID = yield* ScheduledTaskUnattended.IMMessageRef
@@ -3277,8 +3147,14 @@ export const layer = Layer.effect(
       command,
       resolvePromptParts,
       generateTitle,
-      prepareStopAfterStep: (sessionID, messageID) => state.armStopAfterStep(sessionID, messageID),
-      clearStopAfterStep: (sessionID) => state.clearStopAfterStep(sessionID),
+      prepareStopAfterStep: (sessionID, messageID) =>
+        RunRequest.forward(sessionID, { action: "after-step", messageID }).pipe(
+          Effect.flatMap((sent) => (sent ? Effect.void : state.armStopAfterStep(sessionID, messageID))),
+        ),
+      clearStopAfterStep: (sessionID) =>
+        RunRequest.forward(sessionID, { action: "clear-step" }).pipe(
+          Effect.flatMap((sent) => (sent ? Effect.void : state.clearStopAfterStep(sessionID))),
+        ),
     })
   }),
 )

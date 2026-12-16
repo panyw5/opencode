@@ -2,12 +2,14 @@ import { Component, Show, createMemo, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Button } from "@opencode-ai/ui/button"
 import { Icon } from "@opencode-ai/ui/icon"
+import { Markdown } from "@opencode-ai/ui/markdown"
 import { Progress } from "@opencode-ai/ui/progress"
 import { showToast } from "@opencode-ai/ui/toast"
 import { useLanguage } from "@/context/language"
 import { usePlatform, type UpdaterState } from "@/context/platform"
 import { SettingsRow } from "./settings-row"
 import { SettingsList } from "./settings-list"
+import "./settings-updates.css"
 
 export const SettingsUpdates: Component = () => {
   const language = useLanguage()
@@ -201,16 +203,18 @@ export const SettingsUpdates: Component = () => {
               {(available) => (
                 <div
                   data-testid="settings-update-available"
-                  class="flex flex-col gap-3 px-4 py-4 border-t border-border-weak-base"
+                  class="flex flex-col gap-3 py-4 border-t border-border-weak-base"
                   ref={revealUpdate}
                 >
                   <span class="text-12-medium text-text-strong" aria-live="polite">
                     {language.t("settings.updates.available.title", { version: available().version })}
                   </span>
                   <Show when={available().notes}>
-                    <div class="max-h-48 overflow-y-auto rounded-md bg-surface-base px-3 py-2">
-                      <p class="text-12-regular text-text-base whitespace-pre-wrap">{available().notes}</p>
-                    </div>
+                    {(notes) => (
+                      <div data-update-notes class="max-h-48 overflow-y-auto py-2">
+                        <Markdown text={notes()} fileLinks={false} />
+                      </div>
+                    )}
                   </Show>
                   <Show when={available().error}>
                     <span class="text-12-regular text-text-danger-base">{available().error}</span>

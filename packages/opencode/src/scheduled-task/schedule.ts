@@ -8,6 +8,15 @@ export function validate(schedule: Schedule): void {
     validateTimezone(schedule.timezone)
     return
   }
+  const { startAt, endAt } = schedule
+  for (const time of [startAt, endAt]) {
+    if (time !== undefined && (!Number.isSafeInteger(time) || time < 0 || time > 8_640_000_000_000_000)) {
+      throw new InvalidScheduleError({ message: "Invalid schedule timestamp" })
+    }
+  }
+  if (startAt !== undefined && endAt !== undefined && startAt >= endAt) {
+    throw new InvalidScheduleError({ message: "End time must be after start time" })
+  }
   if (schedule.kind === "every") {
     if (!Number.isSafeInteger(schedule.interval) || schedule.interval <= 0) {
       throw new InvalidScheduleError({ message: "Interval must be a positive integer" })
@@ -29,25 +38,37 @@ export function validate(schedule: Schedule): void {
 export function next(schedule: Schedule, now: number): number | undefined {
   validate(schedule)
   if (schedule.kind === "at") return schedule.at
-  if (schedule.kind === "every") return now + schedule.interval
+  const { startAt, endAt } = schedule
+  if (endAt !== undefined && now >= endAt) return undefined
+  if (schedule.kind === "every") {
+    const at =
+      startAt === undefined
+        ? now + schedule.interval
+        : startAt + Math.max(0, Math.ceil((now - startAt) / schedule.interval)) * schedule.interval
+    return endAt === undefined || at < endAt ? at : undefined
+  }
 
   const cron = new Cron(normalizeExpression(schedule.expression), {
     paused: true,
     timezone: schedule.timezone,
   })
   try {
-    return cron.nextRun(new Date(now))?.getTime()
+    const after = startAt === undefined ? now : Math.max(now - 1, startAt - 1)
+    const at = cron.nextRun(new Date(after))?.getTime()
+    return at !== undefined && (endAt === undefined || at < endAt) ? at : undefined
   } finally {
     cron.stop()
   }
 }
 
 export function nextAfterOccurrence(schedule: Schedule, scheduledAt: number, now: number): number | undefined {
-  validate(schedule)
   if (schedule.kind === "at") return undefined
+  if (schedule.startAt !== undefined) return next(schedule, Math.max(now, scheduledAt) + 1)
   if (schedule.kind === "every") {
+    validate(schedule)
     const elapsed = Math.max(0, now - scheduledAt)
-    return scheduledAt + (Math.floor(elapsed / schedule.interval) + 1) * schedule.interval
+    const at = scheduledAt + (Math.floor(elapsed / schedule.interval) + 1) * schedule.interval
+    return schedule.endAt === undefined || at < schedule.endAt ? at : undefined
   }
   return next(schedule, Math.max(now, scheduledAt))
 }

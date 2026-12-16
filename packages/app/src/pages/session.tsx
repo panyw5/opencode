@@ -19,7 +19,7 @@ import {
 import { createMediaQuery } from "@solid-primitives/media"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { useLocal } from "@/context/local"
-import { focusCommandScope } from "@/context/command-focus"
+import { useSessionTabs } from "@/context/session-tabs"
 import { selectionFromLines, useFile, type FileSelection, type SelectedLineRange } from "@/context/file"
 import { createStore } from "solid-js/store"
 import { ResizeHandle } from "@opencode-ai/ui/resize-handle"
@@ -93,7 +93,7 @@ import {
   shouldFocusTerminalOnKeyDown,
 } from "@/pages/session/helpers"
 import { MessageTimeline, type MessageTimelineViewport } from "@/pages/session/timeline/message-timeline"
-import { freezeTimelineInput, TimelineKeepAlive } from "@/pages/session/timeline/keepalive"
+import { SessionFrame, TimelineOutlet, useSessionViews } from "@/pages/session/timeline/keepalive"
 import { PRESENTATION_SOURCE_EVENT, type PresentationSourceRequest } from "@/pages/session/presentation-source"
 import { markdownHeadingLine } from "@/pages/session/markdown-heading-line"
 import { type DiffStyle, SessionReviewTab, type SessionReviewTabProps } from "@/pages/session/review-tab"
@@ -221,6 +221,7 @@ export default function Page() {
   const terminal = useTerminal()
   const [searchParams, setSearchParams] = useSearchParams<{ prompt?: string }>()
   const { params, sessionKey, tabs, view } = useSessionLayout()
+  const sessionTabs = useSessionTabs()
   useComponentMountProfile(() => ({
     name: "SessionPage",
     session: params.id,
@@ -228,11 +229,11 @@ export default function Page() {
     surface: "session",
   }))
 
+  // Deep-link `?prompt=` fills the draft once its persisted prompt has hydrated.
   createEffect(() => {
-    if (!untrack(() => prompt.ready())) return
-    prompt.ready()
+    if (!prompt.ready()) return
     untrack(() => {
-      if (params.id || !prompt.ready()) return
+      if (params.id) return
       const text = searchParams.prompt
       if (!text) return
       prompt.set([{ type: "text", content: text, start: 0, end: text.length }], text.length)
@@ -265,50 +266,6 @@ export default function Page() {
 
   const composer = createSessionComposerState()
 
-  const draftTabs = createMemo(() => {
-    const pending = layout.handoff.tabs()
-    const key = pending
-      ? `${pending.draftDir ?? pending.dir}/${pending.draftID}`
-      : `${params.dir}/${params.draftID ?? ""}`
-    return layout.tabs(() => key)
-  })
-
-  createEffect(
-    on(
-      () => params.id,
-      (id, prev) => {
-        if (!id) return
-        if (prev) return
-
-        const pending = layout.handoff.tabs()
-        if (!pending) return
-        if (Date.now() - pending.at > 60_000) {
-          layout.handoff.clearTabs()
-          return
-        }
-
-        if (pending.id !== id) return
-        layout.handoff.clearTabs()
-        if (pending.dir !== (params.dir ?? "")) return
-
-        const from = draftTabs().tabs()
-        if (from.all.length === 0 && !from.active) return
-
-        const current = tabs().tabs()
-        if (current.all.length > 0 || current.active) return
-
-        const all = normalizeTabs(from.all)
-        const active = from.active ? normalizeTab(from.active) : undefined
-        tabs().setAll(all)
-        tabs().setActive(active && all.includes(active) ? active : all[0])
-
-        draftTabs().setAll([])
-        draftTabs().setActive(undefined)
-      },
-      { defer: true },
-    ),
-  )
-
   const isDesktop = createMediaQuery(platform.platform === "web" ? "(min-width: 1024px)" : "(min-width: 768px)")
   const size = createSizing()
   const desktopReviewOpen = createMemo(() => isDesktop() && view().reviewPanel.opened())
@@ -320,8 +277,9 @@ export default function Page() {
   // Gap between the panel edges and the centered content column, measured off
   // the rendered timeline rows. Drives the rail mark lengths, the content's
   // reserved side padding, and the status pill's compact fallback.
-  let contentGapHost: HTMLDivElement | undefined
-  const contentGap = createSessionContentGap(() => contentGapHost)
+  const views = useSessionViews()
+  const contentGapHost = () => views.panel
+  const contentGap = createSessionContentGap(contentGapHost)
   const [statusWidth, setStatusWidth] = createStore({ expanded: 172, compact: 56 })
   const [statusCompact, setStatusCompact] = createSignal(false)
   createEffect(() => {
@@ -338,25 +296,10 @@ export default function Page() {
     platform.platform === "desktop" && statusCompact() ? Math.max(0, statusWidth.compact - 2 - contentGap().right) : 0,
   )
   const pendingSubmission = createMemo(() => pendingSessionSubmissions.get(sdk.url, sdk.directory, params))
-  // The pending banner bridges the gap between the route commit and the
-  // timeline's first settled paint: the virtualizer reports via onFirstLayout.
-  const [timelineLaidOut, setTimelineLaidOut] = createSignal(false)
 
   function normalizeTab(tab: string) {
     if (!tab.startsWith("file://")) return tab
     return file.tab(tab)
-  }
-
-  function normalizeTabs(list: string[]) {
-    const seen = new Set<string>()
-    const next: string[] = []
-    for (const item of list) {
-      const value = normalizeTab(item)
-      if (seen.has(value)) continue
-      seen.add(value)
-      next.push(value)
-    }
-    return next
   }
 
   const openReviewPanel = () => {
@@ -369,6 +312,7 @@ export default function Page() {
   }
 
   const info = createMemo(() => (params.id ? sync.session.get(params.id) : undefined))
+  const isProvisional = () => info()?.version === ""
 
   // Track visited opencode sessions in a global history list so the
   // extra-agent (GenericAgent / Hermes / OpenClaw) prompt-input picker can
@@ -378,7 +322,7 @@ export default function Page() {
     const id = params.id
     if (!id) return
     const directory = info()?.directory
-    if (!directory) return
+    if (!directory || isProvisional()) return
     if (isExtraAgentDirectory(directory)) return
     const title = info()?.title ?? ""
     sessionHistory.record({ id, title, directory })
@@ -388,12 +332,11 @@ export default function Page() {
   const sessionCount = createMemo(() => Math.max(info()?.summary?.files ?? 0, diffs().length))
   const hasSessionReview = createMemo(() => sessionCount() > 0)
   const canReview = createMemo(() => !!params.id)
-  const reviewTab = createMemo(() => isDesktop())
   const tabState = createSessionTabs({
     tabs,
     pathFromTab: file.pathFromTab,
     normalizeTab,
-    review: reviewTab,
+    review: isDesktop,
     hasReview: canReview,
   })
   const contextOpen = tabState.contextOpen
@@ -424,10 +367,10 @@ export default function Page() {
   const [apiChildSessions, setApiChildSessions] = createSignal<Session[]>([])
   createEffect(
     on(
-      () => params.id,
-      (id) => {
+      [() => params.id, isProvisional] as const,
+      ([id, provisional], previous) => {
         setApiChildSessions([])
-        if (!id) return
+        if (!id || provisional || (previous?.[0] === id && previous[1] && !info())) return
 
         let cancelled = false
         const timer = window.setTimeout(() => {
@@ -795,21 +738,10 @@ export default function Page() {
   })
   // Draft readiness is not permission to mount a timeline during a route transition.
   const timelineKey = createMemo(() => (params.id && messagesReady() ? sessionKey() : undefined))
-  createComputed(on(timelineKey, () => setTimelineLaidOut(false)))
-  const openTimelineSessions = createMemo(() => {
-    const directory = directoryKey(sdk.directory, sdk.pathContext)
-    return new Set(
-      layout.sessionBar
-        .all()
-        .filter((tab) => directoryKey(tab.directory, sdk.pathContext) === directory)
-        .map((tab) => tab.id),
-    )
-  })
   const [sessionRenderState, setSessionRenderState] = createSignal(initialSessionRenderState)
-  const optimisticSessionEntry = () => {
-    const pending = layout.handoff.tabs()
-    return !!params.id && !!pending && pending.id === params.id && Date.now() - pending.at < 5_000
-  }
+  // The session whose first submission is still in flight renders its optimistic message, not a loading overlay.
+  // A failed entry has no optimistic message left, so it must not suppress loading states.
+  const optimisticSessionEntry = () => !!params.id && pendingSubmission()?.phase === "sending"
   const dispatchSessionRender = (event: SessionRenderEvent, reason?: string) => {
     const previous = sessionRenderState()
     const next = reduceSessionRenderState(previous, event)
@@ -827,16 +759,19 @@ export default function Page() {
   createComputed(() => {
     const id = params.id
     const ready = messagesReady()
+    const key = sessionKey()
     const current = sessionRenderState()
-    if (current.sessionID !== id || (id && current.sessionKey !== sessionKey())) {
+    if (current.sessionID !== id || (id && current.sessionKey !== key)) {
       const optimistic = optimisticSessionEntry()
+      const status = id && ready ? views.status(sdk.directory, id) : "cold"
       dispatchSessionRender(
-        { type: "session-change", sessionID: id, sessionKey: sessionKey(), cached: ready, optimistic },
-        `dataCached=${String(ready)} optimistic=${String(optimistic)} layoutReady=false`,
+        { type: "session-change", sessionID: id, sessionKey: key, cached: ready, optimistic, view: status },
+        `dataCached=${ready} optimistic=${optimistic} view=${status}`,
       )
       return
     }
     if (id && !ready && current.hasContent && !optimisticSessionEntry()) {
+      viewportState.resumedKey = undefined
       dispatchSessionRender({ type: "messages-invalidated", sessionID: id }, "data-cache-cleared")
       return
     }
@@ -893,7 +828,7 @@ export default function Page() {
   const scheduleUserMessageIndex = () => {
     const state = sessionRenderState()
     const id = state.sessionID
-    if (!id || !sessionContentVisible(state) || document.visibilityState === "hidden") return
+    if (!id || isProvisional() || !sessionContentVisible(state) || document.visibilityState === "hidden") return
     if (userMessageIndexScheduledFor === id) return
     cancelUserMessageIndex()
     userMessageIndexScheduledFor = id
@@ -951,7 +886,19 @@ export default function Page() {
     onCleanup(() => document.removeEventListener("visibilitychange", resume))
   })
   onCleanup(cancelUserMessageIndex)
-  const sessionRenderOverlayStatus = () => sessionRenderState().overlay
+  // A tab click highlights its target and paints one frame before the router commits. A cold target then mounts
+  // its timeline in the same synchronous task as the overlay, so show the overlay in that pre-commit frame instead.
+  const pendingSwitchOverlay = createMemo(() => {
+    const target = sessionTabs.pendingTarget()
+    if (target?.type !== "session" || target.id === params.id) return false
+    const resumable = views.status(target.directory, target.id) !== "cold"
+    console.debug(
+      `[session-render] pending-switch target=${target.id} from=${params.id ?? "none"} resumable=${String(resumable)}`,
+    )
+    if (!resumable && params.id) markSessionProfile(params.id, "pending-switch-overlay", `target=${target.id}`)
+    return !resumable
+  })
+  const sessionRenderOverlayStatus = () => (pendingSwitchOverlay() ? "showing" : sessionRenderState().overlay)
   const historyMore = createMemo(() => {
     const id = params.id
     if (!id) return false
@@ -1082,7 +1029,6 @@ export default function Page() {
     >,
   })
 
-  let root: HTMLDivElement | undefined
   let refreshFrame: number | undefined
   let refreshTimer: number | undefined
   let refreshRun = 0
@@ -1179,7 +1125,7 @@ export default function Page() {
   const anchor = (id: string) => `message-${id}`
 
   const cursor = () => {
-    const root = scroller
+    const root = scroller()
     if (!root) return store.messageId
 
     const box = root.getBoundingClientRect()
@@ -1279,8 +1225,31 @@ export default function Page() {
   let inputRef!: HTMLDivElement
   let promptDock: HTMLDivElement | undefined
   let dockHeight = 0
-  let scroller: HTMLDivElement | undefined
-  let content: HTMLDivElement | undefined
+  const [scroller, setScroller] = createSignal<HTMLDivElement | undefined>()
+  const viewportState = {
+    viewport: undefined as MessageTimelineViewport | undefined,
+    ownerKey: undefined as string | undefined,
+    resumedKey: undefined as string | undefined,
+    content: undefined as HTMLDivElement | undefined,
+    initialKey: undefined as string | undefined,
+    initialFrame: undefined as number | undefined,
+    deadlineTimer: undefined as number | undefined,
+    stableFrames: 0,
+    height: undefined as number | undefined,
+    contentReady: undefined as boolean | undefined,
+    generation: 0,
+    until: 0,
+    clearDeadline() {
+      if (this.deadlineTimer !== undefined) window.clearTimeout(this.deadlineTimer)
+      this.deadlineTimer = undefined
+    },
+    cancelInitial() {
+      if (this.initialFrame !== undefined) cancelAnimationFrame(this.initialFrame)
+      this.initialFrame = undefined
+      this.initialKey = undefined
+      this.clearDeadline()
+    },
+  }
   // Virtualized rows can mount repeatedly; only a submitted message may consume this marker once.
   const userMessagesToAnimate = new Set<string>()
   const markUserMessageForAnimation = (messageID: string) => {
@@ -1300,9 +1269,10 @@ export default function Page() {
 
   const markScrollGesture = (root: HTMLDivElement, input: HistoryInput) => {
     if (!root.isConnected) return
-    if (root !== scroller) {
+    const currentScroller = scroller()
+    if (root !== currentScroller) {
       console.warn(
-        `[session] scroll-root-mismatch sid=${params.id ?? "none"} registeredConnected=${String(scroller?.isConnected ?? false)} inputTop=${root.scrollTop} inputHeight=${root.scrollHeight} inputClient=${root.clientHeight}`,
+        `[session] scroll-root-mismatch sid=${params.id ?? "none"} registeredConnected=${String(currentScroller?.isConnected ?? false)} inputTop=${root.scrollTop} inputHeight=${root.scrollHeight} inputClient=${root.clientHeight}`,
       )
       return
     }
@@ -1328,9 +1298,9 @@ export default function Page() {
   }
 
   const sampleDom = () => {
-    const root = scroller
+    const root = scroller()
     if (!root) return
-    const list = content?.querySelector<HTMLElement>('[data-slot="session-turn-list"]')
+    const list = viewportState.content?.querySelector<HTMLElement>('[data-slot="session-turn-list"]')
     return {
       nodes: root.querySelectorAll("*").length,
       markdown: root.querySelectorAll('[data-component="markdown"]').length,
@@ -1372,11 +1342,11 @@ export default function Page() {
     })
   }
 
-  const debug = (src: string, el = scroller, extra: SessionLayoutMetrics = {}) => {
+  const debug = (src: string, el = scroller(), extra: SessionLayoutMetrics = {}) => {
     if (!lagging()) return
     const metrics = collectSessionLayoutMetrics({
       root: el,
-      content,
+      content: viewportState.content,
       sessionId: params.id,
       directory: sdk.directory,
       renderedCount: visibleUserMessages().length,
@@ -1392,13 +1362,13 @@ export default function Page() {
   }
 
   createEffect(
-    on([() => sdk.directory, () => params.id] as const, ([directory, id]) => {
+    on([() => sdk.directory, () => params.id, isProvisional] as const, ([directory, id, provisional], previous) => {
       const run = ++refreshRun
       if (refreshFrame !== undefined) cancelAnimationFrame(refreshFrame)
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
       refreshFrame = undefined
       refreshTimer = undefined
-      if (!id) return
+      if (!id || provisional || (previous?.[0] === directory && previous[1] === id && previous[2] && !info())) return
 
       const cached = untrack(() => sync.data.message[id] !== undefined)
       const sharedHistory = untrack(() => globalSync.child(directory, { bootstrap: false })[0].session_history?.[id])
@@ -1516,8 +1486,7 @@ export default function Page() {
   })
 
   createEffect(() => {
-    const el = root
-    if (!el) return
+    const el = views.root
     const over = (e: PointerEvent) => watchLag("hover", e.target)
     const down = (e: PointerEvent) => watchLag("down", e.target)
     const click = (e: MouseEvent) => watchLag("click", e.target)
@@ -1594,9 +1563,9 @@ export default function Page() {
 
   createEffect(
     on(
-      () => params.dir,
-      (dir) => {
-        if (!dir) return
+      sessionKey,
+      (key) => {
+        if (!key) return
         setStore("newSessionWorktree", "main")
         setStore("newSessionPicked", false)
       },
@@ -1711,7 +1680,7 @@ export default function Page() {
       !(event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) &&
       (event.key === "PageUp" || event.key === "PageDown" || event.key === "Home" || event.key === "End")
     ) {
-      const root = scroller
+      const root = scroller()
       const nested = target?.closest("[data-scrollable]")
       if (!root || (nested && nested !== root)) return
       markScrollGesture(root, {
@@ -1728,6 +1697,12 @@ export default function Page() {
   }
 
   const mobileChanges = createMemo(() => !isDesktop() && store.mobileTab === "changes")
+  const timelineTarget = createMemo(() => {
+    const sessionID = params.id
+    const key = timelineKey()
+    if (!sessionID || !key || key !== `${params.dir}/${sessionID}`) return
+    return { key, sessionID, directory: sdk.directory }
+  })
   const wantsReview = createMemo(() =>
     isDesktop()
       ? desktopFileTreeOpen() || (desktopReviewOpen() && activeTab() === "review")
@@ -1780,9 +1755,8 @@ export default function Page() {
     on(
       sessionKey,
       () => {
-        setStore("reviewTurnMessageID", undefined)
+        setStore({ reviewTurnMessageID: undefined, mobileTab: "session" })
         setTree({
-          reviewScroll: undefined,
           pendingDiff: undefined,
           activeDiff: undefined,
         })
@@ -2015,7 +1989,7 @@ export default function Page() {
     focusInput,
     explicitMessages: messages,
     visibleUserMessages,
-    review: reviewTab,
+    review: isDesktop,
   })
 
   const openReviewFile = createOpenReviewFile({
@@ -2292,7 +2266,10 @@ export default function Page() {
         view={view}
         diffStyle={input.diffStyle}
         onDiffStyleChange={input.onDiffStyleChange}
-        onScrollRef={(el) => setTree("reviewScroll", el)}
+        onScrollRef={(el) => {
+          setTree("reviewScroll", el)
+          onCleanup(() => setTree("reviewScroll", (current) => (current === el ? undefined : current)))
+        }}
         focusedFile={tree.activeDiff}
         onLineComment={(comment) => addCommentToContext({ ...comment, origin: "review" })}
         onLineCommentUpdate={updateCommentInContext}
@@ -2338,10 +2315,7 @@ export default function Page() {
     return `session-review-diff-${sum}`
   }
 
-  const reviewDiffTop = (path: string) => {
-    const root = tree.reviewScroll
-    if (!root) return
-
+  const reviewDiffTop = (root: HTMLDivElement, path: string) => {
     const id = reviewDiffId(path)
     if (!id) return
 
@@ -2352,18 +2326,6 @@ export default function Page() {
     const a = el.getBoundingClientRect()
     const b = root.getBoundingClientRect()
     return a.top - b.top + root.scrollTop
-  }
-
-  const scrollToReviewDiff = (path: string) => {
-    const root = tree.reviewScroll
-    if (!root) return false
-
-    const top = reviewDiffTop(path)
-    if (top === undefined) return false
-
-    view().setScroll("review", { x: root.scrollLeft, y: top })
-    root.scrollTo({ top, behavior: "auto" })
-    return true
   }
 
   const focusReviewDiff = (path: string) => {
@@ -2452,50 +2414,36 @@ export default function Page() {
 
   createEffect(() => {
     const pending = tree.pendingDiff
-    if (!pending) return
-    if (!tree.reviewScroll) return
-    if (!reviewReady()) return
+    const root = tree.reviewScroll
+    if (!pending || !root || !reviewReady()) return
 
-    const attempt = (count: number) => {
-      if (tree.pendingDiff !== pending) return
-      if (count > 60) {
+    let count = 0
+    const attempt = () => {
+      if (count++ > 60) {
+        console.debug("[turn-review] scroll target unavailable after layout retries")
         setTree("pendingDiff", undefined)
         return
       }
-
-      const root = tree.reviewScroll
-      if (!root) {
-        requestAnimationFrame(() => attempt(count + 1))
-        return
+      const top = reviewDiffTop(root, pending)
+      if (top !== undefined) {
+        view().setScroll("review", { x: root.scrollLeft, y: top })
+        root.scrollTo({ top, behavior: "auto" })
+        if (Math.abs(root.scrollTop - top) <= 1) {
+          setTree("pendingDiff", undefined)
+          return
+        }
       }
-
-      if (!scrollToReviewDiff(pending)) {
-        requestAnimationFrame(() => attempt(count + 1))
-        return
-      }
-
-      const top = reviewDiffTop(pending)
-      if (top === undefined) {
-        requestAnimationFrame(() => attempt(count + 1))
-        return
-      }
-
-      if (Math.abs(root.scrollTop - top) <= 1) {
-        setTree("pendingDiff", undefined)
-        return
-      }
-
-      requestAnimationFrame(() => attempt(count + 1))
+      frame = requestAnimationFrame(attempt)
     }
-
-    requestAnimationFrame(() => attempt(0))
+    let frame = requestAnimationFrame(attempt)
+    onCleanup(() => cancelAnimationFrame(frame))
   })
 
   createEffect(() => {
     const id = params.id
     if (!id) return
 
-    if (!wantsReview()) return
+    if (!info() || isProvisional() || !wantsReview()) return
     if (globalSync.session.diff.get(sdk.directory, id) !== undefined) return
     if (sync.status === "loading") return
 
@@ -2568,39 +2516,23 @@ export default function Page() {
   let contentResizeFrame: number | undefined
   let contentResizeTarget: HTMLDivElement | undefined
   let fillFrame: number | undefined
-  let initialScrollKey: string | undefined
-  let initialScrollFrame: number | undefined
-  let initialScrollDeadlineTimer: number | undefined
-  let initialScrollStableFrames = 0
-  let initialScrollHeight: number | undefined
-  let initialScrollContentReady: boolean | undefined
-  let initialScrollGeneration = 0
-  let viewportSnapshot: { key: string; top: number } | undefined
-  let viewportOwnerKey: string | undefined
-  let until = 0
-
   const viewportWantsBottom = () => {
     const intent = viewportIntent()
     return !intent || intent.kind === "live"
   }
-  const settling = () => !!initialScrollKey && performance.now() < until && viewportWantsBottom()
-
-  const clearInitialScrollDeadline = () => {
-    if (initialScrollDeadlineTimer !== undefined) window.clearTimeout(initialScrollDeadlineTimer)
-    initialScrollDeadlineTimer = undefined
-  }
+  const settling = () => !!viewportState.initialKey && performance.now() < viewportState.until && viewportWantsBottom()
 
   const armInitialScrollDeadline = (key: string) => {
-    clearInitialScrollDeadline()
-    initialScrollContentReady = undefined
-    initialScrollGeneration = sessionRenderState().generation
-    const generation = initialScrollGeneration
+    viewportState.clearDeadline()
+    viewportState.contentReady = undefined
+    viewportState.generation = sessionRenderState().generation
+    const generation = viewportState.generation
     const deadlineMs = sessionRenderState().hasContent ? contentSettleMs : settleMs
-    until = performance.now() + deadlineMs
-    initialScrollDeadlineTimer = window.setTimeout(() => {
-      if (initialScrollGeneration !== generation) return
-      initialScrollDeadlineTimer = undefined
-      if (initialScrollKey !== key || sessionKey() !== key) return
+    viewportState.until = performance.now() + deadlineMs
+    viewportState.deadlineTimer = window.setTimeout(() => {
+      if (viewportState.generation !== generation) return
+      viewportState.deadlineTimer = undefined
+      if (viewportState.initialKey !== key || sessionKey() !== key) return
       const id = params.id
       if (!id) return
       markSessionProfile(id, "initial-scroll-deadline", "source=wall-clock")
@@ -2612,17 +2544,25 @@ export default function Page() {
   }
 
   const settle = (key: string, generation: number) => {
-    if (initialScrollGeneration !== generation || sessionRenderState().generation !== generation) return
-    initialScrollFrame = undefined
-    if (initialScrollKey !== key) return
-    if (sessionKey() !== key) {
-      initialScrollKey = undefined
-      clearInitialScrollDeadline()
+    if (viewportState.generation !== generation) return
+    if (sessionRenderState().generation !== generation) {
+      console.debug(`[session] settle-stale key=${key} generation=${generation}`)
+      viewportState.initialFrame = undefined
+      if (viewportState.initialKey === key) viewportState.initialKey = undefined
+      viewportState.clearDeadline()
       return
     }
-    const root = scroller
-    if (!root) {
-      initialScrollKey = undefined
+    viewportState.initialFrame = undefined
+    if (viewportState.initialKey !== key) return
+    if (sessionKey() !== key) {
+      viewportState.initialKey = undefined
+      viewportState.clearDeadline()
+      return
+    }
+    const root = scroller()
+    if (!root || viewportState.ownerKey !== key) {
+      viewportState.initialKey = undefined
+      viewportState.clearDeadline()
       return
     }
 
@@ -2631,8 +2571,8 @@ export default function Page() {
     const height = root.scrollHeight
     const gapAfter = Math.round(root.scrollHeight - root.clientHeight - root.scrollTop)
     const contentReady = initialTimelineLayoutReady(root)
-    if (contentReady !== initialScrollContentReady) {
-      initialScrollContentReady = contentReady
+    if (contentReady !== viewportState.contentReady) {
+      viewportState.contentReady = contentReady
       const id = params.id
       if (id)
         markSessionProfile(id, "initial-layout-ready", `ready=${String(contentReady)} height=${height} gap=${gapAfter}`)
@@ -2640,49 +2580,49 @@ export default function Page() {
     const positioned = viewportWantsBottom()
       ? Math.abs(gapAfter) <= 1
       : !["waiting", "loading", "seeking"].includes(navigationState.phase)
-    if (contentReady && positioned && height === initialScrollHeight) {
-      initialScrollStableFrames += 1
+    if (contentReady && positioned && height === viewportState.height) {
+      viewportState.stableFrames += 1
     } else {
-      initialScrollStableFrames = 0
+      viewportState.stableFrames = 0
     }
-    initialScrollHeight = height
+    viewportState.height = height
 
     if (
       shouldFinishInitialScroll({
-        stableFrames: initialScrollStableFrames,
+        stableFrames: viewportState.stableFrames,
         now: performance.now(),
-        deadline: until,
+        deadline: viewportState.until,
         contentReady,
       })
     ) {
-      initialScrollKey = undefined
-      clearInitialScrollDeadline()
+      viewportState.initialKey = undefined
+      viewportState.clearDeadline()
       const id = params.id
       if (id) {
         markSessionProfile(
           id,
           "initial-scroll-settled",
-          `frames=${String(initialScrollStableFrames)} gap=${String(gapAfter)} height=${String(height)}`,
+          `frames=${String(viewportState.stableFrames)} gap=${String(gapAfter)} height=${String(height)}`,
         )
         dispatchSessionRender({ type: "settled", sessionID: id, generation }, "initial-scroll")
       }
       return
     }
 
-    initialScrollFrame = requestAnimationFrame(() => settle(key, generation))
+    viewportState.initialFrame = requestAnimationFrame(() => settle(key, generation))
   }
 
   const reconcileContentResize = (root: HTMLDivElement) => {
-    if (!root.isConnected || root !== scroller) return
+    if (!root.isConnected || root !== scroller()) return
     debug("content-resize:before", root)
     debug("content-resize:after", root)
     scheduleScrollState(root)
   }
 
   createResizeObserver(
-    () => content,
+    () => viewportState.content,
     () => {
-      const root = scroller
+      const root = scroller()
       if (!root) return
       contentResizeTarget = root
       if (contentResizeFrame !== undefined) return
@@ -2700,14 +2640,17 @@ export default function Page() {
     geometry?: { scrollTop: number; scrollHeight: number; clientHeight: number },
     _userDelta?: number,
   ) => {
-    if (el !== scroller || viewportOwnerKey !== sessionKey() || !el.isConnected) return
+    if (el !== scroller() || viewportState.ownerKey !== sessionKey() || !el.isConnected) return
     const clientHeight = geometry?.clientHeight ?? el.clientHeight
     const scrollHeight = geometry?.scrollHeight ?? el.scrollHeight
     if (clientHeight <= 0 || scrollHeight <= 0) return
     debug("state:before", el)
     const max = scrollHeight - clientHeight
     const top = geometry?.scrollTop ?? el.scrollTop
-    if (viewportOwnerKey === sessionKey()) viewportSnapshot = { key: viewportOwnerKey, top }
+    const id = params.id
+    if (id && navigationState.sessionKey === sessionKey()) {
+      views.remember(id, live() ? undefined : { top, anchor: viewportState.viewport?.capture(top) })
+    }
     const overflow = max > 1
     const gap = max - top
     const bottom = !overflow || gap <= scrollBottomThreshold
@@ -2727,7 +2670,7 @@ export default function Page() {
     el: HTMLDivElement,
     geometry?: { scrollTop: number; scrollHeight: number; clientHeight: number },
   ) => {
-    if (el !== scroller) return
+    if (el !== scroller()) return
     scrollStateTarget = el
     scrollStateGeometry = geometry
     if (scrollStateFrame !== undefined) return
@@ -2754,7 +2697,7 @@ export default function Page() {
       if (!params.id || !messagesReady()) return
       if (viewportIntent()?.kind !== "live" || historyLoading()) return
 
-      const el = scroller
+      const el = scroller()
       if (!el) return
       if (el.clientHeight <= 0 || el.scrollHeight <= 0) return
       if (el.scrollHeight > el.clientHeight + 1) return
@@ -2782,46 +2725,48 @@ export default function Page() {
   // When the user returns to the bottom, treat the active message as "latest".
   createEffect(
     on(
-      () => [sessionKey(), messagesReady(), !!scroller] as const,
+      () => [sessionKey(), messagesReady(), !!scroller()] as const,
       ([key, ready, mounted]) => {
         if (!ready) return
-        if (!mounted) return
-        if (initialScrollKey === key) return
-        initialScrollKey = key
-        initialScrollStableFrames = 0
-        initialScrollHeight = undefined
+        if (!mounted || viewportState.ownerKey !== key) return
+        if (viewportState.resumedKey === key) return
+        if (viewportState.initialKey === key) return
+        viewportState.initialKey = key
+        viewportState.stableFrames = 0
+        viewportState.height = undefined
         armInitialScrollDeadline(key)
-        const generation = initialScrollGeneration
+        const generation = viewportState.generation
         const id = params.id
         if (id) markSessionProfile(id, "messages-ready")
-        if (initialScrollFrame !== undefined) cancelAnimationFrame(initialScrollFrame)
+        if (viewportState.initialFrame !== undefined) cancelAnimationFrame(viewportState.initialFrame)
 
         // Keep cold content covered until async Markdown and virtual measurements settle.
-        initialScrollFrame = requestAnimationFrame(() => {
-          if (initialScrollKey !== key || initialScrollGeneration !== generation) return
-          initialScrollFrame = requestAnimationFrame(() => {
-            initialScrollFrame = undefined
-            if (initialScrollKey !== key || initialScrollGeneration !== generation) return
+        viewportState.initialFrame = requestAnimationFrame(() => {
+          if (viewportState.initialKey !== key || viewportState.generation !== generation) return
+          viewportState.initialFrame = requestAnimationFrame(() => {
+            viewportState.initialFrame = undefined
+            if (viewportState.initialKey !== key || viewportState.generation !== generation) return
             if (sessionKey() !== key) {
-              initialScrollKey = undefined
-              clearInitialScrollDeadline()
+              viewportState.initialKey = undefined
+              viewportState.clearDeadline()
               return
             }
             if (!viewportWantsBottom()) {
               console.debug(`[session] initial bottom skipped: key=${key} intent=${viewportIntent()?.kind ?? "none"}`)
-              initialScrollFrame = requestAnimationFrame(() => settle(key, generation))
+              viewportState.initialFrame = requestAnimationFrame(() => settle(key, generation))
               return
             }
-            const el = scroller
-            if (!el) {
-              initialScrollKey = undefined
+            const el = scroller()
+            if (!el || viewportState.ownerKey !== key) {
+              viewportState.initialKey = undefined
+              viewportState.clearDeadline()
               return
             }
             debug("initial:before", el, { key })
             setStore("messageId", undefined)
             scheduleScrollState(el)
             debug("initial:after", el, { key })
-            initialScrollFrame = requestAnimationFrame(() => settle(key, generation))
+            viewportState.initialFrame = requestAnimationFrame(() => settle(key, generation))
           })
         })
       },
@@ -2837,8 +2782,9 @@ export default function Page() {
       console.debug(`[session] scroll-root-reject owner=${viewport.sessionKey} current=${key}`)
       return () => {}
     }
+    const prevScroller = scroller()
     console.debug(
-      `[session] scroll-root-bind sid=${params.id ?? "none"} previousConnected=${String(scroller?.isConnected ?? false)} nextConnected=${String(el.isConnected)} same=${String(scroller === el)}`,
+      `[session] scroll-root-bind sid=${params.id ?? "none"} previousConnected=${String(prevScroller?.isConnected ?? false)} nextConnected=${String(el.isConnected)} same=${String(prevScroller === el)}`,
     )
     if (!el.isConnected) return () => {}
     if (id && !resumed)
@@ -2846,52 +2792,41 @@ export default function Page() {
         { type: "viewport-bound", sessionID: id, optimistic: optimisticSessionEntry() },
         "viewport-remount",
       )
-    scroller = el
-    viewportOwnerKey = key
-    content = viewport.content
+    viewportState.ownerKey = key
+    viewportState.viewport = viewport
+    viewportState.resumedKey = resumed && id ? key : undefined
+    viewportState.content = viewport.content
     prepareMessageNavigation = viewport.prepareNavigation
+    setScroller(el)
+    const saved = id && views.position(id)
+    if (saved && restoreViewport(key, "reading")) {
+      viewport.restore(saved)
+      console.debug(`[session] viewport-reading-restore key=${key} top=${Math.round(saved.top)} resumed=${resumed}`)
+    }
     if (resumed && id) {
-      until = 0
-      const top = el.scrollTop
-      const gap = el.scrollHeight - el.clientHeight - top
-      const kind = gap <= scrollBottomThreshold ? "live" : "reading"
-      viewportSnapshot = { key, top }
-      restoreViewport(key, kind)
-      setTimelineLaidOut(true)
+      viewportState.cancelInitial()
+      viewportState.until = 0
+      // Restore intent now. The timeline applies the offset after measurement.
+      const kind = saved ? "reading" : "live"
+      if (!saved) restoreViewport(key, kind)
       dispatchSessionRender({ type: "keepalive-resume", sessionID: id, sessionKey: key })
       markSessionProfile(id, "keepalive-resume", `intent=${kind}`)
-      console.debug(
-        `[timeline-keepalive] resume key=${key} intent=${kind} top=${Math.round(top)} gap=${Math.round(gap)}`,
-      )
-    } else if (
-      viewportSnapshot?.key === key &&
-      navigationState.sessionKey === key &&
-      viewportIntent()?.kind === "reading"
-    ) {
-      el.scrollTop = viewportSnapshot.top
-      console.debug(`[session] viewport-reading-restore key=${key} top=${Math.round(el.scrollTop)}`)
+      console.debug(`[timeline-keepalive] resume key=${key} intent=${kind}`)
     }
     debug("scroll-ref", el)
-    scheduleScrollState(el)
-    fill()
+    if (historyMore()) fill()
 
-    // The initial-scroll effect (below) depends on !!scroller, but scroller is
-    // a plain variable — not reactive. If messagesReady() fired before the DOM
-    // mounted, the effect exited early and never re-runs. Compensate here by
-    // triggering the initial scroll when the ref arrives late.
-    if (key && messagesReady()) {
-      initialScrollKey = key
-      if (!resumed) {
-        initialScrollStableFrames = 0
-        initialScrollHeight = undefined
-        armInitialScrollDeadline(key)
-        const generation = initialScrollGeneration
-        if (initialScrollFrame !== undefined) cancelAnimationFrame(initialScrollFrame)
-        initialScrollFrame = requestAnimationFrame(() => settle(key, generation))
-      }
+    if (key && messagesReady() && !resumed) {
+      viewportState.initialKey = key
+      viewportState.stableFrames = 0
+      viewportState.height = undefined
+      armInitialScrollDeadline(key)
+      const generation = viewportState.generation
+      if (viewportState.initialFrame !== undefined) cancelAnimationFrame(viewportState.initialFrame)
+      viewportState.initialFrame = requestAnimationFrame(() => settle(key, generation))
     }
     return () => {
-      const current = scroller === el
+      const current = scroller() === el
       console.debug(`[session] scroll-root-release sid=${params.id ?? "none"} current=${String(current)}`)
       if (!current) return
       if (scrollStateFrame !== undefined) cancelAnimationFrame(scrollStateFrame)
@@ -2901,20 +2836,19 @@ export default function Page() {
       if (contentResizeFrame !== undefined) cancelAnimationFrame(contentResizeFrame)
       contentResizeFrame = undefined
       contentResizeTarget = undefined
-      if (initialScrollFrame !== undefined) cancelAnimationFrame(initialScrollFrame)
-      initialScrollFrame = undefined
-      initialScrollKey = undefined
-      clearInitialScrollDeadline()
-      scroller = undefined
-      viewportOwnerKey = undefined
-      content = undefined
+      viewportState.cancelInitial()
+      viewportState.resumedKey = undefined
+      viewportState.ownerKey = undefined
+      viewportState.viewport = undefined
+      viewportState.content = undefined
+      setScroller(undefined)
       prepareMessageNavigation = () => {}
     }
   }
 
   const markUserScroll = () => {
     scrollMark += 1
-    debug("user-scroll", scroller, { mark: scrollMark })
+    debug("user-scroll", scroller(), { mark: scrollMark })
   }
 
   const historyEdgePx = 200
@@ -3298,10 +3232,6 @@ export default function Page() {
     }
   }
 
-  const busy = (sessionID: string) => {
-    return working(sync.session.status.get(sessionID), sync.data.message[sessionID])
-  }
-
   const queuedFollowups = createMemo(() => {
     const id = params.id
     if (!id) return emptyFollowups
@@ -3351,11 +3281,7 @@ export default function Page() {
     return followupMutation.variables?.id
   })
 
-  const queueEnabled = createMemo(() => {
-    const id = params.id
-    if (!id) return false
-    return settings.general.followup() === "queue" && busy(id) && !composer.blocked()
-  })
+  const queueEnabled = createMemo(() => settings.general.followup() === "queue" && composer.busy() && !composer.blocked())
 
   const followupText = (item: FollowupDraft) => {
     const text = item.prompt
@@ -3581,7 +3507,7 @@ export default function Page() {
     if (followup.failed[sessionID] === item.id) return
     if (followup.paused[sessionID]) return
     if (composer.blocked()) return
-    if (busy(sessionID)) return
+    if (composer.busy()) return
 
     void sendFollowup(sessionID, item.id)
   })
@@ -3593,7 +3519,7 @@ export default function Page() {
 
       if (next === dockHeight) return
 
-      const el = scroller
+      const el = scroller()
 
       dockHeight = next
 
@@ -3653,27 +3579,24 @@ export default function Page() {
     if (scrollStateFrame !== undefined) cancelAnimationFrame(scrollStateFrame)
     if (contentResizeFrame !== undefined) cancelAnimationFrame(contentResizeFrame)
     if (fillFrame !== undefined) cancelAnimationFrame(fillFrame)
-    if (initialScrollFrame !== undefined) cancelAnimationFrame(initialScrollFrame)
-    clearInitialScrollDeadline()
+    viewportState.cancelInitial()
   })
 
   return (
-    <div
-      ref={(el) => {
-        root = el
-      }}
-      data-component="session-page"
-      data-mobile-tab={store.mobileTab}
-      data-session-id={params.id}
-      data-history-phase={params.id ? (sync.session.revert.operation(params.id)?.phase ?? "idle") : "idle"}
-      data-render-phase={sessionRenderState().phase}
+    <SessionFrame
+      mobileTab={store.mobileTab}
+      sessionID={params.id}
+      historyPhase={params.id ? (sync.session.revert.operation(params.id)?.phase ?? "idle") : "idle"}
+      renderPhase={sessionRenderState().phase}
       onClick={handleFileLinkClick}
-      onMouseOver={handleFileLinkHover}
+      onHover={handleFileLinkHover}
       onContextMenu={handleFileLinkContextMenu}
-      class="relative bg-background-stronger size-full overflow-hidden flex flex-col"
-    >
-      <SessionHeader />
-      <div data-slot="session-workspace" class="flex-1 min-h-0 flex flex-col md:flex-row">
+      panelWidth={sessionPanelWidth()}
+      resizing={size.active()}
+      left={railPadLeft()}
+      right={statusPadRight()}
+      header={<SessionHeader />}
+      mobile={
         <Show when={!isDesktop() && !!params.id}>
           <Tabs value={store.mobileTab} class="h-auto" data-slot="session-mobile-tabs">
             <Tabs.List>
@@ -3699,124 +3622,73 @@ export default function Page() {
           </Tabs>
         </Show>
 
-        {/* Session panel */}
-        <div
-          ref={(el) => {
-            // Host spans the whole panel so the gap can be measured off the
-            // composer column too when the timeline mounts no marked rows.
-            contentGapHost = el
-          }}
-          data-slot="session-main-panel"
-          data-command-scope="session"
-          tabIndex={-1}
-          onPointerDown={(event) => {
-            if (event.button === 0 && !event.defaultPrevented) focusCommandScope(event.currentTarget, event.target)
-          }}
-          classList={{
-            "@container relative shrink-0 flex flex-col min-h-0 h-full bg-background-stronger flex-1 md:flex-none outline-none": true,
-            "will-change-[width]": !size.active(),
-          }}
-          style={{
-            width: sessionPanelWidth(),
-            transition: size.active() ? undefined : "width 300ms cubic-bezier(0.16, 1, 0.3, 1)",
-            "--session-inset-left": `${String(railPadLeft())}px`,
-            "--session-inset-right": `${String(statusPadRight())}px`,
-          }}
-        >
-          <div class="relative flex-1 min-h-0">
-            <div class="absolute inset-0 overflow-hidden">
-              <TimelineKeepAlive
-                activeKey={mobileChanges() ? undefined : timelineKey()}
-                sessionID={params.id}
-                enabled={platform.platform === "desktop"}
-                open={openTimelineSessions()}
-                busy={(id) => working(sync.session.status.get(id), sync.data.message[id])}
-                onRetain={(id) => sync.session.retainMessages(id)}
-              >
-                {(slot, active) => {
-                  // Also check the live route key so a stale slot cannot capture the
-                  // next route's messages while Solid propagates the switch.
-                  const ownsInputs = () => active() && sessionKey() === slot.key
-                  const userMessages = freezeTimelineInput(ownsInputs, visibleUserMessages)
-                  const navigation = freezeTimelineInput(ownsInputs, () => ({ ...navigationState }))
-                  const scroll = freezeTimelineInput(ownsInputs, () => ({ ...ui.scroll }))
-                  return (
-                    <MessageTimeline
-                      sessionID={slot.sessionID}
-                      sessionKey={slot.key}
-                      active={ownsInputs()}
-                      actions={actions}
-                      onSendQueued={composer.blocked() ? undefined : flushQueued}
-                      onEditQueued={composer.blocked() ? undefined : (id) => void editQueuedMessage(id)}
-                      onCancelQueued={composer.blocked() ? undefined : cancelQueuedMessage}
-                      onBackgroundShell={platform.remoteMode ? undefined : backgroundShell}
-                      onBackgroundTask={backgroundTask}
-                      scroll={scroll()}
-                      onResumeScroll={resumeScroll}
-                      bindViewport={bindViewport}
-                      onScheduleScrollState={scheduleScrollState}
-                      onMarkScrollGesture={markScrollGesture}
-                      onUserScroll={markUserScroll}
-                      onReadingTakeover={takeoverReading}
-                      onSelectionToPrompt={appendSelectionToPromptInput}
-                      onUserMotion={observeUserMotion}
-                      onFindNavigate={scrollToFind}
-                      onFindRelease={(reason) => {
-                        if (reason === "open" || reason === "query" || viewportIntent()?.kind === "find") {
-                          takeoverReading()
-                        }
-                      }}
-                      onHistoryScroll={(scrollTop) => {
-                        if (!scroller || viewportIntent()?.kind !== "reading") return
-                        const decision = historyEdge.observePosition({ top: scrollTop, cursor: historyCursor() })
-                        if (decision.shouldRequest && !historyInFlight() && historyMore()) {
-                          void loadEarlier().catch(fail)
-                        }
-                      }}
-                      navigationState={navigation}
-                      onNavigationSettled={finishNavigation}
-                      onNavigationFailed={failNavigation}
-                      centered={centered()}
-                      shouldAnimateMessage={(id) => ownsInputs() && consumeUserMessageAnimation(id)}
-                      userMessages={userMessages()}
-                      onReviewTurnDiff={openTurnReviewDiff}
-                      onReviewTurnAll={openTurnReviewAll}
-                      onPreviewDiffFile={previewTurnDiffFile}
-                      onRevealDiffFile={revealTurnDiffFile}
-                      onCopyDiffFilePath={copyTurnDiffFilePath}
-                      canRevealDiffFile={canRevealTurnDiffFile}
-                      anchor={anchor}
-                      onContentReady={(detail) => {
-                        if (detail.sessionKey !== sessionKey()) return
-                        const id = params.id
-                        if (!id) return
-                        markSessionProfile(
-                          id,
-                          "timeline-content-ready",
-                          `rows=${String(detail.rows)} cached=${String(detail.cached)}`,
-                        )
-                        dispatchSessionRender({ type: "content-ready", sessionID: id })
-                      }}
-                      onWarmReady={(key) => {
-                        const id = params.id
-                        if (!id || key !== sessionKey() || viewportOwnerKey !== key) return
-                        if (initialScrollFrame !== undefined) cancelAnimationFrame(initialScrollFrame)
-                        initialScrollFrame = undefined
-                        initialScrollKey = undefined
-                        clearInitialScrollDeadline()
-                        markSessionProfile(id, "warm-layout-restored", "source=validated-viewport-cache")
-                        dispatchSessionRender(
-                          { type: "warm-ready", sessionID: id, generation: initialScrollGeneration },
-                          "viewport-cache",
-                        )
-                        if (scroller) scheduleScrollState(scroller)
-                      }}
-                      onViewportTurnChange={(id) => setRailActiveMessageId(() => id)}
-                      onFirstLayout={() => setTimelineLaidOut(true)}
-                    />
-                  )
+      }
+      overlay={
+        <>
+              <TimelineOutlet
+                component={MessageTimeline}
+                target={timelineTarget()}
+                suspended={mobileChanges()}
+                actions={actions}
+                onSendQueued={composer.blocked() ? undefined : flushQueued}
+                onEditQueued={composer.blocked() ? undefined : (id) => void editQueuedMessage(id)}
+                onCancelQueued={composer.blocked() ? undefined : cancelQueuedMessage}
+                onBackgroundShell={platform.remoteMode ? undefined : backgroundShell}
+                onBackgroundTask={backgroundTask}
+                bindViewport={bindViewport}
+                onScheduleScrollState={scheduleScrollState}
+                onMarkScrollGesture={markScrollGesture}
+                onUserScroll={markUserScroll}
+                onReadingTakeover={takeoverReading}
+                onSelectionToPrompt={appendSelectionToPromptInput}
+                onUserMotion={observeUserMotion}
+                onFindNavigate={scrollToFind}
+                onFindRelease={(reason) => {
+                  if (reason === "open" || reason === "query" || viewportIntent()?.kind === "find") {
+                    takeoverReading()
+                  }
                 }}
-              </TimelineKeepAlive>
+                onHistoryScroll={(scrollTop) => {
+                  if (!scroller() || viewportIntent()?.kind !== "reading") return
+                  const decision = historyEdge.observePosition({ top: scrollTop, cursor: historyCursor() })
+                  if (decision.shouldRequest && !historyInFlight() && historyMore()) {
+                    void loadEarlier().catch(fail)
+                  }
+                }}
+                navigationState={() => ({ ...navigationState })}
+                onNavigationSettled={finishNavigation}
+                onNavigationFailed={failNavigation}
+                centered={centered()}
+                shouldAnimateMessage={consumeUserMessageAnimation}
+                userMessages={visibleUserMessages()}
+                onReviewTurnDiff={openTurnReviewDiff}
+                onReviewTurnAll={openTurnReviewAll}
+                onPreviewDiffFile={previewTurnDiffFile}
+                onRevealDiffFile={revealTurnDiffFile}
+                onCopyDiffFilePath={copyTurnDiffFilePath}
+                canRevealDiffFile={canRevealTurnDiffFile}
+                onContentReady={(detail) => {
+                  if (detail.sessionKey !== sessionKey()) return
+                  const id = params.id
+                  if (!id) return
+                  markSessionProfile(
+                    id,
+                    "timeline-content-ready",
+                    `rows=${String(detail.rows)} cached=${String(detail.cached)}`,
+                  )
+                  dispatchSessionRender({ type: "content-ready", sessionID: id })
+                }}
+                onWarmReady={(key) => {
+                  const id = params.id
+                  if (!id || key !== sessionKey() || viewportState.ownerKey !== key) return
+                  viewportState.cancelInitial()
+                  markSessionProfile(id, "warm-layout-restored", "source=validated-viewport-cache")
+                  dispatchSessionRender({ type: "warm-ready", sessionID: id, sessionKey: key }, "viewport-cache")
+                  const el = scroller()
+                  if (el) scheduleScrollState(el)
+                }}
+                onViewportTurnChange={(id) => setRailActiveMessageId(() => id)}
+              />
               <Switch>
                 <Match when={params.id}>
                   <Show when={timelineKey()}>
@@ -3858,9 +3730,36 @@ export default function Page() {
                 </Match>
               </Switch>
               <Show when={pendingSubmission()}>
-                {(entry) => <PendingSessionBanner submission={entry()} ready={timelineLaidOut()} />}
+                {(entry) => <PendingSessionBanner submission={entry()} />}
               </Show>
-            </div>
+              {/* Covers only the timeline: the composer stays mounted and visible across session switches. */}
+              <Show when={sessionRenderOverlayStatus() === "showing" || sessionRenderOverlayStatus() === "hiding"}>
+                <div
+                  data-slot="session-render-overlay"
+                  data-state={sessionRenderOverlayStatus()}
+                  data-session-id={params.id}
+                  aria-live="polite"
+                  aria-busy={sessionRenderOverlayStatus() === "showing" ? "true" : "false"}
+                  class="absolute inset-0 z-[70] flex items-center justify-center"
+                  classList={{
+                    "opacity-100 pointer-events-auto": sessionRenderOverlayStatus() === "showing",
+                    "opacity-0 pointer-events-none transition-opacity duration-75 ease-out":
+                      sessionRenderOverlayStatus() === "hiding",
+                  }}
+                  style={{
+                    background: "var(--background-stronger)",
+                  }}
+                >
+                  <div class="flex items-center gap-2 rounded-full border border-border-weak-base bg-background-stronger px-3 py-2 text-12-medium text-text-weak shadow-sm">
+                    <Spinner class="size-4" />
+                    <span>{language.t("session.messages.loading")}</span>
+                  </div>
+                </div>
+              </Show>
+        </>
+      }
+      floats={
+        <>
             {/* New sessions also need the task picker before their first message. */}
             <Show when={platform.platform === "desktop"}>
               <SessionStatusFloat
@@ -3919,9 +3818,12 @@ export default function Page() {
                 onVerifierModelChange={updateVerifierModel}
               />
             </Show>
-          </div>
-
+        </>
+      }
+      composer={
+        <>
           <SessionComposerRegion
+            backgroundShellHost={contentGapHost()}
             state={composer}
             ready={messagesReady()}
             centered={centered()}
@@ -4006,29 +3908,6 @@ export default function Page() {
             }}
           />
 
-          <Show when={sessionRenderOverlayStatus() === "showing" || sessionRenderOverlayStatus() === "hiding"}>
-            <div
-              data-slot="session-render-overlay"
-              data-state={sessionRenderOverlayStatus()}
-              data-session-id={params.id}
-              aria-live="polite"
-              aria-busy={sessionRenderOverlayStatus() === "showing" ? "true" : "false"}
-              class="absolute inset-0 z-[70] flex items-center justify-center"
-              classList={{
-                "opacity-100 pointer-events-auto": sessionRenderOverlayStatus() === "showing",
-                "opacity-0 pointer-events-none transition-opacity duration-75 ease-out":
-                  sessionRenderOverlayStatus() === "hiding",
-              }}
-              style={{
-                background: "var(--background-stronger)",
-              }}
-            >
-              <div class="flex items-center gap-2 rounded-full border border-border-weak-base bg-background-stronger px-3 py-2 text-12-medium text-text-weak shadow-sm">
-                <Spinner class="size-4" />
-                <span>{language.t("session.messages.loading")}</span>
-              </div>
-            </div>
-          </Show>
 
           <Show when={desktopWidePanelOpen()}>
             <div onPointerDown={() => size.start()}>
@@ -4044,9 +3923,11 @@ export default function Page() {
               />
             </div>
           </Show>
-        </div>
-
+        </>
+      }
+      side={
         <SessionSidePanel
+          isDesktop={isDesktop}
           canReview={canReview}
           draftReviewPanel={() => (
             <DraftWorkspaceReview
@@ -4068,8 +3949,9 @@ export default function Page() {
           focusReviewDiff={focusReviewDiff}
           size={size}
         />
-      </div>
-
+      }
+      footer={
+        <>
       <Show when={!platform.remoteMode}>
         <TerminalPanel />
       </Show>
@@ -4130,6 +4012,8 @@ export default function Page() {
           </DropdownMenu.Content>
         </DropdownMenu.Portal>
       </DropdownMenu>
-    </div>
+        </>
+      }
+    />
   )
 }

@@ -81,6 +81,7 @@ export const dict = {
   "ui.messagePart.reasoning.thought": "思考完成",
 
   "ui.messagePart.questions.dismissed": "問題已略過",
+  "ui.messagePart.questions.timedOut": "已逾時",
   "ui.messagePart.compaction": "工作階段已壓縮",
   "ui.messagePart.context.read.one": "{{count}} 次讀取",
   "ui.messagePart.context.read.other": "{{count}} 次讀取",
@@ -111,6 +112,8 @@ export const dict = {
   "ui.imagePreview.zoomOut": "縮小",
   "ui.imagePreview.reset": "重設縮放",
   "ui.imagePreview.save": "儲存",
+  "ui.imagePreview.previous": "上一張圖片",
+  "ui.imagePreview.next": "下一張圖片",
   "ui.scrollView.ariaLabel": "可捲動內容",
 
   "ui.tool.read": "讀取",

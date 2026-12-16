@@ -9,6 +9,7 @@ import { assertExternalDirectoryEffect } from "./external-directory"
 import { Config } from "@/config/config"
 import { externalTurnFailure, pickModel, resolveExternalCli } from "./external-cli"
 import { registerAdvisorIntervention } from "./advisor-intervention"
+import { askConsult, ConsultModeSchema, frameConsult, type ConsultMode } from "./consult-permission"
 import { attachExternalTranscript, type TranscriptItem } from "@/session/external"
 import * as Log from "@opencode-ai/core/util/log"
 
@@ -21,9 +22,16 @@ const METADATA_THROTTLE_MS = 120
 const MAX_TRANSCRIPT_ITEMS = 80
 const MAX_TRANSCRIPT_TEXT = 8_000
 
-const READ_ONLY_TOOLS = "Read,Grep,Glob,LS"
+const readOnlyTools = "Read,Grep,Glob,LS"
+
+function claudePermissions(mode: ConsultMode) {
+  return mode === "workspace-write"
+    ? { permissionMode: "acceptEdits", tools: `${readOnlyTools},Edit,Write` }
+    : { permissionMode: "dontAsk", tools: readOnlyTools }
+}
 
 export const Parameters = Schema.Struct({
+  permission_mode: ConsultModeSchema,
   prompt: Schema.String.annotate({
     description:
       "Self-contained consultation prompt for Claude. Include goal, absolute paths, constraints, and the exact form of answer you need. Claude cannot see this conversation.",
@@ -46,33 +54,41 @@ export type ClaudeExecBuildInput = {
   prompt: string
   workingDirectory: string
   model?: string
+  mode?: ConsultMode
 }
 
-export function buildClaudeResumeArgs(input: {
-  sessionId: string
-  prompt: string
-  workingDirectory: string
-  model?: string
-}): string[] {
+function buildClaudeArgs(input: ClaudeExecBuildInput & { sessionId?: string }): string[] {
+  const mode = input.mode ?? "read-only"
+  const { permissionMode, tools } = claudePermissions(mode)
+  // Current Claude CLI requires --verbose for stream-json print mode.
+  // Help can omit flags and can exit successfully even with unknown options.
+  // Pass every restriction and let the startup parser reject incompatible CLIs.
   const args = [
     "-p",
     "--verbose",
     "--output-format",
     "stream-json",
     "--permission-mode",
-    "dontAsk",
+    permissionMode,
+    "--permission-prompts",
+    "none",
     "--safe-mode",
+    "--restricted",
+    "--strict-mcp-config",
     "--tools",
-    READ_ONLY_TOOLS,
+    tools,
     "--add-dir",
     input.workingDirectory,
-    "--resume",
-    input.sessionId,
   ]
+  if (input.sessionId) args.push("--resume", input.sessionId)
   if (input.model?.trim()) args.push("--model", input.model.trim())
   // `--add-dir` / `--tools` are variadic; `--` keeps the prompt from being eaten.
-  args.push("--", input.prompt)
+  args.push("--", frameConsult(input.prompt, mode))
   return args
+}
+
+export function buildClaudeResumeArgs(input: ClaudeExecBuildInput & { sessionId: string }): string[] {
+  return buildClaudeArgs(input)
 }
 
 export type ClaudeTranscriptItem = {
@@ -97,39 +113,8 @@ export type ClaudeLiveState = {
   preview?: string
 }
 
-/** Build argv for a read-only one-shot `claude -p` consult (shared with tests). */
 export function buildClaudeExecArgs(input: ClaudeExecBuildInput): string[] {
-  const framed = [
-    "You are an external advisor consulted by OpenCode.",
-    "Operate read-only: do not attempt to modify files.",
-    "Return analysis, risks, alternatives, and concrete recommendations.",
-    "Be concise and structured.",
-    "",
-    "Consultation request:",
-    input.prompt,
-  ].join("\n")
-
-  // `--verbose` is required by current Claude CLI for `-p --output-format stream-json`.
-  const args = [
-    "-p",
-    "--verbose",
-    "--output-format",
-    "stream-json",
-    "--permission-mode",
-    "dontAsk",
-    "--safe-mode",
-    "--tools",
-    READ_ONLY_TOOLS,
-    "--add-dir",
-    input.workingDirectory,
-  ]
-  if (input.model?.trim()) {
-    args.push("--model", input.model.trim())
-  }
-  // `--add-dir` / `--tools` are variadic; without `--` the prompt is parsed as
-  // another directory and `claude -p` exits with "Input must be provided...".
-  args.push("--", framed)
-  return args
+  return buildClaudeArgs(input)
 }
 
 export type ClaudeJsonlParseResult = {
@@ -315,6 +300,32 @@ export function resolveTimeoutMs(value: number | undefined): number {
   return Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.floor(value)))
 }
 
+export function claudeTurnFailure(
+  parsed: ClaudeJsonlParseResult,
+  result: { exit: { code: number | null }; stdout: string; stderr: string },
+) {
+  if (result.exit.code !== 0 && !parsed.sessionId) {
+    const optionError =
+      /\b(?:(?:unknown|unrecognized|unsupported|invalid) (?:cli )?(?:option|flag|argument|value|choice)|is invalid|not supported|allowed choices)\b/i
+    const requiredFlag =
+      /(?:^|[^\w-])--(?:safe-mode|restricted|strict-mcp-config|tools|permission-mode|permission-prompts|add-dir|output-format|verbose|resume)(?![\w-])/
+    const rejection = stripAnsi([parsed.error, result.stderr, result.stdout].join("\n"))
+      .split(/\r?\n/)
+      .find((line) => optionError.test(line) && requiredFlag.test(line))
+    if (rejection) {
+      return `Claude Code rejected a required consultation option (exit ${result.exit.code}): ${clip(rejection.trim(), 1000)}. Update Claude Code or configure a compatible executable in Settings > External agents.`
+    }
+  }
+  return externalTurnFailure({
+    advisor: "Claude",
+    exitCode: result.exit.code,
+    completed: parsed.completed,
+    error: parsed.error,
+    answer: parsed.finalResponse,
+    stderr: result.stderr,
+  })
+}
+
 export const ClaudeConsultTool = Tool.define(
   "claude_consult",
   Effect.gen(function* () {
@@ -334,15 +345,19 @@ export const ClaudeConsultTool = Tool.define(
           const model = pickModel(params.model, runtime.model)
           log.info("runtime resolved advisor=claude binary=" + bin + " home=" + runtime.home)
 
-          yield* ctx.ask({
-            permission: "claude_consult",
-            patterns: [workingDirectory],
-            always: ["*"],
-            metadata: {
-              working_directory: workingDirectory,
-              model,
-              prompt_preview: params.prompt.slice(0, 200),
-            },
+          const mode = params.permission_mode ?? "read-only"
+          const enforcement = "tools"
+          const { permissionMode, tools } = claudePermissions(mode)
+          log.info("authorizing Claude consultation", {
+            cwd: workingDirectory,
+            mode,
+            enforcement,
+            permissionMode,
+            tools,
+          })
+          yield* askConsult(ctx, "claude", workingDirectory, mode, enforcement, {
+            model,
+            prompt_preview: params.prompt.slice(0, 200),
           })
 
           yield* assertExternalDirectoryEffect(ctx, workingDirectory, { kind: "directory" })
@@ -357,6 +372,7 @@ export const ClaudeConsultTool = Tool.define(
             prompt,
             workingDirectory,
             model,
+            mode,
           })
 
           const live = createClaudeLiveState()
@@ -371,14 +387,16 @@ export const ClaudeConsultTool = Tool.define(
               yield* ctx.metadata({
                 title: live.preview
                   ? `Claude: ${clip(live.preview, 80).replace(/\s+/g, " ")}`
-                  : "Consulting Claude (read-only)",
+                  : `Consulting Claude (${mode})`,
                 metadata: {
                   bin,
                   working_directory: workingDirectory,
                   model,
                   timeout_ms: timeoutMs,
-                  tools: READ_ONLY_TOOLS,
-                  permission_mode: "dontAsk",
+                  tools,
+                  permission_mode: mode,
+                  enforcement,
+                  cli_permission_mode: permissionMode,
                   safe_mode: true,
                   prompt,
                   session_id: live.sessionId,
@@ -428,14 +446,16 @@ export const ClaudeConsultTool = Tool.define(
                   flags: terminatorAt >= 0 ? runArgs.slice(0, terminatorAt) : runArgs,
                   promptLength: terminatorAt >= 0 ? (runArgs[terminatorAt + 1]?.length ?? 0) : 0,
                 })
-                const handle = yield* spawner.spawn(
-                  ChildProcess.make(bin, runArgs, {
-                    cwd: workingDirectory,
-                    extendEnv: true,
-                    env: runtime.env,
-                    stdin: "ignore",
-                  }),
-                )
+                const handle = yield* spawner
+                  .spawn(
+                    ChildProcess.make(bin, runArgs, {
+                      cwd: workingDirectory,
+                      extendEnv: true,
+                      env: runtime.env,
+                      stdin: "ignore",
+                    }),
+                  )
+                  .pipe(Effect.mapError((error) => new Error(`Could not start Claude Code (${bin}): ${error.message}`)))
 
                 let stdout = ""
                 let stderr = ""
@@ -531,14 +551,7 @@ export const ClaudeConsultTool = Tool.define(
           let costUsd = live.costUsd ?? parsed.costUsd
           let durationMs = live.durationMs ?? parsed.durationMs
           let transcript = live.transcript.length ? live.transcript : parsed.transcript
-          const failure = externalTurnFailure({
-            advisor: "Claude",
-            exitCode,
-            completed: parsed.completed,
-            error: parsed.error,
-            answer: parsed.finalResponse,
-            stderr: result.stderr,
-          })
+          const failure = claudeTurnFailure(parsed, result)
           log.info("turn validated advisor=claude success=" + !failure + " exit=" + exitCode)
           if (failure) throw new Error(failure)
           let body = parsed.finalResponse
@@ -570,6 +583,7 @@ export const ClaudeConsultTool = Tool.define(
                 buildClaudeResumeArgs({
                   sessionId,
                   prompt: command.message,
+                  mode,
                   workingDirectory,
                   model,
                 }),
@@ -582,14 +596,7 @@ export const ClaudeConsultTool = Tool.define(
             if (next.exit.kind === "timeout") throw new Error(`Claude consultation timed out after ${timeoutMs}ms`)
             const nextParsed = parseClaudeJsonl(next.stdout)
             const nextBody = nextParsed.finalResponse
-            const nextError = externalTurnFailure({
-              advisor: "Claude",
-              exitCode: next.exit.code,
-              completed: nextParsed.completed,
-              error: nextParsed.error,
-              answer: nextBody,
-              stderr: next.stderr,
-            })
+            const nextError = claudeTurnFailure(nextParsed, next)
             log.info("followup validated advisor=claude success=" + !nextError + " exit=" + next.exit.code)
             if (nextError) {
               upsertTranscript(live, {
@@ -641,8 +648,9 @@ export const ClaudeConsultTool = Tool.define(
 
           const header = [
             "<claude_consult>",
-            "tools: read-only",
-            "permission_mode: dontAsk",
+            `tools: ${tools}`,
+            `permission_mode: ${mode}`,
+            `cli_permission_mode: ${permissionMode}`,
             "safe_mode: true",
             `working_directory: ${workingDirectory}`,
             sessionId ? `session_id: ${sessionId}` : undefined,
@@ -655,11 +663,13 @@ export const ClaudeConsultTool = Tool.define(
             .join("\n")
 
           return {
-            title: "Claude consult (read-only)",
+            title: `Claude consult (${mode})`,
             output: `${header}\n\n${body}`,
             metadata: {
-              tools: READ_ONLY_TOOLS,
-              permission_mode: "dontAsk" as const,
+              tools,
+              permission_mode: mode,
+              enforcement,
+              cli_permission_mode: permissionMode,
               safe_mode: true,
               working_directory: workingDirectory,
               prompt,

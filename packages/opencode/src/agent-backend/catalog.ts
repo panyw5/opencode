@@ -13,7 +13,7 @@ export type AdapterRecipe = {
   releases: AdapterRelease[]
 }
 
-// Reviewed, append-only releases. Never install a package/version supplied by a project or registry response.
+// Fixed packages, launch recipes and reviewed pins. Only explicit latest requests may resolve a new version.
 export const adapterCatalog: AdapterRecipe[] = [
   {
     advisor: "claude",

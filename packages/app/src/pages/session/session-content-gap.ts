@@ -19,8 +19,10 @@ export function createSessionContentGap(
   const [gap, setGap] = createSignal<SessionContentGap>({ left: 0, right: 0, measured: false })
   let row: HTMLElement | undefined
   let frame: number | undefined
+  let disposed = false
 
   const scheduleMeasure = () => {
+    if (disposed) return
     if (typeof requestAnimationFrame !== "function") {
       measure()
       return
@@ -38,36 +40,49 @@ export function createSessionContentGap(
     frame = undefined
   }
 
+  const releaseRow = () => {
+    if (row) rowObserver.unobserve(row)
+    row = undefined
+  }
+
   const rowObserver = new ResizeObserver(() => scheduleMeasure())
   const hostObserver = new ResizeObserver(() => scheduleMeasure())
-  const mutations = new MutationObserver(() => scheduleMeasure())
+  const mutations = new MutationObserver((records) => {
+    // Streaming edits inside a column leave its position alone. ResizeObserver
+    // still reports geometry changes, and replacing the column schedules a scan.
+    if (frame !== undefined) return
+    if (row?.isConnected && records.every(({ target }) => target instanceof Element && target.closest(selector))) return
+    scheduleMeasure()
+  })
 
   function measure() {
+    if (disposed) return
     const el = host()
     if (!el || !el.isConnected) return
-    if (row && (!row.isConnected || row.getBoundingClientRect().width === 0)) row = undefined
+    // Reading a descendant of a content-visibility:hidden timeline forces
+    // layout of the whole background conversation, including large formulas.
+    const hidden = '[data-slot="timeline-keepalive-slot"][data-active="false"]'
+    if (row?.closest(hidden)) releaseRow()
+    const box = el.getBoundingClientRect()
+    if (box.width === 0) return
+    let rect = row?.isConnected ? row.getBoundingClientRect() : undefined
     // Virtualized scrolling constantly swaps which row is first in the DOM, so
     // re-pick the first *rendered* match whenever the tracked row goes away.
-    let target = row
-    if (!target) {
+    if (!rect?.width) {
+      releaseRow()
       for (const candidate of el.querySelectorAll<HTMLElement>(selector)) {
-        if (candidate.getBoundingClientRect().width > 0) {
-          target = candidate
-          break
-        }
+        if (candidate.closest(hidden)) continue
+        rect = candidate.getBoundingClientRect()
+        if (!rect.width) continue
+        row = candidate
+        rowObserver.observe(row)
+        break
       }
     }
-    if (target !== row) {
-      if (row) rowObserver.unobserve(row)
-      row = target
-      if (row) rowObserver.observe(row)
-    }
-    const box = el.getBoundingClientRect()
-    if (!target) {
+    if (!row || !rect) {
       setGap((prev) => (prev.measured ? { left: 0, right: 0, measured: false } : prev))
       return
     }
-    const rect = target.getBoundingClientRect()
     const left = Math.max(0, rect.left - box.left)
     const right = Math.max(0, box.right - rect.right)
     setGap((prev) => {
@@ -81,20 +96,28 @@ export function createSessionContentGap(
     const el = host()
     if (!el) return
     hostObserver.observe(el)
-    mutations.observe(el, { childList: true, subtree: true })
+    mutations.observe(el, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-timeline-active"],
+    })
     scheduleMeasure()
     onCleanup(() => {
       cancelScheduled()
       hostObserver.unobserve(el)
       mutations.disconnect()
+      releaseRow()
     })
   })
 
   onCleanup(() => {
+    disposed = true
     cancelScheduled()
     hostObserver.disconnect()
     rowObserver.disconnect()
     mutations.disconnect()
+    row = undefined
   })
 
   return gap

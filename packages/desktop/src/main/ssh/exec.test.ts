@@ -4,7 +4,17 @@ import { existsSync } from "fs"
 import os from "os"
 import path from "path"
 import type { SshTarget } from "./exec"
-import { parseDirectoryListing, parseSshTarget, remotePath, shellEscape, sshArgs, sshDestination } from "./exec"
+import {
+  parseDirectoryListing,
+  parseSshTarget,
+  remotePath,
+  shellEscape,
+  sshArgs,
+  normalizeSshOptions,
+  sshDestination,
+  sshMultiplexArgs,
+  withServerOptions,
+} from "./exec"
 
 describe("parseSshTarget", () => {
   test("parses user@host:port", () => {
@@ -67,6 +77,8 @@ describe("sshArgs", () => {
       "ServerAliveInterval=15",
       "-o",
       "ServerAliveCountMax=4",
+      "-o",
+      "StrictHostKeyChecking=accept-new",
       "--",
       "amy@host",
       "printf ok",
@@ -153,5 +165,53 @@ describe("sshDestination", () => {
   test("joins user and host", () => {
     expect(sshDestination(parseSshTarget("amy@host:22") as SshTarget)).toBe("amy@host")
     expect(sshDestination(parseSshTarget("host") as SshTarget)).toBe("host")
+  })
+})
+
+describe("identity file", () => {
+  test("adds -i and IdentitiesOnly before the destination", () => {
+    const target = withServerOptions(parseSshTarget("amy@host:2222") as SshTarget, { identityFile: "/keys/id" })
+    const args = sshArgs(target, null)
+    const i = args.indexOf("-i")
+    expect(args.slice(i, i + 4)).toEqual(["-i", "/keys/id", "-o", "IdentitiesOnly=yes"])
+    expect(i).toBeLessThan(args.indexOf("--"))
+  })
+
+  test("blank identity leaves target unchanged", () => {
+    const target = parseSshTarget("host") as SshTarget
+    expect(withServerOptions(target, { identityFile: "  " })).toEqual(target)
+  })
+})
+
+describe("extra ssh options", () => {
+  test("normalizes Key=Value, -oKey=Value and -o Key=Value", () => {
+    expect(normalizeSshOptions("IPQoS=none -oCompression=yes -o ProxyJump=bastion")).toEqual([
+      "IPQoS=none",
+      "Compression=yes",
+      "ProxyJump=bastion",
+    ])
+    expect(normalizeSshOptions(["IPQoS=none", " "])).toEqual(["IPQoS=none"])
+  })
+
+  test("rejects tokens that are not Key=Value", () => {
+    expect(() => normalizeSshOptions("IPQoS")).toThrow(/IPQoS/)
+    expect(() => normalizeSshOptions("-o")).toThrow(/Invalid SSH option/)
+    expect(() => normalizeSshOptions("-p=22")).toThrow(/-p=22/)
+  })
+
+  test("user options come first so they override built-in defaults", () => {
+    const target = withServerOptions(parseSshTarget("host") as SshTarget, {
+      sshOptions: ["IPQoS=none", "ServerAliveInterval=60"],
+    })
+    const args = sshArgs(target, null)
+    expect(args.slice(0, 4)).toEqual(["-o", "IPQoS=none", "-o", "ServerAliveInterval=60"])
+    expect(args.indexOf("ServerAliveInterval=60")).toBeLessThan(args.indexOf("ServerAliveInterval=15"))
+  })
+
+  test("control path changes when options change", () => {
+    const base = parseSshTarget("host") as SshTarget
+    const path = (target: SshTarget) => sshMultiplexArgs(target).find((arg) => arg.startsWith("ControlPath="))
+    expect(path(base)).toMatch(/%C$/)
+    expect(path(withServerOptions(base, { sshOptions: ["IPQoS=none"] }))).not.toBe(path(base))
   })
 })

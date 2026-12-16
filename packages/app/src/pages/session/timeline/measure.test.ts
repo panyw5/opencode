@@ -7,6 +7,7 @@ import {
   captureViewportAnchor,
   heightFromResizeObserverEntry,
   partMeasurementKey,
+  restoreTabPosition,
   restoreViewportAnchor,
   restoreVirtualViewportAnchor,
   rowContentVersion,
@@ -25,6 +26,29 @@ import {
   virtualRowOverflow,
   virtualViewportAnchorCorrection,
 } from "./measure"
+
+test("a remounted tab keeps its row offset through the first width measurement", () => {
+  const saved = { top: 7000, anchor: { key: "row", offset: -100 } }
+  const { top, anchor } = restoreTabPosition(saved, (key) => ({ key, start: 9409, size: 180 }), 10000)
+  const root = { scrollTop: top }
+  expect(root.scrollTop).toBe(9509)
+  expect(anchor).toBeDefined()
+  root.scrollTop += virtualViewportAnchorCorrection({
+    root,
+    anchor: anchor!,
+    itemByKey: (key) => ({ key, start: 6900, size: 180 }),
+    userScrollDelta: 0,
+  })
+  expect(root.scrollTop).toBe(7000)
+})
+
+test("a missing tab anchor falls back to the saved scroll position, including zero", () => {
+  expect(restoreTabPosition({ top: 320, anchor: { key: "gone", offset: -4 } }, () => undefined, 900)).toEqual({
+    top: 320,
+  })
+  expect(restoreTabPosition({ top: 0 }, () => undefined, 900)).toEqual({ top: 0 })
+  expect(restoreTabPosition({ top: 320 }, () => undefined, 200)).toEqual({ top: 200 })
+})
 
 test("observer samples refresh only when metadata is stale and reject invalid sizes", () => {
   let reads = 0
@@ -1029,4 +1053,32 @@ test("diagram metadata changes invalidate its row measurement", () => {
     state: { ...part.state, metadata: { diagram: { id: "dg_second", syntax: "mermaid", title: "Flow" } } },
   } as ToolPart
   expect(partMeasurementKey(changed)).not.toBe(partMeasurementKey(part))
+})
+
+test("present_file group measurement key tracks item order, count and group caption", () => {
+  const item = (id: string, caption?: string) => ({ artifactID: id, mime: "image/png", filename: `${id}.png`, caption })
+  const part = (presentations: unknown[], caption?: string) =>
+    ({
+      id: "prt_group",
+      sessionID: "ses_test",
+      messageID: "msg_test",
+      type: "tool",
+      tool: "present_file",
+      callID: "call_group",
+      state: {
+        status: "completed",
+        input: {},
+        output: "presented",
+        title: "2 images",
+        metadata: { presentation: presentations[0], presentations, layout: "row", caption },
+        time: { start: 1, end: 2 },
+      },
+    }) as unknown as ToolPart
+  const base = partMeasurementKey(part([item("a"), item("b")]))
+  expect(base).toContain(":group:row:")
+  expect(partMeasurementKey(part([item("b"), item("a")]))).not.toBe(base)
+  expect(partMeasurementKey(part([item("a"), item("b"), item("c")]))).not.toBe(base)
+  expect(partMeasurementKey(part([item("a"), item("b")], "caption"))).not.toBe(base)
+  expect(partMeasurementKey(part([item("a", "x"), item("b")]))).not.toBe(base)
+  expect(partMeasurementKey(part([item("a"), item("b")]))).toBe(base)
 })

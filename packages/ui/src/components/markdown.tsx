@@ -4,6 +4,7 @@ import { sanitizeMarkdown } from "./markdown-sanitize"
 import morphdom from "morphdom"
 import { checksum } from "@opencode-ai/core/util/encode"
 import { renderStreaming, type StreamRenderState } from "./markdown-stream"
+import { createMarkdownFade } from "./markdown-fade"
 import { markdownHtmlCache as cache, markdownRendererScope, renderMarkdownWithFallback } from "./markdown-cache"
 import { applyResolvedIcon, readDocumentIconPack, refreshDomIcons, resolveIcon, type IconName } from "./icon"
 import { chooseIconName } from "./file-icon"
@@ -930,6 +931,49 @@ function stable(el: Element) {
 
 const markdownEnhancementSelector = '[data-slot="markdown-copy-button"],[data-slot="markdown-expand-button"]'
 
+const mathViewportSelector = ':scope > [data-component="markdown-math"] > [data-slot="markdown-math-viewport"]'
+
+export function markdownMathVisibilityTargets(root: HTMLElement, htmlLength: number) {
+  // KaTeX expands each formula into HTML and MathML. Keep short renders and
+  // messages with only a few standalone formulas on the normal layout path.
+  if (htmlLength < 64 * 1024) return []
+  const viewports = root.querySelectorAll<HTMLElement>(mathViewportSelector)
+  return viewports.length >= 12 ? Array.from(viewports) : []
+}
+
+function observeMarkdownMathVisibility(root: HTMLElement, htmlLength: number) {
+  if (typeof ResizeObserver === "undefined" || typeof CSS === "undefined") return undefined
+  if (!CSS.supports("content-visibility", "auto") || !CSS.supports("contain-intrinsic-block-size", "auto 0px")) {
+    return undefined
+  }
+  const pending = new Set(markdownMathVisibilityTargets(root, htmlLength))
+  if (pending.size === 0) return undefined
+
+  root.dataset.markdownMathVisibility = "measure"
+  let frame: number | undefined
+  const observer = new ResizeObserver((entries) => {
+    for (const { target, contentRect } of entries) {
+      if (!(target instanceof HTMLElement) || contentRect.width <= 0 || contentRect.height <= 0) continue
+      observer.unobserve(target)
+      pending.delete(target)
+    }
+    if (pending.size || frame !== undefined) return
+    // Changing containment can resize the observed parent timeline row.
+    // Commit after this delivery cycle, before the next layout pass.
+    frame = requestAnimationFrame(() => {
+      frame = undefined
+      root.dataset.markdownMathVisibility = "auto"
+    })
+  })
+  for (const viewport of pending) observer.observe(viewport)
+
+  return () => {
+    observer.disconnect()
+    if (frame !== undefined) cancelAnimationFrame(frame)
+    delete root.dataset.markdownMathVisibility
+  }
+}
+
 function markdownNodeEqual(current: Node, incoming: Node) {
   if (current.isEqualNode(incoming)) return true
   if (!(current instanceof Element) || !(incoming instanceof Element)) return false
@@ -1244,6 +1288,7 @@ export function Markdown(
 
   let cancelCopySetup: (() => void) | undefined
   let copyCleanup: (() => void) | undefined
+  let mathVisibilityCleanup: (() => void) | undefined
   let live = true
   let domMathMode: "full" | "defer" | undefined
   let enhancedHtml: string | undefined
@@ -1270,6 +1315,7 @@ export function Markdown(
 
   onCleanup(() => {
     live = false
+    mathVisibilityCleanup?.()
     if (info.streaming) {
       console.debug(`[markdown] cleanup key=${info.key || "none"} text=${String(info.text)}`)
     }
@@ -1364,11 +1410,17 @@ export function Markdown(
     local.onStage?.(id, next)
   })
 
+  let fade: ReturnType<typeof createMarkdownFade> | undefined
   onCleanup(() => {
+    fade?.clear()
     local.onStage?.(key(), undefined)
   })
 
   createEffect(() => {
+    if (fade && (!active() || !local.streaming)) {
+      fade.clear()
+      fade = undefined
+    }
     if (!active()) return
     const container = root()
     const rendered = html()
@@ -1385,10 +1437,23 @@ export function Markdown(
       stage: stage(),
     })
 
+    const isStreaming = local.streaming
+    const resetMathVisibility = () => {
+      mathVisibilityCleanup?.()
+      mathVisibilityCleanup = undefined
+    }
+    const updateMathVisibility = () => {
+      if (!content || isStreaming || local.plain || html.loading || rendered?.fallback || stage() !== "full") return
+      mathVisibilityCleanup ??= observeMarkdownMathVisibility(container, content.length)
+    }
+    if (isStreaming || local.plain) resetMathVisibility()
+
     if (!content) {
+      fade?.clear()
       const afterDomUpdate = container.childNodes.length
         ? beginMarkdownDomUpdate(container, local.onBeforeDomUpdate)
         : undefined
+      resetMathVisibility()
       container.innerHTML = ""
       delete container.dataset.html
       if (!html.loading) container.dataset.markdownRenderedStage = stage()
@@ -1399,16 +1464,24 @@ export function Markdown(
 
     if (container.dataset.html === content) {
       if (!html.loading) container.dataset.markdownRenderedStage = stage()
+      updateMathVisibility()
       return
     }
 
     const next = untrack(labels)
     const fileLinks = local.fileLinks !== false
     const prevHtml = container.dataset.html ?? ""
-    const isStreaming = local.streaming
     const chunked = local.chunked
     const upgrading = !isStreaming && domMathMode === "defer" && src()?.math === "full"
-    const pane = !local.onBeforeDomUpdate && (isStreaming || upgrading) ? view(container) : null
+    // Virtualized timelines own their anchors and all viewport corrections.
+    const pane =
+      !local.onBeforeDomUpdate && (isStreaming || upgrading) && !container.closest("[data-timeline-row]")
+        ? view(container)
+        : null
+    const reveal =
+      isStreaming && prevHtml && !rendered?.fallback && container.closest('[data-component="text-part"]')
+        ? (fade ??= createMarkdownFade()).capture(container)
+        : undefined
     const before = isStreaming || upgrading ? snap(pane) : undefined
     const upgradeHeight = upgrading && pane ? container.offsetHeight : 0
     const upgradeBox = upgrading && pane ? container.getBoundingClientRect() : undefined
@@ -1417,6 +1490,7 @@ export function Markdown(
     let afterDomUpdate: (() => void) | undefined
     const beforeDomUpdate = () => {
       afterDomUpdate = beginMarkdownDomUpdate(container, local.onBeforeDomUpdate)
+      resetMathVisibility()
       if (local.anchorBlocks) {
         console.debug(
           `[markdown] anchored commit begin key=${local.cacheKey ?? "none"} stage=${stage()} text=${local.text.length}`,
@@ -1441,6 +1515,8 @@ export function Markdown(
       container.dataset.html = content
       container.dataset.markdownRenderedStage = stage()
       afterDomUpdate?.()
+      reveal?.()
+      updateMathVisibility()
       if (local.anchorBlocks) {
         console.debug(`[markdown] anchored commit end key=${local.cacheKey ?? "none"} stage=${stage()} mode=${mode}`)
       }

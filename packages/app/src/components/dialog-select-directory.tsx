@@ -14,6 +14,8 @@ interface DialogSelectDirectoryProps {
   title?: string
   multiple?: boolean
   domain?: DomainId
+  /** Browse this SSH target even when it is not the active connection */
+  remoteTarget?: string
   onSelect: (result: string | string[] | null) => void
 }
 
@@ -172,6 +174,7 @@ export function DialogSelectDirectory(props: DialogSelectDirectoryProps) {
   // When the active connection is an SSH server, browsing and validation run
   // on the remote host via the desktop SSH bridge instead of the local FS.
   const remote = createMemo(() => {
+    if (props.remoteTarget) return { target: props.remoteTarget }
     const conn = server.current
     if (conn && conn.type === "ssh") return { target: conn.host }
     return undefined

@@ -1,3 +1,13 @@
+[data-component="markdown"] ::highlight(stream-start) {
+  color: color-mix(in srgb, var(--markdown-text, var(--text-base)) 35%, transparent);
+}
+[data-component="markdown"] ::highlight(stream-middle) {
+  color: color-mix(in srgb, var(--markdown-text, var(--text-base)) 65%, transparent);
+}
+[data-component="markdown"] ::highlight(stream-end) {
+  color: color-mix(in srgb, var(--markdown-text, var(--text-base)) 87%, transparent);
+}
+
 [data-component="markdown"] {
   /* Reset & Base Typography */
   min-width: 0;
@@ -249,6 +259,14 @@
     max-width: 100%;
     margin-top: 1rem;
     margin-bottom: 1rem;
+  }
+
+  &[data-markdown-math-visibility] > [data-component="markdown-math"] > [data-slot="markdown-math-viewport"] {
+    contain-intrinsic-block-size: auto 0px;
+  }
+
+  &[data-markdown-math-visibility="auto"] > [data-component="markdown-math"] > [data-slot="markdown-math-viewport"] {
+    content-visibility: auto;
   }
 
   [data-slot="markdown-math-viewport"] {

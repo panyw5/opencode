@@ -18,14 +18,17 @@ import { SessionCompaction } from "@/session/compaction"
 import { MessageV2 } from "@/session/message-v2"
 import { SessionPrompt } from "@/session/prompt"
 import { SessionChannel } from "@/agent-backend/channel"
+import { AcpChannelError } from "@/agent-backend/channel-error"
 import { ChannelUpdateInput } from "@/session/channel-schema"
 import { setContextLocale } from "@/session/context-locale"
 import { parseUILocale, UI_LOCALE_HEADER } from "@opencode-ai/core/locale"
 import { SessionInput } from "@/session/input"
 import { SessionRevert } from "@/session/revert"
 import { SessionRunState } from "@/session/run-state"
-import { SessionQueuedMessage } from "@/session/queued-message"
 import { SessionStatus } from "@/session/status"
+import * as RunOwner from "@/session/run-owner"
+import * as RunSubmission from "@/session/run-submission"
+import * as RunMonitor from "@/session/run-monitor"
 import { SessionTransfer } from "@/session/transfer"
 import { makeExternalSessions } from "@/session/external"
 import { InstanceState } from "@/effect/instance-state"
@@ -277,6 +280,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
 
     const status = Effect.fn("SessionHttpApi.status")(function* () {
       const directory = yield* InstanceState.directory
+      const view = yield* statusSvc.list()
       const parentIDs = Database.use((db) =>
         db
           .select({ id: SessionTable.id })
@@ -337,7 +341,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           const row = latest
           const running = row?.alive === true && (row.state === "running" || row.state === "stopping")
           const next = { type: running ? ("busy" as const) : ("idle" as const) }
-          const current = yield* statusSvc.get(SessionID.make(workerID))
+          const current = view.get(SessionID.make(workerID)) ?? { type: "idle" }
           if (current.type === next.type) continue
           log.info("math worker status recovered from detached process snapshot", {
             parentSessionID: parent.id,
@@ -348,11 +352,30 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
             previous: current.type,
             next: next.type,
           })
-          yield* statusSvc.set(SessionID.make(workerID), next)
+          if (running) view.set(SessionID.make(workerID), next)
+          else view.delete(SessionID.make(workerID))
         }
       }
       log.info("math worker status recovery finish", { directory, parents: parents.length, workers: workerCount })
-      return Object.fromEntries(yield* statusSvc.list())
+      // Only a snapshot tied to an active run can supply execution details.
+      for (const [sessionID, status] of view) {
+        if (!status.execution) continue
+        view.set(sessionID, { ...status, execution: undefined })
+      }
+      for (const { sessionID, ownerID, kind, status } of RunOwner.runningStatusIn(
+        yield* InstanceState.context,
+        yield* InstanceState.workspaceID,
+      )) {
+        if (kind === "recovery") continue
+        const local = view.get(sessionID)
+        if (status) {
+          view.set(
+            sessionID,
+            local && ownerID === RunOwner.localID() ? { ...local, execution: status.execution } : status,
+          )
+        } else if (!local) view.set(sessionID, { type: "busy" })
+      }
+      return Object.fromEntries(view)
     })
 
     const requireSession = Effect.fn("SessionHttpApi.requireSession")(function* (sessionID: SessionID) {
@@ -560,27 +583,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         }
       }
       const actualIDs = new Set(actual.keys())
-      const result = [...actual.values(), ...[...missing.values()].filter((row) => !actualIDs.has(row.sessionID))]
-      yield* Effect.forEach(result, (row) =>
-        Effect.gen(function* () {
-          const running = row.alive && (row.state === "running" || row.state === "stopping")
-          const next = { type: running ? ("busy" as const) : ("idle" as const) }
-          const current = yield* statusSvc.get(SessionID.make(row.sessionID))
-          if (current.type !== next.type) {
-            log.info("math worker status snapshot reconciled", {
-              parentSessionID: parent.id,
-              workerSessionID: row.sessionID,
-              generation: row.generation,
-              state: row.state,
-              alive: row.alive,
-              previous: current.type,
-              next: next.type,
-            })
-            yield* statusSvc.set(SessionID.make(row.sessionID), next)
-          }
-        }),
-      )
-      return result
+      return [...actual.values(), ...[...missing.values()].filter((row) => !actualIDs.has(row.sessionID))]
     })
 
     const mathDetails = Effect.fn("SessionHttpApi.mathDetails")(function* (ctx: {
@@ -1041,15 +1044,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           catch: () => new HttpApiError.BadRequest({}),
         })
       }
-      const current = yield* requireSession(ctx.params.sessionID)
-      if (!current.external) yield* summary.repair(ctx.params.sessionID)
-      if (current.external) {
-        yield* external.control(current, "status").pipe(Effect.orDie)
-      } else if ((yield* statusSvc.get(ctx.params.sessionID)).type === "idle") {
-        yield* session.finalizeOrphanedAssistant(ctx.params.sessionID, {
-          staleAfterMs: Session.ORPHANED_ASSISTANT_STALE_AFTER_MS,
-        })
-      }
+      yield* requireSession(ctx.params.sessionID)
       if (ctx.query.limit === undefined || ctx.query.limit === 0) {
         return yield* SessionError.mapStorageNotFound(session.messages({ sessionID: ctx.params.sessionID }))
       }
@@ -1101,14 +1096,6 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       query: typeof OverviewQuery.Type
     }) {
       const current = yield* requireSession(ctx.params.sessionID)
-      if (!current.external) yield* summary.repair(ctx.params.sessionID)
-      if (current.external) {
-        yield* external.control(current, "status").pipe(Effect.orDie)
-      } else if ((yield* statusSvc.get(ctx.params.sessionID)).type === "idle") {
-        yield* session.finalizeOrphanedAssistant(ctx.params.sessionID, {
-          staleAfterMs: Session.ORPHANED_ASSISTANT_STALE_AFTER_MS,
-        })
-      }
 
       const limit = ctx.query.limit === undefined || ctx.query.limit === 0 ? undefined : ctx.query.limit
       const [pageResult, childList, todoList, userIndex] = yield* Effect.all(
@@ -1152,7 +1139,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const message = Effect.fn("SessionHttpApi.message")(function* (ctx: {
       params: { sessionID: SessionID; messageID: MessageID }
     }) {
-      yield* summary.repair(ctx.params.sessionID)
+      yield* requireSession(ctx.params.sessionID)
       return yield* SessionError.mapStorageNotFound(
         MessageV2.get({ sessionID: ctx.params.sessionID, messageID: ctx.params.messageID }),
       )
@@ -1264,7 +1251,8 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload?: typeof AbortPayload.Type
     }) {
       const current = yield* session.get(ctx.params.sessionID).pipe(Effect.catch(() => Effect.succeed(undefined)))
-      if (current?.external) {
+      if (!current) return true
+      if (current.external) {
         yield* external.control(current, "stop").pipe(Effect.catchCause(() => Effect.void))
         return true
       }
@@ -1410,6 +1398,8 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         .pipe(
           Effect.catchCause((cause) => {
             const error = Cause.squash(cause)
+            if (error instanceof AcpChannelError)
+              return Effect.fail(new InvalidRequestError({ message: error.message }))
             if (!Provider.ModelNotFoundError.isInstance(error)) {
               // Preserve the original failure; only the known model-selection defect is client-actionable.
               return Effect.failCause(cause as unknown as Cause.Cause<InvalidRequestError>)
@@ -1437,6 +1427,34 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       })
     })
 
+    const deliver = Effect.fn("SessionHttpApi.deliver")(function* (input: SessionPrompt.PromptInput) {
+      yield* RunSubmission.deliver(input, promptSvc.prompt(input)).pipe(
+        Effect.onExit((exit) =>
+          Effect.sync(() => {
+            if (input.messageID && (exit._tag === "Success" || !Cause.hasInterrupts(exit.cause)))
+              RunSubmission.finish(input.messageID)
+          }),
+        ),
+        Effect.catchCause((cause) =>
+          Effect.gen(function* () {
+            const error = promptAsyncErrorDetails(cause)
+            yield* Effect.logError("prompt_async failed").pipe(
+              Effect.annotateLogs({ sessionID: input.sessionID, cause, error }),
+            )
+            const failure = Cause.squash(cause)
+            yield* bus.publish(Session.Event.Error, {
+              sessionID: input.sessionID,
+              error: new NamedError.Unknown({
+                message: failure instanceof AcpChannelError ? failure.message : Cause.pretty(cause),
+              }).toObject(),
+            })
+          }),
+        ),
+        Effect.forkIn(scope, { startImmediately: true }),
+      )
+    })
+    const detach = (yield* RunMonitor.Service).attach(deliver)
+    yield* Effect.addFinalizer(() => Effect.sync(detach))
     const promptAsync = Effect.fn("SessionHttpApi.promptAsync")(function* (ctx: {
       params: { sessionID: SessionID }
       payload: typeof PromptPayload.Type
@@ -1447,21 +1465,8 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       if (SessionLineage.byTarget(ctx.params.sessionID) && (yield* requireSession(ctx.params.sessionID)).channel)
         yield* mapFork(channelSvc.options(ctx.params.sessionID))
       yield* captureContextLocale(ctx.params.sessionID)
-      yield* promptSvc.prompt({ ...ctx.payload, sessionID: ctx.params.sessionID }).pipe(
-        Effect.catchCause((cause) =>
-          Effect.gen(function* () {
-            const error = promptAsyncErrorDetails(cause)
-            yield* Effect.logError("prompt_async failed").pipe(
-              Effect.annotateLogs({ sessionID: ctx.params.sessionID, cause, error }),
-            )
-            yield* bus.publish(Session.Event.Error, {
-              sessionID: ctx.params.sessionID,
-              error: new NamedError.Unknown({ message: Cause.pretty(cause) }).toObject(),
-            })
-          }),
-        ),
-        Effect.forkIn(scope, { startImmediately: true }),
-      )
+      const input = yield* RunSubmission.admit({ ...ctx.payload, sessionID: ctx.params.sessionID })
+      if (input) yield* deliver(input)
       return HttpApiSchema.NoContent.make()
     })
 
@@ -1631,21 +1636,9 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID; messageID: MessageID }
     }) {
       yield* requireSession(ctx.params.sessionID)
-      // A queued user prompt is not consumed by the running turn yet. Removing it
-      // while the session is busy is safe and is what "cancel queued prompt"
-      // does in the UI, so only guard turns that already started.
-      const allMessages = yield* SessionError.mapStorageNotFound(session.messages({ sessionID: ctx.params.sessionID }))
-      const target = allMessages.find((item) => item.info.id === ctx.params.messageID)
-      const status = yield* statusSvc.get(ctx.params.sessionID)
-      if (SessionQueuedMessage.isQueuedPrompt({ status, message: target?.info, messages: allMessages })) {
-        log.info("deleteMessage queued prompt", {
-          sessionID: ctx.params.sessionID,
-          messageID: ctx.params.messageID,
-        })
-      } else {
-        yield* SessionError.mapBusy(runState.assertNotBusy(ctx.params.sessionID))
-      }
-      yield* session.removeMessage(ctx.params)
+      yield* SessionError.mapBusy(
+        runState.deleteMessage(ctx.params.sessionID, ctx.params.messageID, session.removeMessage(ctx.params)),
+      )
       return true
     })
 

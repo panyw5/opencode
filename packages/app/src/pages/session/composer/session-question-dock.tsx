@@ -8,7 +8,6 @@ import { IconButton } from "@opencode-ai/ui/icon-button"
 import { showToast } from "@opencode-ai/ui/toast"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
-import { ImagePreview } from "@opencode-ai/ui/image-preview"
 import type { QuestionAnswer, QuestionRequest } from "@opencode-ai/sdk/v2"
 import { useLanguage } from "@/context/language"
 import { useSDK } from "@/context/sdk"
@@ -17,6 +16,7 @@ import { usePlatform } from "@/context/platform"
 import type { ImageAttachmentPart } from "@/context/prompt"
 import { ACCEPTED_IMAGE_TYPES } from "@/constants/file-picker"
 import { PromptImageAttachments } from "@/components/prompt-input/image-attachments"
+import { PromptImagePreview } from "@/components/prompt-input/image-preview"
 import { uuid } from "@/utils/uuid"
 import {
   createQuestionSubmissionGuard,
@@ -71,6 +71,10 @@ export const SessionQuestionDock: Component<{
   let root: HTMLDivElement | undefined
   let replied = false
   let max = ""
+  const countdownLabel = () =>
+    language.t(props.request.fixedDeadline ? "session.question.fixedTimeout" : "session.question.timeout", {
+      seconds: store.remaining ?? 0,
+    })
   let copiedTimer: ReturnType<typeof setTimeout> | undefined
   let submittedAt = 0
   const submission = createQuestionSubmissionGuard()
@@ -192,6 +196,7 @@ export const SessionQuestionDock: Component<{
       if (stopped) return
       const next =
         props.request.expiresAt !== undefined &&
+        !props.request.fixedDeadline &&
         !document.hidden &&
         document.hasFocus() &&
         (hovered || !!root?.contains(document.activeElement) || store.focusedOption >= 0)
@@ -665,11 +670,11 @@ export const SessionQuestionDock: Component<{
                 data-paused={store.countdownPaused}
                 data-urgent={(store.remaining ?? 0) <= 30}
                 role="timer"
-                aria-label={language.t("session.question.timeout", { seconds: store.remaining ?? 0 })}
+                aria-label={countdownLabel()}
                 title={language.t("session.question.timeoutHint")}
               >
                 <Icon name="clock" size="small" />
-                {language.t("session.question.timeout", { seconds: store.remaining ?? 0 })}
+                {countdownLabel()}
               </span>
             </Show>
           </div>
@@ -832,7 +837,7 @@ export const SessionQuestionDock: Component<{
                   <PromptImageAttachments
                     attachments={attachments()}
                     onOpen={(file) =>
-                      dialog.showForOwner(() => <ImagePreview src={file.dataUrl} alt={file.filename} />)
+                      dialog.showForOwner(() => <PromptImagePreview attachment={file} attachments={attachments()} />)
                     }
                     onRemove={removeImage}
                     removeLabel={language.t("prompt.attachment.remove")}
@@ -913,7 +918,9 @@ export const SessionQuestionDock: Component<{
               />
               <PromptImageAttachments
                 attachments={attachments()}
-                onOpen={(file) => dialog.showForOwner(() => <ImagePreview src={file.dataUrl} alt={file.filename} />)}
+                onOpen={(file) =>
+                  dialog.showForOwner(() => <PromptImagePreview attachment={file} attachments={attachments()} />)
+                }
                 onRemove={removeImage}
                 removeLabel={language.t("prompt.attachment.remove")}
                 class="px-0 pt-2"

@@ -1,7 +1,6 @@
 import type { QuestionAnswer, QuestionRequest } from "@opencode-ai/sdk/v2"
 import type { Message } from "@opencode-ai/sdk/v2/client"
 import type { ImageAttachmentPart } from "@/context/prompt"
-import { sortMessages } from "@/utils/message-order"
 
 export type QuestionImage = ImageAttachmentPart
 
@@ -90,29 +89,11 @@ export function questionReply(
   ])
 }
 
-export type QuestionInvalidation =
-  | { type: "session-ended"; messageID: string }
-  | { type: "superseded"; messageID: string }
-
-export function questionInvalidation(
-  request: QuestionRequest,
-  messages: readonly Message[],
-): QuestionInvalidation | undefined {
+export function questionSessionEnded(request: QuestionRequest, messages: readonly Message[]): boolean {
   const messageID = request.tool?.messageID
-  if (!messageID) return undefined
-
-  const ordered = sortMessages(messages)
-  const index = ordered.findIndex((message) => message.id === messageID)
-  if (index === -1) return undefined
-
-  const source = ordered[index]
-  if (source?.role === "assistant" && source.error) {
-    return { type: "session-ended", messageID }
-  }
-
-  const newer = ordered[index + 1]
-  if (!newer) return undefined
-  return { type: "superseded", messageID: newer.id }
+  if (!messageID) return false
+  const source = messages.find((message) => message.id === messageID)
+  return source?.role === "assistant" && !!source.error
 }
 
 export function questionRequestNotFound(error: unknown, requestID: string) {

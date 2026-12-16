@@ -535,7 +535,7 @@ describe("orphaned assistant recovery", () => {
     }),
   )
 
-  it.instance("messages finalizes stale orphaned assistants before returning history", () =>
+  it.instance("reading old history preserves active tools until explicit recovery", () =>
     Effect.gen(function* () {
       const session = yield* SessionNs.Service
       const { info, assistant } = yield* createOrphanedToolSession
@@ -544,8 +544,11 @@ describe("orphaned assistant recovery", () => {
         time: { created: Date.now() - SessionNs.ORPHANED_ASSISTANT_STALE_AFTER_MS - 1 },
       })
 
-      const messages = yield* session.messages({ sessionID: info.id })
-      const latest = messages.find((item) => item.info.id === assistant.id)
+      const before = (yield* session.messages({ sessionID: info.id })).find((item) => item.info.id === assistant.id)
+      expect(before?.info.time.completed).toBeUndefined()
+      expect(before?.parts.find((p) => p.type === "tool")?.state.status).toBe("running")
+      yield* session.finalizeOrphanedAssistant(info.id, { staleAfterMs: SessionNs.ORPHANED_ASSISTANT_STALE_AFTER_MS })
+      const latest = (yield* session.messages({ sessionID: info.id })).find((item) => item.info.id === assistant.id)
       expect(latest?.info.role).toBe("assistant")
       if (!latest || latest.info.role !== "assistant") return
       expect(latest.info.time.completed).toBeNumber()

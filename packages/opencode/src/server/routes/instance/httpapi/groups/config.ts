@@ -31,7 +31,19 @@ export const ConfigApi = HttpApi.make("config")
           OpenApi.annotations({
             identifier: "config.update",
             summary: "Update configuration",
-            description: "Update OpenCode configuration settings and preferences.",
+            description:
+              "Save settings to the request directory's project config and return its effective configuration.",
+          }),
+        ),
+        HttpApiEndpoint.post("reload", `${root}/reload`, {
+          query: WorkspaceRoutingQuery,
+          success: described(Config.Info, "Reloaded configuration"),
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "config.reload",
+            summary: "Reload project configuration",
+            description:
+              "Reload and return effective configuration for the request directory without disposing its instance.",
           }),
         ),
         HttpApiEndpoint.get("providers", `${root}/providers`, {

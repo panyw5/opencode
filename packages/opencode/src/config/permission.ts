@@ -23,6 +23,8 @@ const InputObject = Schema.StructWithRest(
     bash: Schema.optional(Rule),
     task: Schema.optional(Rule),
     session_launch: Schema.optional(Rule),
+    external_consult_write: Schema.optional(Rule),
+    external_consult_operation: Schema.optional(Rule),
     external_directory: Schema.optional(Rule),
     todowrite: Schema.optional(Action),
     project_task_create: Schema.optional(Action),

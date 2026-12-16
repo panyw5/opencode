@@ -68,13 +68,14 @@ import { ToolStatusTitle } from "./tool-status-title"
 import { Spinner } from "./spinner"
 import { previousTodoList, todoSnapshot } from "./message-todo"
 import { animate } from "motion"
-import { attached, inline, kind } from "./message-file"
+import { attached, inline, kind, sessionAttachmentImages } from "./message-file"
+import { SessionAttachmentImagePreview } from "./session-attachment-image-preview"
 import { patchFiles } from "./apply-patch-file"
 import { text as diffText } from "./session-diff"
 import { skillText } from "./message-skill"
 import { hasVisibleText } from "./message-part-text"
 import { reasoningElapsedMs } from "./reasoning-time"
-import { isDismissedQuestion } from "./message-question"
+import { isDismissedQuestion, isTimedOutQuestion, questionHistory } from "./message-question"
 import { InjectedPromptFromParts, splitMathInitializationPrompt } from "./injected-prompt"
 import { hookName, isCustomHookTool, normalizeTool } from "./tool-meta"
 export { normalizeTool } from "./tool-meta"
@@ -884,7 +885,7 @@ export function AssistantParts(props: {
 
     for (const message of props.messages) {
       const parts = orderTextReasoningSegments(
-        list(data.store.part?.[message.id], emptyParts).filter((part) =>
+        questionHistory(list(data.store.part?.[message.id], emptyParts)).filter((part) =>
           renderable(part, props.showReasoningSummaries ?? true, props.showCustomHookParts ?? true),
         ),
         (part) => part,
@@ -1132,7 +1133,7 @@ export function AssistantMessageDisplay(props: {
     }
 
     const parts = orderTextReasoningSegments(
-      props.parts.filter((part) =>
+      questionHistory(props.parts).filter((part) =>
         renderable(part, props.showReasoningSummaries ?? true, props.showCustomHookParts ?? true),
       ),
       (part) => part,
@@ -1434,9 +1435,13 @@ export function UserMessageDisplay(props: {
     const items = [stamp(), props.interrupted ? i18n.t("ui.message.interrupted") : ""]
     return items.filter((x) => !!x).join("\u00A0\u00B7\u00A0")
   })
-  const openImagePreview = (url: string, alt?: string) => {
-    console.debug(`[image-preview] sent thumbnail clicked message=${props.message.id} filename=${alt}`)
-    dialog.show(() => <AttachmentImagePreview src={url} filename={alt ?? i18n.t("ui.message.attachment.alt")} />)
+  const openImagePreview = (file: FilePart, filename: string) => {
+    const { sessionID, id } = props.message
+    const extras = sessionAttachmentImages(props.parts, i18n.t("ui.message.attachment.alt"))
+    console.debug(`[image-preview] sent thumbnail clicked message=${id} filename=${filename}`)
+    dialog.show(() => (
+      <SessionAttachmentImagePreview sessionID={sessionID} selected={{ id: file.id, src: file.url, filename }} extras={extras} />
+    ))
   }
 
   const handleCopy = async () => {
@@ -1506,7 +1511,7 @@ export function UserMessageDisplay(props: {
                   data-clickable={type === "image" ? "true" : undefined}
                   title={type === "file" ? name : undefined}
                   onClick={() => {
-                    if (type === "image") openImagePreview(file.url, name)
+                    if (type === "image") openImagePreview(file, name)
                   }}
                 >
                   <Show
@@ -3673,13 +3678,15 @@ registerBuiltinTool({
     const metadataAnswers = createMemo(() => (props.metadata.answers ?? []) as QuestionAnswer[])
     const handoffAnswers = createMemo(() => props.questionHandoff?.answers ?? [])
     const optimistic = createMemo(() => metadataAnswers().length === 0 && handoffAnswers().length > 0)
-    const answers = createMemo(() => (metadataAnswers().length > 0 ? metadataAnswers() : handoffAnswers()))
+    const timedOut = createMemo(() => !!props.part && isTimedOutQuestion(props.part))
+    const answers = createMemo(() => (timedOut() ? [] : metadataAnswers().length > 0 ? metadataAnswers() : handoffAnswers()))
     const completed = createMemo(() => answers().length > 0)
     const dismissed = createMemo(() => !!props.part && isDismissedQuestion(props.part))
 
     const subtitle = createMemo(() => {
       const count = questions().length
       if (count === 0) return ""
+      if (timedOut()) return i18n.t("ui.messagePart.questions.timedOut")
       if (dismissed()) return i18n.t("ui.messagePart.questions.dismissed")
       if (completed()) return i18n.t("ui.question.subtitle.answered", { count })
       return `${count} ${i18n.t(count > 1 ? "ui.common.question.other" : "ui.common.question.one")}`

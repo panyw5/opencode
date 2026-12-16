@@ -26,6 +26,7 @@ import {
 import { createStore } from "solid-js/store"
 import { DialogPromptEditor } from "@/components/dialog-prompt-editor"
 import { MarkdownEditorField } from "@/components/markdown-editor-field"
+import "../task-editor.css"
 import { OpenInApp } from "@/components/open-in-app"
 import { getFilename } from "@opencode-ai/core/util/path"
 import { useGlobalSDK } from "@/context/global-sdk"
@@ -825,7 +826,7 @@ export function ProjectTaskDetailDialog(props: {
           <div
             data-slot="project-task-markdown-shell"
             data-document={state.document}
-            class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border-weak-base bg-surface-raised-base"
+            class="task-editor-group flex min-h-0 flex-1 flex-col overflow-hidden border border-border-weak-base"
             classList={{ "border-border-focus": state.mode === "edit" }}
           >
             <Show when={state.loading}>
@@ -910,7 +911,7 @@ export function ProjectTaskDetailDialog(props: {
           <Show when={state.mode === "preview" ? detail() : undefined}>
             <section
               data-slot="project-task-linked-sessions"
-              class="flex max-h-[28vh] min-h-0 shrink-0 flex-col gap-2 overflow-hidden"
+              class="task-editor-group flex max-h-[28vh] min-h-0 shrink-0 flex-col gap-2 overflow-hidden border border-border-weak-base p-4"
             >
               <div class="flex shrink-0 flex-wrap items-center justify-between gap-2">
                 <span class="text-12-medium text-text-base">

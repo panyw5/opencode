@@ -5,20 +5,15 @@ import { Spinner } from "@opencode-ai/ui/spinner"
 import { useLanguage } from "@/context/language"
 import type { PendingSessionSubmission } from "@/components/prompt-input/pending-session"
 
-// Slim, non-covering status for the first submission. The optimistic message
-// itself renders in the normal session timeline — this only surfaces the
-// phases the timeline cannot express: "preparing" (waiting on worktree
-// creation or markdown prewarm before the session route exists), "sending"
-// while still on the draft route (the router commit hands off to the
-// timeline's thinking row), and "failed" (retry/edit). On the session route
-// itself "sending" renders nothing — the timeline owns that state.
-export function PendingSessionBanner(props: { submission: PendingSessionSubmission; ready?: boolean }) {
+// Slim, non-covering status for the first submission. On the session route the
+// timeline's optimistic message owns "sending"; while still on the draft route
+// (e.g. awaiting project-task mount before navigation) the banner covers it,
+// along with "preparing" and "failed" (retry/edit).
+export function PendingSessionBanner(props: { submission: PendingSessionSubmission }) {
   const language = useLanguage()
   const params = useParams()
-  // During "sending" the banner lives until the timeline's first settled
-  // layout — the route commit alone does not mean content can paint.
   return (
-    <Show when={props.submission.phase !== "sending" || !params.id || !props.ready}>
+    <Show when={props.submission.phase !== "sending" || !params.id}>
       <div
         data-component="pending-session"
         data-phase={props.submission.phase}

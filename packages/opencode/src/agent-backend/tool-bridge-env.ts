@@ -8,6 +8,8 @@ export const BRIDGE_ENV = {
   session: "OPENCODE_BRIDGE_SESSION",
   directory: "OPENCODE_BRIDGE_DIRECTORY",
   depth: "OPENCODE_BRIDGE_DEPTH",
+  /** Per agent process token; lets the sidecar refuse calls from a retired connection. */
+  connection: "OPENCODE_BRIDGE_CONNECTION",
   username: "OPENCODE_BRIDGE_USERNAME",
   password: "OPENCODE_BRIDGE_PASSWORD",
 } as const

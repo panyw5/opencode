@@ -4,24 +4,34 @@ import { Effect, Fiber } from "effect"
 import type { EffectBridge } from "@/effect/bridge"
 import type { Permission } from "@/permission"
 import type { Advisor } from "@/session/external-schema"
+import type { ConsultMode } from "@/tool/consult-permission"
+import { lstat, realpath } from "node:fs/promises"
+import path from "node:path"
 
 type ToolCall = RequestPermissionRequest["toolCall"]
+type ConsultScope = { mode: ConsultMode; cwd: string }
 type Ask = Omit<Permission.AskInput, "sessionID" | "ruleset">
 const log = Log.create({ service: "agent-backend.acp.permission" })
 const cancelled = { outcome: { outcome: "cancelled" as const } }
 
 function merge(tool: ToolCall, previous?: ToolCall): ToolCall {
+  const title = tool.title ?? previous?.title
+  const kind = tool.kind ?? previous?.kind
+  const locations = tool.locations ?? previous?.locations
+  const rawInput = tool.rawInput ?? previous?.rawInput
+  const content = tool.content ?? previous?.content
   return {
     toolCallId: tool.toolCallId,
-    title: tool.title ?? previous?.title,
-    kind: tool.kind ?? previous?.kind,
-    locations: tool.locations ?? previous?.locations,
-    rawInput: tool.rawInput ?? previous?.rawInput,
-    content: tool.content ?? previous?.content,
+    // This object becomes permission metadata, which the HTTP API encodes as JSON.
+    ...(title !== undefined && { title }),
+    ...(kind !== undefined && { kind }),
+    ...(locations !== undefined && { locations }),
+    ...(rawInput !== undefined && { rawInput }),
+    ...(content !== undefined && { content }),
   }
 }
 
-/** A per-client, turn-local view of tool calls. Only used for approval display. */
+/** Per-client details for approval display and sparse ACP permission requests. */
 export class ToolCalls {
   private readonly calls = new Map<string, ToolCall>()
 
@@ -45,6 +55,46 @@ export class ToolCalls {
   }
 }
 
+// Check the nearest existing ancestor for new files. Dangling links and inaccessible
+// ancestors fail closed. This checks reported targets, not the adapter's filesystem.
+function contains(root: string, target: string) {
+  const relative = path.relative(root, target)
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+}
+
+async function inside(root: string, target: string) {
+  if (!target.trim() || target.includes("\0") || target.split(/[\\/]/).includes("..") || /^\w+:\/\//.test(target))
+    return false
+  let current = path.resolve(root, target)
+  if (!contains(root, current)) return false
+  while (true) {
+    try {
+      await lstat(current)
+      break
+    } catch (error) {
+      const parent = path.dirname(current)
+      if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT" || parent === current) return false
+      current = parent
+    }
+  }
+  return contains(root, await realpath(current))
+}
+
+export async function consultDecision({ mode, cwd }: ConsultScope, tool: ToolCall) {
+  const reading = tool.kind === "read" || tool.kind === "search"
+  if (mode === "read-only" && !reading) return "deny"
+  if (!tool.locations?.length) return "confirm"
+  try {
+    for (const location of tool.locations) {
+      if (!(await inside(cwd, location.path))) return "deny"
+    }
+  } catch {
+    return "deny"
+  }
+  // A command's working directory does not bound its effects. A move can hide a destination.
+  return reading || tool.kind === "edit" || tool.kind === "delete" ? "normal" : "confirm"
+}
+
 export async function handle<E>(
   request: RequestPermissionRequest,
   signal: AbortSignal,
@@ -52,6 +102,7 @@ export async function handle<E>(
   input: {
     advisor: Advisor
     policy: "ask" | "deny"
+    consult?: ConsultScope
     bridge?: EffectBridge.Shape
     ask: (input: Ask) => Effect.Effect<void, E>
     onDeny?: () => void
@@ -67,16 +118,36 @@ export async function handle<E>(
   }
   log.info("request", { advisor, session: request.sessionId, tool: toolCall.toolCallId, policy })
   if (policy !== "ask" || !allow || !bridge) return deny()
+  const decision = input.consult ? await consultDecision(input.consult, toolCall) : "normal"
+  if (signal.aborted) return cancelled
+  log.info("operation scope", { advisor, kind: toolCall.kind, decision })
+  if (decision === "deny") return deny()
 
+  log.debug("enqueue approval", {
+    session: request.sessionId,
+    tool: toolCall.toolCallId,
+    hasLocations: toolCall.locations != null,
+    hasContent: toolCall.content != null,
+  })
   const fiber = bridge.fork(
-    input.ask({
-      permission: "external_agent_tool",
-      // Keep the rule inputs exactly as sent in the permission request.
-      patterns: request.toolCall.locations?.length
-        ? request.toolCall.locations.map((item) => item.path)
-        : [request.toolCall.toolCallId],
-      always: [],
-      metadata: { advisor, backend: "acp", toolCall },
+    Effect.gen(function* () {
+      yield* input.ask({
+        permission: "external_agent_tool",
+        // Keep the rule inputs exactly as sent in the permission request.
+        patterns: request.toolCall.locations?.length
+          ? request.toolCall.locations.map((item) => item.path)
+          : [request.toolCall.toolCallId],
+        always: [],
+        metadata: { advisor, backend: "acp", toolCall },
+      })
+      if (decision === "confirm" && input.consult && !signal.aborted) {
+        yield* input.ask({
+          permission: "external_consult_operation",
+          patterns: [`${advisor}:${toolCall.kind ?? "unknown"}:${input.consult.cwd}`],
+          always: [],
+          metadata: { advisor, backend: "acp", toolCall, working_directory: input.consult.cwd },
+        })
+      }
     }),
   )
   const abort = () => {

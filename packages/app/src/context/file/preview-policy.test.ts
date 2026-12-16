@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test"
 import { createFilePreviewPreparer, filePreviewContent } from "./preview-policy"
 
+test("PDF tabs read bytes independently unless a replacement needs host text", () => {
+  expect(filePreviewContent([], "paper.PDF")).toBe("self")
+  expect(filePreviewContent([{ mode: "replace" }], "paper.pdf")).toBe("text")
+  expect(filePreviewContent([], "paper.pdf.txt")).toBe("text")
+})
+
 test("only the highest-priority replace viewer can opt out of text", () => {
   expect(filePreviewContent([])).toBe("text")
   expect(filePreviewContent([{ mode: "preview", content: "self" }])).toBe("text")

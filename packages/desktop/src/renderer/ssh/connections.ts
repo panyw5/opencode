@@ -6,7 +6,7 @@ export function readySshConnections(state?: SshServersState): ServerConnection.S
     if (item.runtime.kind !== "ready") return []
     return [
       {
-        displayName: item.config.target,
+        displayName: item.config.name?.trim() || item.config.target,
         type: "ssh" as const,
         host: item.config.target,
         http: {

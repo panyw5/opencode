@@ -10,6 +10,7 @@ import { assertExternalDirectoryEffect } from "./external-directory"
 import { Config } from "@/config/config"
 import { externalTurnFailure, pickModel, resolveExternalAgentConfig, resolveExternalCli } from "./external-cli"
 import { registerAdvisorIntervention } from "./advisor-intervention"
+import { askConsult, ConsultModeSchema, frameConsult, type ConsultMode } from "./consult-permission"
 import { attachExternalTranscript, type TranscriptItem } from "@/session/external"
 import * as Log from "@opencode-ai/core/util/log"
 
@@ -22,10 +23,11 @@ const METADATA_THROTTLE_MS = 120
 const MAX_TRANSCRIPT_ITEMS = 80
 const MAX_TRANSCRIPT_TEXT = 8_000
 
-const PERMISSION_MODE = "dangerous"
-const TOOL_ACCESS = "full"
+const ENFORCEMENT = "prompt"
+const TOOL_ACCESS = "normal approval with workspace trust"
 
 export const Parameters = Schema.Struct({
+  permission_mode: ConsultModeSchema,
   prompt: Schema.String.annotate({
     description:
       "Self-contained consultation prompt for local Devin. Include goal, absolute paths, constraints, and the exact form of answer you need. Devin cannot see this conversation.",
@@ -46,6 +48,7 @@ export type DevinConsultParams = Schema.Schema.Type<typeof Parameters>
 
 export type DevinExecBuildInput = {
   prompt: string
+  mode?: ConsultMode
   model?: string
   configPath?: string
 }
@@ -74,36 +77,20 @@ export function createDevinLiveState(): DevinLiveState {
 }
 
 function sharedArgs(input: { model?: string; configPath?: string }): string[] {
-  const args = ["--permission-mode", PERMISSION_MODE, "--respect-workspace-trust", "false"]
+  const args = ["--permission-mode", "normal", "--respect-workspace-trust", "true"]
   if (input.configPath) args.push("--config", input.configPath)
   if (input.model?.trim()) args.push("--model", input.model.trim())
   return args
 }
 
-/** Build argv for a full-access one-shot `devin -p` execution. */
+/** Build argv for a one-shot `devin -p` execution. */
 export function buildDevinExecArgs(input: DevinExecBuildInput): string[] {
-  const framed = [
-    "You are an external implementation agent called by OpenCode.",
-    "You may inspect and modify files, run terminal commands, and use network tools when needed.",
-    "Work directly in the requested working directory. Verify important changes before responding.",
-    "Return a concise summary of changes, verification, risks, and remaining work.",
-    "Be concise and structured.",
-    "",
-    "Consultation request:",
-    input.prompt,
-  ].join("\n")
-
-  return [...sharedArgs(input), "-p", framed]
+  return [...sharedArgs(input), "-p", frameConsult(input.prompt, input.mode ?? "read-only")]
 }
 
 /** Build argv to continue a Devin session for an intervention follow-up. */
-export function buildDevinResumeArgs(input: {
-  sessionId: string
-  prompt: string
-  model?: string
-  configPath?: string
-}): string[] {
-  return [...sharedArgs(input), "-r", input.sessionId, "-p", input.prompt]
+export function buildDevinResumeArgs(input: DevinExecBuildInput & { sessionId: string }): string[] {
+  return [...sharedArgs(input), "-r", input.sessionId, "-p", frameConsult(input.prompt, input.mode ?? "read-only")]
 }
 
 export function resolveTimeoutMs(value: number | undefined): number {
@@ -180,15 +167,11 @@ export const DevinConsultTool = Tool.define(
               : undefined
           log.info("runtime resolved advisor=devin binary=" + bin + " home=" + runtime.home)
 
-          yield* ctx.ask({
-            permission: "devin_consult",
-            patterns: [workingDirectory],
-            always: ["*"],
-            metadata: {
-              working_directory: workingDirectory,
-              model,
-              prompt_preview: params.prompt.slice(0, 200),
-            },
+          const mode = params.permission_mode ?? "read-only"
+          yield* askConsult(ctx, "devin", workingDirectory, mode, ENFORCEMENT, {
+            model,
+            tools: TOOL_ACCESS,
+            prompt_preview: params.prompt.slice(0, 200),
           })
 
           yield* assertExternalDirectoryEffect(ctx, workingDirectory, { kind: "directory" })
@@ -199,7 +182,7 @@ export const DevinConsultTool = Tool.define(
           }
 
           const timeoutMs = resolveTimeoutMs(params.timeout_ms)
-          const args = buildDevinExecArgs({ prompt, model, configPath })
+          const args = buildDevinExecArgs({ prompt, mode, model, configPath })
 
           const live = createDevinLiveState()
           attachExternalTranscript(ctx, live)
@@ -219,7 +202,8 @@ export const DevinConsultTool = Tool.define(
                   model,
                   timeout_ms: timeoutMs,
                   tools: TOOL_ACCESS,
-                  permission_mode: PERMISSION_MODE,
+                  permission_mode: mode,
+                  enforcement: ENFORCEMENT,
                   prompt,
                   session_id: live.sessionId,
                   preview: live.preview,
@@ -245,6 +229,8 @@ export const DevinConsultTool = Tool.define(
             cwd: workingDirectory,
             model,
             timeoutMs,
+            mode,
+            enforcement: ENFORCEMENT,
             argCount: args.length,
             promptLength: prompt.length,
           })
@@ -434,6 +420,7 @@ export const DevinConsultTool = Tool.define(
                 buildDevinResumeArgs({
                   sessionId,
                   prompt: command.message,
+                  mode,
                   model,
                   configPath,
                 }),
@@ -471,8 +458,9 @@ export const DevinConsultTool = Tool.define(
           intervention?.close()
           const header = [
             "<devin_consult>",
-            "tools: full",
-            `permission_mode: ${PERMISSION_MODE}`,
+            `tools: ${TOOL_ACCESS}`,
+            `permission_mode: ${mode}`,
+            `enforcement: ${ENFORCEMENT}`,
             `working_directory: ${workingDirectory}`,
             sessionId ? `session_id: ${sessionId}` : undefined,
             model ? `model: ${model}` : undefined,
@@ -485,7 +473,8 @@ export const DevinConsultTool = Tool.define(
             output: `${header}\n\n${answer}`,
             metadata: {
               tools: TOOL_ACCESS,
-              permission_mode: PERMISSION_MODE,
+              permission_mode: mode,
+              enforcement: ENFORCEMENT,
               working_directory: workingDirectory,
               prompt,
               session_id: sessionId,

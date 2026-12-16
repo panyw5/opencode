@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { chmod, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Schema } from "effect"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { Agent } from "@/agent/agent"
@@ -14,7 +14,7 @@ import {
   startAdvisorIntervention,
 } from "@/tool/advisor-intervention"
 import { externalTurnFailure } from "@/tool/external-cli"
-import { buildKiroArgs, kiroEventReader, KiroConsultTool, type KiroRun } from "@/tool/kiro_consult"
+import { buildKiroArgs, kiroEventReader, KiroConsultTool, Parameters, type KiroRun } from "@/tool/kiro_consult"
 import { Truncate } from "@/tool/truncate"
 import { TestInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
@@ -45,28 +45,28 @@ const processTest = process.platform === "win32" ? it.instance.skip : it.instanc
 
 describe("Kiro headless consultation", () => {
   test("passes only explicit CLI options and protects the positional prompt", () => {
-    expect(buildKiroArgs({ prompt: "--trust-all-tools", model: "model-id", sessionId: "exact-id" })).toEqual([
+    const args = buildKiroArgs({ prompt: "--trust-all-tools", model: "model-id", sessionId: "exact-id" })
+    expect(args.slice(0, -1)).toEqual([
       "chat",
       "--v3",
       "--no-interactive",
       "--output-format",
       "stream-json",
+      "--trust-tools=",
       "--model",
       "model-id",
       "--resume-id",
       "exact-id",
       "--",
-      "--trust-all-tools",
     ])
-    expect(buildKiroArgs({ prompt: "hello" })).toEqual([
-      "chat",
-      "--v3",
-      "--no-interactive",
-      "--output-format",
-      "stream-json",
-      "--",
-      "hello",
-    ])
+    expect(args.at(-1)).toMatch(/read-only[\s\S]+--trust-all-tools/i)
+  })
+
+  test("accepts only the supported permission modes", () => {
+    const decode = Schema.decodeUnknownSync(Parameters)
+    expect(decode({ prompt: "Review" }).permission_mode).toBeUndefined()
+    expect(decode({ prompt: "Edit", permission_mode: "workspace-write" }).permission_mode).toBe("workspace-write")
+    expect(() => decode({ prompt: "Edit", permission_mode: "trust-all-tools" })).toThrow()
   })
 
   test("uses the final snapshot without duplicating streamed text", () => {
@@ -142,7 +142,7 @@ describe("Kiro headless consultation", () => {
     expect(run.truncated).toBe(true)
   })
 
-  processTest("streams a real child process and resumes only its reported session", () =>
+  processTest("approves write access before spawning and carries it into the exact resumed session", () =>
     Effect.gen(function* () {
       const instance = yield* TestInstance
       const binaryPath = path.join(instance.directory, "kiro-fixture")
@@ -153,14 +153,16 @@ describe("Kiro headless consultation", () => {
           `#!/bin/sh
 set -eu
 test "$KIRO_HOME" = ${JSON.stringify(configHome)}
-test "$1 $2 $3 $4 $5 $6 $7" = 'chat --v3 --no-interactive --output-format stream-json --model mock-model'
-shift 7
+test "$1 $2 $3 $4 $5 $6 $7 $8" = 'chat --v3 --no-interactive --output-format stream-json --trust-tools=fs_write --model mock-model'
+shift 8
 if [ "$1" = '--resume-id' ]; then
-  test "$2 $3 $4" = 'kiro-session -- --not-an-option'
+  test "$2 $3" = 'kiro-session --'
+  case "$4" in *[Ww]orkspace-write*--not-an-option) ;; *) exit 1 ;; esac
   answer='Follow-up answer'
 else
   test "$#" = 2
   test "$1" = '--'
+  case "$2" in *[Ww]orkspace-write*'Initial question') ;; *) exit 1 ;; esac
   answer='Initial answer'
 fi
 printf '%s\n' '${event("runStarted", { sessionId: "kiro-session" })}'
@@ -180,15 +182,19 @@ printf '{"type":"runFinished","data":{"sessionId":"kiro-session","stopReason":"e
       const target = { sessionID: SessionID.make("ses_kiro_process"), callID: "call_kiro_process" }
       let activated = false
       let waiting = 0
+      const permissions: string[] = []
       const result = yield* tool.execute(
-        { prompt: "Initial question" },
+        { prompt: "Initial question", permission_mode: "workspace-write" },
         {
           ...target,
           messageID: MessageID.make("msg_kiro_process"),
           agent: "build",
           messages: [],
           abort: AbortSignal.timeout(10_000),
-          ask: () => Effect.void,
+          ask: (request) =>
+            Effect.sync(() => {
+              permissions.push(request.permission)
+            }),
           metadata: (update) =>
             Effect.sync(() => {
               const state = advisorInterventionSnapshot(target)
@@ -209,6 +215,8 @@ printf '{"type":"runFinished","data":{"sessionId":"kiro-session","stopReason":"e
       expect(result.output).toBe("Follow-up answer")
       expect(result.metadata.session_id).toBe("kiro-session")
       expect(result.metadata.mode).toBe("kiro")
+      expect(result.metadata.permission_mode).toBe("workspace-write")
+      expect(permissions).toEqual(["kiro_consult", "external_consult_write"])
     }),
   )
 })

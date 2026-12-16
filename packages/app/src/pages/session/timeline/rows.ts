@@ -4,6 +4,7 @@ import { AssistantMessage, Part, SessionStatus, SnapshotFileDiff, UserMessage } 
 import { isInjectionTextPart } from "@opencode-ai/ui/injected-prompt-model"
 import { attached } from "@opencode-ai/ui/message-file"
 import { groupParts, PartGroup, renderable } from "@opencode-ai/ui/message-part"
+import { isDismissedQuestion } from "@opencode-ai/ui/message-question"
 import { Data } from "effect"
 
 export type SummaryDiff = SnapshotFileDiff & { file: string }
@@ -350,6 +351,7 @@ export namespace Timeline {
         // Presented artifacts are timeline content, not collapsible tool activity.
         return (
           part?.type === "tool" &&
+          !isDismissedQuestion(part) &&
           part.tool !== "present_file" &&
           part.tool !== "present_diagram" &&
           part.tool !== "present_task" &&

@@ -5,6 +5,8 @@ import { ChildProcess } from "effect/unstable/process"
 import { ChildProcessSpawner } from "effect/unstable/process/ChildProcessSpawner"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import * as Tool from "./tool"
+import { askConsult, ConsultModeSchema, frameConsult, type ConsultMode } from "./consult-permission"
+import { CLI_HELP_TIMEOUT_MS, cliHelpOptions, probeCliHelp } from "./consult-cli-help"
 import DESCRIPTION from "./dsh_consult.txt"
 import { InstanceState } from "@/effect/instance-state"
 import { assertExternalDirectoryEffect } from "./external-directory"
@@ -50,10 +52,7 @@ export const Parameters = Schema.Struct({
     description:
       "Inline cordis.patch.yml YAML content (or a list of such). Replaces the saved patches; [] or an empty string skips them. Each entry is materialized as a temp file and applied via dsh --patch in order, without editing the shared DSH profile. Config replaces the whole plugin config. Patch errors fail the consult.",
   }),
-  permission_mode: Schema.optional(Schema.String).annotate({
-    description:
-      "DSH permission preset, e.g. read-only, workspace-write, or danger-full-access. Overrides the saved default for this consult.",
-  }),
+  permission_mode: ConsultModeSchema,
   approval_policy: Schema.optional(Schema.Literals(["ask", "never"])).annotate({
     description:
       "DSH approval policy. never rejects actions that require approval; it does not grant unrestricted access. Overrides the saved default.",
@@ -67,7 +66,7 @@ export const Parameters = Schema.Struct({
 export type DshConsultParams = Schema.Schema.Type<typeof Parameters>
 
 type DshPolicyOptions = {
-  permissionMode?: string
+  permissionMode?: ConsultMode
   approvalPolicy?: "ask" | "never"
   additionalWritableRoots?: readonly string[]
 }
@@ -96,22 +95,9 @@ export function dshTranscriptItem(item: DshTranscriptItem, turn: number): DshTra
   return item
 }
 
-/** Frame a one-shot headless task for dsh (shared with tests). */
-export function frameDshPrompt(prompt: string): string {
-  return [
-    "You are an external advisor consulted by OpenCode.",
-    "Prefer analysis, risks, alternatives, and concrete recommendations.",
-    "Avoid unnecessary file modifications unless the request explicitly requires implementation.",
-    "Be concise and structured.",
-    "",
-    "Consultation request:",
-    prompt,
-  ].join("\n")
-}
-
 /** Build argv for a one-shot `dsh --profile headless` consult. */
 export function buildDshExecArgs(input: DshExecBuildInput): string[] {
-  return buildDshArgs(input, frameDshPrompt(input.prompt))
+  return buildDshArgs(input, input.prompt)
 }
 
 /**
@@ -130,11 +116,8 @@ export function buildDshFollowupArgs(
   if (input.sessionId) return buildDshArgs(input, input.followup)
   const historyBlock = formatDshHistory(input.history)
   const framed = [
-    "You are an external advisor consulted by OpenCode.",
     "This is a follow-up intervention in an ongoing consultation.",
     "Use the prior consultation transcript as context, then answer the new user message.",
-    "Prefer analysis, risks, alternatives, and concrete recommendations.",
-    "Avoid unnecessary file modifications unless the request explicitly requires implementation.",
     "Be concise and structured.",
     "",
     "Prior consultation transcript:",
@@ -163,7 +146,7 @@ function buildDshArgs(input: Omit<DshExecBuildInput, "prompt">, task: string): s
     input.additionalWritableRoots?.length
   )
     args.push("--")
-  args.push(task)
+  args.push(frameConsult(task, input.permissionMode ?? "read-only"))
   return args
 }
 
@@ -215,23 +198,23 @@ export function resolveDshConsultOptions(params: Omit<DshConsultParams, "prompt"
   if (additionalWritableRoots.some((root) => !path.isAbsolute(root) || root.includes("\0"))) {
     throw new Error("DSH additional_writable_roots must contain absolute directory paths")
   }
-  const permissionMode = params.permission_mode ?? saved.permission_mode
-  if (permissionMode !== undefined && (!permissionMode.trim() || permissionMode.includes("\0"))) {
-    throw new Error("DSH permission_mode must name a permission preset")
+  const permissionMode = params.permission_mode ?? "read-only"
+  if (permissionMode === "read-only" && params.additional_writable_roots?.length) {
+    throw new Error("DSH additional_writable_roots requires workspace-write")
   }
   return {
     profile: resolveProfile(params.profile ?? saved.profile),
     workingDirectory,
     timeoutMs: resolveTimeoutMs(params.timeout_ms ?? saved.timeout_ms),
     patchSources: normalizePatchSources(params.patch ?? saved.patch),
-    permissionMode: permissionMode?.trim(),
+    permissionMode,
     approvalPolicy: params.approval_policy ?? saved.approval_policy,
-    additionalWritableRoots,
+    additionalWritableRoots: permissionMode === "workspace-write" ? additionalWritableRoots : [],
   }
 }
 
 export function assertDshPolicySupport(help: string, policy: DshPolicyOptions): void {
-  assertDshPermissionSupport(help, {
+  assertDshPermissionSupport(cliHelpOptions(help), {
     permission_mode: policy.permissionMode,
     approval_policy: policy.approvalPolicy,
     additional_writable_roots: policy.additionalWritableRoots?.slice(),
@@ -300,7 +283,7 @@ export const DshConsultTool = Tool.define(
                 " timeoutMs=" +
                 timeoutMs +
                 " permissionMode=" +
-                (permissionMode ?? "inherit") +
+                permissionMode +
                 " approvalPolicy=" +
                 (approvalPolicy ?? "inherit") +
                 " extraRoots=" +
@@ -309,20 +292,21 @@ export const DshConsultTool = Tool.define(
                 patchSources.length,
             )
 
-            yield* ctx.ask({
-              permission: "dsh_consult",
-              patterns: [workingDirectory],
-              always: ["*"],
-              metadata: {
-                working_directory: workingDirectory,
-                permission_mode: permissionMode,
+            yield* askConsult(
+              ctx,
+              "dsh",
+              workingDirectory,
+              permissionMode,
+              "preset",
+              {
                 approval_policy: approvalPolicy,
                 additional_writable_roots: additionalWritableRoots,
                 profile,
                 patch_count: patchSources.length,
                 prompt_preview: params.prompt.slice(0, 200),
               },
-            })
+              additionalWritableRoots,
+            )
 
             yield* assertExternalDirectoryEffect(ctx, workingDirectory, { kind: "directory" })
             for (const root of additionalWritableRoots) {
@@ -342,9 +326,37 @@ export const DshConsultTool = Tool.define(
             }
 
             const bin = runtime.binary
+            log.info("runtime resolved advisor=dsh binary=" + bin + " home=" + runtime.home)
+            if (ctx.abort.aborted) throw new Error("DeepSeek Harness consultation was aborted")
+            log.info("probing dsh profile help", { profile, patchCount: patchFiles.length, cwd: workingDirectory })
+            const probe = yield* probeCliHelp(spawner, {
+              binary: bin,
+              args: ["--profile", profile, ...patchFiles.flatMap((file) => ["--patch", file])],
+              cwd: workingDirectory,
+              env: runtime.env,
+            })
+            log.info("dsh profile help probe finished", { profile, kind: probe.kind })
+            if (ctx.abort.aborted) throw new Error("DeepSeek Harness consultation was aborted")
+            if (probe.kind === "timeout") {
+              throw new Error(
+                `DSH CLI capability check timed out after ${CLI_HELP_TIMEOUT_MS}ms running --help for profile ${profile}.`,
+              )
+            }
+            if (probe.kind === "failed") {
+              throw new Error(`DSH CLI capability check failed running --help for profile ${profile}: ${probe.detail}`)
+            }
+            assertDshPolicySupport(probe.help, policy)
+            const capabilities = dshCapabilities(cliHelpOptions(probe.help))
+            const json = capabilities.json && capabilities.resume
+            let sessionId: string | undefined
+            log.info("capabilities advisor=dsh json=" + capabilities.json + " resume=" + capabilities.resume)
+
+            const prompt = params.prompt.trim()
+            if (!prompt) throw new Error("prompt must be a non-empty string")
+
             const credentialsFile = path.join(runtime.home, ".credentials.yaml")
             const env: Record<string, string | undefined> = { ...runtime.env }
-            log.info("runtime resolved advisor=dsh binary=" + bin + " home=" + runtime.home)
+            // Modern headless omits the GUI credential store.
             if (yield* fs.exists(credentialsFile).pipe(Effect.orDie)) {
               log.info("credentials reading advisor=dsh")
               const document = yield* fs.readFileString(credentialsFile).pipe(Effect.orDie)
@@ -352,34 +364,6 @@ export const DshConsultTool = Tool.define(
               if (key) env.DEEPSEEK_API_KEY = key
               log.info("credentials resolved advisor=dsh storedKey=" + !!key)
             }
-            // Supply the saved key explicitly: modern headless omits the GUI
-            // credential store. Never put secrets in argv or diagnostic logs.
-            const help = yield* spawner
-              .string(
-                ChildProcess.make(
-                  bin,
-                  ["--profile", profile, ...patchFiles.flatMap((file) => ["--patch", file]), "--help"],
-                  {
-                    cwd: workingDirectory,
-                    extendEnv: true,
-                    env,
-                    stdin: "ignore",
-                  },
-                ),
-                { includeStderr: true },
-              )
-              .pipe(
-                Effect.timeout("5 seconds"),
-                Effect.orElseSucceed(() => ""),
-              )
-            const capabilities = dshCapabilities(help)
-            assertDshPolicySupport(help, policy)
-            const json = capabilities.json && capabilities.resume
-            let sessionId: string | undefined
-            log.info("capabilities advisor=dsh json=" + capabilities.json + " resume=" + capabilities.resume)
-
-            const prompt = params.prompt.trim()
-            if (!prompt) throw new Error("prompt must be a non-empty string")
 
             const history: DshTurn[] = [{ role: "user", text: prompt }]
             const transcript: DshTranscriptItem[] = [

@@ -25,7 +25,7 @@ export interface TextFieldProps
   hideLabel?: boolean
   description?: string
   error?: string
-  variant?: "normal" | "ghost"
+  variant?: "normal" | "ghost" | "plain"
   copyable?: boolean
   copyKind?: "clipboard" | "link"
   multiline?: boolean

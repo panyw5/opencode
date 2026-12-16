@@ -27,6 +27,13 @@ const scheduledTaskService = () =>
 
 const Text = Schema.Trim.check(Schema.isNonEmpty())
 
+const bounds = {
+  startAt: Schema.optional(NonNegativeInt).annotate({
+    description: "Inclusive Unix milliseconds, anchors fixed intervals",
+  }),
+  endAt: Schema.optional(NonNegativeInt).annotate({ description: "Exclusive Unix milliseconds for automatic runs" }),
+}
+
 const Schedule = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("at"),
@@ -38,9 +45,11 @@ const Schedule = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("every"),
     interval: PositiveInt.annotate({ description: "Positive recurrence interval in milliseconds" }),
+    ...bounds,
   }),
   Schema.Struct({
     kind: Schema.Literal("cron"),
+    ...bounds,
     expression: Text.annotate({ description: "Five-field cron expression, for example 0 9 * * 1-5" }),
     timezone: Schema.optional(Text).annotate({
       description: "Optional IANA timezone, for example Asia/Shanghai. Defaults to the server timezone.",

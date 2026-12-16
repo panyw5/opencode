@@ -19,6 +19,8 @@ import type {
   AgentBackendPrepareResponses,
   AgentBackendProbeErrors,
   AgentBackendProbeResponses,
+  AgentBackendQuotaErrors,
+  AgentBackendQuotaResponses,
   AgentBackendRecommendCommandErrors,
   AgentBackendRecommendCommandResponses,
   AgentBackendStatusErrors,
@@ -57,6 +59,8 @@ import type {
   ConfigGetResponses,
   ConfigProvidersErrors,
   ConfigProvidersResponses,
+  ConfigReloadErrors,
+  ConfigReloadResponses,
   ConfigUpdateErrors,
   ConfigUpdateResponses,
   EventSubscribeResponses,
@@ -1620,6 +1624,54 @@ export class AgentBackend extends HeyApiClient {
   }
 
   /**
+   * Inspect account quota or balance status for an external ACP agent
+   */
+  public quota<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      advisor?:
+        | "codex"
+        | "claude"
+        | "grok"
+        | "dsh"
+        | "pi"
+        | "cline"
+        | "droid"
+        | "qoder"
+        | "antigravity"
+        | "devin"
+        | "kiro"
+      force?: boolean
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "advisor" },
+            { in: "body", key: "force" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<AgentBackendQuotaResponses, AgentBackendQuotaErrors, ThrowOnError>({
+      url: "/agent-backend/quota",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
    * List existing agent sessions for this workspace
    */
   public agentSessions<ThrowOnError extends boolean = false>(
@@ -1824,6 +1876,8 @@ export class AgentBackend extends HeyApiClient {
         | "kiro"
       sessionID?: string
       depth?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      connection?: string
+      startedAt?: number
       name?: string
       arguments?: unknown
     },
@@ -1839,6 +1893,8 @@ export class AgentBackend extends HeyApiClient {
             { in: "body", key: "advisor" },
             { in: "body", key: "sessionID" },
             { in: "body", key: "depth" },
+            { in: "body", key: "connection" },
+            { in: "body", key: "startedAt" },
             { in: "body", key: "name" },
             { in: "body", key: "arguments" },
           ],
@@ -2123,7 +2179,7 @@ export class Config2 extends HeyApiClient {
   /**
    * Update configuration
    *
-   * Update OpenCode configuration settings and preferences.
+   * Save settings to the request directory's project config and return its effective configuration.
    */
   public update<ThrowOnError extends boolean = false>(
     parameters?: {
@@ -2154,6 +2210,36 @@ export class Config2 extends HeyApiClient {
         ...options?.headers,
         ...params.headers,
       },
+    })
+  }
+
+  /**
+   * Reload project configuration
+   *
+   * Reload and return effective configuration for the request directory without disposing its instance.
+   */
+  public reload<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<ConfigReloadResponses, ConfigReloadErrors, ThrowOnError>({
+      url: "/config/reload",
+      ...options,
+      ...params,
     })
   }
 

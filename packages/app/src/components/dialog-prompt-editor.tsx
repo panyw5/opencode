@@ -5,7 +5,6 @@ import { Dialog } from "@opencode-ai/ui/dialog"
 import { Button } from "@opencode-ai/ui/button"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
-import { FileIcon } from "@opencode-ai/ui/file-icon"
 import { Icon } from "@opencode-ai/ui/icon"
 import { Markdown } from "@opencode-ai/ui/markdown"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
@@ -13,12 +12,12 @@ import { useLanguage } from "@/context/language"
 import { monoFontFamily, useSettings } from "@/context/settings"
 import { usePlatform } from "@/context/platform"
 import { useFile } from "@/context/file"
+import { AtMenuFileLabel } from "@/components/at-menu-file-label"
 import { resolveAtMenuLeft } from "@/components/at-menu-position"
 import { paint } from "@/components/prompt-input/expand"
 import { type AtOption } from "@/components/prompt-input/slash-popover"
 import { at, mention, pair } from "@/components/dialog-prompt-editor-input"
 import { indent } from "@/components/markdown-editor-indent"
-import { getDirectory, getFilename } from "@opencode-ai/core/util/path"
 
 type DialogPromptEditorProps = {
   text: string
@@ -366,8 +365,6 @@ export function DialogPromptEditor(props: DialogPromptEditorProps) {
                 {(item) => {
                   if (item.type !== "file") return null
                   const key = atKey(item)
-                  const dir = item.path.endsWith("/") ? item.path : getDirectory(item.path)
-                  const file = item.path.endsWith("/") ? "" : getFilename(item.path)
                   return (
                     <button
                       data-key={key}
@@ -376,14 +373,7 @@ export function DialogPromptEditor(props: DialogPromptEditorProps) {
                       onClick={() => handleAtSelect(item)}
                       onMouseEnter={() => setAtActive(key)}
                     >
-                      <FileIcon
-                        node={{ path: item.path, type: item.path.endsWith("/") ? "directory" : "file" }}
-                        class="size-4 shrink-0"
-                      />
-                      <div class="min-w-0 flex items-center">
-                        <span class="min-w-0 truncate whitespace-nowrap text-12-regular text-text-weak">{dir}</span>
-                        <span class="whitespace-nowrap text-text-strong">{file}</span>
-                      </div>
+                      <AtMenuFileLabel path={item.path} />
                     </button>
                   )
                 }}

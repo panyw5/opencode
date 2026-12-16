@@ -59,6 +59,7 @@ export interface Interface {
   readonly get: (name: string) => Effect.Effect<Info | undefined>
   readonly list: () => Effect.Effect<Info[]>
   readonly invalidate: () => Effect.Effect<void>
+  readonly invalidateDirectory: () => Effect.Effect<void>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Command") {}
@@ -173,7 +174,11 @@ export const layer = Layer.effect(
       yield* InstanceState.invalidateAll(state)
     })
 
-    return Service.of({ get, list, invalidate })
+    const invalidateDirectory = Effect.fn("Command.invalidateDirectory")(function* () {
+      yield* InstanceState.invalidate(state)
+    })
+
+    return Service.of({ get, list, invalidate, invalidateDirectory })
   }),
 )
 

@@ -3,6 +3,8 @@
 // in effectPayloads() so existing HTTP/SDK schema generation remains stable.
 // Remove that registry read when event schemas are generated from core directly.
 import { Database } from "@/storage/db"
+import * as RunOwner from "@/session/run-owner"
+import { Writer } from "@/session/run-scope"
 import { eq } from "drizzle-orm"
 import { GlobalBus } from "@/bus/global"
 import { Bus as ProjectBus } from "@/bus"
@@ -66,6 +68,7 @@ type ConvertEvent = (type: string, data: Event["data"]) => unknown | Promise<unk
 // its own SAVEPOINT so a failing projector rejects only its own caller —
 // identical failure isolation to the old one-transaction-per-event behavior.
 type PendingEvent = {
+  writer?: RunOwner.Token
   marker?: boolean
   def?: Definition
   agg?: string
@@ -138,15 +141,27 @@ export const layer = Layer.effect(Service)(
                   )
                   const seq = row?.seq != null ? row.seq + 1 : 0
                   const event = { id: EventID.ascending(), seq, aggregateID: item.agg!, data: item.data! }
-                  process(item.def!, event, {
-                    bus,
-                    bridge: item.bridge!,
-                    publish: item.publish!,
-                    pending: item.pending,
-                    experimentalWorkspaces: flags.experimentalWorkspaces,
-                  })
+                  const apply = () =>
+                    process(item.def!, event, {
+                      bus,
+                      bridge: item.bridge!,
+                      publish: item.publish!,
+                      pending: item.pending,
+                      experimentalWorkspaces: flags.experimentalWorkspaces,
+                    })
+                  if (item.writer) RunOwner.project(item.writer, apply)
+                  else apply()
                 })
               } catch (err) {
+                if (item.def?.aggregate === "sessionID") {
+                  log.warn("session event projection rejected", {
+                    sessionID: item.agg,
+                    type: item.def.type,
+                    runID: item.writer?.runID,
+                    epoch: item.writer?.epoch,
+                    writer: !!item.writer,
+                  })
+                }
                 item.reject(err)
               }
             }
@@ -214,13 +229,11 @@ export const layer = Layer.effect(Service)(
 
       options?.check?.(tx)
 
-      const row = Database.use((db) =>
-        db
-          .select({ seq: EventSequenceTable.seq, ownerID: EventSequenceTable.owner_id })
-          .from(EventSequenceTable)
-          .where(eq(EventSequenceTable.aggregate_id, event.aggregateID))
-          .get(),
-      )
+      const row = tx
+        .select({ seq: EventSequenceTable.seq, ownerID: EventSequenceTable.owner_id })
+        .from(EventSequenceTable)
+        .where(eq(EventSequenceTable.aggregate_id, event.aggregateID))
+        .get()
 
       const latest = row?.seq ?? -1
       const conflict = () =>
@@ -232,7 +245,7 @@ export const layer = Layer.effect(Service)(
       if (options?.verifyPrefix && row?.ownerID && row.ownerID !== options.ownerID) throw conflict()
       if (event.seq <= latest) {
         if (options?.verifyPrefix) {
-          const stored = Database.use((db) => db.select().from(EventTable).where(eq(EventTable.id, event.id)).get())
+          const stored = tx.select().from(EventTable).where(eq(EventTable.id, event.id)).get()
           if (
             !stored ||
             stored.aggregate_id !== event.aggregateID ||
@@ -275,6 +288,7 @@ export const layer = Layer.effect(Service)(
     const replay: Interface["replay"] = Effect.fn("SyncEvent.replay")(function* (event, options) {
       yield* Effect.promise(() => drain())
       const bridge = yield* EffectBridge.make()
+      // Another process can advance the sequence between drain and replay.
       yield* Effect.sync(() =>
         Database.transaction((tx) => replayOne(tx, event, options, bridge), {
           behavior: "immediate",
@@ -331,7 +345,8 @@ export const layer = Layer.effect(Service)(
       // Queued into the same-tick batch; resolves once this event is committed
       // inside the shared immediate transaction (per-event SAVEPOINT keeps the
       // old failure semantics). See the flush() comment above.
-      yield* Effect.promise(() => enqueue({ def, agg, data, publish, pending, bridge, check: options?.check }))
+      const writer = def.aggregate === "sessionID" ? (yield* Writer).tokens.get(agg) : undefined
+      yield* Effect.promise(() => enqueue({ def, agg, data, publish, pending, bridge, writer, check: options?.check }))
       if (pending?.length) {
         yield* Effect.promise(() =>
           Promise.allSettled(pending).then((results) => {

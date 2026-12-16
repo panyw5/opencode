@@ -8,6 +8,7 @@ export type SessionRenderPhase =
   | "interactive"
 
 export type SessionRenderOverlayStatus = "showing" | "hiding" | "hidden"
+export type SessionViewStatus = "cold" | "cached" | "mounted"
 
 export type SessionRenderState = {
   sessionID?: string
@@ -19,15 +20,20 @@ export type SessionRenderState = {
 }
 
 export type SessionRenderEvent = (
-  | { type: "session-change"; sessionID?: string; sessionKey?: string; cached: boolean; optimistic?: boolean }
+  | {
+      type: "session-change"
+      sessionID?: string
+      sessionKey?: string
+      cached: boolean
+      optimistic?: boolean
+      view?: SessionViewStatus
+    }
   | { type: "viewport-bound"; sessionID: string; optimistic?: boolean }
   | { type: "keepalive-resume"; sessionID: string; sessionKey: string }
   | { type: "messages-invalidated"; sessionID: string }
   | { type: "messages-ready"; sessionID: string }
   | { type: "content-ready"; sessionID: string }
-  | { type: "warm-ready"; sessionID: string }
-  | { type: "reconcile"; sessionID: string }
-  | { type: "settle"; sessionID: string }
+  | { type: "warm-ready"; sessionID: string; sessionKey?: string }
   | { type: "settled"; sessionID: string }
   | { type: "deadline"; sessionID: string }
   | { type: "overlay-hidden"; sessionID: string }
@@ -57,21 +63,34 @@ export function reduceSessionRenderState(state: SessionRenderState, event: Sessi
       }
     }
     const hasContent = event.cached || event.optimistic === true
+    if (event.view === "mounted" && event.cached) {
+      return {
+        sessionID: event.sessionID,
+        sessionKey: event.sessionKey ?? event.sessionID,
+        generation: state.generation + 1,
+        phase: "interactive",
+        overlay: "hidden",
+        hasContent: true,
+      }
+    }
     return {
       sessionID: event.sessionID,
       sessionKey: event.sessionKey ?? event.sessionID,
       generation: state.generation + 1,
       phase: hasContent ? "cached-visible" : "fetching",
-      // Prefetch caches data, not the new viewport's Markdown or measured layout.
-      overlay: event.optimistic ? "hidden" : "showing",
+      // A visited tab can rebuild from cached rows without covering the page.
+      overlay: event.optimistic || (event.view === "cached" && event.cached) ? "hidden" : "showing",
       hasContent,
     }
   }
 
   if (state.sessionID !== event.sessionID) return state
-  if (event.generation !== undefined && state.generation !== event.generation) return state
+  const keyedWarm = event.type === "warm-ready" && event.sessionKey !== undefined
+  if (keyedWarm && event.sessionKey !== state.sessionKey) return state
+  if (!keyedWarm && event.generation !== undefined && state.generation !== event.generation) return state
   if (event.type === "keepalive-resume") {
     if (event.sessionKey !== state.sessionKey || !state.hasContent) return state
+    if (state.phase === "interactive" && state.overlay === "hidden") return state
     return { ...state, generation: state.generation + 1, phase: "interactive", overlay: "hidden" }
   }
 
@@ -82,9 +101,13 @@ export function reduceSessionRenderState(state: SessionRenderState, event: Sessi
       ...state,
       generation: state.generation + 1,
       phase: "settling",
-      overlay: event.optimistic ? "hidden" : "showing",
+      overlay:
+        event.optimistic || (state.phase === "cached-visible" && state.overlay === "hidden") ? "hidden" : "showing",
     }
-  if (event.type === "warm-ready") return { ...state, phase: "interactive", overlay: "hidden", hasContent: true }
+  if (event.type === "warm-ready") {
+    if (state.phase === "interactive" && state.overlay === "hidden" && state.hasContent) return state
+    return { ...state, phase: "interactive", overlay: "hidden", hasContent: true }
+  }
 
   if (event.type === "messages-ready") {
     if (state.hasContent && state.overlay === "hidden") return state
@@ -104,8 +127,6 @@ export function reduceSessionRenderState(state: SessionRenderState, event: Sessi
       hasContent: true,
     }
   }
-  if (event.type === "reconcile") return { ...state, phase: "reconciling", hasContent: true }
-  if (event.type === "settle") return { ...state, phase: "settling", hasContent: true }
   if (event.type === "settled")
     return {
       ...state,

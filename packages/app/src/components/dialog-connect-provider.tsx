@@ -61,6 +61,9 @@ export function DialogConnectProvider(props: { provider: string }) {
       globalSync.set("provider_auth", res.data ?? {})
       return res.data?.[props.provider] ?? fallback()
     },
+    // Resolved from the start so `auth.latest` never suspends the dialog's
+    // Suspense boundary; the local `loading()` spinner covers the fetch.
+    { initialValue: undefined as ProviderAuthMethod[] | undefined },
   )
   const loading = createMemo(() => auth.loading && !globalSync.data.provider_auth[props.provider])
   const methods = createMemo(() => auth.latest ?? globalSync.data.provider_auth[props.provider] ?? fallback())

@@ -14,6 +14,7 @@ import {
 } from "solid-js"
 import { useLocation, useNavigate, useParams } from "@solidjs/router"
 import { useLayout, type LocalProject } from "@/context/layout"
+import { createSessionViews } from "./session/timeline/keepalive"
 import {
   createSessionTabsCoordinator,
   SessionTabsProvider,
@@ -73,11 +74,11 @@ import { playSoundById } from "@/utils/sound"
 import { setNavigate } from "@/utils/notification-click"
 import { createAttentionRequestTracker } from "@/utils/attention-requests"
 import { Worktree as WorktreeState } from "@/utils/worktree"
-import { setSessionHandoff } from "@/pages/session/handoff"
 import { requestConfigPageRefresh } from "@/utils/config-reload"
 import { prefetchConfigPage } from "@/utils/prefetch-config"
 import { ComponentMountProfile } from "@/utils/component-mount-profile"
 import { createMediaQuery } from "@solid-primitives/media"
+import { BrowserDock } from "@/pages/layout/browser-dock"
 
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { takeArchiveDrop } from "@/extensions/install-local"
@@ -104,7 +105,7 @@ import { QuickAssistant } from "@/components/quick-assistant"
 import { resolveDropComposer } from "@/components/prompt-input/composer-boundary"
 import { Titlebar } from "@/components/titlebar"
 import { Spinner } from "@opencode-ai/ui/spinner"
-import { ServerConnection, useServer } from "@/context/server"
+import { projectsKey, ServerConnection, useServer } from "@/context/server"
 import { useLanguage, type Locale } from "@/context/language"
 import { dict as enDict } from "@/i18n/en"
 import {
@@ -142,6 +143,7 @@ import {
   extraAgentDir,
   extraAgentLabelKey,
   extraAgentProject,
+  isExtraAgentDirectory,
   mainDomain,
   sidebarExtraAgents,
 } from "./layout/extra-agents"
@@ -160,7 +162,15 @@ import {
   WorkspaceDragOverlay,
   type WorkspaceSidebarContext,
 } from "./layout/sidebar-workspace"
-import { ProjectDragOverlay, SortableProject, type ProjectSidebarContext } from "./layout/sidebar-project"
+import {
+  ProjectDragOverlay,
+  RemoteServerProject,
+  SortableProject,
+  type ProjectSidebarContext,
+} from "./layout/sidebar-project"
+import { mergeRailProjects, type RailServerGroup } from "./layout/rail-servers"
+import { createSshServersState, waitForSshServerReady } from "@/ssh/state"
+import { sshConnectionKey, sshServerLabel } from "@/ssh/target"
 import { SidebarContent } from "./layout/sidebar-shell"
 import { ScoopJoin } from "./layout/scoop-join"
 import { ProjectTaskDetailDialog, ProjectTasksPanel, type ProjectTaskEditorStash } from "./layout/project-tasks-panel"
@@ -367,6 +377,7 @@ export default function Layout(props: ParentProps) {
   // resolvers keep working, but the icon should not look "selected".
   const onConfigRoute = createMemo(() => /\/config(?:\/|$)/.test(location.pathname))
   const onSessionRoute = createMemo(() => /\/session(?:\/|$)/.test(location.pathname))
+  const onHomeRoute = createMemo(() => !routeDir() && !onConfigRoute())
   const sessionDockVisible = createMediaQuery(
     platform.platform === "web" ? "(min-width: 1024px)" : "(min-width: 768px)",
   )
@@ -1527,7 +1538,7 @@ export default function Layout(props: ParentProps) {
         onSelect: (source) => {
           // Home has no project context, so ask which project the session
           // belongs to, then jump straight into its new-session view.
-          if (location.pathname === "/") {
+          if (onHomeRoute()) {
             const canPick = layout.projects.list().length > 0 || enabledExtraAgents(server.list).length > 0
             console.debug(
               `[session-new] source=${source ?? "unknown"} route=${location.pathname} home-picker=${canPick}`,
@@ -1536,11 +1547,12 @@ export default function Layout(props: ParentProps) {
             dialog.show(
               () => (
                 <DialogSwitchProject
-                  onSelect={(directory) => {
-                    const draft = sessionTabs.createDraft(directory, source ?? "menu")
-                    navigateWithSidebarReset(sessionTabsTargetHref({ type: "draft", ...draft }))
-                    layout.sidebar.close()
-                  }}
+                  onSelect={(directory) =>
+                    openNewDraft(directory, source ?? "menu", () => {
+                      layout.sidebar.close()
+                      layout.mobileSidebar.hide()
+                    })
+                  }
                   current={() => currentProject()?.entry}
                   loadSessions={loadRecentSessions}
                   currentSessionID={() => params.id}
@@ -1575,9 +1587,10 @@ export default function Layout(props: ParentProps) {
             `[session-new] source=${source ?? "unknown"} route=${location.pathname} session=${params.id || "none"} session-directory=${sessionDirectory || "none"} route-directory=${routeDirectory || "none"} sidebar-project=${sidebarDirectory || "none"} sidebar-opened=${sidebarOpened} prefer-sidebar=${preferSidebar} target=${directory || "none"}`,
           )
           if (!directory) return
-          const draft = sessionTabs.createDraft(directory, source ?? "menu")
-          navigateWithSidebarReset(sessionTabsTargetHref({ type: "draft", ...draft }))
-          layout.sidebar.close()
+          openNewDraft(directory, source ?? "menu", () => {
+            layout.sidebar.close()
+            layout.mobileSidebar.hide()
+          })
         },
       },
       {
@@ -1588,7 +1601,7 @@ export default function Layout(props: ParentProps) {
         category: language.t("command.category.view"),
         keybind: "mod+shift+p",
         onSelect: (source) => {
-          const home = location.pathname === "/"
+          const home = onHomeRoute()
           const newSession = !!params.dir && !!params.draftID && !params.id
           const defaultCommandIds = home ? HOME_COMMAND_IDS : newSession ? NEW_SESSION_COMMAND_IDS : undefined
           console.debug(
@@ -2587,6 +2600,19 @@ export default function Layout(props: ParentProps) {
       const value = error as { status?: unknown; cause?: { status?: unknown }; response?: { status?: unknown } }
       const status = value?.status ?? value?.cause?.status ?? value?.response?.status
       if (status === 404) {
+        // A 404 only proves deletion on the server that owns the session. A
+        // restored route can point at another server's session (e.g. reload
+        // while an SSH tab was active): switch there instead of evicting.
+        const tab = layout.sessionBar.all().find((item) => item.id === id)
+        const owner = tab ? layout.sessionBar.owner(tab) : undefined
+        const main = server.domain === mainDomain ? server.key : server.lastNonExtraAgent
+        if (!extraAgentByDirectory(directory) && (!owner || owner !== main)) {
+          console.debug(
+            `[session-tabs] session miss on non-owner directory=${directory} id=${id} owner=${owner ?? "unknown"} active=${main ?? "none"}`,
+          )
+          if (owner) void activateServer(owner as ServerConnection.Key).catch((err) => serverSwitchFailed(owner, err))
+          return
+        }
         console.debug(`[session-tabs] authoritative session miss directory=${directory} id=${id}`)
         await sessionTabs.remove({ directory, id }, "deleted")
       }
@@ -2615,6 +2641,24 @@ export default function Layout(props: ParentProps) {
       if (!matched) throw new Error(`Timed out selecting server ${key}`)
       return
     }
+    // Session tabs from every server share one bar: opening one owned by
+    // another server switches to it first.
+    const tab =
+      target.type === "session"
+        ? layout.sessionBar.all().find((item) => item.id === target.id)
+        : layout.sessionBar.drafts().find((item) => item.id === target.id)
+    const owner = tab ? layout.sessionBar.owner(tab) : undefined
+    const main = server.domain === mainDomain ? server.key : server.lastNonExtraAgent
+    if (owner && owner !== main) {
+      console.debug(`[session-tabs] prepare switch-server target=${target.type}:${target.id} owner=${owner} active=${main}`)
+      try {
+        await activateServer(owner as ServerConnection.Key)
+      } catch (error) {
+        serverSwitchFailed(owner, error)
+        throw error
+      }
+      return
+    }
     if (server.domain === mainDomain) return
     const key = server.lastNonExtraAgent
     if (!key) throw new Error("Missing main server connection")
@@ -2630,10 +2674,11 @@ export default function Layout(props: ParentProps) {
     store: {
       all: layout.sessionBar.all,
       drafts: layout.sessionBar.drafts,
-      open: (tab) => layout.sessionBar.open(tab.directory, tab.id, tab.title, tab.parentID),
+      open: (tab) => layout.sessionBar.open(tab.directory, tab.id, tab.title, tab.parentID, tab.server),
       closeAll: layout.sessionBar.closeAll,
       openDraft: layout.sessionBar.openDraft,
       closeDraft: layout.sessionBar.closeDraft,
+      moveDraftTabs: layout.sessionBar.moveDraftTabs,
       setInfo: layout.sessionBar.setInfo,
     },
     route: currentSessionTabsRoute,
@@ -2643,9 +2688,10 @@ export default function Layout(props: ParentProps) {
       return child.session.find((item) => item.id === tab.id)?.parentID
     },
     prepare: prepareSessionTabsTarget,
-    // Let the browser paint the optimistic tab highlight before synchronous
-    // route/directory teardown and timeline mount take over the main thread.
-    yieldPaint() {
+    // A retained cross-project view paints with the tab highlight. Project
+    // controls bind after that paint. Same-project activation stays synchronous.
+    yieldPaint(target) {
+      if (target.type === "session" && views.status(target.directory, target.id) !== "cold" && !views.preview()) return
       if (typeof requestAnimationFrame !== "function") return Promise.resolve()
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return Promise.resolve()
       const started = performance.now()
@@ -2712,6 +2758,7 @@ export default function Layout(props: ParentProps) {
     scheduleTimeout: (run, ms) => setTimeout(run, ms),
     cancelTimeout: (timer) => clearTimeout(timer),
   })
+  const views = createSessionViews(sessionTabs.pendingTarget)
   const stopSessionLifecycle = onSessionLifecycle((event) => {
     const tab = {
       directory: event.directory,
@@ -2733,6 +2780,19 @@ export default function Layout(props: ParentProps) {
     stopSessionLifecycle()
     sessionTabs.dispose()
   })
+
+  const openNewDraft = (
+    directory: string,
+    source: Parameters<typeof sessionTabs.createDraft>[1],
+    hideSidebar: () => void,
+  ) => {
+    const draft = sessionTabs.createDraft(directory, source)
+    clearSidebarHoverState()
+    void sessionTabs.activate({ type: "draft", ...draft }).then((result) => {
+      console.debug(`[session-new] draft activate id=${draft.id} source=${source} result=${result}`)
+    })
+    hideSidebar()
+  }
 
   async function navigateToProject(directory: string | undefined, options?: { sidebarDomainRequest?: number }) {
     if (!directory) return
@@ -2824,11 +2884,7 @@ export default function Layout(props: ParentProps) {
 
     for (const link of collectNewSessionDeepLinks(urls)) {
       openProject(link.directory, false)
-      const slug = base64Encode(link.directory)
       const draft = sessionTabs.createDraft(link.directory, "deep-link")
-      if (link.prompt) {
-        setSessionHandoff(`${slug}/${draft.id}`, { prompt: link.prompt })
-      }
       const base = sessionTabsTargetHref({ type: "draft", ...draft })
       const href = link.prompt ? `${base}?prompt=${encodeURIComponent(link.prompt)}` : base
       navigateWithSidebarReset(href)
@@ -3247,11 +3303,7 @@ export default function Layout(props: ParentProps) {
       actions: [
         {
           label: language.t("command.session.new"),
-          onClick: () => {
-            const draft = sessionTabs.createDraft(directory, "button")
-            navigate(sessionTabsTargetHref({ type: "draft", ...draft }))
-            layout.mobileSidebar.hide()
-          },
+          onClick: () => openNewDraft(directory, "button", () => layout.mobileSidebar.hide()),
         },
         {
           label: language.t("common.dismiss"),
@@ -3835,11 +3887,6 @@ export default function Layout(props: ParentProps) {
     ),
   )
 
-  createEffect(() => {
-    const sidebarWidth = layout.sidebar.opened() ? Math.max(layout.sidebar.width(), 244) : 48
-    document.documentElement.style.setProperty("--dialog-left-margin", `${sidebarWidth}px`)
-  })
-
   const side = createMemo(() => Math.max(state.previewSidebarWidth ?? layout.sidebar.width(), 244))
   const dragSide = createMemo(() => Math.max(state.previewSidebarWidth ?? layout.sidebar.width(), 244))
   const panel = createMemo(() => Math.max(side() - 64, 0))
@@ -4115,6 +4162,62 @@ export default function Layout(props: ParentProps) {
     return result
   })
 
+  /**
+   * The one way to make another main-domain server active (rail projects and
+   * session tabs both use it): connect an SSH host if needed, wait for its
+   * connection, then switch. Resolves false when superseded by `isStale`.
+   */
+  async function activateServer(key: ServerConnection.Key, isStale: () => boolean = () => false) {
+    if (server.key === key) return true
+    const label = railGroups().find((group) => group.key === key)?.label ?? key
+    console.debug(`[server-switch] request from=${server.key} to=${key}`)
+    const ssh = platform.sshServers
+    if (ssh && key.startsWith("ssh:")) {
+      const item = (await ssh.getState()).servers.find((entry) => sshConnectionKey(entry.config.target) === key)
+      if (!item) throw new Error(`SSH server ${label} is not configured`)
+      if (item.runtime.kind !== "ready") {
+        console.debug(`[server-switch] connecting id=${item.config.id} runtime=${item.runtime.kind}`)
+        showToast({ title: language.t("home.quickAdd.connecting"), description: label })
+        await waitForSshServerReady(ssh, item.config.id)
+      }
+    }
+    // The server context repairs an active key that has no connection, so
+    // wait for the connection to appear before activating it.
+    const listed = await waitForMatch(
+      () => server.list.some((conn) => ServerConnection.key(conn) === key),
+      (value) => value,
+      { tries: 100, delay: 50 },
+    )
+    if (!listed) throw new Error(`connection ${key} is not available`)
+    if (isStale()) {
+      console.debug(`[server-switch] stale to=${key}`)
+      return false
+    }
+    server.setActive(key)
+    if (!(await waitServer(key))) throw new Error(`could not activate ${key}`)
+    console.debug(`[server-switch] active=${server.key}`)
+    return true
+  }
+
+  const serverSwitchFailed = (key: string, error: unknown) => {
+    const label = railGroups().find((group) => group.key === key)?.label ?? key
+    const message = error instanceof Error ? error.message : String(error)
+    console.warn(`[server-switch] failed server=${key} message=${message}`)
+    showToast({ variant: "error", title: language.t("home.quickAdd.sshStartFailed", { name: label, error: message }) })
+  }
+
+  /** Rail click on a project of another server: switch servers, then open it. */
+  async function openProjectOnServer(key: ServerConnection.Key, directory: string) {
+    const request = ++sidebarDomainRequest
+    console.debug(`[project-switch] other-server request=${request} to=${key} directory=${directory}`)
+    try {
+      if (!(await activateServer(key, () => request !== sidebarDomainRequest))) return
+      await navigateToProject(directory, { sidebarDomainRequest: request })
+    } catch (error) {
+      serverSwitchFailed(key, error)
+    }
+  }
+
   function selectSidebarProject(directory: string, options?: { navigateWhenNoSession?: boolean }) {
     const request = ++sidebarDomainRequest
     sessionTabs.cancelNavigation("project-selected")
@@ -4192,9 +4295,10 @@ export default function Layout(props: ParentProps) {
     } else {
       console.debug(`[project-switch] dialog new-session directory=${directory} reason=non-project`)
     }
-    const draft = sessionTabs.createDraft(directory, "menu")
-    navigateWithSidebarReset(sessionTabsTargetHref({ type: "draft", ...draft }))
-    layout.sidebar.close()
+    openNewDraft(directory, "menu", () => {
+      layout.sidebar.close()
+      layout.mobileSidebar.hide()
+    })
   }
 
   function switchProjectFromDialog(directory: string) {
@@ -4348,6 +4452,11 @@ export default function Layout(props: ParentProps) {
     sidebarReduced,
     consumeProjectClick,
     selectSidebarProject,
+    openProjectOnServer: (key, directory) => void openProjectOnServer(key as ServerConnection.Key, directory),
+    closeProjectOnServer: (key, directory) => {
+      console.debug(`[project-close] other-server server=${key} directory=${directory}`)
+      server.projects.closeFor(key as ServerConnection.Key, directory)
+    },
     closeProject,
     showEditProjectDialog,
     toggleProjectWorkspaces,
@@ -4643,9 +4752,10 @@ export default function Layout(props: ParentProps) {
                                   const dir = worktree()
                                   if (!dir) return
                                   console.debug(`[sidebar-project] new-session root=${dir} source=sidebar-button`)
-                                  const draft = sessionTabs.createDraft(dir, "button")
-                                  navigateWithSidebarReset(sessionTabsTargetHref({ type: "draft", ...draft }))
-                                  layout.sidebar.close()
+                                  openNewDraft(dir, "button", () => {
+                                    layout.sidebar.close()
+                                    layout.mobileSidebar.hide()
+                                  })
                                 },
                               }}
                               moreLabel={language.t("common.moreOptions")}
@@ -4828,13 +4938,66 @@ export default function Layout(props: ParentProps) {
   // Use the dedicated project rail source. This keeps the normal OpenCode
   // project rail decoupled from extra-agent entry rendering while still
   // preserving rail visibility when browsing extra-agent domains.
+  // Projects of every known server (this computer plus each SSH server) share
+  // the rail; tiles of inactive servers switch the active server on click.
+  const sshServers = createSshServersState(platform.sshServers)
+  const railGroups = createMemo<RailServerGroup[]>(() => {
+    const items = sshServers()?.servers ?? []
+    if (items.length === 0) return []
+    return [
+      { key: "sidecar", bucket: projectsKey("sidecar"), label: language.t("home.quickAdd.serverLocal"), ssh: false },
+      ...items.map((item) => {
+        const key = sshConnectionKey(item.config.target)
+        return { key, bucket: projectsKey(key), label: sshServerLabel(item.config), ssh: true }
+      }),
+    ]
+  })
+  // IM channel folders are hidden using the active server's config; remember
+  // them per server so they stay hidden while another server is active.
+  const [railHidden, setRailHidden] = createStore<Record<string, string[]>>({})
+  createEffect(() => {
+    const channels = globalSync.data.config.channels
+    const configDir = globalSync.data.path.config || ""
+    const home = globalSync.data.path.home || ""
+    const bucket = projectsKey(server.key)
+    if (!bucket || server.domain !== mainDomain) return
+    const hidden = layout.projects
+      .rail()
+      .filter((project) => findImChannelByDirectory(project.worktree, channels, configDir, home))
+      .map((project) => workspaceKey(project.worktree))
+    if (hidden.join("\n") === (railHidden[bucket] ?? []).join("\n")) return
+    console.debug(`[project-rail] hidden bucket=${bucket} dirs=${hidden.join("|") || "none"}`)
+    setRailHidden(bucket, hidden)
+  })
   const projects = createMemo(() => {
     const channels = globalSync.data.config.channels
     const configDir = globalSync.data.path.config || ""
     const home = globalSync.data.path.home || ""
-    return layout.projects
+    const live = layout.projects
       .rail()
       .filter((project) => !findImChannelByDirectory(project.worktree, channels, configDir, home))
+    const groups = railGroups()
+    if (groups.length === 0 || server.domain !== mainDomain) return live
+    return mergeRailProjects({
+      activeBucket: projectsKey(server.key),
+      groups,
+      live,
+      stored: (bucket) =>
+        server.projects
+          .listFor(groups.find((group) => group.bucket === bucket)!.key as ServerConnection.Key)
+          .filter(
+            (project) =>
+              !isExtraAgentDirectory(project.worktree) &&
+              !(railHidden[bucket] ?? []).includes(workspaceKey(project.worktree)),
+          ),
+      cached: (bucket) => layout.projects.railCache(bucket),
+    })
+  })
+  createEffect(() => {
+    const list = projects()
+    console.debug(
+      `[project-rail] merged active=${server.key} tiles=${list.map((p) => `${p.railServer?.key ?? "-"}${p.railServer?.active === false ? "*" : ""}:${p.worktree}`).join("|")}`,
+    )
   })
   const projectOverlay = () => <ProjectDragOverlay projects={projects} activeProject={() => store.activeProject} />
   const sidebarContent = (mobile?: boolean) => (
@@ -4859,7 +5022,13 @@ export default function Layout(props: ParentProps) {
         })
       }}
       projects={projects}
-      renderProject={(project) => <SortableProject ctx={projectSidebarCtx} project={project} mobile={mobile} />}
+      renderProject={(project) =>
+        project.railServer && !project.railServer.active ? (
+          <RemoteServerProject ctx={projectSidebarCtx} project={project} mobile={mobile} />
+        ) : (
+          <SortableProject ctx={projectSidebarCtx} project={project} mobile={mobile} />
+        )
+      }
       handleDragStart={handleDragStart}
       handleDragOver={handleDragOver}
       handleDragEnd={handleDragEnd}
@@ -5226,28 +5395,35 @@ export default function Layout(props: ParentProps) {
                     "overflow-y-hidden": onConfigRoute(),
                   }}
                 >
-                  <Show when={autoselectDone()} fallback={<div class="size-full" />}>
-                    <Show
-                      when={!projectContentLoading()}
-                      fallback={
-                        <div
-                          data-component="project-content-loading"
-                          class="size-full flex items-center justify-center bg-background-stronger text-14-regular text-text-weak"
-                        >
-                          <div class="flex items-center gap-2 rounded-lg border border-border-weak-base bg-surface-raised-base/40 px-3 py-2">
-                            <Spinner class="size-4" />
-                            <span>
-                              {language.t("common.loading")}
-                              {language.t("common.loading.ellipsis")}
-                            </span>
+                  <views.Provider>
+                    <Show when={autoselectDone()} fallback={<div class="size-full" />}>
+                      <Show
+                        when={!projectContentLoading()}
+                        fallback={
+                          <div
+                            data-component="project-content-loading"
+                            class="size-full flex items-center justify-center bg-background-stronger text-14-regular text-text-weak"
+                          >
+                            <div class="flex items-center gap-2 rounded-lg border border-border-weak-base bg-surface-raised-base/40 px-3 py-2">
+                              <Spinner class="size-4" />
+                              <span>
+                                {language.t("common.loading")}
+                                {language.t("common.loading.ellipsis")}
+                              </span>
+                            </div>
                           </div>
-                        </div>
-                      }
-                    >
-                      {props.children}
+                        }
+                      >
+                        {props.children}
+                      </Show>
                     </Show>
-                  </Show>
+                  </views.Provider>
                 </main>
+                <Show when={!platform.remoteMode}>
+                  <BrowserDock
+                    opened={onSessionRoute() && layout.rightPanel.active() === "browser" && sessionDockVisible()}
+                  />
+                </Show>
               </div>
             </div>
           </div>

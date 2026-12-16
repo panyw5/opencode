@@ -14,8 +14,9 @@ import {
 } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Dynamic } from "solid-js/web"
-import type { FileSearchHandle, FileScrollControl, FileScrollHandle } from "@opencode-ai/ui/file"
+import type { FileSearchHandle, FileScrollControl, FileScrollHandle, TextFileProps } from "@opencode-ai/ui/file"
 import { useFileComponent } from "@opencode-ai/ui/context/file"
+import { mediaKindFromPath } from "@opencode-ai/ui/pierre/media"
 import {
   fileViewerTabKey,
   fileViewerTabState,
@@ -25,7 +26,7 @@ import {
 } from "@opencode-ai/ui/file-viewer-registry"
 import { Icon } from "@opencode-ai/ui/icon"
 import { showToast } from "@opencode-ai/ui/toast"
-import { cloneSelectedLineRange, previewSelectedLines } from "@opencode-ai/ui/pierre/selection-bridge"
+import { cloneSelectedLineRange, lineInSelectedRange, previewSelectedLines } from "@opencode-ai/ui/pierre/selection-bridge"
 import { createLineCommentController } from "@opencode-ai/ui/line-comment-annotations"
 import { DropdownMenu } from "@opencode-ai/ui/dropdown-menu"
 import { IconButton } from "@opencode-ai/ui/icon-button"
@@ -42,7 +43,6 @@ import { useServer } from "@/context/server"
 import { authTokenFromCredentials } from "@/utils/server"
 import { getSessionHandoff } from "@/pages/session/handoff"
 import { useSessionLayout } from "@/pages/session/session-layout"
-import { createSessionTabs } from "@/pages/session/helpers"
 import { fileContentCacheKey } from "@/pages/session/file-cache-key"
 import { openInBrowserTab } from "@/pages/session/browser-panel"
 import { createFileViewerContent } from "@/pages/session/file-viewer-content"
@@ -91,7 +91,7 @@ function FileCommentMenu(props: {
   )
 }
 
-export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
+export function FileTabContent(props: { tab: string; active: boolean }) {
   const file = useFile()
   const extensionHost = useExtensionHost()
   const comments = useComments()
@@ -101,19 +101,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
   const server = useServer()
   const sdk = useSDK()
   const fileComponent = useFileComponent()
-  const { sessionKey, tabs, view } = useSessionLayout()
-  const activeFileTab = createSessionTabs({
-    tabs,
-    pathFromTab: file.pathFromTab,
-    normalizeTab: (tab) => (tab.startsWith("file://") ? file.tab(tab) : tab),
-  }).activeFileTab
-
-  // A kept-alive (forceMount) tab stays mounted while inactive; its handlers
-  // must only act when this tab is actually the one on screen: the file
-  // preview is open, the review panel is not covering the tab strip, and the
-  // session's active tab is this tab. activeFileTab alone still points at the
-  // last file tab while the review tab is shown, so it cannot decide alone.
-  const tabActive = () => activeFileTab() === props.tab && !!view().filePreview.opened() && !view().reviewPanel.opened()
+  const { sessionKey, view } = useSessionLayout()
 
   let scroll: HTMLDivElement | undefined
   const [actionsMount, setActionsMount] = createSignal<HTMLDivElement>()
@@ -135,8 +123,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
     if (!p) return
     return file.get(p)
   })
-  const md = createMemo(() => /\.(md|markdown|mdx)$/i.test(path() ?? ""))
-  const pdf = createMemo(() => /\.pdf$/i.test(path() ?? ""))
+  const pdf = createMemo(() => mediaKindFromPath(path()) === "pdf")
   const contents = createMemo(() => state()?.content?.content ?? "")
   const fullPath = createMemo(() => {
     const p = path()
@@ -197,7 +184,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
     if (choice === DEFAULT_VIEWER) return
     return list.find((entry) => entry.id === choice) ?? list[0]
   })
-  const selfReading = createMemo(() => fileViewerReadsSelf(activeViewer()))
+  const selfReading = createMemo(() => (activeViewer() ? fileViewerReadsSelf(activeViewer()) : pdf()))
   // A self reader must never checksum a possibly cached notebook JSON. Text
   // viewers and Source keep the existing cache identity/revision contract.
   const cacheKey = createMemo(() => {
@@ -207,7 +194,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
   })
   createEffect(() => {
     const target = path()
-    if (!target || !tabActive() || !extensionHost.ready()) return
+    if (!target || !props.active || !extensionHost.ready()) return
     const content = selfReading() ? "self" : "text"
     const release = file.watch(target, { content })
     onCleanup(release)
@@ -234,7 +221,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
     // elsewhere still prefers the self-reading viewer. Never clear its draft
     // or dirty flag here; a blocked switch performs no load at all.
     const target = path()
-    if (id === DEFAULT_VIEWER && target) void file.load(target)
+    if (id === DEFAULT_VIEWER && target && !pdf()) void file.load(target)
     return true
   }
   const fileViewer = createMemo(() => {
@@ -245,7 +232,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
       directory: sdk.directory,
     }
   })
-  const readBytes = async () => {
+  const readBytes = async (signal?: AbortSignal) => {
     const p = path()
     const connection = server.current
     if (!p || !connection) throw new Error("File path is unavailable")
@@ -262,18 +249,14 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
         })}`,
       )
     }
-    const response = await (platform.fetch ?? fetch)(url, { headers })
+    const response = await (platform.fetch ?? fetch)(url, { headers, signal })
     if (!response.ok) throw new Error(`Failed to read raw file ${p} (${response.status})`)
     return new Uint8Array(await response.arrayBuffer())
   }
   const readText = async () => new TextDecoder().decode(await readBytes())
   const showSource = () => selectViewer(DEFAULT_VIEWER)
 
-  // File viewer save bridge (P2): extension viewers can edit the file in
-  // place. The dirty flag and save handlers must outlive this component —
-  // switching tabs unmounts the active tab content while the tab itself stays
-  // open — so they live in the viewer registry, keyed by session and tab. The
-  // tab close site disposes the state when the tab goes away.
+  // The tab strip and the mounted viewer share save state until the tab closes.
   const viewerSave = fileViewerTabState(fileViewerTabKey(sessionKey(), props.tab))
   const [revision, setRevision] = createSignal(0)
   let revisionState: FileViewerRevision | undefined
@@ -439,7 +422,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
       !fileViewerSelectionRequest({
         path: target,
         seq,
-        active: tabActive(),
+        active: props.active,
         pending: file.selectionPending(target),
         hasRange: !!selectedLines(),
         handled: handledSelection,
@@ -582,11 +565,56 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
     ),
   })
 
+  const lineNumberActions: NonNullable<TextFileProps["lineNumberActions"]> = (line) => {
+    const p = path()
+    if (!p) return []
+    const selected = activeSelection()
+    const range =
+      selected && lineInSelectedRange(selected, line) ? cloneSelectedLineRange(selected) : { start: line, end: line }
+    const selection = selectionFromLines(range)
+    const { startLine, endLine } = selection
+    const copy = async (text: string) => {
+      try {
+        await navigator.clipboard.writeText(text)
+      } catch (error) {
+        console.warn(`[file-preview] copy lines failed path=${p} lines=${startLine}-${endLine}`, error)
+        showToast({ variant: "error", title: language.t("common.requestFailed") })
+      }
+    }
+
+    return [
+      {
+        label: language.t("session.selection.copyContent"),
+        icon: "copy-content",
+        onSelect: () => void copy(contents().split("\n").slice(startLine - 1, endLine).join("\n").replace(/\r$/, "")),
+      },
+      {
+        label: language.t("session.selection.copyLineNumber"),
+        icon: "code-lines",
+        onSelect: () => void copy(startLine === endLine ? String(startLine) : `${startLine}-${endLine}`),
+      },
+      {
+        label: language.t("session.selection.toPrompt"),
+        icon: "arrow-up",
+        onSelect: () => {
+          attachments.add(
+            { kind: "selection", path: p, selection, preview: selectionPreview(contents(), selection) },
+            { source: "file-line-menu" },
+          )
+        },
+      },
+      {
+        label: language.t("session.selection.commentToPrompt"),
+        icon: "comment",
+        onSelect: () => commentsUi.note.openDraft(range),
+      },
+    ]
+  }
+
   createEffect(() => {
-    if (typeof window === "undefined") return
+    if (typeof window === "undefined" || !props.active) return
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!tabActive()) return
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
 
       const key = event.key.toLowerCase()
@@ -633,7 +661,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
     const p = path()
     if (!focus || !p) return
     if (focus.file !== p) return
-    if (!tabActive()) return
+    if (!props.active) return
 
     const target = fileComments().find((comment) => comment.id === focus.id)
     if (!target) return
@@ -794,7 +822,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
   createEffect(() => {
     const loaded = !!state()?.loaded
     const ready = file.ready()
-    const active = tabActive()
+    const active = props.active
     const restore = (loaded && !prev.loaded) || (ready && !prev.ready) || (active && loaded && !prev.active)
     prev = { loaded, ready, active }
     if (!restore) return
@@ -820,25 +848,17 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
           contents: contents(),
           cacheKey: cacheKey(),
         }}
-        enableLineSelection={!md()}
-        enableHoverUtility={!md()}
+        enableLineSelection
         selectedLines={activeSelection()}
-        commentedLines={md() ? [] : commentedLines()}
+        commentedLines={commentedLines()}
         onRendered={() => {
           queueRestore()
         }}
-        annotations={md() ? [] : commentsUi.annotations()}
-        renderAnnotation={md() ? undefined : commentsUi.renderAnnotation}
-        renderHoverUtility={md() ? undefined : commentsUi.renderHoverUtility}
-        onLineSelected={(range: SelectedLineRange | null) => {
-          if (md()) return
-          commentsUi.onLineSelected(range)
-        }}
-        onLineNumberSelectionEnd={commentsUi.onLineNumberSelectionEnd}
-        onLineSelectionEnd={(range: SelectedLineRange | null) => {
-          if (md()) return
-          commentsUi.onLineSelectionEnd(range)
-        }}
+        annotations={commentsUi.annotations()}
+        renderAnnotation={commentsUi.renderAnnotation}
+        onLineSelected={commentsUi.onLineSelected}
+        onLineSelectionEnd={commentsUi.onLineSelectionEnd}
+        lineNumberActions={lineNumberActions}
         search={search}
         scrollControl={scrollControl}
         class="select-text"
@@ -846,7 +866,8 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
         media={{
           mode: "auto",
           path: path(),
-          current: state()?.content,
+          current: pdf() ? undefined : state()?.content,
+          pdf: pdf() ? { readBytes, revision: revision(), active: props.active } : undefined,
           onLoad: queueRestore,
           viewer: {
             file: fileViewer(),
@@ -855,7 +876,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
           },
         }}
         copyPath={copyPath}
-        copyContent={state()?.content?.type === "text" ? copyContent : undefined}
+        copyContent={!pdf() && state()?.content?.type === "text" ? copyContent : undefined}
         copyPathCopied={copyState.kind === "path"}
         copyContentCopied={copyState.kind === "content"}
         openWith={fileActions}
@@ -895,7 +916,7 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
         pdf() || activeViewer()?.owner === "local.wls-repl" ? surface : renderScroll(() => surface),
       defaultContent: () => (
         <Show
-          when={pdf() && state()?.loaded}
+          when={pdf() && extensionHost.ready() && !activeViewer()}
           fallback={renderScroll(() => (
             <Switch>
               <Match when={extensionHost.ready() && state()?.loaded}>{renderSource()}</Match>
@@ -951,9 +972,9 @@ export function FileTabContent(props: { tab: string; forceMount?: boolean }) {
   return (
     <Tabs.Content
       value={props.tab}
-      forceMount={props.forceMount ? true : undefined}
-      classList={{ hidden: !!props.forceMount && !tabActive() }}
-      inert={props.forceMount ? !tabActive() : undefined}
+      forceMount
+      classList={{ hidden: !props.active }}
+      inert={!props.active}
       class="relative h-full"
     >
       <div

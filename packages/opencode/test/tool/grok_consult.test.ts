@@ -20,44 +20,45 @@ const accepts = (schema: Schema.Decoder<unknown>, input: unknown): boolean =>
   Result.isSuccess(Schema.decodeUnknownResult(schema)(input))
 
 describe("tool.grok_consult helpers", () => {
-  test("buildGrokResumeArgs enables the full tool set while resuming", () => {
-    expect(
-      buildGrokResumeArgs({ sessionId: "session_abc", prompt: "Follow up", workingDirectory: "/tmp/project" }),
-    ).toEqual([
-      "--single",
-      "Follow up",
-      "--resume",
-      "session_abc",
-      "--cwd",
-      "/tmp/project",
-      "--output-format",
-      "streaming-json",
-      "--permission-mode",
-      "bypassPermissions",
-    ])
-  })
-
-  test("buildGrokExecArgs enables non-interactive full-tool execution", () => {
-    const args = buildGrokExecArgs({
+  test("first turn and follow-up keep Grok in the requested sandbox", () => {
+    const input = {
       prompt: "Review auth flow",
       workingDirectory: "/tmp/project",
       model: "grok-build",
-    })
-    expect(args).toContain("--single")
-    expect(args).toContain("--output-format")
-    expect(args).toContain("streaming-json")
-    expect(args).toContain("--permission-mode")
-    expect(args).toContain("bypassPermissions")
-    expect(args).not.toContain("--tools")
-    expect(args).not.toContain("--disallowed-tools")
-    expect(args).toContain("--cwd")
-    expect(args).toContain("/tmp/project")
-    expect(args).toContain("--model")
-    expect(args).toContain("grok-build")
-    const promptArg = args[1]!
-    expect(promptArg).toContain("Review auth flow")
-    expect(promptArg).toContain("external implementation agent")
-    expect(promptArg).toContain("modify files")
+    }
+    for (const mode of [undefined, "workspace-write"] as const) {
+      const initial = buildGrokExecArgs({ ...input, mode })
+      const followUp = buildGrokResumeArgs({ ...input, mode, sessionId: "session_abc" })
+      expect(followUp.slice(followUp.indexOf("--resume"), followUp.indexOf("--resume") + 2)).toEqual([
+        "--resume",
+        "session_abc",
+      ])
+      for (const args of [initial, followUp]) {
+        expect(args.slice(0, 6)).toEqual([
+          "--single",
+          expect.stringContaining(input.prompt),
+          "--cwd",
+          input.workingDirectory,
+          "--output-format",
+          "streaming-json",
+        ])
+        expect(args.slice(6, 10)).toEqual([
+          "--permission-mode",
+          mode ? "default" : "plan",
+          "--sandbox",
+          mode ? "workspace" : "read-only",
+        ])
+        expect(args.slice(-2)).toEqual(["--model", input.model])
+        expect(args[1]).toContain(mode ? "Workspace-write" : "Read-only")
+        expect(args).not.toContain("bypassPermissions")
+        expect(args).not.toContain("--always-approve")
+        if (!mode) {
+          expect(args).toContain("read_file,list_dir,grep")
+          expect(args).toContain("search_tool,use_tool")
+          expect(args).toContain("--no-subagents")
+        }
+      }
+    }
   })
 
   test("buildGrokExecArgs omits model flag when unset", () => {
@@ -293,11 +294,13 @@ describe("tool.grok_consult parameters", () => {
     expect(schema.properties).toHaveProperty("working_directory")
     expect(schema.properties).toHaveProperty("model")
     expect(schema.properties).toHaveProperty("timeout_ms")
+    expect(schema.properties).toHaveProperty("permission_mode")
   })
 
   test("accepts prompt-only and rejects an empty object", () => {
     expect(accepts(Parameters, { prompt: "review this" })).toBe(true)
     expect(accepts(Parameters, {})).toBe(false)
+    expect(accepts(Parameters, { prompt: "review this", permission_mode: "bypassPermissions" })).toBe(false)
     expect(parse(Parameters, { prompt: "x", model: "grok-build" }).model).toBe("grok-build")
   })
 })

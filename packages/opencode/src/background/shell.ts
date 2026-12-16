@@ -12,6 +12,7 @@ import { NonNegativeInt } from "@opencode-ai/core/schema"
 import * as Log from "@opencode-ai/core/util/log"
 import path from "path"
 import { createHash } from "node:crypto"
+import { registry } from "./shell-registry"
 
 const log = Log.create({ service: "background-shell" })
 const OUTPUT_LIMIT = 30_000
@@ -82,12 +83,15 @@ export const Event = {
 
 type Active = {
   info: Info
+  cursor?: number
   done: Deferred.Deferred<{ info: Info; output?: string }>
   backgrounded: Deferred.Deferred<Info>
 }
 
 type State = {
   shells: Map<string, Active>
+  shared: ReturnType<typeof registry>
+  scope: Scope.Scope
   subscribed: boolean
 }
 
@@ -130,29 +134,48 @@ export const layer = Layer.effect(
     const bus = yield* Bus.Service
     const config = yield* Config.Service
     const pty = yield* Pty.Service
-    const scope = yield* Scope.Scope
-
-    const state = yield* InstanceState.make<State>(
-      Effect.fn("BackgroundShell.state")(function* () {
-        return { shells: new Map(), subscribed: false }
+    const directories = yield* InstanceState.make(
+      Effect.fn("BackgroundShell.state")(function* (ctx) {
+        return {
+          scope: yield* Scope.Scope,
+          directory: ctx.directoryKey,
+          project: ctx.project.id,
+          workspaces: new Map<string, State>(),
+        }
       }),
     )
+    const state = Effect.gen(function* () {
+      const directory = yield* InstanceState.get(directories)
+      const workspace = (yield* InstanceState.workspaceID) ?? ""
+      const existing = directory.workspaces.get(workspace)
+      if (existing) return existing
+      const shared = registry(JSON.stringify([directory.directory, directory.project, workspace]))
+      const next: State = { shells: new Map(), shared, scope: directory.scope, subscribed: false }
+      directory.workspaces.set(workspace, next)
+      return next
+    })
 
     const refresh = Effect.fn("BackgroundShell.refresh")(function* (active: Active) {
       const info = active.info
       if (info.status !== "running" || !info.ptyID) return info
-      const snap = yield* pty.snapshot(info.ptyID).pipe(Effect.option)
-      if (snap._tag === "None") return info
-      const next = {
-        ...info,
-        outputTail: tail(snap.value.output),
-      }
+      const snap = yield* pty
+        .snapshot(info.ptyID, { limit: OUTPUT_LIMIT + 1, cursor: active.cursor })
+        .pipe(Effect.option)
+      if (snap._tag === "None" || active.info !== info || active.cursor === snap.value.cursor) return active.info
+      active.cursor = snap.value.cursor
+      const outputTail = tail(snap.value.output)
+      if (outputTail === info.outputTail) return info
+      const next = { ...info, outputTail }
       active.info = next
-      return next
+      const s = yield* state
+      if (active.info === next && next.background) s.shared.save(next)
+      return active.info
     })
 
     const publishUpdate = Effect.fn("BackgroundShell.publishUpdate")(function* (active: Active) {
+      const s = yield* state
       const info = copy(active.info)
+      s.shared.save(info)
       yield* bus.publish(Event.Updated, { info })
       if (info.status !== "running") yield* bus.publish(Event.Exited, { info })
     })
@@ -160,7 +183,7 @@ export const layer = Layer.effect(
     const onPtyExited = Effect.fn("BackgroundShell.onPtyExited")(function* (event: {
       properties: Schema.Schema.Type<(typeof Pty.Event.Exited)["properties"]>
     }) {
-      const s = yield* InstanceState.get(state)
+      const s = yield* state
       const match = Array.from(s.shells.values()).find((item) => item.info.ptyID === event.properties.id)
       if (!match || match.info.status !== "running") return
       const next = {
@@ -184,27 +207,31 @@ export const layer = Layer.effect(
     })
 
     const ensureSubscribed = Effect.fn("BackgroundShell.ensureSubscribed")(function* () {
-      const s = yield* InstanceState.get(state)
+      const s = yield* state
       if (s.subscribed) return
       s.subscribed = true
-      const stream = yield* Scope.provide(scope)(bus.subscribe(Pty.Event.Exited))
-      yield* Stream.runForEach(stream, onPtyExited).pipe(Effect.ignore, Effect.forkIn(scope))
+      yield* Scope.addFinalizer(s.scope, Effect.sync(s.shared.close))
+      const stream = yield* Scope.provide(s.scope)(bus.subscribe(Pty.Event.Exited))
+      yield* Stream.runForEach(stream, onPtyExited).pipe(Effect.ignore, Effect.forkIn(s.scope))
+      yield* monitor(s).pipe(Effect.forkIn(s.scope))
     })
 
     const list: Interface["list"] = Effect.fn("BackgroundShell.list")(function* (input) {
-      yield* ensureSubscribed()
-      const s = yield* InstanceState.get(state)
+      const s = yield* state
       const items = Array.from(s.shells.values()).filter(
         (item) => item.info.background && (!input?.sessionID || item.info.sessionID === input.sessionID),
       )
-      return yield* Effect.forEach(items, (item) => refresh(item).pipe(Effect.map(copy)), {
+      const local = yield* Effect.forEach(items, (item) => refresh(item).pipe(Effect.map(copy)), {
         concurrency: "unbounded",
-      }).pipe(Effect.map((items) => items.toSorted((a, b) => a.startedAt - b.startedAt)))
+      })
+      const remote = s.shared.list(input?.sessionID)
+      log.debug("shell list", { sessionID: input?.sessionID, local: local.length, remote: remote.length })
+      return local.concat(remote).sort((a, b) => a.startedAt - b.startedAt)
     })
 
     const get: Interface["get"] = Effect.fn("BackgroundShell.get")(function* (id) {
       yield* ensureSubscribed()
-      const active = (yield* InstanceState.get(state)).shells.get(id)
+      const active = (yield* state).shells.get(id)
       if (!active) return
       return copy(yield* refresh(active))
     })
@@ -267,13 +294,16 @@ export const layer = Layer.effect(
         done: yield* Deferred.make<{ info: Info; output?: string }>(),
         backgrounded: yield* Deferred.make<Info>(),
       }
-      ;(yield* InstanceState.get(state)).shells.set(shell.id, active)
+      const s = yield* state
+      s.shells.set(shell.id, active)
+      s.shared.save(shell)
       yield* bus.publish(Event.Created, { info: copy(shell) })
       return copy(shell)
     })
 
     const upsertObserved: Interface["upsertObserved"] = Effect.fn("BackgroundShell.upsertObserved")(function* (input) {
-      const s = yield* InstanceState.get(state)
+      yield* ensureSubscribed()
+      const s = yield* state
       const existing = s.shells.get(input.id)
       const next: Info = {
         id: input.id,
@@ -304,6 +334,7 @@ export const layer = Layer.effect(
           backgrounded: yield* Deferred.make<Info>(),
         }
         s.shells.set(next.id, active)
+        s.shared.save(next)
         yield* bus.publish(Event.Created, { info: copy(next) })
         if (next.status !== "running") yield* bus.publish(Event.Exited, { info: copy(next) })
         return copy(next)
@@ -318,6 +349,7 @@ export const layer = Layer.effect(
       if (!changed) return copy(prev)
       const wasRunning = prev.status === "running"
       existing.info = next
+      s.shared.save(next)
       yield* bus.publish(Event.Updated, { info: copy(next) })
       if (wasRunning && next.status !== "running") {
         log.info("observed background shell finished", {
@@ -332,11 +364,12 @@ export const layer = Layer.effect(
     })
 
     const setBackground: Interface["setBackground"] = Effect.fn("BackgroundShell.setBackground")(function* (id) {
-      yield* ensureSubscribed()
-      const active = (yield* InstanceState.get(state)).shells.get(id)
-      if (!active) return
+      const s = yield* state
+      const active = s.shells.get(id)
+      if (!active) return yield* s.shared.request(id, "background")
       if (active.info.background || active.info.status !== "running" || !active.info.ptyID) return copy(active.info)
       const snap = yield* pty.snapshot(active.info.ptyID).pipe(Effect.option)
+      if (active.info.status !== "running" || active.info.background) return copy(active.info)
       const output = snap._tag === "Some" ? snap.value.output : active.info.outputTail
       active.info = {
         ...active.info,
@@ -350,7 +383,7 @@ export const layer = Layer.effect(
 
     const wait: Interface["wait"] = Effect.fn("BackgroundShell.wait")(function* (id) {
       yield* ensureSubscribed()
-      const active = (yield* InstanceState.get(state)).shells.get(id)
+      const active = (yield* state).shells.get(id)
       if (!active) return { backgrounded: false }
       if (active.info.background) return { info: copy(active.info), backgrounded: true }
       const done = Deferred.await(active.done).pipe(
@@ -365,7 +398,7 @@ export const layer = Layer.effect(
 
     const output: Interface["output"] = Effect.fn("BackgroundShell.output")(function* (id) {
       yield* ensureSubscribed()
-      const active = (yield* InstanceState.get(state)).shells.get(id)
+      const active = (yield* state).shells.get(id)
       if (!active) return
       if (active.info.ptyID) {
         const snap = yield* pty.snapshot(active.info.ptyID).pipe(Effect.option)
@@ -375,10 +408,10 @@ export const layer = Layer.effect(
     })
 
     const stop: Interface["stop"] = Effect.fn("BackgroundShell.stop")(function* (id) {
-      yield* ensureSubscribed()
-      const s = yield* InstanceState.get(state)
+      const s = yield* state
       const active = s.shells.get(id)
-      if (!active || !active.info.ptyID) return
+      if (!active) return yield* s.shared.request(id, "stop")
+      if (!active.info.ptyID) return
       if (active.info.status === "running") {
         const snap = yield* pty.snapshot(active.info.ptyID).pipe(Effect.option)
         const full = snap._tag === "Some" ? snap.value.output : undefined
@@ -396,6 +429,27 @@ export const layer = Layer.effect(
       }
       return copy(active.info)
     })
+
+    function monitor(s: State) {
+      const tick = Effect.gen(function* () {
+        const running = s.shared.sync()
+        if (!running.size) return
+        for (const { id, action, deadline } of s.shared.pending()) {
+          if (!deadline) continue
+          if (deadline > Date.now() && s.shells.has(id)) {
+            log.info("handling shell request", { id, action })
+            if (action === "stop") yield* stop(id)
+            if (action === "background") yield* setBackground(id)
+          }
+          s.shared.acknowledge(id, deadline)
+        }
+        for (const id of running) {
+          const active = s.shells.get(id)
+          if (active?.info.background) yield* refresh(active)
+        }
+      }).pipe(Effect.catchCause(() => Effect.logWarning("background shell synchronization failed")))
+      return Effect.forever(Effect.sleep(750).pipe(Effect.andThen(tick)))
+    }
 
     return Service.of({ list, get, create, upsertObserved, setBackground, wait, stop, output })
   }),

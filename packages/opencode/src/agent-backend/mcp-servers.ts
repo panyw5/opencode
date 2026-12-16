@@ -27,6 +27,8 @@ export type BridgeTarget = {
   depth?: number
   /** Saved `agent_backends.<advisor>.tools`; empty or missing means the bridge is not offered. */
   tools: readonly string[] | undefined
+  /** Channel connection token, forwarded by the bridge with every tools/call. */
+  connection?: string
 }
 
 /** The `opencode-tools` stdio MCP server that proxies selected OpenCode tools back into this sidecar. */
@@ -44,6 +46,7 @@ export function bridgeMcpServer(target: BridgeTarget | undefined): McpServer | u
       { name: BRIDGE_ENV.session, value: target.sessionID },
       { name: BRIDGE_ENV.directory, value: target.directory },
       { name: BRIDGE_ENV.depth, value: String(target.depth ?? 0) },
+      ...(target.connection ? [{ name: BRIDGE_ENV.connection, value: target.connection }] : []),
     ]
     const password = process.env["OPENCODE_SERVER_PASSWORD"]
     if (password) {

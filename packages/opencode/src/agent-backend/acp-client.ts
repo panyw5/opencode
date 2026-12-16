@@ -22,10 +22,34 @@ import {
 import * as Log from "@opencode-ai/core/util/log"
 import { relinkAntigravitySession } from "./antigravity-stores"
 import { AcpPermission } from "./acp-permission"
+import { modelOptions } from "./options"
 import type { AcpConfig } from "./schema"
 import { isRecord } from "@/util/record"
 
 const log = Log.create({ service: "agent-backend.acp" })
+
+/**
+ * Kiro can answer session/new before its model list loads, then send the models
+ * in config_option_update. Across 30 real Kiro starts the gap was at most 471ms.
+ */
+const MODEL_OPTIONS_WAIT_MS = 500
+/** Before a prompt, how much longer to wait for options when the requested model could not be selected at startup. */
+const DEFERRED_MODEL_WAIT_MS = 5000
+
+/**
+ * Tunables shared by every client. `cancelSettleMs` bounds how long a cancelled
+ * keep-alive prompt may take to answer session/prompt; past it the client is
+ * retired so its late output cannot reach the next turn. Mutable for tests.
+ */
+export const config = { cancelSettleMs: 5000 }
+
+/** The prompt was cancelled by the caller; the agent answered (or was retired). */
+export class AcpPromptAborted extends Error {
+  constructor(readonly settled: boolean) {
+    super("ACP operation aborted")
+    this.name = "AcpPromptAborted"
+  }
+}
 
 export class AcpAuthenticationRequired extends Error {
   constructor(readonly methods: AuthMethod[]) {
@@ -73,9 +97,16 @@ export class AcpAgentClient {
   private stderr = ""
   private failure?: Error
   private exited = false
+  /** Set once this client must never serve another turn (cancel never settled, or timeout). */
+  private retired?: string
+  /** session/cancel already sent for the current prompt; reset when a new prompt starts. */
+  private cancelling?: Promise<void>
   private permissionAbort = new AbortController()
   private readonly permissionTools = new AcpPermission.ToolCalls()
   private refreshPromptDeadline?: () => void
+  private readonly optionListeners = new Set<() => void>()
+  /** Requested model held back because the agent had not advertised any models yet. */
+  private pendingModel?: string
   sessionID?: string
   model?: string
   mode?: string
@@ -86,7 +117,15 @@ export class AcpAgentClient {
   modes?: SessionModeState
 
   get alive() {
-    return !!this.child && !this.exited && !this.failure && !this.stopping
+    return !!this.child && !this.exited && !this.failure && !this.stopping && !this.retired
+  }
+
+  /** Permanently stops this client from serving turns and kills its process. */
+  private retire(reason: string) {
+    if (this.retired) return this.stop()
+    this.retired = reason
+    log.warn(`retire session=${this.sessionID ?? "initializing"} reason=${reason}`)
+    return this.stop()
   }
 
   constructor(
@@ -111,22 +150,76 @@ export class AcpAgentClient {
     signal: AbortSignal,
     timeout?: number,
     timeoutKind: "fixed" | "idle" = "fixed",
+    /** On abort, keep the request owned until the agent answers it (keep-alive prompts only). */
+    settle = false,
   ): Promise<T> {
-    if (signal.aborted) throw new Error("ACP operation aborted")
+    if (signal.aborted) throw new AcpPromptAborted(true)
     if (this.failure) throw this.failure
+    if (this.retired) throw new Error(`ACP client retired: ${this.retired}`)
     const operation = new AbortController()
     this.permissionAbort = operation
     let timer: ReturnType<typeof setTimeout> | undefined
     let refresh: (() => void) | undefined
     let abort = () => {}
+    const task = work()
+    // The losing branch of the race below must not surface as unhandled.
+    task.catch(() => {})
+    let cancelled = false
+    // Once the caller aborts, the abort branch alone decides the outcome, so a
+    // cancelled prompt always rejects with AcpPromptAborted even when the agent
+    // answers (stopReason "cancelled") before the settle wait observes it.
+    const never = new Promise<never>(() => {})
+    const owned = task.then(
+      (value) => (cancelled ? never : value),
+      (error) => {
+        if (cancelled) return never
+        throw error
+      },
+    )
     try {
       return await Promise.race([
         new Promise<never>((_, reject) => {
           abort = () => {
+            if (operation.signal.aborted) return
+            cancelled = true
+            clearTimeout(timer)
+            // Ends any pending permission prompt for this operation and makes
+            // later permission requests answer "cancelled" immediately.
             operation.abort()
-            if (this.options.keepAlive) void this.cancel()
-            else void this.cancel().finally(() => this.stop())
-            reject(new Error("ACP operation aborted"))
+            if (!this.options.keepAlive) {
+              void this.cancel().finally(() => this.stop())
+              reject(new AcpPromptAborted(false))
+              return
+            }
+            if (!settle) {
+              void this.cancel()
+              reject(new AcpPromptAborted(false))
+              return
+            }
+            // A keep-alive connection is reused for the next turn, so wait for
+            // the agent to answer this request before releasing it.
+            void this.cancel()
+            const limit = config.cancelSettleMs
+            log.info(`cancel settle wait session=${this.sessionID ?? "initializing"} ms=${limit}`)
+            const started = Date.now()
+            let wait: ReturnType<typeof setTimeout> | undefined
+            void Promise.race([
+              task.then(
+                () => true,
+                () => true,
+              ),
+              new Promise<false>((resolve) => {
+                wait = setTimeout(() => resolve(false), limit)
+              }),
+            ]).then(async (settled) => {
+              clearTimeout(wait)
+              if (settled) {
+                log.info(`cancel settled session=${this.sessionID} ms=${Date.now() - started}`)
+              } else {
+                await this.retire(`prompt did not settle ${limit}ms after cancel`)
+              }
+              reject(new AcpPromptAborted(settled))
+            })
           }
           signal.addEventListener("abort", abort, { once: true })
           if (timeout !== undefined && timeout > 0) {
@@ -136,6 +229,9 @@ export class AcpAgentClient {
               timer = setTimeout(() => {
                 operation.abort()
                 log.warn(`timeout session=${this.sessionID ?? "initializing"} kind=${timeoutKind} ms=${timeout}`)
+                // The request is abandoned while the agent may still answer it;
+                // retire synchronously so no queued turn picks this client up.
+                this.retired ??= `timeout ${timeoutKind} ${timeout}ms`
                 void this.cancel().finally(() => this.stop())
                 reject(
                   new Error(
@@ -148,7 +244,7 @@ export class AcpAgentClient {
             arm()
           }
         }),
-        work(),
+        owned,
       ])
     } finally {
       if (refresh && this.refreshPromptDeadline === refresh) this.refreshPromptDeadline = undefined
@@ -182,6 +278,8 @@ export class AcpAgentClient {
       detached: process.platform !== "win32",
     })
     this.child = child
+    // Updates can arrive before session/new returns the session id.
+    const pendingOptions = new Map<string, SessionConfigOption[]>()
     child.on("error", (error) => {
       this.failure = new Error(`ACP process failed: ${error.message}`)
       log.warn(this.failure.message)
@@ -227,6 +325,10 @@ export class AcpAgentClient {
     const connection = new ClientSideConnection(
       () => ({
         sessionUpdate: async (event) => {
+          if (this.retired) {
+            log.debug(`dropped update from retired client session=${event.sessionId} type=${event.update.sessionUpdate}`)
+            return
+          }
           if (this.sessionID && event.sessionId !== this.sessionID) {
             log.warn(`ignored foreign session update session=${event.sessionId}`)
             return
@@ -234,6 +336,14 @@ export class AcpAgentClient {
           log.debug(`update session=${event.sessionId} type=${event.update.sessionUpdate}`)
           if (event.sessionId === this.sessionID) this.permissionTools.update(event)
           switch (event.update.sessionUpdate) {
+            case "config_option_update":
+              if (!this.sessionID) pendingOptions.set(event.sessionId, event.update.configOptions)
+              else if (event.sessionId === this.sessionID) {
+                this.configOptions = event.update.configOptions
+                log.info(`config options updated session=${this.sessionID} models=${modelOptions(this).length}`)
+                for (const listener of this.optionListeners) listener()
+              }
+              break
             case "agent_thought_chunk":
             case "agent_message_chunk":
             case "tool_call":
@@ -246,6 +356,10 @@ export class AcpAgentClient {
         },
         requestPermission: (request) => {
           if (request.sessionId !== this.sessionID) return Promise.resolve({ outcome: { outcome: "cancelled" } })
+          if (this.retired) {
+            log.info(`permission request cancelled on retired client session=${request.sessionId}`)
+            return Promise.resolve({ outcome: { outcome: "cancelled" } })
+          }
           this.refreshPromptDeadline?.()
           return this.options.requestPermission(
             request,
@@ -333,13 +447,13 @@ export class AcpAgentClient {
           log.info(`session ready id=${this.sessionID} resumed=${resumable} mcp=${mcpServers.length}`)
           if (options.loadOnly) return
 
+          const early = pendingOptions.get(this.sessionID)
+          pendingOptions.clear()
+          if (early && !modelOptions(this).length) this.configOptions = early
+          await this.waitForModelOptions(MODEL_OPTIONS_WAIT_MS, signal)
+
           const model = this.options.model ?? this.options.config.model
-          if (model && !(await this.selectConfigOption("model", model))) {
-            if (!this.models?.availableModels.some((item) => item.modelId === model))
-              throw new Error(`ACP agent does not advertise requested model ${model}`)
-            if (this.models.currentModelId !== model)
-              await connection.unstable_setSessionModel({ sessionId: this.sessionID, modelId: model })
-          }
+          if (model) await this.applyModel(model, true)
           this.model = model ?? this.defaultModel()
           const mode = this.options.config.mode
           if (mode && !(await this.selectConfigOption("mode", mode))) {
@@ -358,6 +472,7 @@ export class AcpAgentClient {
       await this.stop()
       if (error instanceof AcpSessionNotFound || error instanceof AcpSessionBusy) throw error
       if (error instanceof RequestError && error.code === -32000) throw new AcpAuthenticationRequired(this.authMethods)
+      if (error instanceof RequestError) throw error
       throw new Error(`ACP startup failed: ${String(error)}${this.stderr ? `; stderr: ${this.stderr}` : ""}`)
     }
   }
@@ -381,18 +496,53 @@ export class AcpAgentClient {
     return true
   }
 
-  async setModel(model: string) {
-    if (await this.selectConfigOption("model", model)) {
-      this.model = model
-      return
-    }
+  /** Resolves once model options are known, or after `ms`, abort, or process exit. */
+  private waitForModelOptions(ms: number, signal: AbortSignal) {
+    const child = this.child
+    if (modelOptions(this).length || !child || !this.alive || signal.aborted) return Promise.resolve()
+    log.info(`waiting for ACP model options session=${this.sessionID} ms=${ms}`)
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer)
+        signal.removeEventListener("abort", done)
+        child.off("close", done)
+        this.optionListeners.delete(check)
+        resolve()
+      }
+      const check = () => {
+        if (modelOptions(this).length) done()
+      }
+      const timer = setTimeout(done, ms)
+      signal.addEventListener("abort", done, { once: true })
+      child.once("close", done)
+      this.optionListeners.add(check)
+    }).then(() => log.info(`ACP model option wait ended session=${this.sessionID} models=${modelOptions(this).length}`))
+  }
+
+  /** Selects `model`; with `defer`, holds it until the first prompt if the agent has not advertised any models yet. */
+  private async applyModel(model: string, defer: boolean) {
     const connection = this.connection
     if (!connection || !this.sessionID) throw new Error("ACP client is not ready")
-    if (!this.models?.availableModels.some((item) => item.modelId === model))
-      throw new Error(`ACP agent does not advertise requested model ${model}`)
-    if (this.models.currentModelId !== model)
-      await connection.unstable_setSessionModel({ sessionId: this.sessionID, modelId: model })
-    this.models = { ...this.models, currentModelId: model }
+    this.pendingModel = undefined
+    if (await this.selectConfigOption("model", model)) return
+    if (this.models?.availableModels.some((item) => item.modelId === model)) {
+      if (this.models.currentModelId !== model)
+        await connection.unstable_setSessionModel({ sessionId: this.sessionID, modelId: model })
+      this.models = { ...this.models, currentModelId: model }
+      return
+    }
+    const advertised = modelOptions(this).length
+    if (defer && !advertised) {
+      this.pendingModel = model
+      log.warn(`model options not advertised yet; deferring model session=${this.sessionID} model=${model}`)
+      return
+    }
+    log.warn(`requested model not advertised session=${this.sessionID} model=${model} options=${advertised}`)
+    throw new Error(`ACP agent does not advertise requested model ${model}`)
+  }
+
+  async setModel(model: string) {
+    await this.applyModel(model, true)
     this.model = model
   }
 
@@ -419,7 +569,14 @@ export class AcpAgentClient {
     const connection = this.connection
     const sessionId = this.sessionID
     if (!connection || !sessionId) throw new Error("ACP client is not ready")
+    const deferred = this.pendingModel
+    if (deferred) {
+      await this.waitForModelOptions(DEFERRED_MODEL_WAIT_MS, signal)
+      await this.applyModel(deferred, false)
+      log.info(`deferred model applied session=${sessionId} model=${deferred}`)
+    }
     this.permissionTools.clear()
+    this.cancelling = undefined
     const blocks: ContentBlock[] = typeof content === "string" ? [{ type: "text", text: content }] : content
     const kinds = blocks.map((block) => block.type).join("+")
     const chars = blocks.reduce((sum, block) => sum + (block.type === "text" ? block.text.length : 0), 0)
@@ -435,6 +592,7 @@ export class AcpAgentClient {
       signal,
       timeout,
       timeoutKind,
+      true,
     )
       .catch((error) => {
         throw this.failure ?? error
@@ -527,16 +685,24 @@ export class AcpAgentClient {
     return connection.listSessions({ cwd, cursor: cursor ?? null })
   }
 
-  async cancel() {
+  /** Sends session/cancel at most once per prompt; repeated calls share the first send. */
+  cancel() {
+    if (this.cancelling) {
+      log.debug(`cancel deduplicated session=${this.sessionID ?? "initializing"}`)
+      return this.cancelling
+    }
     log.info(`cancel session=${this.sessionID ?? "initializing"}`)
-    if (this.connection && this.sessionID)
-      await Promise.race([
-        this.connection.cancel({ sessionId: this.sessionID }).catch(() => {}),
-        new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, 250)
-          timer.unref()
-        }),
-      ])
+    const connection = this.connection
+    const sessionId = this.sessionID
+    if (!connection || !sessionId || this.exited) return Promise.resolve()
+    this.cancelling = Promise.race([
+      connection.cancel({ sessionId }).catch(() => {}),
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 250)
+        timer.unref()
+      }),
+    ])
+    return this.cancelling
   }
 
   stop(): Promise<void> {

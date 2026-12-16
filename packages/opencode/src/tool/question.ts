@@ -55,6 +55,7 @@ export const QuestionTool = Tool.define<typeof Parameters, Metadata, Question.Se
             sessionID: ctx.sessionID,
             questions: params.questions,
             timeout: params.timeout,
+            deadline: typeof ctx.extra?.questionDeadline === "number" ? ctx.extra.questionDeadline : undefined,
             tool: ctx.callID ? { messageID: ctx.messageID, callID: ctx.callID } : undefined,
           })
 

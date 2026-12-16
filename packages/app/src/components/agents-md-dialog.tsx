@@ -120,7 +120,7 @@ export function AgentsMdDialog(props: { directory: string; onSaved?: () => void 
               busy={refreshing()}
               placeholder={language.t("agentsMd.dialog.placeholder")}
               onInput={(value) => setText(value)}
-              class="h-full min-h-[640px] min-w-0 bg-background-base"
+              class="h-full min-h-[640px] min-w-0"
             />
           </div>
 

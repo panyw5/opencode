@@ -271,6 +271,7 @@ export type ResourceUsageTarget = {
 export type ResourceUsage = {
   memoryBytes: number
   cpuPercent: number
+  sessionDatabaseBytes: number | null
   targets: ResourceUsageTarget[]
 }
 

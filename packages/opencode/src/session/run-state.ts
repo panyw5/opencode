@@ -5,7 +5,9 @@ import { LocationLifecycle } from "@/project/location-lifecycle"
 import { Cause, Context, Deferred, Effect, Latch, Layer, Scope } from "effect"
 import * as Session from "./session"
 import { MessageV2 } from "./message-v2"
-import { SessionID } from "./schema"
+import { MessageID, SessionID } from "./schema"
+import * as RunScope from "./run-scope"
+import * as RunOwner from "./run-owner"
 import { SessionStatus } from "./status"
 import { SessionHistory } from "./history"
 import { SessionLineage } from "./lineage"
@@ -16,7 +18,7 @@ const elog = EffectLogger.create({ service: "session.run-state" })
 export type StopMode = "full" | "pause"
 export type StopReason = "none" | "user-cancel" | "user-pause" | "graceful-restart" | "stop-after-step"
 export type DrainPolicy = "auto" | "paused"
-export type RetryState = Omit<Extract<SessionStatus.Info, { type: "retry" }>, "type" | "stopAfterStep" | "stopping">
+export type RetryState = Omit<Extract<SessionStatus.Info, { type: "retry" }>, "type" | "stopAfterStep" | "stopping" | "execution">
 
 export interface CancelOptions {
   readonly mode?: StopMode
@@ -26,6 +28,7 @@ export interface CancelOptions {
 export type DrainHandler = (sessionID: SessionID, source: string) => Effect.Effect<void>
 
 interface SessionEntry {
+  execution?: SessionStatus.Execution
   readonly runner: Runner.Runner<MessageV2.WithParts>
   interruptHandler?: Effect.Effect<MessageV2.WithParts>
   stopReason: StopReason
@@ -39,6 +42,10 @@ interface SessionEntry {
 }
 
 export interface Interface {
+  readonly enqueue: (sessionID: SessionID, id: MessageID) => Effect.Effect<void>
+  readonly selectTurn: (sessionID: SessionID, id: MessageID) => Effect.Effect<void>
+  readonly startStep: (message: MessageV2.Assistant) => Effect.Effect<void>
+  readonly deleteMessage: (sessionID: SessionID, id: MessageID, remove: Effect.Effect<MessageID>) => Effect.Effect<void, Session.BusyError>
   readonly assertNotBusy: (sessionID: SessionID) => Effect.Effect<void, Session.BusyError>
   readonly isBusy: (sessionID: SessionID) => Effect.Effect<boolean>
   readonly invalidate: (sessionID: SessionID) => Effect.Effect<void, Session.BusyError>
@@ -147,7 +154,7 @@ export const layer = Layer.effect(
     }
 
     const publishProjected = (sessionID: SessionID, entry: SessionEntry) =>
-      status.set(sessionID, projectStatus(entry)).pipe(
+      status.set(sessionID, projectStatus(entry), entry.execution).pipe(
         Effect.catchCause((cause) =>
           elog.error("lifecycle status projection failed", {
             sessionID,
@@ -255,7 +262,7 @@ export const layer = Layer.effect(
             .set(sessionID, {
               type: "busy",
               ...(entry.stopAfterStep ? { stopAfterStep: true } : {}),
-            })
+            }, entry.execution)
             .pipe(
               Effect.catchCause((cause) =>
                 elog.error("runner busy status update failed", {
@@ -270,7 +277,7 @@ export const layer = Layer.effect(
           entry.stopping = true
           entry.stopAfterStep = undefined
           entry.retry = undefined
-          yield* status.set(sessionID, { type: "busy", stopping: true }).pipe(
+          yield* status.set(sessionID, { type: "busy", stopping: true }, entry.execution).pipe(
             Effect.catchCause((cause) =>
               elog.error("runner stopping status update failed", {
                 sessionID,
@@ -282,6 +289,7 @@ export const layer = Layer.effect(
         }),
         onIdle: Effect.gen(function* () {
           const policy = entry.drainPolicy
+          entry.execution = undefined
           entry.stopping = false
           entry.retry = undefined
           entry.stopAfterStep = undefined
@@ -319,13 +327,67 @@ export const layer = Layer.effect(
     const assertNotBusy = Effect.fn("SessionRunState.assertNotBusy")(function* (sessionID: SessionID) {
       const data = yield* InstanceState.get(state)
       const existing = data.sessions.get(sessionID)
-      if (existing?.runner.busy) yield* busyError(sessionID)
+      if (existing?.runner.busy || RunOwner.active(sessionID)) yield* busyError(sessionID)
     })
 
     const isBusy = Effect.fn("SessionRunState.isBusy")(function* (sessionID: SessionID) {
       const data = yield* InstanceState.get(state)
       return data.sessions.get(sessionID)?.runner.busy ?? false
     })
+
+    // Prompt materialization, turn selection and deletion share the history lock.
+    // Multiple steer inputs can be consumed together in the same model context.
+    const enqueue = Effect.fn("SessionRunState.enqueue")(function* (sessionID: SessionID, id: MessageID) {
+      const entry = yield* ensureEntry(sessionID)
+      const current = entry.execution
+      if (current?.activeUserMessageID === id || current?.queuedUserMessageIDs.includes(id)) return
+      entry.execution = entry.runner.busy
+        ? { ...current, queuedUserMessageIDs: [...(current?.queuedUserMessageIDs ?? []), id] }
+        : { activeUserMessageID: id, queuedUserMessageIDs: [] }
+      if (entry.runner.busy) yield* publishProjected(sessionID, entry)
+      yield* elog.info("prompt registered", { sessionID, id, queued: entry.execution.queuedUserMessageIDs.length })
+    })
+
+    const selectTurn = Effect.fn("SessionRunState.selectTurn")(function* (sessionID: SessionID, id: MessageID) {
+      const entry = yield* ensureEntry(sessionID)
+      if (entry.stopping || entry.execution?.activeUserMessageID === id && !entry.execution.queuedUserMessageIDs.length) return
+      entry.execution = { activeUserMessageID: id, queuedUserMessageIDs: [] }
+      yield* publishProjected(sessionID, entry)
+      yield* elog.info("turn selected", { sessionID, id })
+    })
+
+    const startStep = Effect.fn("SessionRunState.startStep")(function* (message: MessageV2.Assistant) {
+      const { sessionID, parentID, id } = message
+      const entry = yield* ensureEntry(sessionID)
+      if (entry.stopping) return
+      entry.execution = {
+        activeUserMessageID: parentID,
+        activeAssistantMessageID: id,
+        queuedUserMessageIDs: (entry.execution?.queuedUserMessageIDs ?? []).filter((user) => user !== parentID),
+      }
+      yield* publishProjected(sessionID, entry)
+      yield* elog.info("step started", { sessionID, parentID, id })
+    })
+
+    const deleteMessage: Interface["deleteMessage"] = (sessionID, id, remove) =>
+      history.withLock(sessionID, Effect.gen(function* () {
+        const entry = (yield* InstanceState.get(state)).sessions.get(sessionID)
+        const current = entry?.execution
+        if (!entry?.runner.busy || entry.stopping || !current?.queuedUserMessageIDs.includes(id)) {
+          if ((yield* status.get(sessionID)).type !== "idle") return yield* busyError(sessionID)
+          yield* assertNotBusy(sessionID)
+          yield* remove
+          return
+        }
+        const removed = yield* RunScope.withCurrentNative(sessionID, Effect.gen(function* () {
+          yield* remove
+          if (!entry.execution) return
+          entry.execution = { ...entry.execution, queuedUserMessageIDs: entry.execution.queuedUserMessageIDs.filter((user) => user !== id) }
+          if (entry.runner.busy) yield* publishProjected(sessionID, entry)
+          yield* elog.info("queued prompt removed", { sessionID, id })
+        }))
+        if (!removed) return yield* busyError(sessionID)
+      }))
 
     const cancel = Effect.fn("SessionRunState.cancel")(function* (
       sessionID: SessionID,
@@ -417,9 +479,14 @@ export const layer = Layer.effect(
     // once by the gate's finalizer on success, failure, interruption, or
     // instance teardown. Resolution is soft so bare unit-test layers without
     // the lifecycle service keep running unleased.
-    const leased = (work: Effect.Effect<MessageV2.WithParts>) =>
+    const leased = (sessionID: SessionID, work: Effect.Effect<MessageV2.WithParts>) =>
       InstanceState.context.pipe(
-        Effect.flatMap((ctx) => LocationLifecycle.lease({ directory: ctx.directory, purpose: "session-run" }, work)),
+        Effect.flatMap((ctx) =>
+          LocationLifecycle.lease(
+            { directory: ctx.directory, purpose: "session-run" },
+            RunScope.execute(sessionID, "native", work),
+          ),
+        ),
       )
 
     const ensureRunning = Effect.fn("SessionRunState.ensureRunning")(function* (
@@ -429,7 +496,7 @@ export const layer = Layer.effect(
       revision?: number,
     ) {
       const entry = yield* ensureEntry(sessionID, onInterrupt)
-      return yield* entry.runner.ensureRunning(leased(work), revision)
+      return yield* entry.runner.ensureRunning(leased(sessionID, work), revision)
     })
 
     const gracefulRestart = Effect.fn("SessionRunState.gracefulRestart")(function* (
@@ -439,7 +506,7 @@ export const layer = Layer.effect(
     ) {
       const entry = yield* ensureEntry(sessionID, onInterrupt)
       entry.drainPolicy = "auto"
-      return yield* entry.runner.gracefulRestart(leased(work), undefined, {
+      return yield* entry.runner.gracefulRestart(leased(sessionID, work), undefined, {
         onInterrupting: Effect.sync(() => {
           entry.stopReason = "graceful-restart"
           entry.stopAfterStep = undefined
@@ -457,7 +524,7 @@ export const layer = Layer.effect(
       const entry = yield* ensureEntry(sessionID, onInterrupt)
       entry.drainPolicy = "auto"
       return yield* entry.runner
-        .startShell(leased(work), ready)
+        .startShell(leased(sessionID, work), ready)
         .pipe(Effect.catchTag("RunnerBusy", () => Effect.fail(busyError(sessionID))))
     })
 
@@ -562,7 +629,7 @@ export const layer = Layer.effect(
           type: "retry",
           ...retry,
           ...(entry.stopAfterStep ? { stopAfterStep: true } : {}),
-        })
+        }, entry.execution)
         .pipe(
           Effect.catchCause((cause) =>
             elog.error("lifecycle retry status update failed", { sessionID, reason: cause }),
@@ -573,7 +640,7 @@ export const layer = Layer.effect(
     const clearRetry = Effect.fn("SessionRunState.clearRetry")(function* (sessionID: SessionID) {
       const data = yield* InstanceState.get(state)
       const entry = data.sessions.get(sessionID)
-      if (!entry) return
+      if (!entry?.retry) return
       entry.retry = undefined
       if (entry.runner.busy && !entry.stopping) {
         yield* publishProjected(sessionID, entry)
@@ -583,6 +650,7 @@ export const layer = Layer.effect(
     const markProcessorBusy = Effect.fn("SessionRunState.markProcessorBusy")(function* (sessionID: SessionID) {
       const entry = yield* ensureEntry(sessionID)
       if (entry.stopping) return
+      if (entry.runner.busy && !entry.retry) return
       entry.retry = undefined
       if (entry.runner.busy) {
         yield* publishProjected(sessionID, entry)
@@ -640,6 +708,10 @@ export const layer = Layer.effect(
     })
 
     return Service.of({
+      enqueue,
+      selectTurn,
+      startStep,
+      deleteMessage,
       assertNotBusy,
       isBusy,
       invalidate,

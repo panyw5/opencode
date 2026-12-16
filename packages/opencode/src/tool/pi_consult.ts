@@ -10,6 +10,7 @@ import { PiTranscript } from "@/pi/transcript"
 import { attachExternalTranscript } from "@/session/external"
 import { which } from "@/util/which"
 import { registerAdvisorIntervention } from "./advisor-intervention"
+import { askConsult, ConsultModeSchema, frameConsult, type ConsultMode } from "./consult-permission"
 import { pickModel, resolveAdvisorConfig } from "./external-cli"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import * as Tool from "./tool"
@@ -18,6 +19,7 @@ import DESCRIPTION from "./pi_consult.txt"
 const log = Log.create({ service: "tool.pi_consult" })
 
 export const Parameters = Schema.Struct({
+  permission_mode: ConsultModeSchema,
   prompt: Schema.String.annotate({
     description: "Self-contained request for the local Pi advisor, including paths and constraints.",
   }),
@@ -32,7 +34,11 @@ export const Parameters = Schema.Struct({
   }),
 })
 
-export function buildPiArgs(model?: string) {
+function piTools(mode: ConsultMode) {
+  return mode === "workspace-write" ? "read,grep,find,ls,edit,write" : "read,grep,find,ls"
+}
+
+export function buildPiArgs(model?: string, mode: ConsultMode = "read-only") {
   const args = [
     "--no-session",
     "--no-approve",
@@ -42,7 +48,7 @@ export function buildPiArgs(model?: string) {
     "--no-prompt-templates",
     "--no-themes",
     "--tools",
-    "read,grep,find,ls",
+    piTools(mode),
   ]
   if (model?.trim()) args.push("--model", model.trim())
   return args
@@ -68,13 +74,16 @@ export const PiConsultTool = Tool.define(
             const cwd = params.working_directory?.trim()
               ? path.resolve(instance.directory, params.working_directory.trim())
               : instance.directory
-            log.info(`authorize session=${ctx.sessionID} cwd=${cwd}`)
-            yield* ctx.ask({
-              permission: "pi_consult",
-              patterns: [cwd],
-              always: ["*"],
-              metadata: { working_directory: cwd, model },
+            const mode = params.permission_mode ?? "read-only"
+            const enforcement = "tools"
+            log.info("authorizing Pi consultation", {
+              session: ctx.sessionID,
+              cwd,
+              mode,
+              enforcement,
+              tools: piTools(mode),
             })
+            yield* askConsult(ctx, "pi", cwd, mode, enforcement, { model, prompt_preview: prompt.slice(0, 200) })
             yield* assertExternalDirectoryEffect(ctx, cwd, { kind: "directory" })
             const expand = (value: string) => (value.startsWith("~/") ? path.join(homedir(), value.slice(2)) : value)
             const executable = config?.binaryPath?.trim() || process.env.OPENCODE_PI_BIN?.trim() || which("pi")
@@ -90,13 +99,13 @@ export const PiConsultTool = Tool.define(
             const client = new PiRpcClient({
               binary,
               cwd,
-              args: buildPiArgs(model),
+              args: buildPiArgs(model, mode),
               env: home ? { PI_CODING_AGENT_DIR: home } : undefined,
             })
             yield* Effect.addFinalizer(() => Effect.promise(() => client.stop()))
             const live = new PiTranscript()
             attachExternalTranscript(ctx, live)
-            let sessionID: unknown
+            let sessionID: string | undefined
             let actualModel = model ?? "default"
             let lastPublish = 0
             let publishing = Promise.resolve()
@@ -109,13 +118,15 @@ export const PiConsultTool = Tool.define(
               model: actualModel,
               session_id: sessionID,
               timeout_ms: timeout,
-              tools: "read,grep,find,ls",
+              permission_mode: mode,
+              enforcement,
+              tools: piTools(mode),
               safe_mode: true,
               preview: live.text.slice(-8000),
               transcript: live.transcript.slice(),
               intervention: intervention?.snapshot(),
             })
-            const publish = () => ctx.metadata({ title: "Consulting Pi (read-only)", metadata: metadata() })
+            const publish = () => ctx.metadata({ title: `Consulting Pi (${mode})`, metadata: metadata() })
             const queuePublish = (force = false) => {
               if (closed) return
               if (!force && Date.now() - lastPublish < 120) {
@@ -158,28 +169,26 @@ export const PiConsultTool = Tool.define(
             log.info(`start session=${ctx.sessionID} binary=${binary} cwd=${cwd} timeout=${timeout}`)
             const state = yield* Effect.promise(() => client.start(ctx.abort))
             const data = object(state.data)
-            sessionID = data?.sessionId
+            if (typeof data?.sessionId === "string") sessionID = data.sessionId
             const selected = object(data?.model)
-            if (selected?.id) actualModel = `${selected.provider}/${selected.id}`
+            if (typeof selected?.provider === "string" && typeof selected.id === "string") {
+              actualModel = `${selected.provider}/${selected.id}`
+            }
             yield* publish()
             const run = (message: string) =>
               Effect.gen(function* () {
                 live.beginTurn()
                 log.info(`prompt session=${ctx.sessionID} piSession=${sessionID} chars=${message.length}`)
-                yield* Effect.promise(() => client.prompt(message, { signal: ctx.abort, timeoutMs: timeout }))
+                yield* Effect.promise(() =>
+                  client.prompt(frameConsult(message, mode), { signal: ctx.abort, timeoutMs: timeout }),
+                )
                 yield* Effect.promise(() => publishing)
                 if (publicationError) throw publicationError
                 if (!live.text.trim()) throw new Error("Pi returned an empty response")
                 yield* publish()
                 log.info(`turn completed session=${ctx.sessionID} chars=${live.text.length}`)
               })
-            yield* run(
-              [
-                "You are an external read-only advisor consulted by OpenCode. Analyze the request and give concrete recommendations. Do not modify files.",
-                "",
-                prompt,
-              ].join("\n"),
-            )
+            yield* run(prompt)
             while (intervention?.isActive()) {
               log.info(`waiting for intervention session=${ctx.sessionID}`)
               const command = yield* Effect.promise(() => intervention.wait(ctx.abort))
@@ -193,8 +202,8 @@ export const PiConsultTool = Tool.define(
             intervention?.close()
             log.info(`finished session=${ctx.sessionID} piSession=${sessionID}`)
             return {
-              title: "Pi consultation",
-              output: `<pi_consult>\nmodel: ${actualModel}\nsession_id: ${sessionID ?? "unknown"}\n</pi_consult>\n\n${live.text}`,
+              title: `Pi consultation (${mode})`,
+              output: `<pi_consult>\nmodel: ${actualModel}\nsession_id: ${sessionID ?? "unknown"}\npermission_mode: ${mode}\n</pi_consult>\n\n${live.text}`,
               metadata: metadata(),
             }
           }),

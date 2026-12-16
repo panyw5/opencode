@@ -15,10 +15,11 @@ import { SettingsProviders } from "./settings-providers"
 import { SettingsModels } from "./settings-models"
 import { SettingsAssistant } from "./settings-assistant"
 import { SettingsRemote } from "./settings-remote"
+import { SettingsSsh } from "./settings-ssh"
 import { SettingsUpdates } from "./settings-updates"
 import type { ConfigReturnTarget } from "@/pages/config-navigation"
 
-export const DialogSettings: Component<{ returnTarget?: ConfigReturnTarget }> = (props) => {
+export const DialogSettings: Component<{ returnTarget?: ConfigReturnTarget; defaultTab?: string }> = (props) => {
   const language = useLanguage()
   const platform = usePlatform()
   const navigate = useNavigate()
@@ -81,7 +82,7 @@ export const DialogSettings: Component<{ returnTarget?: ConfigReturnTarget }> = 
       class="settings-dialog"
       containerStyle={{ height: "min(calc(100dvh - 32px), 760px)" }}
     >
-      <Tabs orientation="vertical" variant="settings" defaultValue="general" class="h-full settings-dialog">
+      <Tabs orientation="vertical" variant="settings" defaultValue={props.defaultTab ?? "general"} class="h-full settings-dialog">
         <Tabs.List>
           <div class="flex flex-col justify-between h-full w-full">
             <div class="flex flex-col gap-3 w-full pt-3">
@@ -105,6 +106,12 @@ export const DialogSettings: Component<{ returnTarget?: ConfigReturnTarget }> = 
                       <Tabs.Trigger value="config" onClick={openConfig}>
                         <Icon name="settings-gear" />
                         {language.t("settings.tab.goConfig")}
+                      </Tabs.Trigger>
+                    </Show>
+                    <Show when={platform.sshServers}>
+                      <Tabs.Trigger value="ssh" data-tab="ssh">
+                        <Icon name="server" />
+                        {language.t("settings.ssh.title")}
                       </Tabs.Trigger>
                     </Show>
                     <Show when={platform.remoteAccess}>
@@ -168,6 +175,11 @@ export const DialogSettings: Component<{ returnTarget?: ConfigReturnTarget }> = 
           </Tabs.Content>
           <Tabs.Content value="assistant" class="no-scrollbar">
             <SettingsAssistant />
+          </Tabs.Content>
+        </Show>
+        <Show when={platform.sshServers}>
+          <Tabs.Content value="ssh" class="no-scrollbar">
+            <SettingsSsh />
           </Tabs.Content>
         </Show>
         <Show when={platform.remoteAccess}>

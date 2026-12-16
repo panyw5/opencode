@@ -158,11 +158,13 @@ export class GptProDriver {
         authentication.detail ? "login_expired" : "login",
         authentication.detail ?? "Sign in to ChatGPT before sending. No message was dispatched.",
       )
-    if (authentication.phase !== "authenticated")
+    if (authentication.phase !== "authenticated") {
+      this.log(`driver authentication inconclusive phase=${authentication.phase}; this is not a login failure`)
       throw new GptProOperationError(
         "connection",
-        "The current ChatGPT account could not be verified. No message was dispatched; inspect the original page.",
+        "The ChatGPT login check was inconclusive; this is not evidence of a logged-out account. No message was dispatched; resume this consultation to re-check.",
       )
+    }
     return authentication.accountID
   }
   async page(options?: { userID: string; force?: boolean }): Promise<GptProPageState> {

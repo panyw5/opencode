@@ -120,7 +120,10 @@ export const Event = {
 export interface Interface {
   readonly list: () => Effect.Effect<Info[]>
   readonly get: (id: PtyID) => Effect.Effect<Info, NotFoundError>
-  readonly snapshot: (id: PtyID) => Effect.Effect<{ info: Info; output: string; cursor: number }, NotFoundError>
+  readonly snapshot: (
+    id: PtyID,
+    tail?: { limit: number; cursor?: number },
+  ) => Effect.Effect<{ info: Info; output: string; cursor: number }, NotFoundError>
   readonly create: (input: CreateInput, options?: { shellEnvResolved?: true }) => Effect.Effect<Info>
   readonly update: (id: PtyID, input: UpdateInput) => Effect.Effect<Info, NotFoundError>
   readonly remove: (id: PtyID) => Effect.Effect<void, NotFoundError>
@@ -229,8 +232,18 @@ export const layer = Layer.effect(
       return (yield* requireSession(id)).info
     })
 
-    const snapshot = Effect.fn("Pty.snapshot")(function* (id: PtyID) {
+    const snapshot: Interface["snapshot"] = Effect.fn("Pty.snapshot")(function* (id, tail) {
       const session = yield* requireSession(id)
+      if (tail) {
+        const chunks: string[] = []
+        let remaining = session.cursor === tail.cursor ? 0 : tail.limit
+        for (let i = session.chunks.length - 1; i >= 0 && remaining > 0; i--) {
+          const chunk = session.chunks[i]
+          chunks.push(chunk.slice(-remaining))
+          remaining -= chunk.length
+        }
+        return { info: session.info, output: chunks.reverse().join(""), cursor: session.cursor }
+      }
       return {
         info: session.info,
         output: bufferText(session),

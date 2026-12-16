@@ -11,6 +11,7 @@ import { externalTurnFailure, pickModel, resolveExternalCli } from "./external-c
 import { registerAdvisorIntervention } from "./advisor-intervention"
 import { attachExternalTranscript, type TranscriptItem } from "@/session/external"
 import * as Log from "@opencode-ai/core/util/log"
+import { askConsult, ConsultModeSchema, frameConsult, type ConsultMode } from "./consult-permission"
 
 const log = Log.create({ service: "tool.qoder_consult" })
 
@@ -20,9 +21,6 @@ const MIN_TIMEOUT_MS = 30 * 1000
 const METADATA_THROTTLE_MS = 120
 const MAX_TRANSCRIPT_ITEMS = 80
 const MAX_TRANSCRIPT_TEXT = 8_000
-
-const PERMISSION_MODE = "bypass_permissions"
-const TOOL_ACCESS = "full"
 
 export const Parameters = Schema.Struct({
   prompt: Schema.String.annotate({
@@ -36,6 +34,7 @@ export const Parameters = Schema.Struct({
   model: Schema.optional(Schema.String).annotate({
     description: "Optional Qoder model override (passed to `qoder --model`).",
   }),
+  permission_mode: ConsultModeSchema,
   timeout_ms: Schema.optional(Schema.Number).annotate({
     description: `Timeout in milliseconds (default ${DEFAULT_TIMEOUT_MS}, max ${MAX_TIMEOUT_MS}).`,
   }),
@@ -48,31 +47,11 @@ export type QoderExecBuildInput = {
   workingDirectory: string
   configHome: string
   model?: string
+  mode?: ConsultMode
 }
 
-export function buildQoderResumeArgs(input: {
-  sessionId: string
-  prompt: string
-  workingDirectory: string
-  configHome: string
-  model?: string
-}): string[] {
-  const args = [
-    "-p",
-    "--output-format",
-    "stream-json",
-    "--permission-mode",
-    PERMISSION_MODE,
-    "--config-dir",
-    input.configHome,
-    "--cwd",
-    input.workingDirectory,
-    "--session-id",
-    input.sessionId,
-  ]
-  if (input.model?.trim()) args.push("--model", input.model.trim())
-  args.push("--", input.prompt)
-  return args
+export function buildQoderResumeArgs(input: QoderExecBuildInput & { sessionId: string }): string[] {
+  return buildQoderExecArgs(input)
 }
 
 export type QoderTranscriptItem = {
@@ -96,33 +75,26 @@ export type QoderLiveState = {
   preview?: string
 }
 
-/** Build argv for a full-access one-shot `qoder -p` execution. */
-export function buildQoderExecArgs(input: QoderExecBuildInput): string[] {
-  const framed = [
-    "You are an external implementation agent called by OpenCode.",
-    "You may inspect and modify files, run terminal commands, and use network tools when needed.",
-    "Work directly in the requested working directory. Verify important changes before responding.",
-    "Return a concise summary of changes, verification, risks, and remaining work.",
-    "Be concise and structured.",
-    "",
-    "Consultation request:",
-    input.prompt,
-  ].join("\n")
-
+export function buildQoderExecArgs(input: QoderExecBuildInput & { sessionId?: string }): string[] {
+  const mode = input.mode ?? "read-only"
   const args = [
     "-p",
     "--output-format",
     "stream-json",
     "--permission-mode",
-    PERMISSION_MODE,
+    mode === "read-only" ? "dont_ask" : "accept_edits",
     "--config-dir",
     input.configHome,
     "--cwd",
     input.workingDirectory,
   ]
+  if (mode === "read-only") {
+    args.push("--tools", "Read", "Grep", "Glob", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}')
+  }
+  if (input.sessionId) args.push("--resume", input.sessionId)
   if (input.model?.trim()) args.push("--model", input.model.trim())
   // `--` keeps the prompt from being consumed by variadic options.
-  args.push("--", framed)
+  args.push("--", frameConsult(input.prompt, mode))
   return args
 }
 
@@ -326,15 +298,11 @@ export const QoderConsultTool = Tool.define(
           const model = pickModel(params.model, runtime.model)
           log.info("runtime resolved advisor=qoder binary=" + bin + " home=" + runtime.home)
 
-          yield* ctx.ask({
-            permission: "qoder_consult",
-            patterns: [workingDirectory],
-            always: ["*"],
-            metadata: {
-              working_directory: workingDirectory,
-              model,
-              prompt_preview: params.prompt.slice(0, 200),
-            },
+          const mode = params.permission_mode ?? "read-only"
+          const enforcement = mode === "read-only" ? "tools" : "prompt"
+          yield* askConsult(ctx, "qoder", workingDirectory, mode, enforcement, {
+            model,
+            prompt_preview: params.prompt.slice(0, 200),
           })
 
           yield* assertExternalDirectoryEffect(ctx, workingDirectory, { kind: "directory" })
@@ -350,6 +318,7 @@ export const QoderConsultTool = Tool.define(
             workingDirectory,
             configHome: runtime.home,
             model,
+            mode,
           })
 
           const live = createQoderLiveState()
@@ -369,8 +338,8 @@ export const QoderConsultTool = Tool.define(
                   working_directory: workingDirectory,
                   model,
                   timeout_ms: timeoutMs,
-                  tools: TOOL_ACCESS,
-                  permission_mode: PERMISSION_MODE,
+                  permission_mode: mode,
+                  enforcement,
                   prompt,
                   session_id: live.sessionId,
                   preview: live.preview,
@@ -548,6 +517,7 @@ export const QoderConsultTool = Tool.define(
                   workingDirectory,
                   configHome: runtime.home,
                   model,
+                  mode,
                 }),
               )
             } finally {
@@ -587,8 +557,8 @@ export const QoderConsultTool = Tool.define(
           intervention?.close()
           const header = [
             "<qoder_consult>",
-            "tools: full",
-            `permission_mode: ${PERMISSION_MODE}`,
+            `permission_mode: ${mode}`,
+            `enforcement: ${enforcement}`,
             `working_directory: ${workingDirectory}`,
             sessionId ? `session_id: ${sessionId}` : undefined,
             model ? `model: ${model}` : undefined,
@@ -600,8 +570,8 @@ export const QoderConsultTool = Tool.define(
             title: "Qoder execution",
             output: `${header}\n\n${body}`,
             metadata: {
-              tools: TOOL_ACCESS,
-              permission_mode: PERMISSION_MODE,
+              permission_mode: mode,
+              enforcement,
               working_directory: workingDirectory,
               prompt,
               session_id: sessionId,

@@ -1,5 +1,5 @@
-import type { usePlatform } from "@/context/platform"
 import type { useSDK } from "@/context/sdk"
+import type { FetchLike } from "@/services/transport"
 import { authTokenFromCredentials } from "@/utils/server"
 
 export type BackgroundShellStatus = "running" | "completed" | "error" | "stopped"
@@ -31,8 +31,8 @@ export type BackgroundShellCreateInput = {
   description?: string
 }
 
-type SDK = ReturnType<typeof useSDK>
-type Platform = ReturnType<typeof usePlatform>
+type SDK = Pick<ReturnType<typeof useSDK>, "url" | "directory">
+type Platform = { fetch?: FetchLike }
 type Auth = {
   username?: string
   password?: string
@@ -68,18 +68,20 @@ async function json<T>(platform: Platform, url: string, init?: RequestInit, auth
   return (await response.json()) as T
 }
 
-export function listBackgroundShells(input: {
+export async function listBackgroundShells(input: {
   sdk: SDK
   platform: Platform
   auth?: Auth
-  sessionID?: string
+  sessionID: string
+  signal?: AbortSignal
 }): Promise<BackgroundShellInfo[]> {
-  return json<BackgroundShellInfo[]>(
+  const items = await json<BackgroundShellInfo[]>(
     input.platform,
     endpoint(input.sdk, "/background-shell", { sessionID: input.sessionID }),
-    undefined,
+    { cache: "no-store", signal: input.signal },
     input.auth,
   )
+  return items.filter((item) => item.sessionID === input.sessionID)
 }
 
 export function createBackgroundShell(input: {

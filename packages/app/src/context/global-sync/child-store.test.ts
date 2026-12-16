@@ -190,4 +190,31 @@ describe("createChildStoreManager", () => {
       console.warn = warn
     }
   })
+
+  test("resetDirectory clears provider and config signals", () => {
+    createRoot((dispose) => {
+      const owner = getOwner()
+      if (!owner) throw new Error("owner required")
+      const manager = createChildStoreManager({
+        owner,
+        isBooting: () => false,
+        isLoadingSessions: () => false,
+        onBootstrap() {},
+        onDispose() {},
+        translate: (key) => key,
+      })
+
+      const [store, setStore] = manager.child("/reset", { bootstrap: false })
+      setStore("provider", { all: [{ id: "p1" }], connected: ["p1"], default: { p1: "m" } } as never)
+      setStore("config", { model: "p1/m" } as never)
+      expect(store.provider.all.length).toBe(1)
+      expect(store.config).toEqual({ model: "p1/m" })
+
+      manager.resetDirectory("/reset")
+
+      expect(store.provider).toEqual({ all: [], connected: [], default: {} })
+      expect(store.config).toEqual({})
+      dispose()
+    })
+  })
 })

@@ -38,7 +38,11 @@ import { spawnWslSidecar } from "./wsl/sidecar"
 import { registerWslIpcHandlers } from "./wsl/ipc"
 import { createSshServersController } from "./ssh/servers"
 import { spawnSshSidecar } from "./ssh/sidecar"
+import { readRemoteAuthContent } from "./ssh/auth"
+import { readRemoteConfigContent } from "./ssh/remote-daemon"
+import { configRoot } from "./native-path"
 import { registerSshIpcHandlers } from "./ssh/ipc"
+import { createManagedSshKeys } from "./ssh/keys"
 import { registerExtensionArchiveIpcHandlers, type ExtensionArchiveServer } from "./extension-archive"
 import type { ExtensionArchiveOp, LocalSidecarServer } from "./server"
 import {
@@ -376,12 +380,39 @@ const main = Effect.gen(function* () {
   registerWslIpcHandlers(wslController)
   app.on("before-quit", () => wslController.stopAll())
 
-  const sshController = createSshServersController(app.getVersion(), (target) =>
-    spawnSshSidecar(target, {
-      onLine: (line) => writeLog("ssh", line.text, { stream: line.stream }),
-    }),
+  const sshKeys = createManagedSshKeys(join(app.getPath("userData"), "ssh-keys"))
+  const sshController = createSshServersController(
+    app.getVersion(),
+    (target, config, hooks) => {
+      const log = (message: string, meta?: Record<string, unknown>) => writeLog("ssh", message, meta)
+      const share = config?.injectAuth !== false
+      return spawnSshSidecar(target, {
+        version: app.getVersion(),
+        identityFile: config?.identityFile ?? null,
+        temporary: hooks?.temporary,
+        idleHours: hooks?.temporary ? 1 : undefined,
+        sshOptions: config?.sshOptions ?? [],
+        authContent: share ? readRemoteAuthContent(log) : null,
+        configContent: share ? readRemoteConfigContent(configRoot(), log) : null,
+        binary: {
+          cacheDir: join(app.getPath("userData"), "remote-binaries"),
+          // Dev runs can ship freshly built CLIs from packages/opencode/dist.
+          devDist: app.isPackaged ? null : join(app.getAppPath(), "..", "opencode", "dist"),
+        },
+        onProgress: hooks?.onProgress as ((detail: string) => void) | undefined,
+        onLine: (line) => writeLog("ssh", line.text, { stream: line.stream, source: line.source }),
+        onLog: log,
+      })
+    },
+    {
+      resolveIdentity: sshKeys.identity,
+      logger: {
+        log: (message, meta) => writeLog("ssh", message, meta),
+        error: (message, meta) => writeLog("ssh", message, meta, "error"),
+      },
+    },
   )
-  registerSshIpcHandlers(sshController)
+  registerSshIpcHandlers(sshController, sshKeys)
   app.on("before-quit", () => sshController.stopAll())
 
   registerExtensionArchiveIpcHandlers({

@@ -1,5 +1,5 @@
-import { Binary } from "@opencode-ai/core/util/binary"
 import type { AssistantMessage, Message, Part, SessionStatus, UserMessage } from "@opencode-ai/sdk/v2"
+import { sessionActivity } from "@opencode-ai/ui/session-activity"
 import { createEffect, createMemo, createSignal, mapArray, onCleanup, untrack, type Accessor } from "solid-js"
 import { Timeline, TimelineRow } from "./rows"
 import { messageAnchorRowIndices } from "./message-anchor"
@@ -9,7 +9,6 @@ import {
   latchThinkingPhase,
   THINKING_STATUS_STICKY_MS,
 } from "./sticky-status"
-import { queuedUserMessageIDs } from "./queued-message"
 
 const emptyAssistantMessages: AssistantMessage[] = []
 
@@ -17,7 +16,7 @@ export function createTimelineProjection(input: {
   messages: Accessor<Message[]>
   userMessages: Accessor<UserMessage[]>
   parts: (messageID: string) => Part[]
-  status: Accessor<SessionStatus>
+  status: Accessor<SessionStatus | undefined>
   showReasoningSummaries: Accessor<boolean>
   showCustomHookParts: Accessor<boolean>
   toolGroupExpanded?: (key: string) => boolean
@@ -36,31 +35,23 @@ export function createTimelineProjection(input: {
     })
     return result
   })
-  const queuedMessageIDs = createMemo(() => queuedUserMessageIDs(input.messages()))
-  const rawActiveMessageID = createMemo(() => {
-    const parentID = input
-      .messages()
-      .findLast(
-        (message): message is AssistantMessage =>
-          message.role === "assistant" && typeof message.time.completed !== "number",
-      )?.parentID
-    if (parentID) {
-      const messages = input.messages()
-      const result = Binary.search(messages, parentID, (message) => message.id)
-      const message = result.found ? messages[result.index] : messages.find((item) => item.id === parentID)
-      if (message?.role === "user") return message.id
-    }
+  const activity = createMemo(() => sessionActivity(input.status(), input.messages()))
+  const queuedMessageIDs = createMemo(() => new Set(activity().queuedUserMessageIDs))
+  const rawActiveMessageID = () => activity().activeUserMessageID
+  const immediate = () => input.status()?.type === "idle" || input.status()?.execution !== undefined
 
-    if (input.status().type === "idle") return
-    return input.messages().findLast((message) => message.role === "user")?.id
-  })
-
-  // Debounce exit of the active turn so optimistic busy / status-refresh races do not
-  // unmount the "Sending" row for a frame (see SessionTurn stableWorking).
+  // Legacy message and status updates can briefly disagree after an optimistic send.
   const [stickyActiveMessageID, setStickyActiveMessageID] = createSignal<string | undefined>()
   let stickyClearAt: number | undefined
   let stickyTimer: ReturnType<typeof setTimeout> | undefined
   createEffect(() => {
+    if (immediate()) {
+      if (stickyTimer !== undefined) clearTimeout(stickyTimer)
+      stickyTimer = undefined
+      stickyClearAt = undefined
+      setStickyActiveMessageID(undefined)
+      return
+    }
     const next = rawActiveMessageID()
     // Do not track stickyActiveMessageID — writing it here would re-enter the effect.
     const previous = untrack(() => stickyActiveMessageID())
@@ -99,13 +90,12 @@ export function createTimelineProjection(input: {
     stickyTimer = undefined
   })
 
-  // Exposed active id prefers the sticky latch so consumers (aria-hidden, etc.) stay stable.
-  const activeMessageID = createMemo(() => stickyActiveMessageID() ?? rawActiveMessageID())
+  const activeMessageID = createMemo(() => rawActiveMessageID() ?? (immediate() ? undefined : stickyActiveMessageID()))
 
   const thinkingStatus = createMemo(() =>
     displayStatusForThinking({
-      status: input.status().type,
-      stickyActive: !!stickyActiveMessageID(),
+      status: activity().running ? (input.status()?.type === "retry" ? "retry" : "busy") : "idle",
+      stickyActive: !immediate() && !!stickyActiveMessageID(),
     }),
   )
 
@@ -146,23 +136,30 @@ export function createTimelineProjection(input: {
     })
     return result
   })
-  const lastAssistantGroupKey = createMemo(() => {
-    const result = new Map<string, string>()
-    rows().forEach((row) => {
-      if (row._tag === "AssistantPart") result.set(row.userMessageID, row.group.key)
-      if (row._tag === "ToolGroup") {
-        const key = row.groups.at(-1)?.key
-        if (key) result.set(row.userMessageID, key)
-      }
+  const activeAssistantRowIndex = createMemo(() => {
+    const userID = activeMessageID()
+    const execution = input.status()?.execution
+    const assistantID = execution ? activity().activeAssistantMessageID : undefined
+    if (execution ? !assistantID : !userID) return undefined
+
+    const index = rows().findLastIndex((row) => {
+      if (userID && row.userMessageID !== userID) return false
+      const groups = row._tag === "AssistantPart" ? [row.group] : row._tag === "ToolGroup" ? row.groups : []
+      if (!assistantID) return groups.length > 0
+      return groups.some((group) =>
+        group.type === "part"
+          ? group.ref.messageID === assistantID
+          : group.refs.some((ref) => ref.messageID === assistantID),
+      )
     })
-    return result
+    return index >= 0 ? index : undefined
   })
 
   return {
     activeMessageID,
     assistantMessagesByParent,
     queuedMessageIDs,
-    lastAssistantGroupKey,
+    activeAssistantRowIndex,
     messageByID,
     messageRowIndex,
     messageLastRowIndex,

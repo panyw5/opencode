@@ -115,12 +115,12 @@ export function toPartialRow(info: DeepPartial<Session.Info>) {
 }
 
 export default [
-  SyncEvent.project(Session.Event.Created, (db, data) => {
+  SyncEvent.project(Session.Event.Created, (db, data, _, context) => {
     if (SessionLineage.isDeleted(db, data.sessionID)) return
-    db.insert(SessionTable)
-      .values(Session.toRow(data.info as Session.Info))
-      .onConflictDoNothing()
-      .run()
+    // Local createNext needs the unique constraint to return the winning row.
+    const insert = db.insert(SessionTable).values(Session.toRow(data.info as Session.Info))
+    if (context.replay) insert.onConflictDoNothing().run()
+    else insert.run()
 
     if (data.info.workspaceID) {
       db.update(WorkspaceTable).set({ time_used: Date.now() }).where(eq(WorkspaceTable.id, data.info.workspaceID)).run()

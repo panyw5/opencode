@@ -70,6 +70,7 @@ export function createChildStoreManager(input: {
   const pins = new Map<string, number>()
   const ownerPins = new WeakMap<object, Set<string>>()
   const disposers = new Map<string, () => void>()
+  const resets = new Map<string, () => void>()
 
   const mark = (directory: string) => {
     if (!directory) return
@@ -138,6 +139,7 @@ export function createChildStoreManager(input: {
       dispose()
       disposers.delete(directory)
     }
+    resets.delete(directory)
     const logicalDirectory = children[directory]?.[0].path?.directory ?? directory
     delete children[directory]
     pathDebug("provider-disposed", {
@@ -231,6 +233,10 @@ export function createChildStoreManager(input: {
           // synchronously on every cold directory switch.
           const [provider, setProvider] = createSignal<State["provider"]>({ all: [], connected: [], default: {} })
           const [config, setConfig] = createSignal<State["config"]>({})
+          resets.set(directory, () => {
+            setProvider({ all: [], connected: [], default: {} })
+            setConfig({})
+          })
           const store = new Proxy(rawStore, {
             get(target, prop) {
               if (prop === "provider") return provider()
@@ -262,7 +268,7 @@ export function createChildStoreManager(input: {
           children[directory] = child
           disposers.set(directory, dispose)
 
-          const onPersistedInit = (init: Promise<string> | string | null, run: () => void) => {
+          const onPersistedInit = (init: Promise<string | null> | string | null, run: () => void) => {
             if (!(init instanceof Promise)) return
             void init.then(() => {
               if (children[directory] !== child) return
@@ -349,6 +355,8 @@ export function createChildStoreManager(input: {
     const vcs = vcsCache.get(directory)?.store.value
     const meta = metaCache.get(directory)?.store.value
     const icon = iconCache.get(directory)?.store.value
+    // provider/config live in plain signals outside rawStore, so reconcile() cannot reset them.
+    resets.get(directory)?.()
     // Preserve local persisted project metadata while wiping server-derived state.
     child[1](reconcile(seed({ directory: logicalDirectory, meta, icon, vcs })))
   }

@@ -1513,13 +1513,16 @@ function ConfigSearchBox(props: { value: string; placeholder: string; onInput: (
 }
 
 function ConfigPaneTitle(props: { title: string; description?: string; icon: IconProps["name"] }) {
+  const language = useLanguage()
   return (
-    <div class="flex min-w-0 items-start gap-3">
-      <div class="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border-weak-base bg-surface-secondary text-text-strong">
-        <Icon name={props.icon} size="medium" />
+    <div class="min-w-0">
+      <div class="flex items-center gap-2 text-14-medium text-text-weak">
+        <Icon name={props.icon} size="small" />
+        <span>{language.t("config.badge.config")}</span>
+        <span aria-hidden="true">/</span>
+        <h2 class="truncate text-text-strong">{props.title}</h2>
       </div>
-      <div class="min-w-0 pt-0.5">
-        <div class="truncate text-18-medium text-text-strong">{props.title}</div>
+      <div class="min-w-0">
         <Show when={props.description}>
           <div class="mt-1 line-clamp-2 text-12-regular leading-5 text-text-weak">{props.description}</div>
         </Show>
@@ -3491,154 +3494,150 @@ function CustomEditor(props: {
         </div>
 
         <div class="config-scrollbar min-h-0 flex-1 overflow-y-auto p-4">
-          <div class="mx-auto flex max-w-[920px] flex-col gap-6">
-            <div class="grid gap-4 lg:grid-cols-2">
-              <TextField
-                autofocus={props.form.mode === "create"}
-                label={language.t("config.custom.field.providerID")}
-                placeholder="my-provider"
-                value={props.form.providerID}
-                readOnly={props.form.mode === "edit"}
-                onChange={(value) => props.onField("providerID", value)}
-                validationState={props.form.err.providerID ? "invalid" : undefined}
-                error={props.form.err.providerID}
-              />
-              <div class="flex w-full flex-col items-start gap-2">
-                <label class="text-12-medium text-text-weak">{language.t("config.custom.field.npm")}</label>
-                <Select
-                  options={npmOptions()}
-                  current={npmOptions().find((option) => option === selectedNpm())}
-                  onSelect={(value) => value && props.onField("npm", value)}
-                  variant="secondary"
-                  size="large"
-                  valueClass="font-mono text-13-regular"
-                  contentStyle={{
-                    "--select-list-max-height":
-                      "min(32rem, calc(var(--kb-popper-content-available-height, 100dvh) - 10px))",
-                  }}
-                  onOpenChange={(open) => {
-                    if (open)
-                      console.info(`[config] provider SDK menu opened options=${npmOptions().length} maxHeight=32rem`)
-                  }}
-                  triggerStyle={{ width: "100%", "justify-content": "space-between", transform: "none" }}
-                  triggerProps={{ "aria-label": language.t("config.custom.field.npm") }}
-                >
-                  {(option) => <span class="font-mono text-12-medium">{option}</span>}
-                </Select>
+          <div class="@container mx-auto flex max-w-[920px] flex-col gap-6">
+            <div data-config-surface="group" class="space-y-4 rounded-2xl border border-border-weak-base p-4">
+              <div class="config-provider-fields grid gap-4 @min-[36rem]:grid-cols-2">
+                <TextField
+                  autofocus={props.form.mode === "create"}
+                  label={language.t("config.custom.field.providerID")}
+                  placeholder="my-provider"
+                  value={props.form.providerID}
+                  readOnly={props.form.mode === "edit"}
+                  onChange={(value) => props.onField("providerID", value)}
+                  validationState={props.form.err.providerID ? "invalid" : undefined}
+                  error={props.form.err.providerID}
+                />
+                <TextField
+                  label={language.t("config.custom.field.name")}
+                  placeholder={language.t("config.custom.field.namePlaceholder")}
+                  value={props.form.name}
+                  onChange={(value) => props.onField("name", value)}
+                  validationState={props.form.err.name ? "invalid" : undefined}
+                  error={props.form.err.name}
+                />
+                <ProviderBaseURLField
+                  label={language.t("config.custom.field.baseURL")}
+                  placeholder={
+                    props.form.npm === "@ai-sdk/deepinfra" ? "https://api.deepinfra.com" : "https://api.example.com"
+                  }
+                  npm={props.form.npm}
+                  autoV1={props.form.autoV1 ?? true}
+                  value={props.form.baseURL}
+                  onChange={(value) => props.onField("baseURL", value)}
+                  onAutoV1Change={props.onAutoV1Change}
+                  validationState={props.form.err.baseURL ? "invalid" : undefined}
+                  error={props.form.err.baseURL}
+                />
+                <div class="flex min-w-0 flex-col gap-2">
+                  <span data-slot="input-label">{language.t("config.custom.field.npm")}</span>
+                  <Select
+                    options={npmOptions()}
+                    current={npmOptions().find((option) => option === selectedNpm())}
+                    onSelect={(value) => value && props.onField("npm", value)}
+                    variant="secondary"
+                    size="large"
+                    triggerClass="config-provider-port-trigger"
+                    valueClass="config-provider-port-value"
+                    contentStyle={{
+                      "--select-list-max-height":
+                        "min(32rem, calc(var(--kb-popper-content-available-height, 100dvh) - 10px))",
+                    }}
+                    onOpenChange={(open) => {
+                      if (open)
+                        console.info(`[config] provider SDK menu opened options=${npmOptions().length} maxHeight=32rem`)
+                    }}
+                    triggerStyle={{ width: "100%", "justify-content": "space-between", transform: "none" }}
+                    triggerProps={{ "aria-label": language.t("config.custom.field.npm") }}
+                  >
+                    {(option) => <span class="config-provider-port-value">{option}</span>}
+                  </Select>
+                </div>
               </div>
-              <TextField
-                label={language.t("config.custom.field.name")}
-                placeholder={language.t("config.custom.field.namePlaceholder")}
-                value={props.form.name}
-                onChange={(value) => props.onField("name", value)}
-                validationState={props.form.err.name ? "invalid" : undefined}
-                error={props.form.err.name}
-              />
-              <ProviderBaseURLField
-                label={language.t("config.custom.field.baseURL")}
-                placeholder={
-                  props.form.npm === "@ai-sdk/deepinfra" ? "https://api.deepinfra.com" : "https://api.example.com"
-                }
-                npm={props.form.npm}
-                autoV1={props.form.autoV1 ?? true}
-                value={props.form.baseURL}
-                onChange={(value) => props.onField("baseURL", value)}
-                onAutoV1Change={props.onAutoV1Change}
-                validationState={props.form.err.baseURL ? "invalid" : undefined}
-                error={props.form.err.baseURL}
-              />
-            </div>
 
-            <div class="space-y-2">
-              <div class="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
-                <span class="text-12-medium text-text-weak">{language.t("config.custom.field.apiKey")}</span>
-                <span class="text-11-regular text-text-weak/70">
-                  {language.t("config.custom.field.apiKeyDescription")}
-                </span>
-              </div>
-              <div
-                data-config-surface="control"
-                class="rounded-xl border border-border-weak-base bg-background-base px-3 py-2.5"
-              >
-                <div class="flex items-center gap-2">
-                  <input
-                    type={props.form.secret ? "password" : "text"}
-                    placeholder="sk-... or {env:MY_PROVIDER_KEY}"
-                    value={props.form.apiKey}
-                    class="min-w-0 flex-1 bg-transparent text-13-regular text-text-base outline-none placeholder:text-text-weak"
-                    onInput={(event) => props.onField("apiKey", event.currentTarget.value)}
-                  />
-                  <IconButton
-                    type="button"
-                    icon={props.form.secret ? "eye" : "close-small"}
-                    variant="ghost"
-                    onClick={props.onSecret}
-                    aria-label={props.form.secret ? "Show API key" : "Hide API key"}
-                  />
-                  <IconButton
-                    type="button"
-                    icon={props.apiKeyCopied ? "check" : "copy"}
-                    variant="ghost"
-                    disabled={!props.form.apiKey.trim()}
-                    onClick={props.onCopyApiKey}
-                    aria-label={language.t("config.custom.field.apiKeyCopy")}
-                  />
+              <div class="space-y-2">
+                <div class="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
+                  <span class="text-12-medium text-text-weak">{language.t("config.custom.field.apiKey")}</span>
+                  <span class="text-11-regular text-text-weak/70">
+                    {language.t("config.custom.field.apiKeyDescription")}
+                  </span>
+                </div>
+                <div
+                  data-config-surface="control"
+                  class="rounded-xl border border-border-weak-base bg-background-base px-3 py-2.5"
+                >
+                  <div class="flex items-center gap-2">
+                    <input
+                      type={props.form.secret ? "password" : "text"}
+                      placeholder="sk-... or {env:MY_PROVIDER_KEY}"
+                      value={props.form.apiKey}
+                      class="min-w-0 flex-1 bg-transparent text-13-regular text-text-base outline-none placeholder:text-text-weak"
+                      onInput={(event) => props.onField("apiKey", event.currentTarget.value)}
+                    />
+                    <IconButton
+                      type="button"
+                      icon={props.form.secret ? "eye" : "close-small"}
+                      variant="ghost"
+                      onClick={props.onSecret}
+                      aria-label={props.form.secret ? "Show API key" : "Hide API key"}
+                    />
+                    <IconButton
+                      type="button"
+                      icon={props.apiKeyCopied ? "check" : "copy"}
+                      variant="ghost"
+                      disabled={!props.form.apiKey.trim()}
+                      onClick={props.onCopyApiKey}
+                      aria-label={language.t("config.custom.field.apiKeyCopy")}
+                    />
+                  </div>
                 </div>
               </div>
             </div>
-
-            <div data-config-surface="group" class="rounded-xl border border-border-weak-base bg-background-base p-4">
-              <div class="mb-3">
-                <FetchProviderModels
-                  title={language.t("config.custom.models.title")}
-                  baseURL={resolveProviderBaseURL(props.form.baseURL, props.form.npm, props.form.autoV1)}
-                  apiKey={props.form.apiKey}
-                  npm={props.form.npm}
-                  headers={props.form.headers}
-                  existingModelIDs={new Set(props.form.models.map((m) => m.id.trim()).filter(Boolean))}
-                  onAdd={props.onAddFetchedModel}
-                  searchQuery={modelSearchQuery()}
-                  onSearchQueryChange={setModelSearchQuery}
-                />
-              </div>
-              <div class="config-custom-model-list mb-3 flex flex-col gap-3">
-                {/*
+            <div class="space-y-2">
+              <FetchProviderModels
+                title={language.t("config.custom.models.title")}
+                baseURL={resolveProviderBaseURL(props.form.baseURL, props.form.npm, props.form.autoV1)}
+                apiKey={props.form.apiKey}
+                npm={props.form.npm}
+                headers={props.form.headers}
+                existingModelIDs={new Set(props.form.models.map((m) => m.id.trim()).filter(Boolean))}
+                onAdd={props.onAddFetchedModel}
+                searchQuery={modelSearchQuery()}
+                onSearchQueryChange={setModelSearchQuery}
+              />
+              {/*
                   5-col grid shared with each row so header labels line up with
                   the id / title fields (test button has its own fixed column).
                   Icon slots are 24px to match default IconButton size.
                 */}
-                <div class="hidden gap-2 p-2 md:grid md:grid-cols-[24px_minmax(0,1fr)_5.5rem_minmax(0,1fr)_auto_24px]">
-                  <div aria-hidden="true" />
-                  <div class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 pl-3">
-                    <span class="text-12-medium text-text-weak">{language.t("config.custom.models.id")}</span>
-                    <span class="text-11-regular text-text-weak/70">{language.t("config.custom.models.id.hint")}</span>
-                  </div>
-                  <div aria-hidden="true" />
-                  <div class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 pl-3">
-                    <span class="text-12-medium text-text-weak">{language.t("config.custom.models.name")}</span>
-                    <span class="text-11-regular text-text-weak/70">
-                      {language.t("config.custom.models.name.hint")}
-                    </span>
-                  </div>
-                  <div aria-hidden="true" />
-                  <div aria-hidden="true" />
+              <div class="hidden gap-2 px-2 md:grid md:grid-cols-[24px_minmax(0,1fr)_5.5rem_minmax(0,1fr)_auto_24px]">
+                <div aria-hidden="true" />
+                <div class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 pl-3">
+                  <span class="text-12-medium text-text-weak">{language.t("config.custom.models.id")}</span>
+                  <span class="text-11-regular text-text-weak/70">{language.t("config.custom.models.id.hint")}</span>
                 </div>
+                <div aria-hidden="true" />
+                <div class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 pl-3">
+                  <span class="text-12-medium text-text-weak">{language.t("config.custom.models.name")}</span>
+                  <span class="text-11-regular text-text-weak/70">{language.t("config.custom.models.name.hint")}</span>
+                </div>
+                <div aria-hidden="true" />
+                <div aria-hidden="true" />
+              </div>
+              <div
+                data-config-surface="row"
+                class="flex flex-col overflow-hidden rounded-xl border border-border-weak-base"
+              >
                 <For each={visibleModels()}>
                   {(entry) => {
                     const item = entry.model
                     const modelIndex = entry.index
                     return (
-                      <div
-                        data-config-surface="row"
-                        class="rounded-xl border border-border-weak-base bg-surface-base/60 p-2"
-                        data-row={item.row}
-                      >
-                        <div class="config-custom-model-summary grid gap-2 md:grid-cols-[24px_minmax(0,1fr)_5.5rem_minmax(0,1fr)_auto_24px]">
+                      <div class="border-t border-border-weak-base p-2 first:border-t-0" data-row={item.row}>
+                        <div class="config-custom-model-summary grid items-center gap-2 md:grid-cols-[24px_minmax(0,1fr)_5.5rem_minmax(0,1fr)_auto_24px]">
                           <IconButton
                             type="button"
                             icon={item.expanded ? "chevron-down" : "chevron-right"}
                             variant="ghost"
-                            class="mt-1.5"
                             onClick={() => props.onToggleModelConfig(modelIndex)}
                             aria-label={
                               item.expanded
@@ -3647,6 +3646,7 @@ function CustomEditor(props: {
                             }
                           />
                           <TextField
+                            variant="plain"
                             label={language.t("config.custom.models.id")}
                             hideLabel
                             placeholder="模型 ID (如: gpt-4o, claude-3-opus)"
@@ -3664,6 +3664,7 @@ function CustomEditor(props: {
                             headers={props.form.headers}
                           />
                           <TextField
+                            variant="plain"
                             label={language.t("config.custom.models.name")}
                             hideLabel
                             placeholder="显示名称 (如: GPT-4o, Claude 3 Opus)"
@@ -3681,7 +3682,6 @@ function CustomEditor(props: {
                             type="button"
                             icon="trash"
                             variant="ghost"
-                            class="mt-1.5"
                             onClick={() => props.onRemoveModel(modelIndex)}
                             disabled={props.form.models.length <= 1}
                             aria-label={language.t("config.custom.models.remove")}
@@ -3699,11 +3699,9 @@ function CustomEditor(props: {
                   }}
                 </For>
               </div>
-              <div>
-                <Button size="large" variant="ghost" icon="plus-small" onClick={props.onAddModel}>
-                  {language.t("config.custom.models.add")}
-                </Button>
-              </div>
+              <Button size="large" variant="ghost" icon="plus-small" onClick={props.onAddModel}>
+                {language.t("config.custom.models.add")}
+              </Button>
             </div>
 
             <div data-config-surface="group" class="rounded-xl border border-border-weak-base bg-background-base p-4">
@@ -4142,6 +4140,23 @@ export default function ConfigPage() {
     await platform.writeLocalFile(path, text)
   }
 
+  async function applyMcpConfig(directory: string) {
+    const client = globalSDK.forDomain(mainDomain).createClient({ directory, throwOnError: true })
+    const { data: config } = await client.config.reload()
+    const { data: mcp } = await client.mcp.status()
+    const [, setProject] = globalSync.child(directory, { bootstrap: false })
+    batch(() => {
+      if (config) setProject("config", config)
+      if (mcp) setProject("mcp", mcp)
+    })
+  }
+
+  async function applyGlobalMcpConfig() {
+    await globalSync.refreshConfig(mainDomain)
+    const directory = sync.data.path?.directory
+    if (directory) await applyMcpConfig(directory)
+  }
+
   async function saveMcpServer() {
     const isNew = state.pick === MCP_NEW
     const n = isNew ? state.mcpNewName.trim() : selectedMcpName()
@@ -4171,7 +4186,6 @@ export default function ConfigPage() {
       const current = currentConfig?.mcp ?? {}
       config.codemode = form.codemode
       if (targetDirectory && targetStore) {
-        const client = globalSDK.forDomain(mainDomain).createClient({ directory: targetDirectory, throwOnError: true })
         const records = await loadConfigRecords(targetDirectory, "project")
         if (isNew && declaredMcpEntry(records, n)) throw new Error(`Project MCP server ${n} already exists.`)
         const target = selectProjectMcpConfig(records, n, isNew)
@@ -4185,15 +4199,7 @@ export default function ConfigPage() {
         )
         console.info(`[config] project MCP save target=${target.file.path} name=${n} fields=mcp`)
         await writeConfigRecord(target.file.path, text)
-        await globalSDK
-          .forDomain(mainDomain)
-          .client.instance.dispose({ directory: targetDirectory })
-          .catch(() => undefined)
-        await client.mcp.add({ name: n, config: config as never })
-        const status = await client.mcp.status()
-        if (status.data) targetStore[1]("mcp", status.data)
-        const result = await client.config.get()
-        if (result.data) targetStore[1]("config", result.data)
+        await applyMcpConfig(targetDirectory)
         await refetchProjectMcpRecords()
       } else {
         const records = await loadConfigRecords(null, "global")
@@ -4209,17 +4215,7 @@ export default function ConfigPage() {
         )
         console.info(`[config] global MCP save target=${target.file.path} name=${n} fields=mcp`)
         await writeConfigRecord(target.file.path, text)
-        await globalSync.refreshConfig(mainDomain)
-        const directory = sync.data.path?.directory
-        if (directory) {
-          const domainClient = globalSDK.forDomain(mainDomain)
-          await domainClient.client.instance.dispose({ directory }).catch(() => undefined)
-          const client = domainClient.createClient({ directory, throwOnError: true })
-          const result = await client.config.get()
-          if (result.data) globalSync.child(directory, { bootstrap: false })[1]("config", result.data)
-        } else {
-          await globalSDK.forDomain(mainDomain).client.mcp.add({ name: n, config: config as never })
-        }
+        await applyGlobalMcpConfig()
       }
       setState("mcpDirty", false)
       if (isNew) {
@@ -4247,9 +4243,7 @@ export default function ConfigPage() {
     const n = selectedMcpName()
     if (!n) return
     const targetDirectory = selectedMcpDirectory()
-    const targetStore = targetDirectory ? globalSync.child(targetDirectory, { bootstrap: false }) : undefined
-    if (targetDirectory && targetStore) {
-      const client = globalSDK.forDomain(mainDomain).createClient({ directory: targetDirectory, throwOnError: true })
+    if (targetDirectory) {
       const records = await loadConfigRecords(targetDirectory, "project")
       const declarations = mcpDeclarationRecords(records, n)
       if (declarations.length === 0) throw new Error(`No project config declares MCP server ${n}.`)
@@ -4258,12 +4252,7 @@ export default function ConfigPage() {
         console.info(`[config] project MCP delete target=${target.file.path} name=${n} fields=mcp`)
         await writeConfigRecord(target.file.path, text)
       }
-      await globalSDK
-        .forDomain(mainDomain)
-        .client.instance.dispose({ directory: targetDirectory })
-        .catch(() => undefined)
-      const result = await client.config.get()
-      if (result.data) targetStore[1]("config", result.data)
+      await applyMcpConfig(targetDirectory)
       await refetchProjectMcpRecords()
     } else {
       setState("mcpGlobalDeleting", n, true)
@@ -4276,17 +4265,7 @@ export default function ConfigPage() {
           console.info(`[config] global MCP delete target=${target.file.path} name=${n} fields=mcp`)
           await writeConfigRecord(target.file.path, text)
         }
-        await globalSync.refreshConfig(mainDomain)
-        const directory = sync.data.path?.directory
-        if (directory) {
-          await globalSDK
-            .forDomain(mainDomain)
-            .client.instance.dispose({ directory })
-            .catch(() => undefined)
-          const client = globalSDK.forDomain(mainDomain).createClient({ directory, throwOnError: true })
-          const result = await client.config.get()
-          if (result.data) globalSync.child(directory, { bootstrap: false })[1]("config", result.data)
-        }
+        await applyGlobalMcpConfig()
       } finally {
         setState("mcpGlobalDeleting", n, false)
       }
@@ -8617,125 +8596,123 @@ export default function ConfigPage() {
   // ConfigLoadingShell in app.tsx to avoid a visual flash on first render.
   return (
     <div data-component="config-page" class="size-full overflow-hidden bg-background-base">
-      <div class="flex h-full min-h-0 flex-col bg-background-base xl:flex-row">
+      <div class="flex h-full min-h-0 flex-col xl:flex-row">
         <aside
-          class="h-[200px] shrink-0 border-b border-border-weak-base bg-surface-base xl:h-auto xl:w-[236px] xl:border-r xl:border-b-0"
+          class="shrink-0 xl:w-[204px]"
           classList={{ [CONFIG_PANE_FOCUS_CLASS]: state.focusVisible && state.focusPane === "left" }}
           data-config-pane="left"
           data-focused={state.focusVisible && state.focusPane === "left" ? "true" : undefined}
           onMouseDown={() => clearKeyboardFocus("left")}
         >
-          <div class="flex h-full min-h-0 flex-col">
-            <div class="relative flex items-center gap-3 border-b border-border-weak-base px-4 py-5">
+          <div class="flex h-full min-h-0 xl:flex-col">
+            <div class="flex shrink-0 items-center gap-2 px-2 xl:px-4 xl:py-4">
               <button
                 type="button"
-                class="inset-control flex size-10 shrink-0 items-center justify-center rounded-lg border border-border-weak-base bg-background-base text-text-weak transition-colors hover:border-border-strong hover:bg-surface-base-hover hover:text-text-strong active:bg-surface-base-active"
+                class="flex size-8 shrink-0 items-center justify-center rounded-lg text-text-weak hover:bg-surface-base-hover hover:text-text-strong"
                 onClick={back}
                 aria-label={language.t("common.goBack")}
               >
                 <Icon name="chevron-left" size="small" />
               </button>
-              <div class="min-w-0 text-20-medium text-text-strong">{t("config.title")}</div>
+              <h1 class="hidden text-16-medium text-text-strong xl:block">{t("config.title")}</h1>
             </div>
-            <div class="config-scrollbar min-h-0 flex-1 overflow-y-auto p-3">
-              <div class="flex flex-col gap-1">
+            <div class="config-scrollbar flex min-h-0 min-w-0 flex-1 gap-1 overflow-auto p-2 xl:flex-col xl:px-3">
+              <div class="config-category">{t("command.category.workspace")}</div>
+              <SectionButton
+                current={state.section === "providers"}
+                title={t("config.providers.title")}
+                description={t("config.nav.providersDescription")}
+                icon={sectionIcon("providers")}
+                onClick={() => void jump("providers")}
+              />
+              <SectionButton
+                current={state.section === "agents-md"}
+                title="AGENTS.md"
+                description={t("config.section.agentsMd")}
+                icon={sectionIcon("agents-md")}
+                onClick={() => void jump("agents-md")}
+              />
+              <SectionButton
+                current={state.section === "agents"}
+                title={t("config.agents.title")}
+                description={t("config.nav.agentsDescription")}
+                icon={sectionIcon("agents")}
+                onClick={() => void jump("agents")}
+              />
+              <SectionButton
+                current={state.section === "skills"}
+                title={t("config.skills.title")}
+                description={t("config.nav.skillsDescription")}
+                icon={sectionIcon("skills")}
+                onClick={() => void jump("skills")}
+              />
+              <div class="config-category">{t("settings.permissions.section.tools")}</div>
+              <SectionButton
+                current={state.section === "plugins"}
+                title={t("config.plugins.title")}
+                description={t("config.nav.pluginsDescription")}
+                icon={sectionIcon("plugins")}
+                onClick={() => void jump("plugins")}
+              />
+              <SectionButton
+                current={state.section === "extensions"}
+                title={t("config.extensions.title")}
+                description={t("config.nav.extensionsDescription")}
+                icon={sectionIcon("extensions")}
+                onClick={() => void jump("extensions")}
+              />
+              <SectionButton
+                current={state.section === "mcp"}
+                title={t("config.mcp.title")}
+                description={t("config.nav.mcpDescription")}
+                icon={sectionIcon("mcp")}
+                onClick={() => void jump("mcp")}
+              />
+              <SectionButton
+                current={state.section === "commands"}
+                title={t("config.commands.title")}
+                description={t("config.nav.commandsDescription")}
+                icon={sectionIcon("commands")}
+                onClick={() => void jump("commands")}
+              />
+              <div class="config-category">{t("config.nav.connections")}</div>
+              <SectionButton
+                current={state.section === "channels"}
+                title={t("config.channels.title")}
+                description={t("config.nav.channelsDescription")}
+                icon={sectionIcon("channels")}
+                onClick={() => void jump("channels")}
+              />
+              <SectionButton
+                current={state.section === "im"}
+                title={t("config.im.title")}
+                description={t("config.nav.imDescription")}
+                icon={sectionIcon("im")}
+                onClick={() => void jump("im")}
+              />
+              {clawsSectionEnabled() && (
                 <SectionButton
-                  current={state.section === "providers"}
-                  title={t("config.providers.title")}
-                  description={t("config.nav.providersDescription")}
-                  icon={sectionIcon("providers")}
-                  onClick={() => void jump("providers")}
+                  current={state.section === "claws"}
+                  title={t("config.claws.title")}
+                  description={t("config.nav.clawsDescription")}
+                  icon={sectionIcon("claws")}
+                  onClick={() => void jump("claws")}
                 />
-                <SectionButton
-                  current={state.section === "agents-md"}
-                  title="AGENTS.md"
-                  description={t("config.section.agentsMd")}
-                  icon={sectionIcon("agents-md")}
-                  onClick={() => void jump("agents-md")}
-                />
-                <SectionButton
-                  current={state.section === "agents"}
-                  title={t("config.agents.title")}
-                  description={t("config.nav.agentsDescription")}
-                  icon={sectionIcon("agents")}
-                  onClick={() => void jump("agents")}
-                />
-                <SectionButton
-                  current={state.section === "skills"}
-                  title={t("config.skills.title")}
-                  description={t("config.nav.skillsDescription")}
-                  icon={sectionIcon("skills")}
-                  onClick={() => void jump("skills")}
-                />
-                <SectionButton
-                  current={state.section === "plugins"}
-                  title={t("config.plugins.title")}
-                  description={t("config.nav.pluginsDescription")}
-                  icon={sectionIcon("plugins")}
-                  onClick={() => void jump("plugins")}
-                />
-                <SectionButton
-                  current={state.section === "extensions"}
-                  title={t("config.extensions.title")}
-                  description={t("config.nav.extensionsDescription")}
-                  icon={sectionIcon("extensions")}
-                  onClick={() => void jump("extensions")}
-                />
-                <SectionButton
-                  current={state.section === "mcp"}
-                  title={t("config.mcp.title")}
-                  description={t("config.nav.mcpDescription")}
-                  icon={sectionIcon("mcp")}
-                  onClick={() => void jump("mcp")}
-                />
-                <SectionButton
-                  current={state.section === "commands"}
-                  title={t("config.commands.title")}
-                  description={t("config.nav.commandsDescription")}
-                  icon={sectionIcon("commands")}
-                  onClick={() => void jump("commands")}
-                />
-              </div>
-              <div class="mx-2 my-3 h-px bg-border-weak-base" />
-              <div class="flex flex-col gap-1">
-                <SectionButton
-                  current={state.section === "channels"}
-                  title={t("config.channels.title")}
-                  description={t("config.nav.channelsDescription")}
-                  icon={sectionIcon("channels")}
-                  onClick={() => void jump("channels")}
-                />
-                <SectionButton
-                  current={state.section === "im"}
-                  title={t("config.im.title")}
-                  description={t("config.nav.imDescription")}
-                  icon={sectionIcon("im")}
-                  onClick={() => void jump("im")}
-                />
-                {clawsSectionEnabled() && (
-                  <SectionButton
-                    current={state.section === "claws"}
-                    title={t("config.claws.title")}
-                    description={t("config.nav.clawsDescription")}
-                    icon={sectionIcon("claws")}
-                    onClick={() => void jump("claws")}
-                  />
-                )}
-              </div>
+              )}
             </div>
           </div>
         </aside>
 
-        <div class="flex min-h-0 min-w-0 flex-1 flex-col xl:flex-row">
+        <div class="flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row">
           <section
-            class="h-[200px] shrink-0 border-b border-border-weak-base bg-surface-base xl:h-auto xl:w-[400px] xl:border-r xl:border-b-0"
+            class="h-[35%] shrink-0 lg:h-auto lg:w-[340px] 2xl:w-[380px]"
             classList={{ [CONFIG_PANE_FOCUS_CLASS]: state.focusVisible && state.focusPane === "middle" }}
             data-config-pane="middle"
             data-focused={state.focusVisible && state.focusPane === "middle" ? "true" : undefined}
             onMouseDown={() => clearKeyboardFocus("middle")}
           >
-            <div class="flex h-full min-h-0 flex-col">
-              <div class="relative overflow-hidden border-b border-border-weak-base bg-surface-base px-5 py-5">
+            <div class="config-scrollbar flex h-full min-h-0 flex-col overflow-y-auto lg:overflow-hidden">
+              <div class="config-toolbar config-scrollbar relative shrink-0 p-4 lg:max-h-[70%] lg:overflow-y-auto">
                 <Switch>
                   <Match when={state.section === "agents-md"}>
                     <ConfigPaneTitle
@@ -8765,21 +8742,14 @@ export default function ConfigPage() {
                       description={t("config.providers.header")}
                       icon={sectionIcon("providers")}
                     />
-                    <div class="mt-4 flex items-center gap-2">
-                      <Button
-                        size="large"
-                        variant="ghost"
-                        icon="plus-small"
-                        class="inset-control border border-border-weak-base bg-background-base shadow-none hover:border-border-base hover:bg-surface-base-hover"
-                        onClick={createCustomProvider}
-                      >
+                    <div class="mt-4 flex flex-wrap items-center gap-2">
+                      <Button size="large" variant="secondary" icon="plus-small" onClick={createCustomProvider}>
                         {t("config.custom.new")}
                       </Button>
                       <Button
                         size="large"
-                        variant="ghost"
+                        variant="secondary"
                         icon="arrow-sync"
-                        class="inset-control border border-border-weak-base bg-background-base shadow-none hover:border-border-base hover:bg-surface-base-hover"
                         disabled={refreshing()}
                         aria-label={t("settings.providers.refresh")}
                         onClick={() => void refreshProviders()}
@@ -8803,10 +8773,9 @@ export default function ConfigPage() {
                     />
                     <div class="mt-4 flex flex-wrap items-center gap-2">
                       <Button
-                        size="small"
-                        variant="ghost"
+                        size="large"
+                        variant="secondary"
                         icon="folder-add-left"
-                        class="inset-control h-8 rounded-lg border border-border-weak-base bg-background-base px-2.5 pr-3 text-12-medium text-text-base shadow-none transition-colors hover:border-border-strong hover:bg-surface-base-hover active:border-border-base active:bg-surface-base-active focus-visible:border-border-strong focus-visible:bg-surface-base-hover disabled:border-border-weak-base disabled:bg-background-base disabled:text-text-weaker"
                         onClick={() => createAgent()}
                         disabled={!space()?.agentsRoot || !platform.createLocalFile}
                       >
@@ -8917,7 +8886,7 @@ export default function ConfigPage() {
                 ref={(el) => {
                   skillsList = el
                 }}
-                class="config-scrollbar min-h-0 flex-1 overflow-y-auto p-3"
+                class="config-scrollbar shrink-0 p-4 lg:min-h-0 lg:flex-1 lg:overflow-y-auto"
               >
                 <div class="flex flex-col">
                   <Switch>
@@ -10791,7 +10760,7 @@ function SkillMarketProjectInstallMenu(props: {
         {label()}
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content class="min-w-64">
+        <DropdownMenu.Content class="min-w-64" data-config-install-menu>
           <DropdownMenu.Group>
             <DropdownMenu.GroupLabel>{language.t("config.skills.market.projects")}</DropdownMenu.GroupLabel>
             <For each={props.targets}>

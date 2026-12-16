@@ -9,6 +9,7 @@ import { assertExternalDirectoryEffect } from "./external-directory"
 import { Config } from "@/config/config"
 import { externalTurnFailure, pickModel, resolveExternalCli } from "./external-cli"
 import { registerAdvisorIntervention } from "./advisor-intervention"
+import { askConsult, ConsultModeSchema, frameConsult, type ConsultMode } from "./consult-permission"
 import { attachExternalTranscript, type TranscriptItem } from "@/session/external"
 import * as Log from "@opencode-ai/core/util/log"
 
@@ -21,11 +22,10 @@ const METADATA_THROTTLE_MS = 120
 const MAX_TRANSCRIPT_ITEMS = 80
 const MAX_TRANSCRIPT_TEXT = 8_000
 
-const PERMISSION_MODE = "auto:high"
-const TOOL_ACCESS = "full"
 const DONE_REASONS = new Set(["completed", "end_turn", "stop", "success"])
 
 export const Parameters = Schema.Struct({
+  permission_mode: ConsultModeSchema,
   prompt: Schema.String.annotate({
     description:
       "Self-contained consultation prompt for local Factory Droid. Include goal, absolute paths, constraints, and the exact form of answer you need. Droid cannot see this conversation.",
@@ -46,6 +46,7 @@ export type DroidConsultParams = Schema.Schema.Type<typeof Parameters>
 
 export type DroidExecBuildInput = {
   prompt: string
+  mode?: ConsultMode
   workingDirectory: string
   model?: string
 }
@@ -86,41 +87,25 @@ export type DroidJsonlParseResult = {
   preview?: string
 }
 
-/** Build argv for a non-interactive `droid exec` run with high-autonomy tool access. */
-export function buildDroidExecArgs(input: DroidExecBuildInput): string[] {
-  const framed = [
-    "You are an external implementation agent called by OpenCode.",
-    "You may inspect and modify files, run terminal commands, and use network tools when needed.",
-    "Work directly in the requested working directory. Verify important changes before responding.",
-    "Return a concise summary of changes, verification, risks, and remaining work.",
-    "Be concise and structured.",
-    "",
-    "Consultation request:",
-    input.prompt,
-  ].join("\n")
-
-  const args = ["exec", "--output-format", "stream-json", "--auto", "high", "--cwd", input.workingDirectory]
+function buildDroidArgs(input: DroidExecBuildInput & { sessionId?: string }): string[] {
+  const mode = input.mode ?? "read-only"
+  const args = ["exec", "--output-format", "stream-json", "--cwd", input.workingDirectory]
+  if (mode === "read-only") args.push("--only-tools", "Read,Grep,Glob,LS")
+  else args.push("--auto", "low")
+  if (input.sessionId) args.push("--session-id", input.sessionId)
   if (input.model?.trim()) args.push("--model", input.model.trim())
-  args.push(framed)
+  args.push(frameConsult(input.prompt, mode))
   return args
+}
+
+/** Build argv for a non-interactive `droid exec` run. */
+export function buildDroidExecArgs(input: DroidExecBuildInput): string[] {
+  return buildDroidArgs(input)
 }
 
 /** Resume an existing Droid session with the same headless JSON mode. */
 export function buildDroidResumeArgs(input: DroidExecBuildInput & { sessionId: string }): string[] {
-  const args = [
-    "exec",
-    "--output-format",
-    "stream-json",
-    "--auto",
-    "high",
-    "--cwd",
-    input.workingDirectory,
-    "--session-id",
-    input.sessionId,
-  ]
-  if (input.model?.trim()) args.push("--model", input.model.trim())
-  args.push(input.prompt)
-  return args
+  return buildDroidArgs(input)
 }
 
 export function createDroidLiveState(): DroidLiveState {
@@ -480,15 +465,13 @@ export const DroidConsultTool = Tool.define(
           const env = { ...runtime.env, FACTORY_HOME_OVERRIDE: path.dirname(runtime.home) }
           log.info("runtime resolved advisor=droid binary=" + bin + " home=" + runtime.home)
 
-          yield* ctx.ask({
-            permission: "droid_consult",
-            patterns: [workingDirectory],
-            always: ["*"],
-            metadata: {
-              working_directory: workingDirectory,
-              model,
-              prompt_preview: params.prompt.slice(0, 200),
-            },
+          const mode = params.permission_mode ?? "read-only"
+          const enforcement = mode === "read-only" ? "tools" : "prompt"
+          const toolAccess = mode === "read-only" ? "read-only tool selection" : "low autonomy"
+          yield* askConsult(ctx, "droid", workingDirectory, mode, enforcement, {
+            model,
+            tools: toolAccess,
+            prompt_preview: params.prompt.slice(0, 200),
           })
           yield* assertExternalDirectoryEffect(ctx, workingDirectory, { kind: "directory" })
           const prompt = params.prompt.trim()
@@ -521,8 +504,9 @@ export const DroidConsultTool = Tool.define(
                   working_directory: workingDirectory,
                   model,
                   timeout_ms: timeoutMs,
-                  tools: TOOL_ACCESS,
-                  permission_mode: PERMISSION_MODE,
+                  tools: toolAccess,
+                  permission_mode: mode,
+                  enforcement,
                   prompt,
                   session_id: live.sessionId,
                   stop_reason: live.stopReason,
@@ -612,8 +596,10 @@ export const DroidConsultTool = Tool.define(
             cwd: workingDirectory,
             model,
             timeoutMs,
+            mode,
+            enforcement,
           })
-          let result = yield* runProcess(buildDroidExecArgs({ prompt, workingDirectory, model }))
+          let result = yield* runProcess(buildDroidExecArgs({ prompt, mode, workingDirectory, model }))
           if (result.exit.kind === "abort") throw new Error("Droid consultation was aborted")
           if (result.exit.kind === "timeout") throw new Error(`Droid consultation timed out after ${timeoutMs}ms`)
 
@@ -657,6 +643,7 @@ export const DroidConsultTool = Tool.define(
                 buildDroidResumeArgs({
                   sessionId,
                   prompt: command.message,
+                  mode,
                   workingDirectory,
                   model,
                 }),
@@ -697,8 +684,9 @@ export const DroidConsultTool = Tool.define(
           intervention?.close()
           const header = [
             "<droid_consult>",
-            "tools: full",
-            `permission_mode: ${PERMISSION_MODE}`,
+            `tools: ${toolAccess}`,
+            `permission_mode: ${mode}`,
+            `enforcement: ${enforcement}`,
             `working_directory: ${workingDirectory}`,
             sessionId ? `session_id: ${sessionId}` : undefined,
             model ? `model: ${model}` : undefined,
@@ -710,8 +698,9 @@ export const DroidConsultTool = Tool.define(
             title: "Factory Droid execution",
             output: `${header}\n\n${body}`,
             metadata: {
-              tools: TOOL_ACCESS,
-              permission_mode: PERMISSION_MODE,
+              tools: toolAccess,
+              permission_mode: mode,
+              enforcement,
               working_directory: workingDirectory,
               prompt,
               session_id: sessionId,

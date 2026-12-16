@@ -90,6 +90,7 @@ import { relaunchApp } from "./relaunch"
 import { createSystemNotifications } from "./system-notifications"
 import { exportSessionDocument } from "./session-document"
 import { gitCommit, gitPush, gitStatus } from "./git"
+import { trustedRendererWindow } from "./ipc-trust"
 
 const pickerFilters = (ext?: string[]) => {
   if (!ext || ext.length === 0) return undefined
@@ -97,15 +98,6 @@ const pickerFilters = (ext?: string[]) => {
 }
 
 const pickedFiles = createPickedFileAuthorizations()
-
-function trustedRendererWindow(event: IpcMainInvokeEvent) {
-  const parent = BrowserWindow.fromWebContents(event.sender)
-  const url = (event.senderFrame?.url ?? "").split(/[?#]/, 1)[0]
-  const trusted =
-    url === "oc://renderer/index.html" ||
-    (!!process.env.ELECTRON_RENDERER_URL && url === new URL("index.html", process.env.ELECTRON_RENDERER_URL).toString())
-  return event.senderFrame === event.sender.mainFrame && trusted ? parent : null
-}
 
 const gptProProbe = new GptProProbe(
   browserController,

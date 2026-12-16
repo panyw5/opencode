@@ -1,6 +1,8 @@
 import { afterEach, describe, expect } from "bun:test"
 import path from "path"
 import { Server } from "../../src/server/server"
+import { GlobalBus, type GlobalEvent } from "@/bus/global"
+import { mkdir } from "fs/promises"
 import * as Log from "@opencode-ai/core/util/log"
 import { Global } from "@opencode-ai/core/global"
 import { Effect, Fiber } from "effect"
@@ -16,17 +18,13 @@ function app() {
   return Server.Default().app
 }
 
-function waitDisposed(directory: string) {
-  return waitGlobalBusEvent({
-    message: "timed out waiting for instance disposal",
-    predicate: (event) => event.payload.type === "server.instance.disposed" && event.directory === directory,
-  })
-}
-
-function waitGlobalConfigUpdated() {
+function waitGlobalConfigUpdated(username: string) {
   return waitGlobalBusEvent({
     message: "timed out waiting for global config update",
-    predicate: (event) => event.payload.type === "global.config.updated" && event.directory === "global",
+    predicate: (event) =>
+      event.payload.type === "global.config.updated" &&
+      event.directory === "global" &&
+      event.payload.properties?.username === username,
   })
 }
 
@@ -36,6 +34,35 @@ const tmpdirEffect = (options: Parameters<typeof tmpdir>[0]) =>
     (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
   )
 
+const projectConfig = Effect.fnUntraced(function* (directory: string, route = "/config", init?: RequestInit) {
+  const headers = new Headers(init?.headers)
+  headers.set("x-opencode-directory", directory)
+  const response = yield* Effect.promise(() => Promise.resolve(app().request(route, { ...init, headers })))
+  expect(response.status).toBe(200)
+  return yield* Effect.promise(() => response.json())
+})
+
+const patchConfig = (directory: string, patch: object) =>
+  projectConfig(directory, "/config", {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(patch),
+  })
+
+const disposalEvents = (directory: string) => {
+  const events: GlobalEvent[] = []
+  const listener = (event: GlobalEvent) => {
+    if (event.directory === directory && event.payload.type === "server.instance.disposed") events.push(event)
+  }
+  return Effect.acquireRelease(
+    Effect.sync(() => {
+      GlobalBus.on("event", listener)
+      return events
+    }),
+    () => Effect.sync(() => GlobalBus.off("event", listener)),
+  )
+}
+
 afterEach(async () => {
   await disposeAllInstances()
   await resetDatabase()
@@ -43,36 +70,123 @@ afterEach(async () => {
 
 describe("config HttpApi", () => {
   it.live(
-    "serves config update through the default server app",
+    "patches the highest precedence local config without disposing the instance",
     Effect.gen(function* () {
-      const tmp = yield* tmpdirEffect({ config: { formatter: false, lsp: false } })
-      const disposed = yield* waitDisposed(tmp.path).pipe(Effect.forkScoped)
-
-      const response = yield* Effect.promise(() =>
-        Promise.resolve(
-          app().request("/config", {
-            method: "PATCH",
-            headers: {
-              "content-type": "application/json",
-              "x-opencode-directory": tmp.path,
-            },
-            body: JSON.stringify({ username: "patched-user", formatter: false, lsp: false }),
-          }),
+      const tmp = yield* tmpdirEffect({ config: { username: "json-user", formatter: false, lsp: false } })
+      const file = path.join(tmp.path, "opencode.jsonc")
+      yield* Effect.promise(() =>
+        Bun.write(
+          file,
+          `{ "$schema": "https://opencode.ai/config.json",
+            // keep this comment
+            "username": "jsonc-user",
+            "permission": "allow",
+            "instructions": ["{env:CONFIG_HOT_APPLY_TEST}"]
+          }`,
         ),
       )
+      const disposed = yield* disposalEvents(tmp.path)
+      expect(yield* projectConfig(tmp.path)).toMatchObject({ username: "jsonc-user" })
 
-      expect(response.status).toBe(200)
-      expect(yield* Effect.promise(() => response.json())).toMatchObject({
+      const result = yield* patchConfig(tmp.path, { username: "patched-user", permission: { bash: "deny" } })
+      expect(result).toMatchObject({
         username: "patched-user",
+        permission: { bash: "deny" },
         formatter: false,
         lsp: false,
       })
-      yield* Fiber.join(disposed)
-      expect(yield* Effect.promise(() => Bun.file(path.join(tmp.path, "config.json")).json())).toMatchObject({
-        username: "patched-user",
-        formatter: false,
-        lsp: false,
+      expect(yield* projectConfig(tmp.path)).toEqual(result)
+
+      const written = yield* Effect.promise(() => Bun.file(file).text())
+      expect(written).toContain("// keep this comment")
+      expect(written).toContain("{env:CONFIG_HOT_APPLY_TEST}")
+      expect(parse(written).username).toBe("patched-user")
+      expect(yield* Effect.promise(() => Bun.file(path.join(tmp.path, "opencode.json")).json())).toMatchObject({
+        username: "json-user",
       })
+      expect(disposed).toEqual([])
+    }),
+  )
+
+  it.live(
+    "creates a discoverable config in the requested subdirectory without modifying its ancestor or legacy file",
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirEffect({ git: true, config: { username: "ancestor", formatter: false, lsp: false } })
+      const directory = path.join(tmp.path, "subdir")
+      yield* Effect.promise(() => mkdir(directory))
+      const legacy = path.join(directory, "config.json")
+      const before = JSON.stringify({ username: "legacy-user" })
+      yield* Effect.promise(() => Bun.write(legacy, before))
+
+      expect(yield* projectConfig(directory)).toMatchObject({ username: "ancestor" })
+      const ancestor = path.join(tmp.path, "opencode.json")
+      const ancestorText = yield* Effect.promise(() => Bun.file(ancestor).text())
+      expect(yield* patchConfig(directory, { username: "subdir-user" })).toMatchObject({
+        username: "subdir-user",
+        formatter: false,
+      })
+      expect(yield* Effect.promise(() => Bun.file(legacy).text())).toBe(before)
+      expect(yield* Effect.promise(() => Bun.file(ancestor).text())).toBe(ancestorText)
+      const local = path.join(directory, "opencode.json")
+      expect(yield* Effect.promise(() => Bun.file(local).json())).toMatchObject({ username: "subdir-user" })
+      expect(yield* patchConfig(directory, { snapshot: false })).toMatchObject({ username: "subdir-user" })
+      expect(yield* Effect.promise(() => Bun.file(local).json())).toMatchObject({
+        username: "subdir-user",
+        snapshot: false,
+      })
+    }),
+  )
+
+  it.live(
+    "reloads only the requested directory after an on-disk edit, without disposing it",
+    Effect.gen(function* () {
+      const first = yield* tmpdirEffect({ config: { username: "first", formatter: false, lsp: false } })
+      const second = yield* tmpdirEffect({ config: { username: "second", formatter: false, lsp: false } })
+      const disposed = yield* disposalEvents(first.path)
+      expect(yield* projectConfig(first.path)).toMatchObject({ username: "first" })
+      expect(yield* projectConfig(second.path)).toMatchObject({ username: "second" })
+
+      yield* Effect.promise(() =>
+        Promise.all(
+          [first, second].map(({ path: directory }) =>
+            Bun.write(
+              path.join(directory, "opencode.json"),
+              JSON.stringify({ username: "disk-user", formatter: false, lsp: false }),
+            ),
+          ),
+        ),
+      )
+      expect(yield* projectConfig(first.path)).toMatchObject({ username: "first" })
+      const result = yield* projectConfig(first.path, "/config/reload", { method: "POST" })
+      expect(result).toMatchObject({ username: "disk-user" })
+      expect(yield* projectConfig(first.path)).toEqual(result)
+      expect(yield* projectConfig(second.path)).toMatchObject({ username: "second" })
+      expect(disposed).toEqual([])
+    }),
+  )
+
+  it.live(
+    "applies agent and command changes to an already loaded project",
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirEffect({ config: { formatter: false, lsp: false } })
+      const disposed = yield* disposalEvents(tmp.path)
+      const agent = "config-refresh-fixture"
+      const command = "config-refresh-command"
+      expect(yield* projectConfig(tmp.path, "/agent")).not.toContainEqual(expect.objectContaining({ name: agent }))
+      expect(yield* projectConfig(tmp.path, "/command")).not.toContainEqual(expect.objectContaining({ name: command }))
+
+      yield* patchConfig(tmp.path, {
+        agent: { [agent]: { description: "Current fixture agent", mode: "subagent" } },
+        command: { [command]: { template: "Current fixture command" } },
+      })
+
+      expect(yield* projectConfig(tmp.path, "/agent")).toContainEqual(
+        expect.objectContaining({ name: agent, description: "Current fixture agent" }),
+      )
+      expect(yield* projectConfig(tmp.path, "/command")).toContainEqual(
+        expect.objectContaining({ name: command, template: "Current fixture command" }),
+      )
+      expect(disposed).toEqual([])
     }),
   )
 
@@ -82,7 +196,9 @@ describe("config HttpApi", () => {
       const tmp = yield* tmpdirEffect({})
       const previousConfigPath = Global.Path.config
       ;(Global.Path as { config: string }).config = tmp.path
-      const configUpdated = yield* waitGlobalConfigUpdated().pipe(Effect.forkScoped)
+      const configUpdated = yield* waitGlobalConfigUpdated("patched-global-user").pipe(
+        Effect.forkScoped({ startImmediately: true }),
+      )
 
       try {
         const response = yield* Effect.promise(() =>
@@ -249,6 +365,41 @@ describe("config HttpApi", () => {
         expect(yield* Effect.promise(() => second.json())).toMatchObject({
           username: "direct-file-user",
         })
+      } finally {
+        ;(Global.Path as { config: string }).config = previousConfigPath
+      }
+    }),
+  )
+
+  it.live(
+    "refreshes global agent definitions in an already loaded project without disposing it",
+    Effect.gen(function* () {
+      const global = yield* tmpdirEffect({})
+      const project = yield* tmpdirEffect({ config: { formatter: false, lsp: false } })
+      const disposed = yield* disposalEvents(project.path)
+      const previousConfigPath = Global.Path.config
+      ;(Global.Path as { config: string }).config = global.path
+      try {
+        const agent = "global-refresh-fixture"
+        const file = path.join(global.path, "opencode.jsonc")
+        const refresh = () =>
+          Effect.promise(() => Promise.resolve(app().request("/global/config/refresh", { method: "POST" })))
+        yield* Effect.promise(() =>
+          Bun.write(file, JSON.stringify({ agent: { [agent]: { description: "Before refresh", mode: "subagent" } } })),
+        )
+        expect((yield* refresh()).status).toBe(200)
+        expect(yield* projectConfig(project.path, "/agent")).toContainEqual(
+          expect.objectContaining({ name: agent, description: "Before refresh" }),
+        )
+
+        yield* Effect.promise(() =>
+          Bun.write(file, JSON.stringify({ agent: { [agent]: { description: "After refresh", mode: "subagent" } } })),
+        )
+        expect((yield* refresh()).status).toBe(200)
+        expect(yield* projectConfig(project.path, "/agent")).toContainEqual(
+          expect.objectContaining({ name: agent, description: "After refresh" }),
+        )
+        expect(disposed).toEqual([])
       } finally {
         ;(Global.Path as { config: string }).config = previousConfigPath
       }

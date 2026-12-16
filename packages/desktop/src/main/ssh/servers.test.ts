@@ -47,6 +47,8 @@ type TestOverrides = {
     version: string,
   ) => Promise<{ code: number | null; stdout: string; stderr: string }>
   readServers?: () => Array<{ id: string; target: string; autoStart: boolean }>
+  reconnectDelaysMs?: number[]
+  stopRemote?: (target: string) => Promise<void>
 }
 
 function createController(overrides: TestOverrides = {}) {
@@ -73,6 +75,8 @@ function createController(overrides: TestOverrides = {}) {
       resolveOpencode: overrides.resolveOpencode ?? (async () => "/home/amy/.opencode/bin/opencode"),
       readCommandVersion: overrides.readCommandVersion ?? (async () => APP_VERSION),
       installOpencode: overrides.installOpencode ?? (async () => ({ code: 0, stdout: "", stderr: "" })),
+      reconnectDelaysMs: overrides.reconnectDelaysMs ?? [],
+      stopRemote: overrides.stopRemote ?? (async () => undefined),
     },
   )
   return { controller, logs }
@@ -125,7 +129,7 @@ describe("createSshServersController", () => {
     })
 
     const config = await controller.addServer("amy@host")
-    expect(config).toEqual({ id: "ssh:amy@host", target: "amy@host", autoStart: true })
+    expect(config).toEqual({ id: "ssh:amy@host", target: "amy@host", autoStart: true, injectAuth: true })
     await flush()
 
     expect(storeData.get("sshServers")).toEqual({ servers: [config] })
@@ -213,6 +217,41 @@ describe("createSshServersController", () => {
     controller.stopAll()
   })
 
+  test("unexpected exit reconnects with backoff; manual stop cancels", async () => {
+    storeData.clear()
+    const exits: Array<(code: number | null, signal: NodeJS.Signals | null) => void> = []
+    let spawns = 0
+    const { controller } = createController({
+      reconnectDelaysMs: [5, 5],
+      spawnSidecar: async () => {
+        spawns++
+        return {
+          listener: { stop: () => undefined, onExit: (cb) => exits.push(cb) },
+          url: "http://127.0.0.1:4125",
+          username: "opencode",
+          password: "secret",
+        }
+      },
+    })
+    await controller.addServer("amy@host")
+    await flush()
+    expect(spawns).toBe(1)
+
+    exits[0](255, null)
+    await flush()
+    expect(controller.getState().servers[0].runtime.kind).toBe("failed")
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(spawns).toBe(2)
+    expect(controller.getState().servers[0].runtime.kind).toBe("ready")
+
+    exits[1](255, null)
+    await controller.stopServer("ssh:amy@host")
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(spawns).toBe(2)
+    expect(controller.getState().servers[0].runtime.kind).toBe("stopped")
+    controller.stopAll()
+  })
+
   test("removeServer drops persisted config and state", async () => {
     storeData.clear()
     const { controller } = createController()
@@ -224,29 +263,24 @@ describe("createSshServersController", () => {
     expect(storeData.get("sshServers")).toEqual({ servers: [] })
   })
 
-  test("installOpencode restarts the matching server", async () => {
+  test("installOpencode reconnects so the daemon installs the matching build", async () => {
     storeData.clear()
     let installed = false
     let spawns = 0
     const { controller } = createController({
       spawnSidecar: async () => {
         spawns++
-        if (!installed) throw new Error("OpenCode is not installed on amy@host")
+        if (spawns === 1) throw new Error("No OpenCode build for opencode-linux-x64")
+        installed = true
         return {
-          listener: {
-            stop: () => undefined,
-            onExit: () => undefined,
-          },
+          listener: { stop: () => undefined, onExit: () => undefined },
           url: "http://127.0.0.1:4125",
           username: "opencode",
           password: "secret",
+          remote: { version: APP_VERSION, pid: 42, started: true, secretsStale: false },
         }
       },
-      resolveOpencode: async () => (installed ? "/home/amy/.opencode/bin/opencode" : null),
-      installOpencode: async () => {
-        installed = true
-        return { code: 0, stdout: "", stderr: "" }
-      },
+      resolveOpencode: async () => (installed ? "/home/amy/.opencode-desktop/versions/x/opencode" : null),
     })
 
     await controller.addServer("amy@host")
@@ -255,8 +289,53 @@ describe("createSshServersController", () => {
 
     await controller.installOpencode("amy@host")
     await flush()
-    expect(installed).toBe(true)
     expect(spawns).toBe(2)
+    const runtime = controller.getState().servers[0].runtime
+    expect(runtime.kind).toBe("ready")
+    expect(runtime.kind === "ready" && runtime.remote?.pid).toBe(42)
+    controller.stopAll()
+  })
+
+  test("progress updates the starting runtime; stopRemote and restartRemote drive the daemon", async () => {
+    storeData.clear()
+    const remoteStops: string[] = []
+    const seen: string[] = []
+    let release: (() => void) | undefined
+    const { controller } = createController({
+      stopRemote: async (target) => {
+        remoteStops.push(target)
+      },
+      spawnSidecar: async (_target, _config, hooks) => {
+        hooks?.onProgress?.("upload")
+        await new Promise<void>((resolve) => (release = resolve))
+        return {
+          listener: { stop: () => undefined, onExit: () => undefined },
+          url: "http://127.0.0.1:4126",
+          username: "opencode",
+          password: "secret",
+        }
+      },
+    })
+    controller.subscribe((event) => {
+      const runtime = event.state.servers[0]?.runtime
+      if (runtime?.kind === "starting" && runtime.detail) seen.push(runtime.detail)
+    })
+    await controller.addServer("amy@host")
+    await flush()
+    expect(seen).toContain("upload")
+    release?.()
+    await flush()
+    expect(controller.getState().servers[0].runtime.kind).toBe("ready")
+
+    await controller.stopRemote("ssh:amy@host")
+    expect(remoteStops).toEqual(["amy@host"])
+    expect(controller.getState().servers[0].runtime.kind).toBe("stopped")
+
+    const restart = controller.restartRemote("ssh:amy@host")
+    await flush()
+    release?.()
+    await restart
+    expect(remoteStops).toEqual(["amy@host", "amy@host"])
     expect(controller.getState().servers[0].runtime.kind).toBe("ready")
     controller.stopAll()
   })
@@ -304,5 +383,91 @@ describe("createSshServersController", () => {
       controller.getState().servers[0].runtime.kind === "ready" && controller.getState().servers[0].runtime.url,
     ).toBe("http://127.0.0.1:4122")
     controller.stopAll()
+  })
+})
+
+describe("structured SSH server configs", () => {
+  const sidecar = async () => ({
+    listener: { stop: () => undefined, onExit: () => undefined },
+    url: "http://127.0.0.1:4999",
+    username: "opencode",
+    password: "pw",
+  })
+
+  test("addServer stores name and identity file and hands config to the sidecar", async () => {
+    storeData.clear()
+    const seen: unknown[] = []
+    const { controller } = createController({
+      spawnSidecar: async (target, config?: unknown) => {
+        seen.push(config)
+        return sidecar()
+      },
+    } as never)
+    const config = await controller.addServer({
+      target: "amy@host:2222",
+      name: " Box ",
+      identityFile: "~/.ssh/id_box",
+      autoStart: true,
+    })
+    expect(config).toEqual({
+      id: "ssh:amy@host:2222",
+      target: "amy@host:2222",
+      name: "Box",
+      identityFile: "~/.ssh/id_box",
+      autoStart: true,
+      injectAuth: true,
+    })
+    await flush()
+    expect(seen[0]).toEqual(config)
+    expect(storeData.get("sshServers")).toEqual({ servers: [config] })
+  })
+
+  test("autoStart=false saves without starting", async () => {
+    storeData.clear()
+    const { controller } = createController({ spawnSidecar: sidecar })
+    await controller.addServer({ target: "host", autoStart: false })
+    await flush()
+    expect(controller.getState().servers[0].runtime).toEqual({ kind: "stopped" })
+  })
+
+  test("updateServer renames in place and reconnects when the target changes", async () => {
+    storeData.clear()
+    const targets: string[] = []
+    const { controller } = createController({
+      spawnSidecar: async (target) => {
+        targets.push(target)
+        return sidecar()
+      },
+    })
+    await controller.addServer({ target: "host-a", autoStart: true })
+    await flush()
+    await controller.updateServer("ssh:host-a", { target: "host-a", name: "A", autoStart: true })
+    await flush()
+    expect(targets).toEqual(["host-a"])
+    expect(controller.getState().servers[0].config.name).toBe("A")
+
+    await controller.updateServer("ssh:host-a", { target: "host-b", autoStart: true })
+    await flush()
+    expect(targets).toEqual(["host-a", "host-b"])
+    expect(controller.getState().servers.map((item) => item.config.id)).toEqual(["ssh:host-b"])
+    expect((storeData.get("sshServers") as { servers: Array<{ id: string }> }).servers.map((x) => x.id)).toEqual([
+      "ssh:host-b",
+    ])
+  })
+
+  test("stopServer marks runtime stopped", async () => {
+    storeData.clear()
+    let stopped = 0
+    const { controller } = createController({
+      spawnSidecar: async () => ({
+        ...(await sidecar()),
+        listener: { stop: () => stopped++, onExit: () => undefined },
+      }),
+    })
+    await controller.addServer({ target: "host", autoStart: true })
+    await flush()
+    await controller.stopServer("ssh:host")
+    expect(stopped).toBe(1)
+    expect(controller.getState().servers[0].runtime).toEqual({ kind: "stopped" })
   })
 })

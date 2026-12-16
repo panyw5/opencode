@@ -193,7 +193,12 @@ export const layer = Layer.effect(
         kind: event.kind,
         revision: event.revision,
       })
-      return { ack: true, wake: !parent.value.time.archived && !(yield* suppressed(sessionID)) ? sessionID : undefined }
+      // ACP owns its own conversation loop. Keep the durable completion, but
+      // do not start a native model run in an ACP conversation.
+      return {
+        ack: true,
+        wake: !parent.value.channel && !parent.value.time.archived && !(yield* suppressed(sessionID)) ? sessionID : undefined,
+      }
     })
     const poll = Effect.fn("BackgroundGptPro.poll")(function* () {
       const { directory } = yield* InstanceState.context

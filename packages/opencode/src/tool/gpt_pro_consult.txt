@@ -1,33 +1,31 @@
 # PURPOSE
-Consult GPT-6 Pro on complicated tasks through the embedded ChatGPT Chat browser.
+Consult GPT-6 Pro on complex tasks through the embedded ChatGPT browser. No API or other product is used.
 
 # GUIDELINES
 
-- The dedicated Chat browser uses the user's current model selection. Model labels are informational only: do not open the picker, change reasoning effort, or pause/resend because model recognition is unavailable. No API or alternative product is used.
-- GPT-6 Pro cannot access the local file system. Use the `files` parameter only when the user explicitly attached or requested specific files for this consultation; do not infer attachments from paths mentioned in prompt text.
-- `files` accepts local workspace paths (absolute or relative to the workspace) for `consult` and `intervene`. Plain text paths in the prompt are not attachments.
-- Supported file types are `.md`, `.txt`, `.pdf`, `.png`, `.jpg`, `.jpeg`, and `.webp`; limits are 10 files, 20 MiB per file, and 50 MiB total.
-- The user is asked to authorize reading and sending the named files to `https://chatgpt.com`; wait for that permission before claiming files were shared. Original files are not modified.
-- The browser flow uploads attachments before submitting the prompt. Submission is gated on upload completion; if an upload fails or its state is uncertain, do not claim it was sent or retry with a new consultation.
-- Include the relevant request and file context in the prompt. Do not copy file paths into the prompt as a substitute for attaching files.
-- Use `background=true` for long independent consultations: the tool returns immediately, progress and completion arrive automatically as new session inputs
-- Available actions:
-  - `consult` starts a NEW conversation and may include explicitly selected `files`
-  - `background` promotes an existing consultation without resending
-  - `status`/`read` inspect the conversation
-  - `open` shows its browser without pausing
-  - `stop` stops generation
-  - `pause` suspends automation and result tracking without stopping ChatGPT generation
-  - `resume` continues tracking WITHOUT resending or duplicating prior uploads
-  - `intervene` stops generation and sends a follow-up in the same conversation.
-  - `intervene` may include explicitly selected `files`; it does not infer files from prompt text.
-  - `send` submits the exact managed prompt during agent recovery; optional `uid` is the send button observed with browser_read. Never use this after a send attempt.
-- Always retain `consultation_id`
-- A parent session can use `status`/`read` on consultations created by its descendants in the same project and directory. This is a read-only result handoff: do not create a replacement, and leave recovery, stopping and browser mutations to the original owning session. Unrelated sessions cannot read the result.
+- The browser uses the user's current model selection. Model labels are informational: do not open the model picker, change reasoning effort, or pause/resend because the model cannot be recognized.
+- GPT-6 Pro cannot read the local file system. Put the relevant request and file context in the prompt.
+- Attach files only through `files`, and only files the user explicitly attached or requested for this consultation. File paths written in the prompt are not attachments: do not infer attachments from them or use them instead of attaching.
+- `files` works with `consult` and `intervene` and takes absolute or workspace-relative paths. Supported types: `.md`, `.txt`, `.pdf`, `.png`, `.jpg`, `.jpeg`, `.webp`. Limits: 10 files, 20 MiB each, 50 MiB total.
+- The user must authorize reading the files and sending them to `https://chatgpt.com`; do not claim files were shared before that. Original files are not modified.
+- Attachments upload before the prompt, and submission waits for uploads to finish. If an upload fails or its state is uncertain, do not claim it was sent and do not retry with a new consultation.
+- Use `background=true` for long independent consultations. The tool returns immediately; progress and completion arrive automatically as new session inputs.
+- Always keep the `consultation_id`.
+- Actions:
+  - `consult`: start a NEW conversation.
+  - `intervene`: stop generation and send a follow-up in the same conversation.
+  - `background`: move an existing consultation to the background without resending.
+  - `status` / `read`: inspect the conversation.
+  - `open`: show its browser without pausing.
+  - `stop`: stop generation.
+  - `pause`: suspend automation and result tracking; ChatGPT keeps generating.
+  - `resume`: continue tracking WITHOUT resending or re-uploading.
+  - `send`: during agent recovery, submit the exact managed prompt; optional `uid` is the send button seen with browser_read. Never use it after a send attempt.
+- A parent session may `status`/`read` consultations created by its descendants in the same project and directory. This is read-only: do not create a replacement, and leave recovery, stopping and browser changes to the owning session. Unrelated sessions cannot read the result.
 
 # BROWSER RECOVERY
-The fixed flow runs first. If its result or background notification contains `recovery`, do not create another consultation. Use the existing browser_read, browser_screenshot, browser_click, browser_type, browser_scroll, browser_navigate and browser_console tools with `consultation_id` to operate only this owned ChatGPT page. Inspect before acting; preserve unrelated drafts and the original conversation.
+The fixed flow runs first. If its result or a background notification contains `recovery`, do not create another consultation. Operate only this consultation's ChatGPT page with browser_read, browser_screenshot, browser_click, browser_type, browser_scroll, browser_navigate and browser_console, passing `consultation_id`. Inspect before acting, and preserve unrelated drafts and the original conversation.
 
-After repairing an overlay, navigation or focus, call action=resume with the same consultation_id. The program will continue prompt preparation, attachment/upload tracking, single submission, and result injection without duplicating uploads. To restore the composer yourself, use only the exact `managed_prompt` returned by action=read, without submit=true. A send button click is centrally guarded; action=send is also available for a send control observed by the model.
+After fixing an overlay, navigation or focus problem, call action=resume with the same consultation_id. The program then continues prompt preparation, upload tracking, the single submission and result injection without duplicating uploads. To refill the composer yourself, type only the exact `managed_prompt` from action=read, using browser_type without submit=true. Send-button clicks are centrally guarded; action=send is also available for a send control you observed.
 
-If `send_attempted` is true, never submit again. Inspect the original question and resume tracking. Login or human-verification challenges require the user; do not automate or bypass them.
+If `send_attempted` is true, never submit again: inspect the original question and resume tracking. Login and human-verification challenges need the user; do not automate or bypass them.

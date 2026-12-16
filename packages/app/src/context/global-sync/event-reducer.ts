@@ -9,13 +9,12 @@ import type {
   Project,
   QuestionRequest,
   Session,
-  SessionStatus,
   Todo,
 } from "@opencode-ai/sdk/v2/client"
 import type { State, VcsCache } from "./types"
 import { dropSessionCaches } from "./session-cache"
 import { publishSessionLifecycle } from "./session-lifecycle"
-import { bumpSessionStatusRevision } from "./session-status-refresh"
+import { bumpSessionStatusRevision, isNewerSessionStatus, sessionStatusEvent } from "./session-status-refresh"
 
 const SKIP_PARTS = new Set(["patch", "step-start", "step-finish"])
 
@@ -74,9 +73,10 @@ export function cleanupDroppedSessionCaches(
   setStore: SetStoreFunction<State>,
   next: Session[],
   setSessionTodo?: (sessionID: string, todos: Todo[] | undefined) => void,
+  protectedIDs?: ReadonlySet<string>,
 ) {
   const keep = new Set(next.map((item) => item.id))
-  const stale = [
+  const candidates = [
     ...Object.keys(store.message),
     ...Object.keys(store.session_diff),
     ...Object.keys(store.todo),
@@ -88,6 +88,11 @@ export function cleanupDroppedSessionCaches(
       .map((parts) => parts?.find((part) => !!part?.sessionID)?.sessionID)
       .filter((sessionID): sessionID is string => !!sessionID),
   ].filter((sessionID, index, list) => !keep.has(sessionID) && list.indexOf(sessionID) === index)
+  const skipped = candidates.filter((sessionID) => protectedIDs?.has(sessionID))
+  if (skipped.length > 0) {
+    console.debug(`[global-sync] cleanup skip protected sessions=${skipped.join(",")}`)
+  }
+  const stale = candidates.filter((sessionID) => !protectedIDs?.has(sessionID))
   if (stale.length === 0) return []
   for (const sessionID of stale) {
     setSessionTodo?.(sessionID, undefined)
@@ -106,6 +111,7 @@ export function applyDirectoryEvent(input: {
   setStore: SetStoreFunction<State>
   push: (directory: string) => void
   directory: string
+  directoryKey?: string
   loadLsp: () => void
   vcsCache?: VcsCache
   setSessionTodo?: (sessionID: string, todos: Todo[] | undefined) => void
@@ -213,10 +219,19 @@ export function applyDirectoryEvent(input: {
       input.setSessionTodo?.(props.sessionID, props.todos)
       break
     }
-    case "session.status": {
-      const props = event.properties as { sessionID: string; status: SessionStatus }
-      bumpSessionStatusRevision(input.directory, props.sessionID)
-      input.setStore("session_status", props.sessionID, reconcile(props.status))
+    case "session.status":
+    case "session.idle": {
+      const update = sessionStatusEvent(event)
+      if (!update || (event.type === "session.idle" && !update.status.execution)) break
+      const { sessionID, status } = update
+      const current = input.store.session_status[sessionID]
+      const accepted = isNewerSessionStatus(current, status)
+      console.debug(
+        `[global-sync] status event directory=${input.directory} session=${sessionID} type=${status.type} revision=${status.execution?.revision ?? "legacy"} currentRevision=${current?.execution?.revision ?? "legacy"} accepted=${accepted}`,
+      )
+      if (!accepted) break
+      bumpSessionStatusRevision(input.directoryKey ?? input.directory, sessionID)
+      input.setStore("session_status", sessionID, reconcile(status))
       break
     }
     case "message.updated": {

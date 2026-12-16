@@ -99,3 +99,16 @@ describe("resolveProjectsListKey", () => {
     expect(resolveProjectsListKey({ active: "https://remote.example.test" })).toBe("https://remote.example.test")
   })
 })
+
+describe("server bucket isolation", () => {
+  test("only this machine and SSH hosts count as server buckets", async () => {
+    const { isServerBucket, isOtherServerBucket } = await import("./server")
+    expect(isServerBucket("local")).toBe(true)
+    expect(isServerBucket("ssh:me@box")).toBe(true)
+    expect(isServerBucket("genericagent")).toBe(false)
+    expect(isServerBucket("http://remote:4096")).toBe(false)
+    expect(isOtherServerBucket("ssh:me@box", new Set(["local"]))).toBe(true)
+    expect(isOtherServerBucket("local", new Set(["local"]))).toBe(false)
+    expect(isOtherServerBucket("genericagent", new Set(["local"]))).toBe(false)
+  })
+})

@@ -1,4 +1,5 @@
 import { GlobalBus } from "@/bus/global"
+import * as ConfigDiagnostics from "@/effect/config-diagnostics"
 import { serviceUse } from "@/effect/service-use"
 import { WorkspaceContext } from "@/control-plane/workspace-context"
 import { InstanceRef } from "@/effect/instance-ref"
@@ -88,7 +89,7 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
                   location: result.location,
                 })),
               )
-        yield* bootstrap.run.pipe(Effect.provideService(InstanceRef, ctx))
+        yield* ConfigDiagnostics.time("instanceBootstrap", bootstrap.run.pipe(Effect.provideService(InstanceRef, ctx)))
         return ctx
       }).pipe(Effect.withSpan("InstanceStore.boot"))
 
@@ -174,45 +175,49 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
       const directory = normalizeDirectory(AppFileSystem.resolve(input.directory))
       const runtimeDirectory = normalizeDirectory(AppFileSystem.resolve(input.runtimeDirectory ?? input.directory))
       const directoryKey = runtimeDirectory.identity
-      return Effect.uninterruptibleMask((restore) =>
-        Effect.gen(function* () {
-          const existing = cache.get(directoryKey)
-          if (existing) {
-            yield* Effect.logInfo("instance-reused").pipe(
-              Effect.annotateLogs({
-                rawPath: input.directory,
-                logicalPath: directory.logical,
-                identityKey: directory.identity,
-                instanceID: directory.identity,
-                nativePath: directory.native,
-                platform: localPathContext.platform,
-                workspaceKind: localPathContext.kind,
-              }),
-            )
-            const ctx = yield* restore(Deferred.await(existing.deferred))
-            return yield* applyRegistration(ctx)
-          }
+      return ConfigDiagnostics.observe("instanceLoad", (classify) =>
+        Effect.uninterruptibleMask((restore) =>
+          Effect.gen(function* () {
+            const existing = cache.get(directoryKey)
+            if (existing) {
+              classify?.(Deferred.isDoneUnsafe(existing.deferred) ? "hit" : "wait")
+              yield* Effect.logInfo("instance-reused").pipe(
+                Effect.annotateLogs({
+                  rawPath: input.directory,
+                  logicalPath: directory.logical,
+                  identityKey: directory.identity,
+                  instanceID: directory.identity,
+                  nativePath: directory.native,
+                  platform: localPathContext.platform,
+                  workspaceKind: localPathContext.kind,
+                }),
+              )
+              const ctx = yield* restore(Deferred.await(existing.deferred))
+              return yield* applyRegistration(ctx)
+            }
 
-          const entry: Entry = { deferred: Deferred.makeUnsafe<InstanceContext>() }
-          cache.set(directoryKey, entry)
-          yield* Effect.gen(function* () {
-            yield* Effect.logInfo("instance-created").pipe(
-              Effect.annotateLogs({
-                rawPath: input.directory,
-                logicalPath: directory.logical,
-                identityKey: directory.identity,
-                instanceID: directory.identity,
-                nativePath: directory.native,
-                platform: localPathContext.platform,
-                workspaceKind: localPathContext.kind,
-              }),
-            )
-            yield* completeLoad(directoryKey, input, entry, directory, runtimeDirectory)
-          }).pipe(Effect.forkIn(scope, { startImmediately: true }))
-          const ctx = yield* restore(Deferred.await(entry.deferred))
-          return yield* applyRegistration(ctx)
-        }),
-      ).pipe(Effect.withSpan("InstanceStore.load"))
+            classify?.("miss")
+            const entry: Entry = { deferred: Deferred.makeUnsafe<InstanceContext>() }
+            cache.set(directoryKey, entry)
+            yield* Effect.gen(function* () {
+              yield* Effect.logInfo("instance-created").pipe(
+                Effect.annotateLogs({
+                  rawPath: input.directory,
+                  logicalPath: directory.logical,
+                  identityKey: directory.identity,
+                  instanceID: directory.identity,
+                  nativePath: directory.native,
+                  platform: localPathContext.platform,
+                  workspaceKind: localPathContext.kind,
+                }),
+              )
+              yield* completeLoad(directoryKey, input, entry, directory, runtimeDirectory)
+            }).pipe(Effect.forkIn(scope, { startImmediately: true }))
+            const ctx = yield* restore(Deferred.await(entry.deferred))
+            return yield* applyRegistration(ctx)
+          }),
+        ).pipe(Effect.withSpan("InstanceStore.load")),
+      )
     }
 
     const reload = (input: LoadInput): Effect.Effect<InstanceContext> => {

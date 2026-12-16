@@ -10,10 +10,12 @@ import { Persist, persisted } from "@/utils/persist"
 import { cycleModelVariant, getConfiguredAgentVariant, resolveModelVariant } from "./model-variant"
 import { internalAgent, primaryAgents, selectableAgents } from "./agent-selection"
 import { useSDK } from "./sdk"
+import { useSessionTabs } from "./session-tabs"
 import { useSync } from "./sync"
 import { useServer } from "./server"
 import { usePlatform } from "./platform"
 import { workspacePathContext } from "@/pages/layout/helpers"
+import { acpConfigFingerprint, syncChannelOptionsConfig } from "./channel-options-cache"
 
 export type ModelKey = { providerID: string; modelID: string }
 
@@ -65,6 +67,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
   init: () => {
     const params = useParams()
     const sdk = useSDK()
+    const sessionTabs = useSessionTabs()
     const server = useServer()
     const platform = usePlatform()
     const sync = useSync()
@@ -76,6 +79,11 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const available = createMemo(() => primaryAgents(sync.data.agent))
     const list = createMemo(() => selectableAgents(sync.data.agent))
     const connected = createMemo(() => new Set(providers.connected().map((item) => item.id)))
+    createEffect(() => {
+      const config = sync.data.config
+      if (!config || Object.keys(config).length === 0) return
+      syncChannelOptionsConfig(sdk.url, sdk.directory, acpConfigFingerprint(config))
+    })
 
     const [saved, setSaved] = persisted(
       {
@@ -91,7 +99,6 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       current?: string
       locked?: string
       draft?: State
-      promoting?: State
       restored: Record<string, State | undefined>
       last?: {
         type: "agent" | "model" | "variant"
@@ -137,28 +144,43 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       setStore("current", items[0]?.name)
     })
 
+    // While the on-screen draft promotes, its route is still the draft but its selection
+    // already lives under the target session; session-tabs owns that transition.
+    const promotedSelection = () => {
+      const promotion = sessionTabs.promotion()
+      if (!promotion || promotion.draft.id !== params.draftID) return
+      const { directory, id } = promotion.tab
+      return handoff.get(handoffKey(directory, id)) ?? (directory === sdk.directory ? saved.session[id] : undefined)
+    }
+
     const scope = createMemo<State | undefined>(() => {
       const session = id()
-      if (!session) return store.draft ?? store.promoting
+      if (!session) return store.draft ?? promotedSelection()
       return saved.session[session] ?? store.restored[session] ?? handoff.get(handoffKey(sdk.directory, session))
     })
 
     createEffect(() => {
       const session = id()
-      if (!session) return
+      if (!session) {
+        if (!params.draftID) return
+        const key = handoffKey(sdk.directory, params.draftID)
+        const next = handoff.get(key)
+        if (!next) return
+        handoff.delete(key)
+        setStore("draft", clone(next))
+        return
+      }
 
       const key = handoffKey(sdk.directory, session)
       const next = handoff.get(key)
       if (!next) return
       if (saved.session[session] !== undefined) {
         handoff.delete(key)
-        setStore("promoting", undefined)
         return
       }
 
       setSaved("session", session, clone(next))
       handoff.delete(key)
-      setStore("promoting", undefined)
     })
 
     const configuredModel = () => {
@@ -403,11 +425,22 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         },
       },
       session: {
-        reset() {
-          setStore({ draft: undefined, promoting: undefined })
+        snapshot,
+        recoverDraft(directory: string, draftID: string, selection: State, provisional?: { directory: string; id: string }) {
+          if (provisional) {
+            handoff.delete(handoffKey(provisional.directory, provisional.id))
+            if (provisional.directory === sdk.directory) {
+              setSaved("session", provisional.id, undefined)
+              setStore("restored", provisional.id, undefined)
+            }
+          }
+          handoff.set(handoffKey(directory, draftID), clone(selection)!)
         },
-        promote(dir: string, session: string) {
-          const next = clone(snapshot())
+        reset() {
+          setStore("draft", undefined)
+        },
+        promote(dir: string, session: string, selection: State, consumeDraft: boolean) {
+          const next = clone(selection)
           if (!next) return
           const key = handoffKey(dir, session)
           handoff.set(key, next)
@@ -416,8 +449,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             setSaved("session", session, next)
           }
 
-          setStore("promoting", next)
-          setStore("draft", undefined)
+          if (consumeDraft) setStore("draft", undefined)
         },
         restore(msg: { sessionID: string; agent: string; model: ModelKey; variant?: string }) {
           const session = id()

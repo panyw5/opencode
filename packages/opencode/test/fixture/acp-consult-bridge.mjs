@@ -36,6 +36,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         if (question) {
           assert.ok(tools.some((tool) => tool.name === "question"))
           const result = await client.callTool({ name: "question", arguments: {
+            timeout: 2,
             questions: [{ header: "Next step", question: "Which check should run next?", options: [
               { label: "Unit tests", description: "Run the unit tests." },
               { label: "Review changes", description: "Review the current diff." },

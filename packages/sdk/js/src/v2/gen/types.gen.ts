@@ -496,12 +496,21 @@ export type Project = {
   sandboxes: Array<string>
 }
 
+export type SessionExecution = {
+  revision: number
+  activeUserMessageID?: string
+  activeAssistantMessageID?: string
+  queuedUserMessageIDs: string[]
+}
+
 export type SessionStatus =
   | {
       type: "idle"
+      execution?: SessionExecution
     }
   | {
       type: "retry"
+      execution?: SessionExecution
       attempt: number
       message: string
       action?: {
@@ -518,6 +527,7 @@ export type SessionStatus =
     }
   | {
       type: "busy"
+      execution?: SessionExecution
       stopAfterStep?: boolean
       stopping?: boolean
     }
@@ -1234,6 +1244,7 @@ export type QuestionRequest = {
   questions: Array<QuestionPrompt>
   tool?: QuestionTool
   expiresAt?: number
+  fixedDeadline?: boolean
   timeoutPause?: {
     until: number
     remaining: number
@@ -1299,11 +1310,15 @@ export type ScheduledTaskSchedule =
   | {
       kind: "every"
       interval: number
+      startAt?: number
+      endAt?: number
     }
   | {
       kind: "cron"
       expression: string
       timezone?: string
+      startAt?: number
+      endAt?: number
     }
 
 export type ScheduledTask = {
@@ -2379,6 +2394,27 @@ export type ChannelOptions = {
   }>
   commands: Array<ChannelCommand>
   sessionImport?: boolean
+}
+
+export type AgentQuotaWindow = {
+  id: string
+  label: string
+  remainingPercent: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  usedPercent: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  resetAt?: string
+  detail?: string
+}
+
+export type AgentQuota = {
+  advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
+  available: boolean
+  status: "ok" | "warning" | "critical" | "unknown"
+  remainingPercent?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  plan?: string
+  summary?: string
+  windows: Array<AgentQuotaWindow>
+  checkedAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  reason?: string
 }
 
 export type AgentSession = {
@@ -3464,7 +3500,7 @@ export type BackgroundShell3 = {
   outputTail?: string
 }
 
-export type Config7 = {
+export type Config8 = {
   agent_backends?: {
     codex?:
       | {
@@ -7699,6 +7735,49 @@ export type AgentBackendChannelOptionsResponses = {
 export type AgentBackendChannelOptionsResponse =
   AgentBackendChannelOptionsResponses[keyof AgentBackendChannelOptionsResponses]
 
+export type AgentBackendQuotaData = {
+  body?: {
+    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
+    force?: boolean
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/agent-backend/quota"
+}
+
+export type AgentBackendQuotaErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * ForbiddenError
+   */
+  403: ForbiddenError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+  /**
+   * UpstreamError
+   */
+  502: UpstreamError
+}
+
+export type AgentBackendQuotaError = AgentBackendQuotaErrors[keyof AgentBackendQuotaErrors]
+
+export type AgentBackendQuotaResponses = {
+  /**
+   * AgentQuota
+   */
+  200: AgentQuota
+}
+
+export type AgentBackendQuotaResponse = AgentBackendQuotaResponses[keyof AgentBackendQuotaResponses]
+
 export type AgentBackendAgentSessionsData = {
   body?: {
     advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
@@ -7884,6 +7963,8 @@ export type AgentBackendBridgeCallData = {
     advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
     sessionID: string
     depth?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    connection?: string
+    startedAt?: number
     name: string
     arguments: unknown
   }
@@ -8155,6 +8236,34 @@ export type ConfigUpdateResponses = {
 }
 
 export type ConfigUpdateResponse = ConfigUpdateResponses[keyof ConfigUpdateResponses]
+
+export type ConfigReloadData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/config/reload"
+}
+
+export type ConfigReloadErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type ConfigReloadError = ConfigReloadErrors[keyof ConfigReloadErrors]
+
+export type ConfigReloadResponses = {
+  /**
+   * Reloaded configuration
+   */
+  200: Config
+}
+
+export type ConfigReloadResponse = ConfigReloadResponses[keyof ConfigReloadResponses]
 
 export type ConfigProvidersData = {
   body?: never

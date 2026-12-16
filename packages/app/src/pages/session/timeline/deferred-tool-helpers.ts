@@ -1,15 +1,18 @@
 import type { Part } from "@opencode-ai/sdk/v2"
 
-export type ToolHydrationKind = "user" | "viewport"
+export type ToolHydrationKind = "user" | "group" | "viewport"
 
 /**
  * Which tool parts have been hydrated past the skeleton placeholder.
  * - "user": opened by interaction (pointer/keyboard/reactive) — kept forever
  *   so a scroll-away can never revert a card the user touched.
+ * - "group": the user expanded the enclosing tool group — kept while the group
+ *   stays open, so its detail rows mount as real cards without a skeleton frame.
  * - "viewport": hydrated because the card approached the viewport — released
  *   on unmount so remounts start from the cheap placeholder again.
  */
 const hydrationKind = new Map<string, ToolHydrationKind>()
+const hydrationRank: Record<ToolHydrationKind, number> = { viewport: 0, group: 1, user: 2 }
 
 export function toolHydrationKey(sessionID: string, partID: string) {
   return `${sessionID}\n${partID}`
@@ -20,16 +23,14 @@ export function isToolPartHydrated(key: string) {
 }
 
 export function markToolPartHydrated(key: string, kind: ToolHydrationKind) {
-  if (kind === "user") {
-    hydrationKind.set(key, "user")
-    return
-  }
-  if (hydrationKind.get(key) !== "user") hydrationKind.set(key, "viewport")
+  const current = hydrationKind.get(key)
+  if (current && hydrationRank[current] >= hydrationRank[kind]) return
+  hydrationKind.set(key, kind)
 }
 
-/** Viewport-only hydration is dropped on unmount; user-opened marks stay. */
-export function releaseToolPartHydration(key: string) {
-  if (hydrationKind.get(key) === "viewport") hydrationKind.delete(key)
+/** Drop a mark only when it is still exactly `kind`; stronger marks stay. */
+export function releaseToolPartHydration(key: string, kind: ToolHydrationKind = "viewport") {
+  if (hydrationKind.get(key) === kind) hydrationKind.delete(key)
 }
 
 export function clearToolPartHydration(sessionID?: string) {
@@ -59,15 +60,22 @@ export function shouldDeferToolPart(part: Part, defaultOpen?: boolean) {
 }
 
 // --- Viewport-driven hydration -------------------------------------------------
-// One shared IntersectionObserver hydrates placeholders as they approach the
+// Shared IntersectionObservers hydrate placeholders as they approach the
 // viewport; per-instance observers would multiply connection overhead in
 // tool-dense timelines.
+// - `nearObserver` (300px margin) queues cards slightly before they scroll in.
+// - `visibleObserver` (no margin) tracks cards that are on screen right now, so
+//   they go first and are never starved by scroll activity.
 
-let sharedViewportObserver: IntersectionObserver | undefined
+let nearObserver: IntersectionObserver | undefined
+let visibleObserver: IntersectionObserver | undefined
 const viewportCallbacks = new Map<Element, () => void>()
 const viewportHydrationQueue = new Set<Element>()
+const visibleElements = new Set<Element>()
 let viewportHydrationFrame: number | undefined
 let viewportHydrationBlockedUntil = 0
+/** Synchronous render budget per frame when the timeline is not scrolling. */
+const HYDRATION_FRAME_BUDGET_MS = 6
 
 /** Restore only visible cached cards before paint; offscreen tools stay deferred. */
 export function hydrateCachedViewportTools(root: HTMLElement) {
@@ -88,30 +96,61 @@ export function hydrateCachedViewportTools(root: HTMLElement) {
   return visible.length
 }
 
-/** Keep expensive completed-tool hydration out of active wheel/touch frames. */
+/** Keep expensive offscreen-margin hydration out of active wheel/touch frames. */
 export function markToolHydrationScrollActivity(now = performance.now()) {
   viewportHydrationBlockedUntil = Math.max(viewportHydrationBlockedUntil, now + 160)
+}
+
+function nextQueuedElement(visibleOnly: boolean) {
+  for (const element of viewportHydrationQueue) {
+    if (visibleElements.has(element)) return element
+  }
+  if (visibleOnly) return
+  return viewportHydrationQueue.values().next().value as Element | undefined
+}
+
+function hydrateQueued(element: Element) {
+  viewportHydrationQueue.delete(element)
+  viewportCallbacks.get(element)?.()
 }
 
 function scheduleViewportHydration() {
   if (viewportHydrationFrame !== undefined || viewportHydrationQueue.size === 0) return
   viewportHydrationFrame = requestAnimationFrame(() => {
     viewportHydrationFrame = undefined
-    if (performance.now() < viewportHydrationBlockedUntil) {
+    const started = performance.now()
+    if (started < viewportHydrationBlockedUntil) {
+      // Scrolling (including trackpad momentum tails, which keep extending the
+      // block): hydrate at most one on-screen card per frame instead of leaving
+      // visible skeletons until the gesture fully stops.
+      const element = nextQueuedElement(true)
+      if (element) hydrateQueued(element)
       scheduleViewportHydration()
       return
     }
-    const element = viewportHydrationQueue.values().next().value as Element | undefined
-    if (!element) return
-    viewportHydrationQueue.delete(element)
-    viewportCallbacks.get(element)?.()
+    // Idle: drain on-screen cards first, then margin cards, within a frame budget.
+    while (performance.now() - started < HYDRATION_FRAME_BUDGET_MS) {
+      const element = nextQueuedElement(false)
+      if (!element) break
+      hydrateQueued(element)
+    }
     scheduleViewportHydration()
   })
 }
 
-function viewportHydrationObserver() {
-  if (!sharedViewportObserver) {
-    sharedViewportObserver = new IntersectionObserver(
+function viewportHydrationObservers() {
+  if (!visibleObserver) {
+    // Created first so its entries are delivered before the near observer's,
+    // which lets the near callback already see current visibility.
+    visibleObserver = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) visibleElements.add(entry.target)
+        else visibleElements.delete(entry.target)
+      }
+    })
+  }
+  if (!nearObserver) {
+    nearObserver = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
           if (!entry.isIntersecting) continue
@@ -125,16 +164,17 @@ function viewportHydrationObserver() {
       { rootMargin: "300px" },
     )
   }
-  return sharedViewportObserver
+  return [visibleObserver, nearObserver] as const
 }
 
 export function observeToolPartViewport(element: Element, onVisible: () => void) {
-  const observer = viewportHydrationObserver()
+  const observers = viewportHydrationObservers()
   viewportCallbacks.set(element, onVisible)
-  observer.observe(element)
+  for (const observer of observers) observer.observe(element)
   return () => {
     viewportHydrationQueue.delete(element)
+    visibleElements.delete(element)
     viewportCallbacks.delete(element)
-    observer.unobserve(element)
+    for (const observer of observers) observer.unobserve(element)
   }
 }

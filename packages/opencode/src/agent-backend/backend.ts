@@ -1,5 +1,6 @@
 import type { Effect } from "effect"
 import type * as Tool from "@/tool/tool"
+import type { ConsultMode } from "@/tool/consult-permission"
 import type { Advisor } from "@/session/external-schema"
 
 export type AgentEvent = {
@@ -13,6 +14,7 @@ export type AgentEvent = {
 export type BackendKind = "acp" | "native-rpc" | "cli-json"
 export type AgentInput = {
   prompt: string
+  permission_mode?: ConsultMode
   working_directory?: string
   model?: string
   timeout_ms?: number

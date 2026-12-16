@@ -181,7 +181,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
     const load = loader.load
     const watches = createFileWatchRegistry((file, count) => setStore("visible", file, count))
     const previewContent = (file: string) =>
-      filePreviewContent(resolveFileViewers(fileViewerTarget(file, store.file[file]?.content?.mimeType)))
+      filePreviewContent(resolveFileViewers(fileViewerTarget(file, store.file[file]?.content?.mimeType)), file)
     const visible = () => (store.foreground ? Object.keys(store.visible).filter((file) => store.visible[file] > 0) : [])
     const revalidation = createFileRevalidation({
       visible,

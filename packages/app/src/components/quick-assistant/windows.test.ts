@@ -6,6 +6,7 @@ import {
   migrateAssistantWindows,
   newAssistantWindow,
   openAssistantSession,
+  assistantWindowOwnedBy,
 } from "./windows"
 
 describe("quick assistant windows", () => {
@@ -35,7 +36,7 @@ describe("quick assistant windows", () => {
     expect(migrated).toEqual({
       open: true,
       maximized: true,
-      windows: [{ id: "legacy", number: 1, session: "ses_existing", context: true, variant: "high" }],
+      windows: [{ id: "legacy", number: 1, session: "ses_existing", server: "sidecar", context: true, variant: "high" }],
       active: "legacy",
       next: 2,
     })
@@ -51,7 +52,12 @@ describe("quick assistant windows", () => {
       active: "missing",
       next: 2,
     }
-    expect(migrateAssistantWindows(saved)).toEqual({ ...saved, active: "a", next: 4 })
+    expect(migrateAssistantWindows(saved)).toEqual({
+      ...saved,
+      windows: saved.windows.map((item) => ({ ...item, server: "sidecar" })),
+      active: "a",
+      next: 4,
+    })
   })
 
   test("closing the last window stays empty after a restart", () => {
@@ -136,5 +142,29 @@ describe("quick assistant windows", () => {
       { id: "b", number: 2, context: false, title: "Second topic" },
     ]
     expect(migrateAssistantWindows(state).windows.map((item) => item.title)).toEqual(["First topic", "Second topic"])
+  })
+})
+
+describe("assistant window server ownership", () => {
+  test("legacy windows with a session are attributed to this machine", () => {
+    const migrated = migrateAssistantWindows({
+      open: true,
+      maximized: false,
+      next: 3,
+      active: "a",
+      windows: [
+        { id: "a", number: 1, session: "ses_1", context: true },
+        { id: "b", number: 2, context: true },
+      ],
+    })
+    expect(migrated.windows[0].server).toBe("sidecar")
+    expect(migrated.windows[1].server).toBeUndefined()
+  })
+
+  test("only the owning server may touch a window's session", () => {
+    expect(assistantWindowOwnedBy({ session: "ses_1", server: "sidecar" }, "sidecar")).toBe(true)
+    expect(assistantWindowOwnedBy({ session: "ses_1", server: "sidecar" }, "ssh:me@box")).toBe(false)
+    expect(assistantWindowOwnedBy({ session: "ses_1" }, "ssh:me@box")).toBe(false)
+    expect(assistantWindowOwnedBy({}, "ssh:me@box")).toBe(true)
   })
 })

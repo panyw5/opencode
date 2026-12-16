@@ -10,6 +10,7 @@ type Target = {
   sessionID: string
   directory: string
   depth: number
+  connection?: string
   authorization?: string
 }
 
@@ -27,6 +28,7 @@ function target(env: NodeJS.ProcessEnv): Target {
     sessionID,
     directory,
     depth: Number(env[BRIDGE_ENV.depth] ?? 0) || 0,
+    ...(env[BRIDGE_ENV.connection] ? { connection: env[BRIDGE_ENV.connection] } : {}),
     ...(password ? { authorization: `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}` } : {}),
   }
 }
@@ -36,8 +38,12 @@ function log(message: string) {
   process.stderr.write(`[opencode-tools] ${message}\n`)
 }
 
-async function post<T>(to: Target, path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+async function post<T>(to: Target, path: string, body: unknown, signal?: AbortSignal, waitForAnswer = false): Promise<T> {
+  // The question service owns the deadline, including the renewable pause.
+  // Bun's own fetch timeout is independent of the MCP cancellation signal.
+  const transport = waitForAnswer && typeof Bun !== "undefined" ? { timeout: false } : {}
   const response = await fetch(`${to.url}${path}?directory=${encodeURIComponent(to.directory)}`, {
+    ...transport,
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -87,10 +93,13 @@ export async function serveToolBridge(env: NodeJS.ProcessEnv = process.env): Pro
           advisor: to.advisor,
           sessionID: to.sessionID,
           depth: to.depth,
+          ...(to.connection ? { connection: to.connection } : {}),
+          ...(request.params.name === "question" ? { startedAt: started } : {}),
           name: request.params.name,
           arguments: request.params.arguments ?? {},
         },
         extra.signal,
+        request.params.name === "question",
       )
       log(`tools/call done tool=${request.params.name} error=${result.isError} ms=${Date.now() - started}`)
       return {
@@ -102,7 +111,7 @@ export async function serveToolBridge(env: NodeJS.ProcessEnv = process.env): Pro
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      log(`tools/call failed tool=${request.params.name} error=${message}`)
+      log(`tools/call failed tool=${request.params.name} ms=${Date.now() - started} cancelled=${extra.signal.aborted} error=${message}`)
       return { isError: true, content: [{ type: "text" as const, text: message }] }
     }
   })

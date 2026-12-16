@@ -200,12 +200,25 @@ export function SessionStatusFloat(props: {
     ),
   )
 
+  // Publishing the width changes the parent panel's inset and resizes sibling
+  // observers. Commit once outside the current resize delivery cycle.
+  let widthFrame: number | undefined
   const widthObserver = new ResizeObserver((entries) => {
     const width = entries[0]?.contentRect.width
-    if (width === undefined) return
-    props.onWidth?.(width)
+    if (!width) return
+    const compact = props.compact
+    if (widthFrame !== undefined) cancelAnimationFrame(widthFrame)
+    widthFrame = requestAnimationFrame(() => {
+      widthFrame = undefined
+      if (compact !== props.compact) return
+      console.debug(`[session-status] measured compact=${compact} width=${width}`)
+      props.onWidth?.(width)
+    })
   })
-  onCleanup(() => widthObserver.disconnect())
+  onCleanup(() => {
+    widthObserver.disconnect()
+    if (widthFrame !== undefined) cancelAnimationFrame(widthFrame)
+  })
 
   return (
     <div

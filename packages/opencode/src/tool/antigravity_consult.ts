@@ -11,6 +11,7 @@ import { externalTurnFailure, pickModel, resolveExternalCli } from "./external-c
 import { registerAdvisorIntervention } from "./advisor-intervention"
 import { attachExternalTranscript, type TranscriptItem } from "@/session/external"
 import * as Log from "@opencode-ai/core/util/log"
+import { askConsult, ConsultModeSchema, frameConsult, type ConsultMode } from "./consult-permission"
 
 const log = Log.create({ service: "tool.antigravity_consult" })
 
@@ -20,9 +21,6 @@ const MIN_TIMEOUT_MS = 30 * 1000
 const METADATA_THROTTLE_MS = 120
 const MAX_TRANSCRIPT_ITEMS = 80
 const MAX_TRANSCRIPT_TEXT = 8_000
-
-const PERMISSION_MODE = "dangerously-skip-permissions"
-const TOOL_ACCESS = "full"
 
 export const Parameters = Schema.Struct({
   prompt: Schema.String.annotate({
@@ -36,6 +34,7 @@ export const Parameters = Schema.Struct({
   model: Schema.optional(Schema.String).annotate({
     description: "Optional Antigravity model override (passed to `agy --model`).",
   }),
+  permission_mode: ConsultModeSchema,
   timeout_ms: Schema.optional(Schema.Number).annotate({
     description: `Timeout in milliseconds (default ${DEFAULT_TIMEOUT_MS}, max ${MAX_TIMEOUT_MS}).`,
   }),
@@ -45,22 +44,12 @@ export type AntigravityConsultParams = Schema.Schema.Type<typeof Parameters>
 
 export type AntigravityExecBuildInput = {
   prompt: string
-  workingDirectory: string
   model?: string
+  mode?: ConsultMode
 }
 
-export function buildAntigravityResumeArgs(input: { sessionId: string; prompt: string; model?: string }): string[] {
-  const args = [
-    "--conversation",
-    input.sessionId,
-    "-p",
-    input.prompt,
-    "--output-format",
-    "stream-json",
-    "--dangerously-skip-permissions",
-  ]
-  if (input.model?.trim()) args.push("--model", input.model.trim())
-  return args
+export function buildAntigravityResumeArgs(input: AntigravityExecBuildInput & { sessionId: string }): string[] {
+  return buildAntigravityExecArgs(input)
 }
 
 export type AntigravityTranscriptItem = {
@@ -86,20 +75,20 @@ export type AntigravityLiveState = {
   steps: Map<number, string>
 }
 
-/** Build argv for a full-access one-shot `agy -p` execution. */
-export function buildAntigravityExecArgs(input: AntigravityExecBuildInput): string[] {
-  const framed = [
-    "You are an external implementation agent called by OpenCode.",
-    "You may inspect and modify files, run terminal commands, and use network tools when needed.",
-    "Work directly in the requested working directory. Verify important changes before responding.",
-    "Return a concise summary of changes, verification, risks, and remaining work.",
-    "Be concise and structured.",
-    "",
-    "Consultation request:",
-    input.prompt,
-  ].join("\n")
-
-  const args = ["-p", framed, "--output-format", "stream-json", "--dangerously-skip-permissions"]
+export function buildAntigravityExecArgs(input: AntigravityExecBuildInput & { sessionId?: string }): string[] {
+  const mode = input.mode ?? "read-only"
+  const args = [
+    "-p",
+    frameConsult(input.prompt, mode),
+    "--output-format",
+    "stream-json",
+    "--mode",
+    mode === "read-only" ? "plan" : "accept-edits",
+    "--sandbox",
+    "--settings",
+    '{"toolPermission":"request-review"}',
+  ]
+  if (input.sessionId) args.push("--conversation", input.sessionId)
   if (input.model?.trim()) args.push("--model", input.model.trim())
   return args
 }
@@ -287,15 +276,11 @@ export const AntigravityConsultTool = Tool.define(
           const model = pickModel(params.model, runtime.model)
           log.info("runtime resolved advisor=antigravity binary=" + bin + " home=" + runtime.home)
 
-          yield* ctx.ask({
-            permission: "antigravity_consult",
-            patterns: [workingDirectory],
-            always: ["*"],
-            metadata: {
-              working_directory: workingDirectory,
-              model,
-              prompt_preview: params.prompt.slice(0, 200),
-            },
+          const mode = params.permission_mode ?? "read-only"
+          const enforcement = "prompt"
+          yield* askConsult(ctx, "antigravity", workingDirectory, mode, enforcement, {
+            model,
+            prompt_preview: params.prompt.slice(0, 200),
           })
 
           yield* assertExternalDirectoryEffect(ctx, workingDirectory, { kind: "directory" })
@@ -308,8 +293,8 @@ export const AntigravityConsultTool = Tool.define(
           const timeoutMs = resolveTimeoutMs(params.timeout_ms)
           const args = buildAntigravityExecArgs({
             prompt,
-            workingDirectory,
             model,
+            mode,
           })
 
           const live = createAntigravityLiveState()
@@ -331,8 +316,8 @@ export const AntigravityConsultTool = Tool.define(
                   working_directory: workingDirectory,
                   model,
                   timeout_ms: timeoutMs,
-                  tools: TOOL_ACCESS,
-                  permission_mode: PERMISSION_MODE,
+                  permission_mode: mode,
+                  enforcement,
                   prompt,
                   session_id: live.sessionId,
                   preview: live.preview,
@@ -508,6 +493,7 @@ export const AntigravityConsultTool = Tool.define(
                   sessionId,
                   prompt: command.message,
                   model,
+                  mode,
                 }),
               )
             } finally {
@@ -548,8 +534,8 @@ export const AntigravityConsultTool = Tool.define(
           intervention?.close()
           const header = [
             "<antigravity_consult>",
-            "tools: full",
-            `permission_mode: ${PERMISSION_MODE}`,
+            `permission_mode: ${mode}`,
+            `enforcement: ${enforcement}`,
             `working_directory: ${workingDirectory}`,
             sessionId ? `session_id: ${sessionId}` : undefined,
             model ? `model: ${model}` : undefined,
@@ -561,8 +547,8 @@ export const AntigravityConsultTool = Tool.define(
             title: "Antigravity execution",
             output: `${header}\n\n${body}`,
             metadata: {
-              tools: TOOL_ACCESS,
-              permission_mode: PERMISSION_MODE,
+              permission_mode: mode,
+              enforcement,
               working_directory: workingDirectory,
               prompt,
               session_id: sessionId,

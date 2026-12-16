@@ -263,6 +263,22 @@ export function ScrollView(props: ScrollViewProps) {
   createEffect(() => {
     if (!active()) return
     latestScrollTop = viewportRef.scrollTop
+    onCleanup(() => {
+      stopDrag?.()
+      if (rafId !== null) cancelAnimationFrame(rafId)
+      rafId = null
+    })
+  })
+
+  createEffect(() => {
+    if (!active()) return
+    // A virtual list publishes both dimensions from its own ResizeObserver.
+    // Subscribing to the same viewport during delivery would schedule a
+    // second notification at the same depth, which Chromium must skip.
+    const viewportHeight = local.scrollViewportHeight
+    const contentHeight = local.scrollContentHeight
+    scheduleUpdateThumb()
+    if (viewportHeight !== undefined && contentHeight !== undefined) return
     const observer = new ResizeObserver(() => {
       trace("resize", `scheduled=${String(rafId !== null)}`)
       scheduleUpdateThumb()
@@ -274,16 +290,7 @@ export function ScrollView(props: ScrollViewProps) {
       observer.observe(viewportRef.firstElementChild)
     }
 
-    onCleanup(() => {
-      stopDrag?.()
-      observer.disconnect()
-      if (rafId !== null) {
-        cancelAnimationFrame(rafId)
-        rafId = null
-      }
-    })
-
-    scheduleUpdateThumb()
+    onCleanup(() => observer.disconnect())
   })
 
   let thumbGesture = 0

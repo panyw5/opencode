@@ -1,6 +1,7 @@
 import type { AssistantMessage, Message, Part, UserMessage } from "@opencode-ai/sdk/v2"
 import { createMemo, mapArray, type Accessor } from "solid-js"
 import { compareMessages, resolveMessage, sortMessages } from "@/utils/message-order"
+import { questionHistory } from "@opencode-ai/ui/message-question"
 
 const toolRank = (part: Extract<Part, { type: "tool" }>) => {
   if (part.state.status === "completed") return 4
@@ -44,7 +45,7 @@ export function createDisplayPartIndex(messages: Accessor<Message[]>, source: (i
   const indexes = createMemo(
     mapArray(messages, (message) => {
       const index = createMemo(() => {
-        const parts = displayParts(source(message.id))
+        const parts = questionHistory(displayParts(source(message.id)))
         return { parts, byID: new Map(parts.map((part) => [part.id, part])) }
       })
       return [message.id, index] as const

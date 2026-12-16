@@ -83,6 +83,22 @@ export type VirtualAnchorItem = {
   size: number
 }
 
+export type TabReadingPosition = { top: number; anchor?: Pick<ViewportAnchor, "key" | "offset"> }
+
+export function restoreTabPosition(
+  { top, anchor }: TabReadingPosition,
+  itemByKey: (key: string) => VirtualAnchorItem | undefined,
+  maxTop: number,
+): { top: number; anchor?: ViewportAnchor } {
+  const item = anchor && itemByKey(anchor.key)
+  const offset = item && anchor ? item.start - anchor.offset : top
+  const scrollTop = Math.max(0, Math.min(offset, maxTop))
+  if (!anchor || !item) return { top: scrollTop }
+  // Seed the first measurement pass with the saved row. Its estimated start
+  // can change once the virtualizer learns the actual viewport width.
+  return { top: scrollTop, anchor: { ...anchor, scrollTop, programmaticDelta: 0 } }
+}
+
 export function resolveObserverMeasurement(input: {
   sampleSize: number
   readCurrentSize: () => number
@@ -446,6 +462,21 @@ export function partMeasurementKey(part: Part | undefined, complete = false) {
       part.tool === "present_file" && metadata && typeof metadata === "object"
         ? (metadata as { presentation?: unknown }).presentation
         : undefined
+    const presentations =
+      part.tool === "present_file" && metadata && typeof metadata === "object"
+        ? (metadata as { presentations?: unknown }).presentations
+        : undefined
+    if (Array.isArray(presentations) && presentations.length > 0) {
+      const group = metadata as Record<string, unknown>
+      // Group geometry depends on item count, order and the group caption; item fields mirror the single card key.
+      const items = presentations
+        .map((item) => {
+          const value = (item && typeof item === "object" ? item : {}) as Record<string, unknown>
+          return `${String(value.artifactID ?? "")}:${String(value.mime ?? "")}:${String(value.width ?? "")}:${String(value.height ?? "")}:${String(value.filename ?? "")}:${String(value.caption ?? "")}`
+        })
+        .join("|")
+      return `tool:${part.tool}:${state.status}:group:${String(group.layout ?? "row")}:${String(group.caption ?? "")}:${presentations.length}:${items}`
+    }
     if (presentation && typeof presentation === "object") {
       const value = presentation as Record<string, unknown>
       // Include every field that can alter the media card's geometry or label.

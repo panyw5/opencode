@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onMount } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { JSX } from "solid-js"
 import { Popover as Kobalte } from "@kobalte/core/popover"
@@ -10,10 +10,15 @@ import { Dialog } from "@opencode-ai/ui/dialog"
 import { Select } from "@opencode-ai/ui/select"
 import { Tag } from "@opencode-ai/ui/tag"
 import { TextShimmer } from "@opencode-ai/ui/text-shimmer"
+import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
+import { handoffCreatedSession } from "@/context/session-draft-handoff"
+import { loadChannelOptions } from "@/context/channel-options-cache"
 import { base64Encode } from "@opencode-ai/core/util/encode"
+import { Identifier } from "@/utils/id"
 import { useNavigate } from "@solidjs/router"
 import type { AgentSession, Session } from "@opencode-ai/sdk/v2/client"
+import { ChannelQuotaRing, ChannelQuotaTooltipContent, useChannelQuotas } from "@/components/channel-quota"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { useSessionTabs } from "@/context/session-tabs"
@@ -120,54 +125,107 @@ export function ChannelToggles(props: {
 }) {
   const language = useLanguage()
   const choices = createMemo(() => [{ id: "opencode", label: language.t("prompt.channel.native") }, ...props.options])
+  const quotas = useChannelQuotas(() => props.options.map((item) => item.id))
   return (
     <Show when={choices().length > 0}>
       <div data-slot="prompt-channels" class="flex flex-wrap items-center justify-center gap-2">
-        {choices().map((item) => {
-          const active = item.id === (props.current ?? "opencode")
-          return (
-            <Button
-              type="button"
-              size="large"
-              variant="ghost"
-              class="rounded-full border transition-colors"
-              style={{
-                height: "40px",
-                "padding-inline": "16px",
-                "font-size": "15px",
-                gap: "8px",
-                "border-radius": "9999px",
-              }}
-              classList={{
-                "border-border-weak-base bg-surface-base-active text-text-strong": active,
-                "border-transparent text-text-weak hover:bg-surface-base-hover hover:text-text-strong": !active,
-              }}
-              aria-pressed={active}
-              title={language.t("prompt.channel.label")}
-              onClick={() => props.onSelect(item.id === "opencode" || active ? undefined : item.id)}
-            >
-              <ChannelIcon id={item.id} />
-              <span>{item.label}</span>
-            </Button>
-          )
-        })}
+        <For each={choices()}>
+          {(item) => {
+            const active = () => item.id === (props.current ?? "opencode")
+            const quota = () => (item.id === "opencode" ? undefined : quotas.quota(item.id))
+            const loading = () => (item.id === "opencode" ? false : quotas.loading(item.id))
+            const hasQuota = () => Boolean(quota()?.available)
+            return (
+              <Tooltip
+                placement="top"
+                openDelay={180}
+                inactive={!hasQuota()}
+                contentClass="channel-quota-tooltip-content"
+                value={
+                  <Show when={quota()}>
+                    {(q) => <ChannelQuotaTooltipContent label={item.label} quota={q()} loading={loading()} />}
+                  </Show>
+                }
+              >
+                <Button
+                  type="button"
+                  size="large"
+                  variant="ghost"
+                  class="rounded-full border transition-colors"
+                  style={{
+                    height: "40px",
+                    "padding-inline": "16px",
+                    "font-size": "15px",
+                    gap: "8px",
+                    "border-radius": "9999px",
+                  }}
+                  classList={{
+                    "border-border-weak-base bg-surface-base-active text-text-strong": active(),
+                    "border-transparent text-text-weak hover:bg-surface-base-hover hover:text-text-strong": !active(),
+                  }}
+                  aria-pressed={active()}
+                  title={hasQuota() ? undefined : language.t("prompt.channel.label")}
+                  onClick={() => props.onSelect(item.id === "opencode" || active() ? undefined : item.id)}
+                >
+                  <ChannelIcon id={item.id} />
+                  <span>{item.label}</span>
+                  <ChannelQuotaRing quota={quota()} loading={loading()} size={15} />
+                </Button>
+              </Tooltip>
+            )
+          }}
+        </For>
       </div>
     </Show>
   )
 }
 
 /** Read-only channel type hint for a session whose channel can no longer change. */
-export function ChannelBadge(props: { id: string }) {
+export function ChannelBadge(props: { id: string; working?: boolean }) {
   const language = useLanguage()
+  const quotas = useChannelQuotas(() => [props.id])
+  let wasWorking = false
+  createEffect(() => {
+    const busy = Boolean(props.working)
+    if (wasWorking && !busy) {
+      const advisor = props.id
+      const timer = window.setTimeout(() => void quotas.refresh(advisor), 1500)
+      onCleanup(() => window.clearTimeout(timer))
+    }
+    wasWorking = busy
+  })
+  const quota = () => quotas.quota(props.id)
+  const loading = () => quotas.loading(props.id)
+  const hasQuota = () => Boolean(quota()?.available)
+  const label = () => CHANNEL_LABELS[props.id] ?? props.id
   return (
-    <div
-      data-slot="prompt-channel-badge"
-      class="flex h-9 shrink-0 select-none items-center gap-2 rounded-full border border-border-weak-base px-3.5 text-13-medium text-text-weak"
-      title={language.t("prompt.channel.locked")}
+    <Tooltip
+      placement="top"
+      openDelay={160}
+      inactive={!hasQuota()}
+      contentClass="channel-quota-tooltip-content"
+      value={
+        <Show when={quota()}>
+          {(q) => <ChannelQuotaTooltipContent label={label()} quota={q()} loading={loading()} locked />}
+        </Show>
+      }
     >
-      <ChannelIcon id={props.id} class="size-5 shrink-0" />
-      <span class="whitespace-nowrap">{CHANNEL_LABELS[props.id] ?? props.id}</span>
-    </div>
+      <div
+        data-slot="prompt-channel-badge"
+        class="flex h-9 shrink-0 select-none items-center gap-2 rounded-full border border-border-weak-base px-3.5 text-13-medium text-text-weak transition-colors"
+        classList={{
+          "cursor-pointer hover:border-border-base hover:text-text-base": hasQuota(),
+        }}
+        title={hasQuota() ? undefined : language.t("prompt.channel.locked")}
+        onClick={() => {
+          if (hasQuota()) void quotas.refresh(props.id)
+        }}
+      >
+        <ChannelIcon id={props.id} class="size-5 shrink-0" />
+        <span class="whitespace-nowrap">{label()}</span>
+        <ChannelQuotaRing quota={quota()} loading={loading()} size={14} />
+      </div>
+    </Tooltip>
   )
 }
 
@@ -205,7 +263,9 @@ export function ChannelModelSelect(props: {
     try {
       const result = props.sessionID
         ? await sdk.client.session.channel({ sessionID: props.sessionID })
-        : await sdk.client.agentBackend.channelOptions({ advisor: props.advisor as ChannelID })
+        : await loadChannelOptions({ url: sdk.url, directory: sdk.directory, advisor: props.advisor! }, () =>
+            sdk.client.agentBackend.channelOptions({ advisor: props.advisor as ChannelID }),
+          )
       const data = result.data
       if (data) {
         props.onImportSupport?.(data.sessionImport)
@@ -403,7 +463,13 @@ export function ChannelModelSelect(props: {
                 class="model-selector-list flex-1 min-h-0 [&_[data-slot=list-viewport]]:flex-1 [&_[data-slot=list-viewport]]:min-h-0 p-1"
                 virtual={false}
                 search={{ placeholder: language.t("dialog.model.search.placeholder"), autofocus: true }}
-                emptyMessage={state.loading ? language.t("prompt.channel.loading") : language.t("prompt.channel.empty")}
+                emptyMessage={
+                  state.loading ? (
+                    <span data-slot="channel-model-loading">{language.t("prompt.channel.loading")}</span>
+                  ) : (
+                    language.t("prompt.channel.empty")
+                  )
+                }
                 key={(item) => item.id}
                 items={models()}
                 current={current()}
@@ -546,6 +612,8 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
     messages: [],
   })
   const previewCache = new Map<string, { messages: PreviewMessage[]; unavailable?: string }>()
+  // Reuse the same client-minted session ID across retries of the same agent session.
+  const pickIDs = new Map<string, string>()
 
   onMount(async () => {
     try {
@@ -601,17 +669,24 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
     setState({ busy: item.id, failed: false })
     try {
       const directory = sdk.directory
+      const draftID = params.draftID
+      const draft = layout.sessionBar.drafts().find((item) => item.id === draftID)
+      const client = sdk.client
       const createSession = sdk.client.session.create.bind(sdk.client.session) as (
         parameters?: undefined,
         options?: {
           body?: {
+            id?: string
             title?: string
             channel?: { kind: "acp"; advisor: string; model?: string; mode?: string; acpSessionID?: string }
           }
         },
       ) => Promise<{ data?: Session }>
+      const sessionID = pickIDs.get(item.id) ?? Identifier.descending("session")
+      pickIDs.set(item.id, sessionID)
       const session = await createSession(undefined, {
         body: {
+          id: sessionID,
           title: item.name,
           channel: {
             kind: "acp",
@@ -627,20 +702,24 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
         `[channel] bound agent session advisor=${props.advisor} agentSession=${item.id} session=${session.id}`,
       )
       sync.session.created({ directory, info: session })
+      pickIDs.delete(item.id)
       // Warm the channel process so `session/load` replays the agent history into messages.
-      void sdk.client.session
+      void client.session
         .channel({ sessionID: session.id })
         .catch((error) => console.warn(`[channel] warm failed session=${session.id} error=${String(error)}`))
-      const draft = layout.sessionBar.drafts().find((item) => item.id === params.draftID)
-      if (draft) {
-        const active = !params.id && params.draftID === draft.id
-        if (active) layout.handoff.setTabs(base64Encode(directory), session.id, draft.id, base64Encode(directory))
-        sessionTabs.promoteDraft({ directory, id: session.id }, draft)
-      } else {
-        sessionTabs.ensureOpen({ directory, id: session.id })
+      try {
+        handoffCreatedSession({
+          tab: { directory, id: session.id },
+          draft,
+          active: !params.id && params.draftID === draftID && sdk.directory === directory,
+          tabs: sessionTabs,
+          navigate,
+        })
+      } catch (error) {
+        console.warn(`[channel] handoff failed after create session=${session.id} error=${String(error)}`)
+        navigate(`/${base64Encode(directory)}/session/${session.id}`)
       }
       dialog.close()
-      navigate(`/${base64Encode(directory)}/session/${session.id}`)
     } catch (error) {
       console.warn(`[channel] load agent session failed advisor=${props.advisor} error=${String(error)}`)
       setState({ busy: undefined, failed: true })

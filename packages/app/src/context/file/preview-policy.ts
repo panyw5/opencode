@@ -1,9 +1,15 @@
+import { mediaKindFromPath } from "@opencode-ai/ui/pierre/media"
 import type { FileContentMode } from "./watch-policy"
 
 // Resolver order is already priority order. Preview-mode or lower-priority
 // self readers must not suppress a replace viewer's required source text.
-export function filePreviewContent(viewers: readonly { mode: string; content?: FileContentMode }[]): FileContentMode {
-  return viewers.find((entry) => entry.mode === "replace")?.content === "self" ? "self" : "text"
+export function filePreviewContent(
+  viewers: readonly { mode: string; content?: FileContentMode }[],
+  path?: string,
+): FileContentMode {
+  const viewer = viewers.find((entry) => entry.mode === "replace")
+  if (viewer) return viewer.content ?? "text"
+  return mediaKindFromPath(path) === "pdf" ? "self" : "text"
 }
 
 type Dependencies = {

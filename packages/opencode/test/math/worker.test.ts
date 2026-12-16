@@ -458,7 +458,7 @@ describe("math.worker", () => {
     }),
   )
 
-  it.instance("discover finalizes an incomplete assistant when the detached worker is dead", () =>
+  it.instance("discovery leaves the interrupted reply intact until a verified worker restart", () =>
     Effect.gen(function* () {
       const sessions = yield* Session.Service
       const parent = yield* sessions.create({ title: "orch", agent: "math-orchestrator" })
@@ -494,6 +494,14 @@ describe("math.worker", () => {
 
       const rows = yield* discoverMathWorkers({ projectDir: started.projectDir, parentSessionID: parent.id })
       expect(rows[0]).toMatchObject({ sessionID: started.sessionID, alive: false, state: "dead" })
+
+      const before = yield* sessions.messages({ sessionID: user.sessionID })
+      expect(before.find((item) => item.info.id === assistant.id)?.info.time.completed).toBeUndefined()
+      yield* ensureMathWorker({
+        sessionID: user.sessionID,
+        projectDir: started.projectDir,
+        spawn: () => ({ pid: 987_654_322 }),
+      })
 
       const messages = yield* sessions.messages({ sessionID: SessionID.make(started.sessionID) })
       const finalized = messages.find((message) => message.info.id === assistant.id)

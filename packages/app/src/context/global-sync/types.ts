@@ -13,12 +13,21 @@ import type {
   ProviderListResponse,
   QuestionRequest,
   Session,
-  SessionStatus,
+  SessionStatus as SDKSessionStatus,
   Todo,
   VcsInfo,
 } from "@opencode-ai/sdk/v2/client"
 import type { Accessor } from "solid-js"
 import type { SetStoreFunction, Store } from "solid-js/store"
+
+export type SessionStatus = SDKSessionStatus & {
+  execution?: {
+    revision: number
+    activeUserMessageID?: string
+    activeAssistantMessageID?: string
+    queuedUserMessageIDs: string[]
+  }
+}
 
 export type ProjectMeta = {
   name?: string

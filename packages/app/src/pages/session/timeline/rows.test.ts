@@ -1,5 +1,7 @@
 import { beforeAll, describe, expect, mock, test } from "bun:test"
-import type { AssistantMessage, Part, TextPart, ToolPart, UserMessage } from "@opencode-ai/sdk/v2"
+import type { AssistantMessage, Message, Part, SessionStatus, TextPart, ToolPart, UserMessage } from "@opencode-ai/sdk/v2"
+import { createRoot, createSignal } from "solid-js"
+import { isServer } from "solid-js/web"
 
 // `./rows` transitively imports @solidjs/router and @kobalte/core (via
 // @opencode-ai/ui/message-part), whose module scopes call client-only APIs that
@@ -59,6 +61,7 @@ let construct: (typeof import("./rows"))["Timeline"]["constructMessageRows"]
 let expandTools: (typeof import("./rows"))["Timeline"]["expandToolRows"]
 let rowKey: (typeof import("./rows"))["TimelineRow"]["key"]
 let Row: (typeof import("./rows"))["TimelineRow"]
+let createProjection: (typeof import("./projection"))["createTimelineProjection"]
 
 beforeAll(async () => {
   mock.module("@solidjs/router", () => ({
@@ -78,6 +81,70 @@ beforeAll(async () => {
   expandTools = mod.Timeline.expandToolRows
   rowKey = mod.TimelineRow.key
   Row = mod.TimelineRow
+  createProjection = (await import("./projection")).createTimelineProjection
+})
+
+// The default Bun suite resolves Solid's server build. Run this case with --conditions=browser.
+test.skipIf(isServer)("projects execution changes immediately across message arrival, retry, and idle", () => {
+  const current = userMessage("current")
+  const next = userMessage("next")
+  const active = assistantMessage("active", current.id)
+  const stale = { ...assistantMessage("stale", current.id), time: { created: 2 } }
+  const parts = [textPart(active.id, "active text"), textPart(stale.id, "stale text")]
+  const execution = {
+    revision: 1,
+    activeUserMessageID: current.id,
+    activeAssistantMessageID: active.id,
+    queuedUserMessageIDs: [next.id],
+  }
+  const [status, setStatus] = createSignal<SessionStatus | undefined>({ type: "busy", execution })
+  const [messages, setMessages] = createSignal<Message[]>([current, next])
+  const { projection, dispose } = createRoot((dispose) => ({
+    projection: createProjection({
+      status,
+      messages,
+      userMessages: () => [current, next],
+      parts: (messageID) => parts.filter((part) => part.messageID === messageID),
+      showReasoningSummaries: () => true,
+      showCustomHookParts: () => true,
+    }),
+    dispose,
+  }))
+
+  try {
+    expect(projection.activeMessageID()).toBe(current.id)
+    expect([...projection.queuedMessageIDs()]).toEqual([next.id])
+    expect(projection.activeAssistantRowIndex()).toBeUndefined()
+    expect(projection.rows().some((row) => row._tag === "Thinking" && row.userMessageID === current.id)).toBe(true)
+
+    setMessages([current, next, active, stale])
+    const row = projection.rows()[projection.activeAssistantRowIndex() ?? -1]
+    expect(row).toMatchObject({ _tag: "AssistantPart", group: { ref: { messageID: active.id } } })
+
+    setStatus({ type: "retry", attempt: 1, next: 100, message: "retry", execution })
+    expect(projection.rows().some((row) => row._tag === "Retry" && row.userMessageID === current.id)).toBe(true)
+
+    setStatus({ type: "busy", execution: { revision: 2, activeUserMessageID: next.id, queuedUserMessageIDs: [] } })
+    expect(projection.activeMessageID()).toBe(next.id)
+    expect(projection.activeAssistantRowIndex()).toBeUndefined()
+    expect(projection.queuedMessageIDs().size).toBe(0)
+
+    setStatus({ type: "busy" })
+    expect(projection.activeMessageID()).toBe(current.id)
+    setStatus({ type: "busy", execution: { revision: 3, queuedUserMessageIDs: [] } })
+    expect(projection.activeMessageID()).toBeUndefined()
+    expect(projection.activeAssistantRowIndex()).toBeUndefined()
+
+    setStatus({ type: "busy" })
+    expect(projection.activeMessageID()).toBe(current.id)
+    setStatus({ type: "idle", execution: { ...execution, revision: 4 } })
+    expect(projection.activeMessageID()).toBeUndefined()
+    expect(projection.activeAssistantRowIndex()).toBeUndefined()
+    expect(projection.queuedMessageIDs().size).toBe(0)
+    expect(projection.rows().some((row) => row._tag === "Thinking" || row._tag === "Retry")).toBe(false)
+  } finally {
+    dispose()
+  }
 })
 
 describe("timeline row field comparison", () => {

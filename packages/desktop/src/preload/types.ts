@@ -36,9 +36,12 @@ export type {
   SshHostProbe,
   SshJob,
   SshOpencodeCheck,
+  SshConnectionTest,
   SshServerConfig,
+  SshServerInput,
   SshServerItem,
   SshServerRuntime,
+  SshRemoteInfo,
   SshServersEvent,
   SshServersState,
 } from "@opencode-ai/app/ssh/types"
@@ -315,6 +318,7 @@ export type ResourceUsageTarget = {
 export type ResourceUsage = {
   memoryBytes: number
   cpuPercent: number
+  sessionDatabaseBytes: number | null
   targets: ResourceUsageTarget[]
 }
 

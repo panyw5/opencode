@@ -6,7 +6,7 @@ import { spawn } from "node:child_process"
 import { Global } from "@opencode-ai/core/global"
 import * as Log from "@opencode-ai/core/util/log"
 import { which } from "@/util/which"
-import { adapterCatalog, type AdapterRecipe, type ManagedAdvisor } from "./catalog"
+import { adapterCatalog, type AdapterRecipe, type AdapterRelease, type ManagedAdvisor } from "./catalog"
 import type { AcpConfig } from "./schema"
 
 const log = Log.create({ service: "agent-backend.install" })
@@ -21,13 +21,14 @@ export class AgentInstallError extends Error {
     super(message)
   }
 }
-type Receipt = { advisor: string; version: string; integrity: string; installedAt: number }
-type Prepared = {
+const stable = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/
+const sha512 = /^sha512-[A-Za-z0-9+/]{86}==$/
+type Receipt = AdapterRelease & { advisor: string; installedAt: number; registryPackage?: string }
+type Operation = { advisor: ManagedAdvisor; version: string; action: "install" | "remove" }
+type Prepared = Operation & {
   token: string
   expiresAt: number
-  advisor: ManagedAdvisor
-  version: string
-  action: "install" | "remove"
+  integrity: string
 }
 export type PackageRunner = (command: string[], cwd: string, signal: AbortSignal) => Promise<string>
 
@@ -84,18 +85,17 @@ export class AgentInstallManager {
     private readonly catalog: AdapterRecipe[] = adapterCatalog,
     private readonly runner: PackageRunner = runPackageCommand,
     private readonly binaries = { node: which("node"), npm: which(process.platform === "win32" ? "npm.cmd" : "npm") },
+    private readonly request = (url: string, init: RequestInit) => fetch(url, init),
   ) {}
 
-  private release(advisor: string, version: string) {
+  private recipe(advisor: string) {
     const recipe = this.catalog.find((item) => item.advisor === advisor)
-    const release = recipe?.releases.find((item) => item.version === version)
-    if (!recipe || !release || !/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(version))
-      throw new AgentInstallError("invalid", "This adapter/version is not in the reviewed installation catalog")
-    return { recipe, release }
+    if (!recipe) throw new AgentInstallError("invalid", "Unknown managed adapter")
+    return recipe
   }
 
   private directory(advisor: string, version: string) {
-    this.release(advisor, version)
+    if (!stable.test(version)) throw new AgentInstallError("invalid", "Invalid adapter version")
     return path.join(this.root, "versions", advisor, version)
   }
   private async runtime() {
@@ -154,12 +154,28 @@ export class AgentInstallManager {
     }
   }
 
-  async resolve(advisor: string, version: string, allowMissingRuntime = false): Promise<AcpConfig["command"]> {
-    const { recipe, release } = this.release(advisor, version)
+  private async inspect(advisor: string, version: string, allowMissingRuntime: boolean) {
+    const recipe = this.recipe(advisor)
+    const release = recipe.releases.find((item) => item.version === version)
     const directory = this.directory(advisor, version)
     const receipt: Receipt = JSON.parse(await fs.readFile(path.join(directory, "receipt.json"), "utf8"))
-    if (receipt.advisor !== advisor || receipt.version !== version || receipt.integrity !== release.integrity)
-      throw new AgentInstallError("integrity", "Managed adapter receipt does not match the reviewed release")
+    if (
+      receipt.advisor !== advisor ||
+      receipt.version !== version ||
+      (release && receipt.integrity !== release.integrity)
+    )
+      throw new AgentInstallError("integrity", "Managed adapter receipt does not match the release")
+    if (!release) {
+      const lock = JSON.parse(await fs.readFile(path.join(directory, "package-lock.json"), "utf8"))
+      const pkg = lock.packages?.[`node_modules/${recipe.package}`]
+      if (
+        receipt.registryPackage !== recipe.package ||
+        !sha512.test(receipt.integrity) ||
+        pkg?.version !== version ||
+        pkg.integrity !== receipt.integrity
+      )
+        throw new AgentInstallError("integrity", "Managed adapter does not match its pinned npm release")
+    }
     const module = path.join(directory, "node_modules", recipe.package)
     const packageJSON = JSON.parse(await fs.readFile(path.join(module, "package.json"), "utf8"))
     if (packageJSON.name !== recipe.package || packageJSON.version !== version)
@@ -170,7 +186,12 @@ export class AgentInstallManager {
       throw new AgentInstallError("integrity", "Adapter executable escapes the managed installation")
     if (!this.binaries.node && !allowMissingRuntime)
       throw new AgentInstallError("dependency", "Node.js is not installed on this backend")
-    return [this.binaries.node ?? "node", entry, ...(recipe.args ?? [])]
+    const command: AcpConfig["command"] = [this.binaries.node ?? "node", entry, ...(recipe.args ?? [])]
+    return { command, receipt }
+  }
+
+  async resolve(advisor: string, version: string, allowMissingRuntime = false) {
+    return (await this.inspect(advisor, version, allowMissingRuntime)).command
   }
 
   async status() {
@@ -178,16 +199,21 @@ export class AgentInstallManager {
     const adapters = []
     for (const recipe of this.catalog) {
       const installed = []
-      for (const release of recipe.releases) {
+      const releases = recipe.releases.map((item) => item.version)
+      const versions = await fs.readdir(path.join(this.root, "versions", recipe.advisor)).catch((error) => {
+        if (error.code === "ENOENT") return []
+        throw error
+      })
+      for (const version of versions
+        .filter((v) => stable.test(v))
+        .sort((a, b) => b.localeCompare(a, "en", { numeric: true }))) {
         try {
-          const command = await this.resolve(recipe.advisor, release.version, true)
-          const receipt: Receipt = JSON.parse(
-            await fs.readFile(path.join(this.directory(recipe.advisor, release.version), "receipt.json"), "utf8"),
-          )
-          installed.push({ version: release.version, installedAt: receipt.installedAt, command })
+          const { command, receipt } = await this.inspect(recipe.advisor, version, true)
+          installed.push({ version, installedAt: receipt.installedAt, command })
+          if (!releases.includes(version)) releases.push(version)
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-            log.warn(`inspection failed advisor=${recipe.advisor} version=${release.version} error=${String(error)}`)
+            log.warn(`inspection failed advisor=${recipe.advisor} version=${version} error=${String(error)}`)
         }
       }
       adapters.push({
@@ -197,7 +223,7 @@ export class AgentInstallManager {
         loginHelp: recipe.loginHelp,
         requires: recipe.requires,
         recommended: recipe.releases[0].version,
-        releases: recipe.releases.map((item) => item.version),
+        releases,
         installed,
       })
     }
@@ -212,11 +238,60 @@ export class AgentInstallManager {
     }
   }
 
-  prepare(input: { advisor: ManagedAdvisor; version: string; action: "install" | "remove" }) {
-    const { recipe, release } = this.release(input.advisor, input.version)
+  async prepareRequest(input: Operation, signal: AbortSignal) {
+    const recipe = this.recipe(input.advisor)
+    if (input.action === "install" && input.version === "latest") {
+      const source = `https://registry.npmjs.org/${recipe.package.replace("/", "%2F")}/latest`
+      log.info(`resolving npm latest advisor=${input.advisor} package=${recipe.package}`)
+      const response = await this.request(source, {
+        redirect: "error",
+        headers: { "cache-control": "no-cache" },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+      })
+      if (!response.ok) throw new Error(`npm latest lookup failed for ${recipe.package} (HTTP ${response.status})`)
+      const metadata = (await response.json()) as { name?: unknown; version?: unknown; dist?: { integrity?: unknown } }
+      const version = metadata?.version
+      const integrity = metadata?.dist?.integrity
+      if (
+        metadata?.name !== recipe.package ||
+        typeof version !== "string" ||
+        !stable.test(version) ||
+        typeof integrity !== "string" ||
+        !sha512.test(integrity)
+      )
+        throw new AgentInstallError("integrity", "Invalid npm latest package, stable version or SHA-512 digest")
+      const pin = recipe.releases.find((item) => item.version === version)
+      if (pin && pin.integrity !== integrity)
+        throw new AgentInstallError("integrity", "npm digest differs from the reviewed release")
+      log.info(`resolved npm latest advisor=${input.advisor} version=${version}`)
+      return this.confirm({ ...input, version }, recipe, integrity, source)
+    }
+    if (
+      input.action === "remove" &&
+      stable.test(input.version) &&
+      !recipe.releases.some((r) => r.version === input.version)
+    ) {
+      const { receipt } = await this.inspect(input.advisor, input.version, true).catch((error) => {
+        if (error.code === "ENOENT") throw new AgentInstallError("invalid", "Adapter version is not installed")
+        throw error
+      })
+      return this.confirm(input, recipe, receipt.integrity)
+    }
+    return this.prepare(input)
+  }
+
+  prepare(input: Operation) {
+    const recipe = this.recipe(input.advisor)
+    const release = recipe.releases.find((item) => item.version === input.version)
+    if (!release)
+      throw new AgentInstallError("invalid", "This adapter/version is not in the reviewed installation catalog")
+    return this.confirm(input, recipe, release.integrity)
+  }
+
+  private confirm(input: Operation, recipe: AdapterRecipe, integrity: string, source = recipe.source) {
     for (const [token, value] of this.prepared) if (value.expiresAt < Date.now()) this.prepared.delete(token)
     if (this.prepared.size >= 100) throw new AgentInstallError("busy", "Too many pending confirmations")
-    const value = { ...input, token: randomUUID(), expiresAt: Date.now() + 5 * 60 * 1000 }
+    const value = { ...input, integrity, token: randomUUID(), expiresAt: Date.now() + 5 * 60 * 1000 }
     this.prepared.set(value.token, value)
     log.info(
       `prepared advisor=${input.advisor} action=${input.action} version=${input.version} target=${os.hostname()}`,
@@ -224,8 +299,7 @@ export class AgentInstallManager {
     return {
       ...value,
       package: recipe.package,
-      source: recipe.source,
-      integrity: release.integrity,
+      source,
       target: os.hostname(),
       directory: this.directory(input.advisor, input.version),
     }
@@ -236,7 +310,8 @@ export class AgentInstallManager {
     this.prepared.delete(token)
     if (!operation || operation.expiresAt < Date.now())
       throw new AgentInstallError("invalid", "Confirmation expired or already used; prepare the operation again")
-    const { advisor, version, action } = operation
+    const { advisor, version, action, integrity } = operation
+    const recipe = this.recipe(advisor)
     return this.lock(advisor, async () => {
       log.info(`commit advisor=${advisor} action=${action} version=${version}`)
       const destination = this.directory(advisor, version)
@@ -260,14 +335,15 @@ export class AgentInstallManager {
         await fs.rm(leases, { recursive: true, force: true })
       } else {
         try {
-          await this.resolve(advisor, version)
+          const { receipt } = await this.inspect(advisor, version, false)
+          if (receipt.integrity !== integrity)
+            throw new AgentInstallError("integrity", "Installed adapter differs from the confirmed release")
           return this.status()
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
         }
         await fs.mkdir(this.root, { recursive: true })
         const runtime = await this.runtime()
-        const { recipe, release } = this.release(advisor, version)
         const stage = path.join(this.root, "staging", randomUUID())
         await fs.mkdir(stage, { recursive: true })
         try {
@@ -295,10 +371,10 @@ export class AgentInstallManager {
           )
           const lock = JSON.parse(await fs.readFile(path.join(stage, "package-lock.json"), "utf8"))
           const installed = lock.packages?.[`node_modules/${recipe.package}`]
-          if (installed?.integrity !== release.integrity || installed?.version !== version)
+          if (installed?.integrity !== integrity || installed?.version !== version)
             throw new AgentInstallError(
               "integrity",
-              "Downloaded adapter integrity/version does not match the reviewed release",
+              "Downloaded adapter integrity/version does not match the confirmed release",
             )
           const pkg = JSON.parse(
             await fs.readFile(path.join(stage, "node_modules", recipe.package, "package.json"), "utf8"),
@@ -312,7 +388,8 @@ export class AgentInstallManager {
             JSON.stringify({
               advisor,
               version,
-              integrity: release.integrity,
+              integrity,
+              registryPackage: recipe.package,
               installedAt: Date.now(),
             } satisfies Receipt),
           )
@@ -328,11 +405,11 @@ export class AgentInstallManager {
   }
 
   async acquire(advisor: string, version: string) {
+    const recipe = this.recipe(advisor)
     return this.lock(
       advisor,
       async () => {
         const command = await this.resolve(advisor, version)
-        const { recipe } = this.release(advisor, version)
         const directory = path.join(this.root, "leases", advisor, version)
         await fs.mkdir(directory, { recursive: true })
         const file = path.join(directory, `${process.pid}-${randomUUID()}.json`)
