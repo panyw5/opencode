@@ -1,5 +1,18 @@
 import { expect, test } from "bun:test"
-import { createSelectionFrameScheduler, readSessionSelection } from "./session-selection-state"
+import { createSelectionFrameScheduler, readSessionSelection, selectionClickPoint } from "./session-selection-state"
+
+test("double-clicks check the press position even after pointer drift", () => {
+  const start = { clientX: 500, clientY: 40 }
+  expect(selectionClickPoint(start, { clientX: 504, clientY: 40 }, true)).toEqual(start)
+  expect(selectionClickPoint(start, { clientX: 499, clientY: 40 }, true)).toEqual(start)
+})
+
+test("ordinary drags can end in blank space while stationary clicks check the release", () => {
+  const start = { clientX: 10, clientY: 40 }
+  const end = { clientX: 12, clientY: 40 }
+  expect(selectionClickPoint(start, end, false)).toEqual(end)
+  expect(selectionClickPoint(start, { clientX: 500, clientY: 40 }, false)).toBeUndefined()
+})
 
 function selected(root: HTMLElement, range: Range) {
   return readSessionSelection({ rangeCount: 1, isCollapsed: false, getRangeAt: () => range }, root)
