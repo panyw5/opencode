@@ -13,6 +13,7 @@ import type {
 } from "@/context/prompt"
 import { createEmptyPrompt } from "@/context/prompt-default"
 import { Identifier } from "@/utils/id"
+import { uuid } from "@/utils/uuid"
 import { createCommentMetadata, formatCommentNote } from "@/utils/comment-note"
 import { sessionReferenceContext, sessionReferenceText } from "./session-reference"
 
@@ -149,6 +150,22 @@ export function imagesOf(prompt: Prompt): ImageAttachmentPart[] {
 export function appendImage(prompt: Prompt, image: ImageAttachmentPart): Prompt {
   log({ stage: "image-add", id: image.id, mime: image.mime })
   return [...prompt, image]
+}
+
+export function applyPreviewImage(prompt: Prompt, image: { id: string; src: string; filename: string }): Prompt {
+  const index = prompt.findIndex((part) => part.type === "image" && part.id === image.id)
+  const previous = prompt[index]
+  if (previous?.type === "image" && previous.dataUrl === image.src) return prompt
+  // Prompt equality compares image IDs. A changed image needs a fresh ID to persist.
+  const attachment: ImageAttachmentPart = {
+    type: "image",
+    id: uuid(),
+    filename: image.filename,
+    mime: image.src.slice(5).split(/[;,]/, 1)[0],
+    dataUrl: image.src,
+  }
+  if (index < 0) return appendImage(prompt, attachment)
+  return prompt.map((part, i) => (i === index ? attachment : part))
 }
 
 export function removeImage(prompt: Prompt, id: string): Prompt {

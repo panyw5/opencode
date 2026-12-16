@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { ContextItem, FileContextItem, ImageAttachmentPart, Prompt, SessionContextItem } from "@/context/prompt"
 import {
   appendImage,
+  applyPreviewImage,
   attachmentKind,
   attachmentRequestParts,
   captureAttachments,
@@ -50,6 +51,30 @@ const image: ImageAttachmentPart = {
   dataUrl: "data:a",
 }
 const text = (content: string): Prompt[number] => ({ type: "text", content, start: 0, end: content.length })
+
+describe("preview to prompt", () => {
+  const preview = { id: image.id, src: "data:image/png;base64,AAAA", filename: "a-annotated.png" }
+  const other = { ...image, id: "img-2" }
+  const draft = [text("keep"), image, other]
+
+  test("replaces a draft image in place with a new identity", () => {
+    const next = applyPreviewImage(draft, preview)
+    expect(next).toEqual([
+      draft[0],
+      { ...image, id: expect.any(String), dataUrl: preview.src, filename: preview.filename },
+      other,
+    ])
+    expect(imagesOf(next)[0].id).not.toBe(image.id)
+    expect(draft[1]).toBe(image)
+  })
+
+  test("keeps unchanged attachments and appends images from history", () => {
+    expect(applyPreviewImage(draft, { ...preview, src: image.dataUrl })).toBe(draft)
+    const next = applyPreviewImage(draft, { ...preview, id: "history", src: "data:image/jpeg;base64,BBBB" })
+    expect(next.slice(0, -1)).toEqual(draft)
+    expect(next.at(-1)).toMatchObject({ type: "image", mime: "image/jpeg", dataUrl: "data:image/jpeg;base64,BBBB" })
+  })
+})
 
 function fakeStore() {
   const scopeKey = (scope?: AttachmentScope) => (scope ? `${scope.dir}:${scope.id ?? ""}` : "active")
