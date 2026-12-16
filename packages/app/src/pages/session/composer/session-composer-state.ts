@@ -12,11 +12,12 @@ import { composerDriver, composerEnabled, composerEvent } from "@/testing/sessio
 import { sessionPermissionRequest, sessionQuestionRequest, sessionQuestionRequests } from "./session-request-tree"
 import { working as sessionWorking } from "@opencode-ai/ui/session-activity"
 import {
-  permissionRequestNotFound,
   questionRequestNotFound,
   questionSessionEnded,
 } from "./session-question-dock-helpers"
 import { todoState } from "./session-composer-state-helpers"
+import { questionDrafts, questionKey } from "./session-question-draft"
+import { useQuestionResponse } from "./session-question-response"
 import { permissionPerf } from "@/utils/permission-perf"
 
 export { todoState }
@@ -28,33 +29,38 @@ export function createSessionComposerState(options?: { closeMs?: number | (() =>
   const globalSync = useGlobalSync()
   const language = useLanguage()
   const permission = usePermission()
+  const questionResponse = useQuestionResponse()
+  const responseKey = (request: Pick<QuestionRequest, "id" | "sessionID">) =>
+    questionKey(questionResponse.backend(sdk.directory), sdk.directory, request)
   // Hide submissions locally without deleting authoritative requests: an HTTP failure
   // can restore the dock, but cannot resurrect a request already settled by SSE.
-  const [responses, setResponses] = createStore<Record<string, string>>({})
+  const [responses, setResponses] = createStore<Record<string, Pick<QuestionRequest, "id" | "sessionID">>>({})
 
   const respondQuestion = (request: QuestionRequest) => {
     console.debug(
       `[question-response] begin id=${request.id} session=${request.sessionID} at=${performance.now().toFixed(1)}`,
     )
-    setResponses(request.id, request.sessionID)
+    setResponses(responseKey(request), { id: request.id, sessionID: request.sessionID })
   }
 
   const restoreQuestion = (request: QuestionRequest) => {
     console.debug(`[question-response] restore id=${request.id} session=${request.sessionID}`)
+    const key = responseKey(request)
     setResponses(
       produce((draft) => {
-        delete draft[request.id]
+        delete draft[key]
       }),
     )
   }
 
   createEffect(() => {
-    for (const [id, sessionID] of Object.entries(responses)) {
-      if (sync.data.question[sessionID]?.some((request) => request.id === id)) continue
+    for (const [key, request] of Object.entries(responses)) {
+      const { id, sessionID } = request
+      if (key === responseKey(request) && sync.data.question[sessionID]?.some((item) => item.id === id)) continue
       console.debug(`[question-response] settled id=${id} session=${sessionID}`)
       setResponses(
         produce((draft) => {
-          delete draft[id]
+          delete draft[key]
         }),
       )
     }
@@ -69,7 +75,7 @@ export function createSessionComposerState(options?: { closeMs?: number | (() =>
       sync.data.session,
       sync.data.question,
       params.id,
-      (request) => !responses[request.id] && !isSkippedQuestion(request),
+      (request) => !responses[responseKey(request)] && !isSkippedQuestion(request),
     )
   })
 
@@ -78,39 +84,27 @@ export function createSessionComposerState(options?: { closeMs?: number | (() =>
   })
 
   const clearSkippedQuestions = () => {
-    const skipped = skippedQuestionRequests()
-
-    // Request server cleanup for pending questions from ended sessions.
-    for (const request of skipped) {
+    const directory = sdk.directory
+    const client = sdk.client
+    for (const request of skippedQuestionRequests()) {
+      const response = questionResponse.capture(directory, request)
+      const { submission } = questionDrafts.open(response.key)
+      if (!submission.acquire()) continue
       console.debug(`[composer] clear ended question id=${request.id} session=${request.sessionID}`)
-      sdk.client.question.reject({ requestID: request.id }).catch((err: unknown) => {
-        if (questionRequestNotFound(err, request.id)) return
-        console.warn(`[composer] failed to reject skipped question ${request.id}`, err)
-      })
-    }
-
-    // Optimistic local removal
-    const bySession = new Map<string, Set<string>>()
-    for (const request of skipped) {
-      const ids = bySession.get(request.sessionID)
-      if (ids) {
-        ids.add(request.id)
-        continue
-      }
-      bySession.set(request.sessionID, new Set([request.id]))
-    }
-
-    for (const [sessionID, ids] of bySession) {
-      sync.set(
-        "question",
-        sessionID,
-        produce((draft = []) => {
-          for (let index = draft.length - 1; index >= 0; index--) {
-            const item = draft[index]
-            if (item && ids.has(item.id)) draft.splice(index, 1)
+      void client.question.reject({ requestID: request.id }).then(
+        () => response.finish(),
+        (err: unknown) => {
+          if (questionRequestNotFound(err, request.id)) {
+            response.finish(true)
+            return
           }
-          return draft
-        }),
+          submission.release()
+          console.warn(`[composer] failed to reject skipped question ${request.id}`, err)
+          if (response.current() && sdk.directory === directory) {
+            const description = err instanceof Error ? err.message : String(err)
+            showToast({ title: language.t("common.requestFailed"), description })
+          }
+        },
       )
     }
   }
@@ -190,7 +184,6 @@ export function createSessionComposerState(options?: { closeMs?: number | (() =>
   })
 
   const [store, setStore] = createStore({
-    responding: undefined as string | undefined,
     dock: todos().length > 0 && live(),
     closing: false,
     opening: false,
@@ -199,41 +192,22 @@ export function createSessionComposerState(options?: { closeMs?: number | (() =>
   const permissionResponding = createMemo(() => {
     const perm = permissionRequest()
     if (!perm) return false
-    return store.responding === perm.id
+    return permission.replyState(perm, sdk.directory) === "responding"
   })
 
   const decide = (response: "once" | "always" | "reject") => {
     const perm = permissionRequest()
     if (!perm) return
-    if (store.responding === perm.id) return
-
-    setStore("responding", perm.id)
+    if (permissionResponding()) return
     permissionPerf("decide-click", `request=${perm.id} response=${response}`)
-    sdk.client.permission
-      .respond({ sessionID: perm.sessionID, permissionID: perm.id, response })
+    permission
+      .respond({ sessionID: perm.sessionID, permissionID: perm.id, response, directory: sdk.directory })
       .then(() => {
         permissionPerf("http-settled", `request=${perm.id}`)
       })
       .catch((err: unknown) => {
-        if (permissionRequestNotFound(err, perm.id)) {
-          console.warn(`[permission-dock] stale request missing on server request=${perm.id} session=${perm.sessionID}`)
-          sync.set(
-            "permission",
-            perm.sessionID,
-            produce((draft = []) => {
-              const index = draft.findIndex((item) => item.id === perm.id)
-              if (index !== -1) draft.splice(index, 1)
-              return draft
-            }),
-          )
-          return
-        }
-
         const description = err instanceof Error ? err.message : String(err)
         showToast({ title: language.t("common.requestFailed"), description })
-      })
-      .finally(() => {
-        setStore("responding", (id) => (id === perm.id ? undefined : id))
       })
   }
 
@@ -324,6 +298,10 @@ export function createSessionComposerState(options?: { closeMs?: number | (() =>
     clearSkippedQuestions,
     permissionRequest,
     permissionResponding,
+    permissionFailed: () => {
+      const request = permissionRequest()
+      return !!request && permission.replyState(request, sdk.directory) === "auto-failed"
+    },
     decide,
     todos,
     dock: () => store.dock,

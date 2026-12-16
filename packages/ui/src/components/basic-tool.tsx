@@ -3,6 +3,7 @@ import { animate, type AnimationPlaybackControls } from "motion"
 import type { ToolPart } from "@opencode-ai/sdk/v2"
 import { useI18n } from "../context/i18n"
 import { createStore } from "solid-js/store"
+import { Dynamic } from "solid-js/web"
 import { Collapsible } from "./collapsible"
 import { Icon, type IconProps } from "./icon"
 import { Spinner } from "./spinner"
@@ -37,6 +38,7 @@ export interface BasicToolProps {
   /** Declare detail availability without evaluating a potentially expensive lazy child getter. */
   hasDetails?: boolean
   hideDetails?: boolean
+  staticTrigger?: boolean
   defaultOpen?: boolean
   forceOpen?: boolean
   hideArrow?: boolean
@@ -170,7 +172,7 @@ export function BasicTool(props: BasicToolProps) {
       class="tool-collapsible"
       data-detail-mounted={mountDetails() ? "true" : undefined}
     >
-      <Collapsible.Trigger>
+      <Dynamic component={props.staticTrigger ? "div" : Collapsible.Trigger} data-slot="collapsible-trigger">
         <div data-component="tool-trigger">
           <div data-slot="basic-tool-tool-trigger-content">
             <div data-slot="basic-tool-tool-indicator">
@@ -241,7 +243,7 @@ export function BasicTool(props: BasicToolProps) {
             <Collapsible.Arrow />
           </Show>
         </div>
-      </Collapsible.Trigger>
+      </Dynamic>
       <Show when={props.animated && mountDetails()}>
         <div
           ref={contentRef}

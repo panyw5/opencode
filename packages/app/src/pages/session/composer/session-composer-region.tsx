@@ -32,6 +32,8 @@ import {
 import { createBackgroundShellRefresh, watchBackgroundShellRefresh } from "./background-shell-refresh"
 import { SessionPermissionDock } from "@/pages/session/composer/session-permission-dock"
 import { SessionQuestionDock } from "@/pages/session/composer/session-question-dock"
+import { questionKey } from "./session-question-draft"
+import { useQuestionResponse } from "./session-question-response"
 import { SessionSkippedQuestionsDialog } from "@/pages/session/composer/session-skipped-questions-dialog"
 import { SessionFollowupDock } from "@/pages/session/composer/session-followup-dock"
 import { sessionComposerPillClass } from "@/pages/session/composer/session-composer-pill"
@@ -740,7 +742,13 @@ export function SessionComposerRegion(props: {
     height: 320,
     body: undefined as HTMLDivElement | undefined,
   })
-  const [heldQuestion, setHeldQuestion] = createSignal<QuestionRequest | undefined>()
+  const questionResponse = useQuestionResponse()
+  const questionScope = createMemo(() => JSON.stringify([questionResponse.backend(sdk.directory), sdk.directory]))
+  const [heldQuestion, setHeldQuestion] = createSignal<{ scope: string; key: string; request: QuestionRequest }>()
+  const heldQuestionKey = createMemo(() => {
+    const held = heldQuestion()
+    if (held?.scope === questionScope()) return held.key
+  })
   const [heldPermission, setHeldPermission] = createSignal<PermissionRequest | undefined>()
   // Keep prompt hidden while dock exit fade is still on screen
   const [exitVisible, setExitVisible] = createStore({ question: false, permission: false })
@@ -748,8 +756,15 @@ export function SessionComposerRegion(props: {
   let frame: number | undefined
 
   createEffect(() => {
+    const scope = questionScope()
     const next = props.state.questionRequest()
-    if (next) setHeldQuestion(() => next)
+    if (!next) {
+      setHeldQuestion((previous) => (previous?.scope === scope ? previous : undefined))
+      return
+    }
+    const directory = sdk.directory
+    const key = questionKey(questionResponse.backend(directory), directory, next)
+    setHeldQuestion({ scope, key, request: next })
   })
 
   createEffect(() => {
@@ -1034,17 +1049,24 @@ export function SessionComposerRegion(props: {
           active={!!props.state.questionRequest()}
           onVisibleChange={(visible) => setExitVisible("question", visible)}
         >
-          <Show when={heldQuestion()} keyed>
-            {(request) => (
-              <SessionQuestionDock
-                request={request}
-                onSubmit={() => {
-                  props.state.respondQuestion(request)
-                  props.onResponseSubmit()
-                }}
-                onSubmitFailed={() => props.state.restoreQuestion(request)}
-              />
-            )}
+          <Show when={heldQuestionKey()} keyed>
+            {(key) => {
+              const initial = heldQuestion()!.request
+              const request = () => {
+                const held = heldQuestion()
+                return held?.key === key ? held.request : initial
+              }
+              return (
+                <SessionQuestionDock
+                  request={request()}
+                  onSubmit={() => {
+                    props.state.respondQuestion(initial)
+                    props.onResponseSubmit()
+                  }}
+                  onSubmitFailed={() => props.state.restoreQuestion(initial)}
+                />
+              )
+            }}
           </Show>
         </ComposerDockExit>
 
@@ -1060,6 +1082,7 @@ export function SessionComposerRegion(props: {
               <SessionPermissionDock
                 request={request}
                 responding={props.state.permissionResponding()}
+                automaticFailed={props.state.permissionFailed()}
                 onDecide={(response) => {
                   props.onResponseSubmit()
                   props.state.decide(response)

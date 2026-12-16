@@ -2396,6 +2396,8 @@ export const dict = {
   "settings.permissions.tool.browser_close.title": "Browser Close Tab",
   "settings.permissions.tool.browser_close.description": "Close this session's embedded browser tab",
   "session.permission.acp.input": "Tool input",
+  "session.permission.automaticFailed": "Automatic approval failed. Review this request manually.",
+  "session.permission.alreadySettled": "This request is no longer pending. Your latest decision was not applied.",
   "session.permission.acp.content": "Additional tool details",
   "session.permission.acp.missing": "The agent did not provide details about this operation.",
   "session.permission.consult.promptReadOnly":

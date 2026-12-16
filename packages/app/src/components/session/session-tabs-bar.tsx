@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createMemo, on, onCleanup, onMount } from "solid-js"
-import { createStore, produce } from "solid-js/store"
+import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
 import type { PermissionRequest, Session } from "@opencode-ai/sdk/v2/client"
 import { useLocation, useNavigate, useParams } from "@solidjs/router"
@@ -60,7 +60,6 @@ import { domainFromDirectory, extraAgentByDirectory, mainDomain } from "@/pages/
 import { projectOwner, sameWorkspacePath, workspaceKey } from "@/pages/layout/helpers"
 import { working } from "@opencode-ai/ui/session-activity"
 import { sessionPermissionRequest } from "@/pages/session/composer/session-request-tree"
-import { permissionRequestNotFound } from "@/pages/session/composer/session-question-dock-helpers"
 import {
   collectSessionTabSubtree,
   groupSessionTabs,
@@ -1796,11 +1795,10 @@ function SessionTabPermissionCapsule(props: {
   onView: () => void
 }) {
   const mountedAt = performance.now()
-  const globalSDK = useGlobalSDK()
-  const globalSync = useGlobalSync()
+  const permission = usePermission()
+  const responding = () => props.closing || permission.replyState(props.request, props.directory) === "responding"
   const language = useLanguage()
   const [state, setState] = createStore({
-    responding: false,
     left: 8,
     top: 8,
     positioned: false,
@@ -1869,31 +1867,15 @@ function SessionTabPermissionCapsule(props: {
     })
   })
 
-  const removeLocal = () => {
-    const [, setChild] = globalSync.child(props.directory, { bootstrap: false })
-    setChild(
-      "permission",
-      props.request.sessionID,
-      produce((draft = []) => {
-        const index = draft.findIndex((item) => item.id === props.request.id)
-        if (index !== -1) draft.splice(index, 1)
-        return draft
-      }),
-    )
-  }
-
   const decide = (response: "once" | "reject") => {
-    if (state.responding) {
+    if (responding()) {
       console.debug(`[session-tab-permission] decide ignored request=${props.request.id} reason=in-flight`)
       return
     }
-    setState("responding", true)
     console.debug(
       `[session-tab-permission] decide start request=${props.request.id} session=${props.request.sessionID} response=${response}`,
     )
-    void globalSDK
-      .forDomain(domainFromDirectory(props.directory))
-      .client.permission.respond({
+    void permission.respond({
         sessionID: props.request.sessionID,
         permissionID: props.request.id,
         response,
@@ -1903,25 +1885,13 @@ function SessionTabPermissionCapsule(props: {
         console.debug(
           `[session-tab-permission] decide success request=${props.request.id} session=${props.request.sessionID} response=${response}`,
         )
-        removeLocal()
       })
       .catch((error: unknown) => {
-        if (permissionRequestNotFound(error, props.request.id)) {
-          console.warn(
-            `[session-tab-permission] stale request=${props.request.id} session=${props.request.sessionID} response=${response}`,
-          )
-          removeLocal()
-          return
-        }
         const description = error instanceof Error ? error.message : String(error)
         console.error(
           `[session-tab-permission] decide failed request=${props.request.id} session=${props.request.sessionID} response=${response} error=${description}`,
         )
         showToast({ variant: "error", title: language.t("common.requestFailed"), description })
-      })
-      .finally(() => {
-        setState("responding", false)
-        console.debug(`[session-tab-permission] decide settled request=${props.request.id} response=${response}`)
       })
   }
 
@@ -1966,7 +1936,7 @@ function SessionTabPermissionCapsule(props: {
           size="small"
           variant="primary"
           class="rounded-full"
-          disabled={state.responding}
+          disabled={responding()}
           onClick={() => decide("once")}
         >
           {language.t("ui.permission.allowOnce")}
@@ -1976,7 +1946,7 @@ function SessionTabPermissionCapsule(props: {
           size="small"
           variant="ghost"
           class="rounded-full"
-          disabled={state.responding}
+          disabled={responding()}
           onClick={() => decide("reject")}
         >
           {language.t("ui.permission.deny")}
@@ -1986,7 +1956,7 @@ function SessionTabPermissionCapsule(props: {
           size="small"
           variant="ghost"
           class="rounded-full"
-          disabled={state.responding}
+          disabled={responding()}
           onClick={view}
         >
           {language.t("session.tabs.permission.view")}

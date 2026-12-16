@@ -300,6 +300,11 @@ const api: ElectronAPI = {
     return () => ipcRenderer.removeListener("notification-click", handler)
   },
   getWindowFocused: () => ipcRenderer.invoke("get-window-focused"),
+  onSystemWake: (listener) => {
+    const handler = () => listener()
+    ipcRenderer.on("system-wake", handler)
+    return () => ipcRenderer.removeListener("system-wake", handler)
+  },
   setWindowFocus: () => ipcRenderer.invoke("set-window-focus"),
   showWindow: () => ipcRenderer.invoke("show-window"),
   relaunch: () => ipcRenderer.send("relaunch"),

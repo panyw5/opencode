@@ -28,6 +28,7 @@ type Value = {
   forDomain(domain: DomainId): Runtime
   eventFor(domain: DomainId): DomainEmitter
   listenAll(listener: DomainListener): VoidFunction
+  checkStreams(): void
 }
 
 type Runtime = {
@@ -65,7 +66,7 @@ export function GlobalSDKProvider(props: ParentProps) {
   ensureEmitter(domainFromIntegration(server.current.integration))
 
   const currentDomain = () => server.domain
-  const streams = new Map<DomainId, { url: string; stop: () => void }>()
+  const streams = new Map<DomainId, { url: string; stop: () => void; check: () => void }>()
 
   const createRuntime = (conn: NonNullable<typeof server.current>, version: number, domain: DomainId): Runtime => ({
     url: conn.http.url,
@@ -119,6 +120,9 @@ export function GlobalSDKProvider(props: ParentProps) {
     },
     eventFor(domain) {
       return ensureEmitter(domain)
+    },
+    checkStreams() {
+      for (const stream of streams.values()) stream.check()
     },
     listenAll(listener) {
       const entry: ListenAllEntry = { cb: listener }
@@ -415,6 +419,7 @@ export function GlobalSDKProvider(props: ParentProps) {
 
       streams.set(domain, {
         url,
+        check: onVisibility,
         stop: () => {
           if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility)
           abort.abort()

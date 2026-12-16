@@ -422,7 +422,12 @@ const main = Effect.gen(function* () {
     net,
   })
   powerMonitor.on("resume", () => {
-    if (isQuitting || getStore().get("remote-access.enabled") !== true || !remoteUpstream) return
+    if (isQuitting) return
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      writeLog("app", "system wake notifying renderer")
+      mainWindow.webContents.send("system-wake")
+    }
+    if (getStore().get("remote-access.enabled") !== true || !remoteUpstream) return
     writeLog("remote", "remote-controller resume-reconnect-requested")
     void remoteAccessController?.setUpstream(remoteUpstream).catch(() => {
       writeLog("remote", "remote-controller resume-reconnect-failed", undefined, "warn")

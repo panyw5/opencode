@@ -145,6 +145,18 @@ export function ProjectMessageData(props: ParentProps) {
       }}
       onNavigateToSession={(sessionID: string) => navigate(`/${slug()}/session/${sessionID}`)}
       onSessionHref={(sessionID: string) => `/${slug()}/session/${sessionID}`}
+      getPermissionRequests={(sessionID) => sync.data.permission[sessionID]}
+      onFocusPermissionRequest={(requestID) => {
+        const rows = document.querySelectorAll(`[data-permission-request-id="${CSS.escape(requestID)}"]`)
+        const row = Array.from(rows).find((item) => item.getClientRects().length > 0)
+        const dock = row?.closest('[data-component="dock-prompt"][data-kind="permission"]')
+        const toggle = dock?.querySelector<HTMLButtonElement>('[data-slot="question-collapse"]')
+        console.debug(`[external-consult] approval panel request=${requestID} visible=${!!toggle}`)
+        if (!toggle) return false
+        if (dock?.getAttribute("data-collapsed") === "true") toggle.click()
+        toggle.focus()
+        return true
+      }}
       onOpenExternalSession={async (part) => {
         console.debug(`[external-session] open parent=${part.sessionID} part=${part.id}`)
         const result = await sdk.client.session.externalSession(

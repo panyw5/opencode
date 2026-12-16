@@ -15,6 +15,16 @@ const permission = (sessionID: string) =>
   }) as Pick<PermissionRequest, "sessionID">
 
 describe("autoRespondsPermission", () => {
+  test("interactive browser actions and explicit CLI approvals stay manual after recovery", () => {
+    for (const request of [
+      { permission: "external_agent_tool", metadata: { backend: "cli" } },
+      { permission: "browser_click", metadata: { action: "click" } },
+      { permission: "browser_type", metadata: { action: "type" } },
+    ]) {
+      expect(autoRespondsPermission({ root: true }, [], { sessionID: "root", ...request })).toBe(false)
+    }
+  })
+
   test("external writes require separate approval even with inherited auto-accept", () => {
     const sessions = [session({ id: "child", parentID: "parent" })]
     const request = { sessionID: "child", permission: "external_consult_write" }

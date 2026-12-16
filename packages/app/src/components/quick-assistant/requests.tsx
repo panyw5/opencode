@@ -5,32 +5,28 @@ import { DockPrompt } from "@opencode-ai/ui/dock-prompt"
 import { Icon } from "@opencode-ai/ui/icon"
 import { SessionPermissionDock } from "@/pages/session/composer/session-permission-dock"
 import { useLanguage } from "@/context/language"
-import { quickQuestionAnswers, quickRequestNotFound } from "./helpers"
-
-type Client = {
-  permission: {
-    respond: (input: {
-      sessionID: string
-      permissionID: string
-      response: "once" | "always" | "reject"
-    }) => Promise<unknown>
-  }
-  question: {
-    reply: (input: { requestID: string; answers: QuestionAnswer[] }) => Promise<unknown>
-    reject: (input: { requestID: string }) => Promise<unknown>
-  }
-}
+import { useGlobalSDK } from "@/context/global-sdk"
+import { domainFromDirectory } from "@/pages/layout/extra-agents"
+import { questionRequestNotFound } from "@/pages/session/composer/session-question-dock-helpers"
+import { questionDrafts, questionKey } from "@/pages/session/composer/session-question-draft"
+import { useQuestionResponse } from "@/pages/session/composer/session-question-response"
+import { quickQuestionAnswers } from "./helpers"
+import { usePermission } from "@/context/permission"
 
 function QuickQuestion(props: {
   request: QuestionRequest
-  client: Client
-  onDone: (request: QuestionRequest) => void
+  directory: string
 }) {
   const [selected, setSelected] = createSignal<Record<number, string[]>>({})
   const [custom, setCustom] = createSignal<Record<number, string>>({})
   const [sending, setSending] = createSignal(false)
   const [error, setError] = createSignal("")
   const language = useLanguage()
+  const sdk = useGlobalSDK()
+  const directory = props.directory
+  const { id: requestID, sessionID } = props.request
+  const response = useQuestionResponse().capture(directory, props.request)
+  const { submission } = questionDrafts.open(response.key)
   const toggle = (index: number, label: string) => {
     if (sending()) return
     const question = props.request.questions[index]
@@ -49,43 +45,35 @@ function QuickQuestion(props: {
     console.debug(`[quick-assistant] question option request=${props.request.id} index=${index} selected=1`)
     setSelected((items) => ({ ...items, [index]: [label] }))
   }
-  const submit = async () => {
-    if (sending()) return
-    const answers: QuestionAnswer[] = quickQuestionAnswers(props.request.questions, selected(), custom())
-    if (answers.some((answer) => answer.length === 0)) {
-      setError(language.t("common.requestFailed"))
-      return
-    }
-    console.debug(`[quick-assistant] question submit request=${props.request.id} session=${props.request.sessionID}`)
+  const send = async (answers?: QuestionAnswer[]) => {
+    if (!response.current() || sending() || !submission.acquire()) return
+    const action = answers ? "reply" : "reject"
+    console.debug(`[quick-assistant] question ${action} request=${requestID} session=${sessionID}`)
     setSending(true)
     setError("")
     try {
-      await props.client.question.reply({ requestID: props.request.id, answers })
-      console.debug(`[quick-assistant] question reply success request=${props.request.id}`)
-      props.onDone(props.request)
+      const client = sdk.forDomain(domainFromDirectory(directory)).createClient({ directory, throwOnError: true })
+      if (answers) await client.question.reply({ requestID, answers })
+      else await client.question.reject({ requestID })
+      response.finish()
     } catch (error) {
-      console.error(`[quick-assistant] question reply failed request=${props.request.id}`, error)
-      if (quickRequestNotFound(error)) props.onDone(props.request)
-      else setError(error instanceof Error ? error.message : language.t("common.requestFailed"))
+      console.error(`[quick-assistant] question ${action} failed request=${requestID}`, error)
+      if (questionRequestNotFound(error, requestID)) response.finish(true)
+      else {
+        submission.release()
+        setError(error instanceof Error ? error.message : language.t("common.requestFailed"))
+      }
     } finally {
       setSending(false)
     }
   }
-  const skip = async () => {
-    if (sending()) return
-    console.debug(`[quick-assistant] question skip request=${props.request.id}`)
-    setSending(true)
-    setError("")
-    try {
-      await props.client.question.reject({ requestID: props.request.id })
-      props.onDone(props.request)
-    } catch (error) {
-      console.error(`[quick-assistant] question reject failed request=${props.request.id}`, error)
-      if (quickRequestNotFound(error)) props.onDone(props.request)
-      else setError(error instanceof Error ? error.message : language.t("common.requestFailed"))
-    } finally {
-      setSending(false)
+  const submit = () => {
+    const answers = quickQuestionAnswers(props.request.questions, selected(), custom())
+    if (answers.some((answer) => answer.length === 0)) {
+      setError(language.t("common.requestFailed"))
+      return
     }
+    void send(answers)
   }
   return (
     <DockPrompt
@@ -93,7 +81,7 @@ function QuickQuestion(props: {
       header={<div data-slot="question-header-title">{language.t("notification.question.title")}</div>}
       footer={
         <div data-slot="question-footer-actions">
-          <Button variant="ghost" size="large" disabled={sending()} onClick={() => void skip()}>
+          <Button variant="ghost" size="large" disabled={sending()} onClick={() => void send()}>
             {language.t("ui.common.dismiss")}
           </Button>
           <Button variant="primary" size="large" disabled={sending()} onClick={() => void submit()}>
@@ -164,17 +152,20 @@ function QuickQuestion(props: {
 }
 
 export function QuickAssistantRequests(props: {
-  client: Client
+  directory: string
   permissions: PermissionRequest[]
   questions: QuestionRequest[]
-  onPermissionDone: (request: PermissionRequest) => void
-  onQuestionDone: (request: QuestionRequest) => void
 }) {
   const language = useLanguage()
-  const [permissionSending, setPermissionSending] = createSignal(false)
+  const manager = usePermission()
   const [permissionError, setPermissionError] = createSignal("")
-  const permission = () => props.permissions[0]
+  const permission = () => props.permissions.find(item => !manager.autoResponds(item, props.directory))
   const question = () => props.questions[0]
+  const questionResponse = useQuestionResponse()
+  const currentQuestionKey = () => {
+    const request = question()
+    if (request) return questionKey(questionResponse.backend(props.directory), props.directory, request)
+  }
   createEffect(() => {
     const permissionID = permission()?.id
     const questionID = question()?.id
@@ -199,26 +190,22 @@ export function QuickAssistantRequests(props: {
             <>
               <SessionPermissionDock
                 request={request()}
-                responding={permissionSending()}
+                responding={manager.replyState(request(), props.directory) === "responding"}
+                automaticFailed={manager.replyState(request(), props.directory) === "auto-failed"}
                 onDecide={async (response) => {
-                  if (permissionSending()) return
                   const snapshot = { ...request() }
-                  setPermissionSending(true)
                   setPermissionError("")
                   console.debug(`[quick-assistant] permission response request=${snapshot.id} response=${response}`)
                   try {
-                    await props.client.permission.respond({
+                    await manager.respond({
+                      directory: props.directory,
                       sessionID: snapshot.sessionID,
                       permissionID: snapshot.id,
                       response,
                     })
-                    props.onPermissionDone(snapshot)
                   } catch (error) {
                     console.error(`[quick-assistant] permission response failed request=${snapshot.id}`, error)
-                    if (quickRequestNotFound(error)) props.onPermissionDone(snapshot)
-                    else setPermissionError(error instanceof Error ? error.message : language.t("common.requestFailed"))
-                  } finally {
-                    setPermissionSending(false)
+                    if (permission()?.id === snapshot.id) setPermissionError(error instanceof Error ? error.message : language.t("common.requestFailed"))
                   }
                 }}
               />
@@ -229,8 +216,13 @@ export function QuickAssistantRequests(props: {
           )}
         </Show>
         <Show when={!permission()}>
-          <Show keyed when={question()}>
-            {(request) => <QuickQuestion request={request} client={props.client} onDone={props.onQuestionDone} />}
+          <Show keyed when={currentQuestionKey()}>
+            {(key) => {
+              const initial = question()!
+              return (
+                <QuickQuestion request={currentQuestionKey() === key ? question()! : initial} directory={props.directory} />
+              )
+            }}
           </Show>
         </Show>
       </div>

@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createMemo, onCleanup, onMount, type Component } from "solid-js"
-import { createStore, produce, reconcile } from "solid-js/store"
+import { createStore, reconcile } from "solid-js/store"
 import { useMutation } from "@tanstack/solid-query"
 import { Button } from "@opencode-ai/ui/button"
 import { DockPrompt } from "@opencode-ai/ui/dock-prompt"
@@ -13,13 +13,11 @@ import { useLanguage } from "@/context/language"
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { usePlatform } from "@/context/platform"
-import type { ImageAttachmentPart } from "@/context/prompt"
 import { ACCEPTED_IMAGE_TYPES } from "@/constants/file-picker"
 import { PromptImageAttachments } from "@/components/prompt-input/image-attachments"
 import { PromptImagePreview } from "@/components/prompt-input/image-preview"
 import { uuid } from "@/utils/uuid"
 import {
-  createQuestionSubmissionGuard,
   questionAnswered,
   questionAttachments,
   questionReply,
@@ -29,15 +27,12 @@ import {
 } from "./session-question-dock-helpers"
 import { captureQuestionFlipSource } from "./session-question-flip"
 import { clearQuestionHandoff, rememberQuestionHandoff } from "./session-question-handoff"
+import { questionDrafts } from "./session-question-draft"
+import { useQuestionResponse } from "./session-question-response"
 
 function textPart(part: QuestionAnswer[number]): part is string {
   return typeof part === "string"
 }
-
-export const questionCache = new Map<
-  string,
-  { tab: number; answers: QuestionAnswer[]; custom: string[]; customOn: boolean[]; images: ImageAttachmentPart[][] }
->()
 
 export const SessionQuestionDock: Component<{
   request: QuestionRequest
@@ -49,18 +44,23 @@ export const SessionQuestionDock: Component<{
   const language = useLanguage()
   const dialog = useDialog()
   const platform = usePlatform()
+  const directory = sdk.directory
+  const client = sdk.client
+  const { id: requestID, sessionID } = props.request
+  const response = useQuestionResponse().capture(directory, props.request)
+  const current = () => response.current() && sdk.directory === directory
+  const { draft: cached, submission, save } = questionDrafts.open(response.key)
 
   const questions = createMemo(() => props.request.questions)
   const total = createMemo(() => questions().length)
 
-  const cached = questionCache.get(props.request.id)
   const [store, setStore] = createStore({
     tab: cached?.tab ?? 0,
     answers: cached?.answers ?? ([] as QuestionAnswer[]),
     custom: cached?.custom ?? ([] as string[]),
     customOn: cached?.customOn ?? ([] as boolean[]),
     images: cached?.images ?? ([] as Image[][]),
-    editing: false,
+    editing: cached?.editing ?? false,
     sending: false,
     copiedOption: "",
     focusedOption: -1, // -1 means no option focused, 0-n for options, options.length for custom
@@ -77,7 +77,6 @@ export const SessionQuestionDock: Component<{
     })
   let copiedTimer: ReturnType<typeof setTimeout> | undefined
   let submittedAt = 0
-  const submission = createQuestionSubmissionGuard()
 
   const question = createMemo(() => questions()[store.tab])
   const options = createMemo(() => question()?.options ?? [])
@@ -95,9 +94,17 @@ export const SessionQuestionDock: Component<{
   const last = createMemo(() => store.tab >= total() - 1)
 
   createEffect(() => {
+    const lastTab = Math.max(0, total() - 1)
+    setStore("tab", (tab) => Math.min(tab, lastTab))
+  })
+
+  createEffect(() => {
     const expiresAt = props.request.expiresAt
     const pause = props.request.timeoutPause
-    if (expiresAt === undefined) return
+    if (expiresAt === undefined) {
+      setStore({ remaining: undefined, countdownPaused: false })
+      return
+    }
     console.debug(`[question-dock] countdown start id=${props.request.id} expiresAt=${expiresAt}`)
     let expired = false
     const update = () => {
@@ -178,14 +185,18 @@ export const SessionQuestionDock: Component<{
       updates = updates.then(async () => {
         if (paused && stopped) return
         try {
-          const result = await sdk.client.question.focus({ requestID: props.request.id, focused: paused })
+          const result = await client.question.focus({ requestID, focused: paused })
           console.debug(`[question-dock] countdown focus acknowledged id=${props.request.id} paused=${paused}`)
-          if (stopped || result.data?.id !== props.request.id) return
-          const requests = sync.data.question[props.request.sessionID] ?? []
+          const next = result.data
+          if (stopped || replied || !current() || next?.id !== requestID || next.sessionID !== sessionID) return
+          const requests = sync.data.question[sessionID]
+          if (!requests?.some((q) => q.id === requestID)) return
           sync.set(
             "question",
-            props.request.sessionID,
-            reconcile(requests.map((q) => (q.id === props.request.id ? result.data! : q))),
+            sessionID,
+            reconcile(requests.map((q) =>
+              q.id === requestID ? { ...q, expiresAt: next.expiresAt, timeoutPause: next.timeoutPause } : q,
+            )),
           )
         } catch (error) {
           console.debug(`[question-dock] countdown focus failed id=${props.request.id} error=${String(error)}`)
@@ -335,96 +346,70 @@ export const SessionQuestionDock: Component<{
 
   onCleanup(() => {
     if (copiedTimer) clearTimeout(copiedTimer)
-    if (replied) return
-    questionCache.set(props.request.id, {
-      tab: store.tab,
-      answers: store.answers.map((a: QuestionAnswer | undefined) => (a ? [...a] : [])),
-      custom: store.custom.map((s: string | undefined) => s ?? ""),
-      customOn: store.customOn.map((b: boolean | undefined) => b ?? false),
-      images: store.images.map((x: Image[] | undefined) => (x ?? []).map((y: Image) => ({ ...y }))),
-    })
+    save(store)
   })
 
-  const refreshQuestions = async () => {
-    const result = await sdk.client.question.list()
-    const list = (result.data ?? []).filter((item) => item.sessionID === props.request.sessionID)
-    sync.set("question", props.request.sessionID, reconcile(list, { key: "id" }))
-  }
-
-  const removeStaleQuestion = () => {
+  const finish = (missing = false) => {
     replied = true
-    questionCache.delete(props.request.id)
-    sync.set(
-      "question",
-      props.request.sessionID,
-      produce((draft = []) => {
-        const index = draft.findIndex((item) => item.id === props.request.id)
-        if (index !== -1) draft.splice(index, 1)
-        return draft
-      }),
-    )
+    response.finish(missing)
   }
 
-  const fail = (err: unknown) => {
+  const fail = (err: unknown, handoff?: ReturnType<typeof rememberQuestionHandoff>) => {
     const message = err instanceof Error ? err.message : String(err)
     console.warn(
-      `[question-dock] response failed id=${props.request.id} elapsed=${(performance.now() - submittedAt).toFixed(1)}ms error=${message}`,
+      `[question-dock] response failed id=${requestID} elapsed=${(performance.now() - submittedAt).toFixed(1)}ms error=${message}`,
     )
-    clearQuestionHandoff(props.request.id)
-    if (questionRequestNotFound(err, props.request.id)) {
-      console.info(`[question-dock] request already settled id=${props.request.id} session=${props.request.sessionID}`)
-      removeStaleQuestion()
-      void refreshQuestions().catch(() => undefined)
+    if (handoff) clearQuestionHandoff(handoff)
+    if (questionRequestNotFound(err, requestID)) {
+      finish(true)
       return
     }
 
+    submission.release()
+    if (!current()) return
     props.onSubmitFailed?.()
     showToast({ title: language.t("common.requestFailed"), description: message })
   }
 
   const replyMutation = useMutation(() => ({
     mutationFn: async (answers: QuestionAnswer[]) => {
-      console.debug(`[question-dock] reply dispatch id=${props.request.id} session=${props.request.sessionID}`)
-      return sdk.client.question.reply({ requestID: props.request.id, answers })
+      console.debug(`[question-dock] reply dispatch id=${requestID} session=${sessionID}`)
+      return client.question.reply({ requestID, answers })
     },
     onMutate: (answers: QuestionAnswer[]) => {
       submittedAt = performance.now()
+      save(store)
+      if (!current()) return
+      const request = props.request
       props.onSubmit()
-      rememberQuestionHandoff({ request: props.request, answers })
+      return rememberQuestionHandoff({ request, answers })
     },
     onSuccess: () => {
       console.debug(
-        `[question-dock] reply success id=${props.request.id} session=${props.request.sessionID} elapsed=${(performance.now() - submittedAt).toFixed(1)}ms`,
+        `[question-dock] reply success id=${requestID} session=${sessionID} elapsed=${(performance.now() - submittedAt).toFixed(1)}ms`,
       )
-      replied = true
-      questionCache.delete(props.request.id)
+      finish()
     },
-    onError: (err) => {
-      submission.release()
-      fail(err)
-    },
+    onError: (err, _answers, handoff) => fail(err, handoff),
   }))
 
   const rejectMutation = useMutation(() => ({
     mutationFn: async () => {
-      console.debug(`[question-dock] reject dispatch id=${props.request.id} session=${props.request.sessionID}`)
-      return sdk.client.question.reject({ requestID: props.request.id })
+      console.debug(`[question-dock] reject dispatch id=${requestID} session=${sessionID}`)
+      return client.question.reject({ requestID })
     },
     onMutate: () => {
       submittedAt = performance.now()
-      props.onSubmit()
+      save(store)
+      if (current()) props.onSubmit()
     },
     onSuccess: () => {
       console.debug(
-        `[question-dock] reject success id=${props.request.id} session=${props.request.sessionID} elapsed=${(performance.now() - submittedAt).toFixed(1)}ms`,
+        `[question-dock] reject success id=${requestID} session=${sessionID} elapsed=${(performance.now() - submittedAt).toFixed(1)}ms`,
       )
-      replied = true
-      questionCache.delete(props.request.id)
+      finish()
     },
-    onError: (err) => {
-      submission.release()
-      fail(err)
-    },
+    onError: (err) => fail(err),
   }))
 
   const sending = createMemo(() => replyMutation.isPending || rejectMutation.isPending)
@@ -432,7 +417,7 @@ export const SessionQuestionDock: Component<{
   createEffect(() => setStore("sending", sending()))
 
   const reply = (answers: QuestionAnswer[], source: "command-enter" | "submit-button") => {
-    if (sending() || !submission.acquire()) {
+    if (!current() || sending() || !submission.acquire()) {
       console.debug(
         `[question-dock] reply blocked id=${props.request.id} session=${props.request.sessionID} source=${source}`,
       )
@@ -445,7 +430,7 @@ export const SessionQuestionDock: Component<{
   }
 
   const reject = (source: "dismiss-button" = "dismiss-button") => {
-    if (sending() || !submission.acquire()) {
+    if (!current() || sending() || !submission.acquire()) {
       console.debug(
         `[question-dock] reject blocked id=${props.request.id} session=${props.request.sessionID} source=${source}`,
       )
@@ -570,6 +555,7 @@ export const SessionQuestionDock: Component<{
 
   const addImage = async (file: File) => {
     if (!ACCEPTED_IMAGE_TYPES.includes(file.type)) return
+    const tab = store.tab
 
     const url = await new Promise<string | null>((resolve) => {
       const reader = new FileReader()
@@ -579,7 +565,7 @@ export const SessionQuestionDock: Component<{
     })
     if (!url) return
 
-    setStore("images", store.tab, (list = []) => [
+    setStore("images", tab, (list = []) => [
       ...list,
       {
         type: "image" as const,

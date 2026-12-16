@@ -1,9 +1,7 @@
 import type {
   Message,
   Part,
-  PermissionRequest,
   ProviderListResponse,
-  QuestionRequest,
   Session,
 } from "@opencode-ai/sdk/v2/client"
 import { Icon } from "@opencode-ai/ui/icon"
@@ -48,7 +46,6 @@ import {
   mergeMessages,
   patchAgentQuestionDeny,
   prompt,
-  removeQuickRequest,
   resolveQuickSession,
   splitInjectedSessionContext,
 } from "./helpers"
@@ -899,21 +896,25 @@ function QuickAssistantWindow(props: {
     id: string,
     setStore: SetStoreFunction<State>,
   ) => {
-    const [statusResult, messageResult, permissionResult, questionResult] = await Promise.allSettled([
+    const directory = root()
+    const [statusResult, messageResult, interactionResult] = await Promise.allSettled([
       client.session.status(),
-      globalSync.session.messages.page({ directory: root(), sessionID: id, limit: QUICK_ASSISTANT_MESSAGE_LIMIT }),
-      client.permission.list(),
-      client.question.list(),
+      globalSync.session.messages.page({ directory, sessionID: id, limit: QUICK_ASSISTANT_MESSAGE_LIMIT }),
+      globalSync.interactions.refresh(directory),
     ])
     if (statusResult.status === "rejected" && isSessionNotFoundError(statusResult.reason)) throw statusResult.reason
     if (messageResult.status === "rejected" && isSessionNotFoundError(messageResult.reason)) throw messageResult.reason
 
-    const pendingPermissions = permissionResult.status === "fulfilled" ? (permissionResult.value.data ?? []) : []
-    const pendingQuestions = questionResult.status === "fulfilled" ? (questionResult.value.data ?? []) : []
+    if (interactionResult.status === "rejected") {
+      console.warn(`[quick-assistant] interaction refresh failed directory=${directory}`, interactionResult.reason)
+    }
+    if (root() !== directory || !owned()) return
+    const requests = data()
+    const pending = [...Object.values(requests?.permission ?? {}), ...Object.values(requests?.question ?? {})]
     // Reloaded windows may have missed session.created for a blocked subagent.
     await loadQuickRequestSessions(
-      [...pendingPermissions, ...pendingQuestions].map((request) => request.sessionID),
-      (sessionID) => globalSync.session.info.ensure(root(), sessionID),
+      pending.flatMap((items) => items?.map((request) => request.sessionID) ?? []),
+      (sessionID) => globalSync.session.info.ensure(directory, sessionID),
     )
     const tree = sessionTreeIDs(data()?.session ?? [], id)
     console.debug(`[quick-assistant] requests refreshed session=${id} tree=${tree.length}`)
@@ -931,22 +932,6 @@ function QuickAssistantWindow(props: {
         for (const item of messageResult.value.part) {
           setStore("part", item.id, item.part)
         }
-      }
-      if (permissionResult.status === "fulfilled") {
-        for (const sessionID of tree)
-          setStore(
-            "permission",
-            sessionID,
-            pendingPermissions.filter((item) => item.sessionID === sessionID),
-          )
-      }
-      if (questionResult.status === "fulfilled") {
-        for (const sessionID of tree)
-          setStore(
-            "question",
-            sessionID,
-            pendingQuestions.filter((item) => item.sessionID === sessionID),
-          )
       }
     })
   }
@@ -1540,19 +1525,6 @@ function QuickAssistantWindow(props: {
 
   const expanded = createMemo(() => props.maximized)
 
-  const removePermission = (request: PermissionRequest) => {
-    const setStore = setData()
-    if (!setStore) return
-    console.debug(`[quick-assistant] permission cleanup request=${request.id} session=${request.sessionID}`)
-    setStore("permission", request.sessionID, (items) => removeQuickRequest(items, request.id))
-  }
-
-  const removeQuestion = (request: QuestionRequest) => {
-    const setStore = setData()
-    if (!setStore) return
-    console.debug(`[quick-assistant] question cleanup request=${request.id} session=${request.sessionID}`)
-    setStore("question", request.sessionID, (items) => removeQuickRequest(items, request.id))
-  }
 
   return (
     <>
@@ -1639,11 +1611,9 @@ function QuickAssistantWindow(props: {
               waiting={waiting()}
             />
             <QuickAssistantRequests
-              client={globalSDK.createClient({ directory: root(), throwOnError: true })}
+              directory={root()}
               permissions={permissions()}
               questions={questions()}
-              onPermissionDone={removePermission}
-              onQuestionDone={removeQuestion}
             />
             <Show when={!waiting()}>
               <QuickAssistantInput
