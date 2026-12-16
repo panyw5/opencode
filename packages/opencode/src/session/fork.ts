@@ -2,13 +2,17 @@ import { createHash, randomUUID } from "node:crypto"
 import { hostname } from "node:os"
 import { Cause, Effect, Exit, Schema } from "effect"
 import { Slug } from "@opencode-ai/core/util/slug"
+import { forksOnFirstInput, supportsCliHistory } from "@opencode-ai/util/cli-capabilities"
+import { freezeTail } from "@/agent-backend/cli-deferred"
+import { Flock } from "@opencode-ai/core/util/flock"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import * as Log from "@opencode-ai/core/util/log"
 import { Database, asc, eq, type TxOrDb } from "@/storage/db"
 import { InstanceState } from "@/effect/instance-state"
 import { SyncEvent } from "@/sync"
 import { Session } from "./session"
-import { MessageID, PartID, SessionID } from "./schema"
+import { SessionID } from "./schema"
+import { SessionContentSearch } from "./content-search"
 import { ForkID, ForkError, RequestID, type LegacyInput, type Request, type Info, type Anchor } from "./fork-schema"
 import { SessionLineage } from "./lineage"
 import { SessionForkSnapshotTable, SessionForkTable, type FrozenHistory } from "./lineage.sql"
@@ -22,6 +26,9 @@ import { SessionInstructionState } from "./instruction-state"
 import { MessageV2 } from "./message-v2"
 import { mirror } from "./fork-mirror"
 import { clone } from "./fork-history"
+import { isCliAdvisor, validateChannel } from "@/agent-backend/cli-identity"
+import { readCuts, saveCuts, unsupported } from "@/agent-backend/native-cuts"
+import type { Storage } from "@/storage/storage"
 
 const log = Log.create({ service: "session.fork" })
 const activeForks = new Set<ForkID>()
@@ -44,7 +51,7 @@ const ownerHost = digest(hostname())
 function fail(code: string, message: string, forkID?: ForkID): never {
   throw new ForkError({ code, message, forkID })
 }
-type Ports = Pick<Session.Interface, "get" | "messages" | "updateMessage" | "updatePart" | "setTitle" | "setChannel">
+type Ports = Pick<Session.Interface, "get" | "messages" | "updateMessage" | "updatePart" | "setTitle" | "setChannel"> & { storage: Storage.Interface }
 
 export function normalize(input: LegacyInput): Request {
   return {
@@ -144,152 +151,274 @@ function checkOwner(
     fail("SOURCE_SCOPE", "Source is outside the active session scope")
 }
 
+function readSnapshot(db: TxOrDb, row: typeof SessionTable.$inferSelect, anchor: Anchor) {
+  const parts = new Map<string, MessageV2.Part[]>()
+  for (const p of db
+    .select()
+    .from(PartTable)
+    .where(eq(PartTable.session_id, row.id))
+    .orderBy(asc(PartTable.id))
+    .all()) {
+    const group = parts.get(p.message_id) ?? []
+    group.push({ ...p.data, id: p.id, messageID: p.message_id, sessionID: row.id } as MessageV2.Part)
+    parts.set(p.message_id, group)
+  }
+  const history: MessageV2.WithParts[] = db
+    .select()
+    .from(MessageTable)
+    .where(eq(MessageTable.session_id, row.id))
+    .orderBy(asc(MessageTable.time_created), asc(MessageTable.id))
+    .all()
+    .map((m) => ({ info: { ...m.data, id: m.id, sessionID: row.id }, parts: parts.get(m.id) ?? [] }))
+  return {
+    source: Session.fromRow(row),
+    history,
+    v2:
+      history.length && !(anchor.kind === "message" && anchor.store === "v2")
+        ? []
+        : db
+            .select()
+            .from(SessionMessageTable)
+            .where(eq(SessionMessageTable.session_id, row.id))
+            .orderBy(asc(SessionMessageTable.seq))
+            .all(),
+    code: db.select().from(CodeModeInstructionTable).where(eq(CodeModeInstructionTable.session_id, row.id)).all(),
+    instructions: db
+      .select()
+      .from(InstructionSnapshotTable)
+      .where(eq(InstructionSnapshotTable.session_id, row.id))
+      .all(),
+  }
+}
+
 const freeze = (sessions: Ports, request: Request) =>
   Effect.gen(function* () {
     yield* sessions.get(request.sourceSessionID)
     const snapshot = Database.transaction((db) => {
       const row = db.select().from(SessionTable).where(eq(SessionTable.id, request.sourceSessionID)).get()
       if (!row) fail("SOURCE_DELETED", "Source was deleted before its history was frozen")
-      const parts = db.select().from(PartTable).where(eq(PartTable.session_id, row.id)).orderBy(asc(PartTable.id)).all()
-      return {
-        source: Session.fromRow(row),
-        history: db
-          .select()
-          .from(MessageTable)
-          .where(eq(MessageTable.session_id, row.id))
-          .orderBy(asc(MessageTable.time_created), asc(MessageTable.id))
-          .all()
-          .map((m) => ({
-            info: { ...m.data, id: m.id, sessionID: row.id },
-            parts: parts
-              .filter((p) => p.message_id === m.id)
-              .map((p) => ({ ...p.data, id: p.id, messageID: m.id, sessionID: row.id }) as MessageV2.Part),
-          })),
-        v2: db
-          .select()
-          .from(SessionMessageTable)
-          .where(eq(SessionMessageTable.session_id, row.id))
-          .orderBy(asc(SessionMessageTable.seq))
-          .all(),
-        code: db.select().from(CodeModeInstructionTable).where(eq(CodeModeInstructionTable.session_id, row.id)).all(),
-        instructions: db
-          .select()
-          .from(InstructionSnapshotTable)
-          .where(eq(InstructionSnapshotTable.session_id, row.id))
-          .all(),
-      }
+      return readSnapshot(db, row, request.anchor)
     })
     const source = snapshot.source
     const ctx = yield* InstanceState.context
     checkOwner(source, ctx, yield* InstanceState.workspaceID)
     SessionLineage.assertReady(source.id)
-    if (request.strategy === "native-copy" && SessionLineage.byTarget(source.id)?.seed?.delivery === "pending")
+    const delivery = SessionLineage.byTarget(source.id)?.seed?.delivery
+    if (request.strategy !== "context-seed" && delivery && delivery !== "admitted")
       fail("STRATEGY_REQUIRED", "Unconsumed reference context requires explicit context-seed")
     const statuses = yield* SessionStatus.Service
     if ((yield* statuses.get(source.id)).type !== "idle" || source.time.compacting)
       fail("SOURCE_BUSY", "Source must be stable before forking")
-    const all = snapshot.history
-    let messages: MessageV2.WithParts[] = []
-    let seed: ReturnType<typeof seedFrom> | undefined
-    let store: Info["resolvedAnchor"]["store"] = "legacy"
-    let cutoffID: string | null = null
-    let count = 0
-    if ((request.anchor.kind === "message" && request.anchor.store === "v2") || (!all.length && snapshot.v2.length)) {
-      if (request.strategy !== "context-seed") fail("STRATEGY_REQUIRED", "V2 history requires explicit context-seed")
-      const rows = snapshot.v2
-      let selected = rows
-      if (request.anchor.kind === "message") {
-        const anchor = request.anchor
-        const index = rows.findIndex((m) => m.id === anchor.messageID)
-        if (index < 0) fail("ANCHOR_NOT_FOUND", "V2 anchor does not belong to source")
-        if (request.anchor.side === "after" && rows[index].type !== "assistant")
-          fail("UNSAFE_ANCHOR", "After requires an assistant response")
-        selected = rows.slice(0, index + (request.anchor.side === "after" ? 1 : 0))
+    const frozen = prepare(snapshot, request)
+    if (request.strategy === "cli-native" && forksOnFirstInput(source.channel?.advisor)) {
+      if (source.revert) unsupported()
+      if (request.anchor.kind === "end") {
+        if (!frozen.messages.length) unsupported()
+        yield* freezeTail(sessions, source, frozen.messages)
+      } else if (frozen.messages.length) {
+        const prefix = yield* Effect.promise(() => import("./fork-prefix"))
+        yield* prefix.inspect(sessions, source, snapshot.history)
       }
-      if (source.revert) fail("UNSAFE_ANCHOR", "V2 revert boundary cannot be proven")
-      if (selected.at(-1)?.type === "user") fail("UNSAFE_ANCHOR", "V2 history ends in an unanswered user turn")
-      const entries: SeedEntry[] = []
-      const omissions: string[] = []
-      for (const row of selected) {
-        const data = row.data as Record<string, any>
-        if (row.type === "assistant" && !data.time?.completed) fail("UNSAFE_ANCHOR", "V2 response is unfinished")
-        if (row.type === "user") {
-          entries.push({ role: "user", text: data.text ?? "" })
-          if (data.files?.length) omissions.push(`attachments:${row.id}`)
-        } else if (row.type === "assistant") {
-          if (
-            (data.content ?? []).some(
-              (p: any) => p.type === "tool" && (p.state?.status === "pending" || p.state?.status === "running"),
-            )
+    } else if (frozen.messages.length && (request.strategy === "cli-native" || request.strategy === "acp-native")) {
+      if (request.strategy === "cli-native" && !supportsCliHistory(source.channel?.advisor)) unsupported()
+      yield* readCuts(sessions.storage, source, frozen.messages)
+    }
+    return frozen
+  })
+
+function prepare(snapshot: ReturnType<typeof readSnapshot>, request: Request) {
+  if (request.target.backend === "cli") {
+    const { advisor, mode, model } = request.target
+    if (mode !== undefined && mode !== "restricted") fail("TARGET_CONFIG", "CLI branches start with restricted permissions")
+    if (!["context-seed", "cli-native"].includes(request.strategy) || !advisor || !isCliAdvisor(advisor))
+      fail("TARGET_CONFIG", "CLI targets require a supported advisor and strategy")
+    try {
+      validateChannel({ kind: "cli", advisor, model, mode }, true)
+    } catch {
+      fail("TARGET_CONFIG", "Invalid CLI model or mode")
+    }
+  }
+  const source = snapshot.source
+  if (request.strategy === "cli-native" || request.strategy === "acp-native") {
+    const kind = request.strategy === "cli-native" ? "cli" : "acp"
+    if (source.external || source.channel?.kind !== kind || request.target.backend !== kind || request.target.advisor !== source.channel.advisor)
+      fail("STRATEGY_UNAVAILABLE", "Native fork must stay on the original channel and adapter")
+    const anchor = request.anchor
+    if (anchor.kind === "message" && anchor.side === "before" && snapshot.history.find(m => m.info.id === anchor.messageID)?.info.role === "assistant") unsupported()
+  }
+  const all = snapshot.history
+  let messages: MessageV2.WithParts[] = []
+  let seed: ReturnType<typeof seedFrom> | undefined
+  let store: Info["resolvedAnchor"]["store"] = "legacy"
+  let cutoffID: string | null = null
+  let count = 0
+  if ((request.anchor.kind === "message" && request.anchor.store === "v2") || (!all.length && snapshot.v2.length)) {
+    if (request.strategy !== "context-seed") fail("STRATEGY_REQUIRED", "V2 history requires explicit context-seed")
+    const rows = snapshot.v2
+    let selected = rows
+    if (request.anchor.kind === "message") {
+      const anchor = request.anchor
+      const index = rows.findIndex((m) => m.id === anchor.messageID)
+      if (index < 0) fail("ANCHOR_NOT_FOUND", "V2 anchor does not belong to source")
+      if (request.anchor.side === "after" && rows[index].type !== "assistant")
+        fail("UNSAFE_ANCHOR", "After requires an assistant response")
+      selected = rows.slice(0, index + (request.anchor.side === "after" ? 1 : 0))
+    }
+    if (source.revert) fail("UNSAFE_ANCHOR", "V2 revert boundary cannot be proven")
+    if (selected.at(-1)?.type === "user") fail("UNSAFE_ANCHOR", "V2 history ends in an unanswered user turn")
+    const entries: SeedEntry[] = []
+    const omissions: string[] = []
+    for (const row of selected) {
+      const data = row.data as Record<string, any>
+      if (row.type === "assistant" && !data.time?.completed) fail("UNSAFE_ANCHOR", "V2 response is unfinished")
+      if (row.type === "user") {
+        entries.push({ role: "user", text: data.text ?? "" })
+        if (data.files?.length) omissions.push(`attachments:${row.id}`)
+      } else if (row.type === "assistant") {
+        if (
+          (data.content ?? []).some(
+            (p: any) => p.type === "tool" && (p.state?.status === "pending" || p.state?.status === "running"),
           )
-            fail("UNSAFE_ANCHOR", "V2 history contains an active tool")
-          entries.push({
-            role: "assistant",
-            text: (data.content ?? [])
-              .filter((p: any) => p.type === "text")
-              .map((p: any) => p.text)
-              .join("\n"),
-          })
-          if ((data.content ?? []).some((p: any) => p.type === "tool")) omissions.push(`tool-results:${row.id}`)
-        } else omissions.push(`v2-state:${row.id}`)
-      }
-      seed = { text: JSON.stringify(entries), omissions }
-      if (Buffer.byteLength(seed.text) > 256 * 1024) fail("SEED_TOO_LARGE", "Reference history exceeds 256 KiB")
-      store = "v2"
-      cutoffID = selected.at(-1)?.id ?? null
-      count = selected.length
-    } else if (request.strategy === "acp-native") {
-      if (!source.channel?.acpSessionID || source.external)
-        fail("STRATEGY_UNAVAILABLE", "ACP native fork requires an independent channel with a remote identity")
-      if (request.anchor.kind !== "end" || request.anchor.basis !== "agent-tail")
-        fail("ANCHOR_UNSUPPORTED", "SDK 0.21.0 only supports the actual agent tail")
-      store = "remote"
-      cutoffID = source.channel.acpSessionID
-      count = all.length
-    } else {
-      messages = resolve(all, request.anchor, source)
-      cutoffID = messages.at(-1)?.info.id ?? null
-      count = messages.length
-      if (request.strategy === "native-copy" && (source.channel || source.external))
-        fail("STRATEGY_REQUIRED", "External history requires explicit context-seed or ACP native fork")
-      if (request.strategy === "context-seed") seed = seedFrom(messages, source.id)
+        )
+          fail("UNSAFE_ANCHOR", "V2 history contains an active tool")
+        entries.push({
+          role: "assistant",
+          text: (data.content ?? [])
+            .filter((p: any) => p.type === "text")
+            .map((p: any) => p.text)
+            .join("\n"),
+        })
+        if ((data.content ?? []).some((p: any) => p.type === "tool")) omissions.push(`tool-results:${row.id}`)
+      } else omissions.push(`v2-state:${row.id}`)
     }
-    const ids = new Set(messages.map((m) => m.info.id))
-    const state = {
-      code: snapshot.code.filter((row) => ids.has(row.message_id)),
-      instructions: snapshot.instructions.filter((row) => ids.has(row.message_id)),
-    }
-    const hash = digest({
-      source: {
-        id: source.id,
-        agent: source.agent,
-        model: source.model,
-        permission: source.permission,
-        channel: source.channel,
-      },
+    seed = { text: JSON.stringify(entries), omissions }
+    if (Buffer.byteLength(seed.text) > 256 * 1024) fail("SEED_TOO_LARGE", "Reference history exceeds 256 KiB")
+    store = "v2"
+    cutoffID = selected.at(-1)?.id ?? null
+    count = selected.length
+  } else if (request.strategy === "acp-native" && request.anchor.kind === "end" && request.anchor.basis === "agent-tail") {
+    if (source.channel?.kind !== "acp" || !source.channel.acpSessionID || source.external)
+      fail("STRATEGY_UNAVAILABLE", "ACP native fork requires an independent channel with a remote identity")
+    store = "remote"
+    cutoffID = source.channel.acpSessionID
+    count = all.length
+  } else {
+    messages = resolve(all, request.anchor, source)
+    cutoffID = messages.at(-1)?.info.id ?? null
+    count = messages.length
+    if (request.strategy === "native-copy" && (source.channel || source.external))
+      fail("STRATEGY_REQUIRED", "External history requires explicit context-seed or ACP native fork")
+    if (request.strategy === "context-seed") seed = seedFrom(messages, source.id)
+  }
+  const ids = new Set(messages.map((m) => m.info.id))
+  const state = {
+    code: snapshot.code.filter((row) => ids.has(row.message_id)),
+    instructions: snapshot.instructions.filter((row) => ids.has(row.message_id)),
+  }
+  const hash = digest({
+    source: {
+      id: source.id,
+      agent: source.agent,
+      model: source.model,
+      permission: source.permission,
+      channel: source.channel,
+    },
+    store,
+    cutoffID,
+    messages,
+    seed,
+    state,
+  })
+  if (request.expectedSnapshot && request.expectedSnapshot !== hash)
+    fail("SNAPSHOT_CHANGED", "Source changed after preview")
+  return {
+    source,
+    messages,
+    seed,
+    state,
+    resolved: {
       store,
       cutoffID,
-      messages,
-      seed,
-      state,
-    })
-    if (request.expectedSnapshot && request.expectedSnapshot !== hash)
-      fail("SNAPSHOT_CHANGED", "Source changed after preview")
-    return {
-      source,
-      messages,
-      seed,
-      state,
-      resolved: {
-        store,
-        cutoffID,
-        count,
-        digest: hash,
-        precision: store === "remote" ? ("agent-tail" as const) : ("exact-local" as const),
-        time: Date.now(),
-      },
-    }
-  })
+      count,
+      digest: hash,
+      precision: store === "remote" ? ("agent-tail" as const) : ("exact-local" as const),
+      time: Date.now(),
+    },
+  }
+}
+
+type Destination = Pick<Session.Info, "directory" | "projectID" | "locationID" | "workspaceID" | "path">
+
+function newTarget(destination: Destination, title: string, now: number): Session.Info {
+  return {
+    id: SessionID.descending(),
+    slug: Slug.create(),
+    title,
+    version: InstallationVersion,
+    projectID: destination.projectID,
+    locationID: destination.locationID,
+    workspaceID: destination.workspaceID,
+    directory: destination.directory,
+    path: destination.path,
+    injectTaskContext: false,
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    time: { created: now, updated: now },
+  }
+}
+
+function prepared(
+  frozen: ReturnType<typeof prepare>,
+  target: Session.Info,
+  request: Request,
+  origin: Info["origin"],
+  requestScope: string,
+  requestHash: string,
+  targetBackend: Info["targetBackend"],
+): Info {
+  const source = frozen.source
+  return {
+    id: ForkID.make(`fork_${randomUUID()}`),
+    requestID: request.requestID,
+    requestScope,
+    requestHash,
+    sourceSessionID: source.id,
+    targetSessionID: target.id,
+    source: endpoint(source),
+    target: endpoint(target),
+    sourceKind: source.external
+      ? "consultation"
+      : source.channel
+        ? source.channel.kind
+        : frozen.resolved.store === "v2"
+          ? "v2"
+          : source.parentID
+            ? "subagent"
+            : "native",
+    targetBackend,
+    strategy: request.strategy,
+    origin,
+    requestedAnchor: request.anchor,
+    resolvedAnchor: frozen.resolved,
+    status: "preparing",
+    phase: "prepared",
+    attempt: 1,
+    revision: 0,
+    timeCreated: target.time.created,
+    timeUpdated: target.time.created,
+    ...(origin === "fork" ? { ownerPID: process.pid, ownerHost } : {}),
+    ...(frozen.seed
+      ? {
+          seed: {
+            version: 1,
+            hash: digest(frozen.seed),
+            omissions: frozen.seed.omissions,
+            delivery: "pending" as const,
+          },
+        }
+      : {}),
+  }
+}
 
 export const preview = (sessions: Ports, request: Request) =>
   Effect.gen(function* () {
@@ -309,9 +438,15 @@ export const preview = (sessions: Ports, request: Request) =>
     )
   })
 
+// Match the CLI prompt's lock order, including recovery. Contention must fail before reservation.
+const lockCli = (id: SessionID) => Flock.effect(`cli-session:${id}`, { timeoutMs: 1000 }).pipe(
+  Effect.catchCause(() => Effect.die(new ForkError({ code: "SOURCE_BUSY", message: "CLI source is busy" }))),
+)
+
 export const execute = (sessions: Ports, input: LegacyInput) =>
   Effect.gen(function* () {
     const request = normalize(input)
+    if (request.strategy === "cli-native") yield* lockCli(request.sourceSessionID)
     const history = yield* SessionHistory.Service
     const lineage = yield* SessionLineage.Service
     const sync = yield* SyncEvent.Service
@@ -365,36 +500,22 @@ export const execute = (sessions: Ports, input: LegacyInput) =>
           )
             fail("SEED_CONFIRMATION_REQUIRED", "Preview and confirm reference context and omissions before creating")
           const targetBackend =
-            request.target.backend === "acp" && request.target.advisor === frozen.source.channel?.advisor
+            (request.target.backend === "acp" || request.strategy === "cli-native") && frozen.source.channel?.kind === request.target.backend && request.target.advisor === frozen.source.channel.advisor
               ? {
                   ...request.target,
                   model: request.target.model ?? frozen.source.channel?.model,
-                  mode: request.target.mode ?? frozen.source.channel?.mode,
+                  mode: request.target.backend === "cli" ? undefined : request.target.mode ?? frozen.source.channel?.mode,
                 }
               : request.target
-          const targetID = SessionID.descending()
-          const now = Date.now()
           const target: Session.Info = {
-            id: targetID,
-            slug: Slug.create(),
-            projectID: frozen.source.projectID,
-            locationID: frozen.source.locationID,
-            workspaceID: frozen.source.workspaceID,
-            directory: frozen.source.directory,
-            path: frozen.source.path,
-            title: "Fork session",
-            version: InstallationVersion,
+            ...newTarget(frozen.source, "Fork session", Date.now()),
             agent: frozen.source.channel || frozen.source.external ? undefined : frozen.source.agent,
             model: frozen.source.channel || frozen.source.external ? undefined : frozen.source.model,
             permission: frozen.source.permission ? [...frozen.source.permission] : undefined,
-            injectTaskContext: false,
-            cost: 0,
-            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-            time: { created: now, updated: now },
-            ...(targetBackend.backend === "acp"
+            ...(targetBackend.backend !== "native"
               ? {
                   channel: {
-                    kind: "acp" as const,
+                    kind: targetBackend.backend,
                     advisor: targetBackend.advisor!,
                     model: targetBackend.model,
                     mode: targetBackend.mode,
@@ -402,48 +523,8 @@ export const execute = (sessions: Ports, input: LegacyInput) =>
                 }
               : {}),
           }
-          const info: Info = {
-            id: ForkID.make(`fork_${randomUUID()}`),
-            requestID: request.requestID,
-            requestScope,
-            requestHash,
-            sourceSessionID: frozen.source.id,
-            targetSessionID: targetID,
-            source: endpoint(frozen.source),
-            target: endpoint(target),
-            sourceKind: frozen.source.external
-              ? "consultation"
-              : frozen.source.channel
-                ? "acp"
-                : frozen.resolved.store === "v2"
-                  ? "v2"
-                  : frozen.source.parentID
-                    ? "subagent"
-                    : "native",
-            targetBackend,
-            strategy: request.strategy,
-            origin: "fork",
-            requestedAnchor: request.anchor,
-            resolvedAnchor: frozen.resolved,
-            status: "preparing",
-            phase: "prepared",
-            attempt: 1,
-            ownerPID: process.pid,
-            ownerHost,
-            revision: 0,
-            timeCreated: now,
-            timeUpdated: now,
-            ...(frozen.seed
-              ? {
-                  seed: {
-                    version: 1,
-                    hash: digest(frozen.seed),
-                    omissions: frozen.seed.omissions,
-                    delivery: "pending" as const,
-                  },
-                }
-              : {}),
-          }
+          const targetID = target.id
+          const info = prepared(frozen, target, request, "fork", requestScope, requestHash, targetBackend)
           log.info("prepared", {
             forkID: info.id,
             source: info.sourceSessionID,
@@ -486,7 +567,12 @@ export const execute = (sessions: Ports, input: LegacyInput) =>
           }),
         ),
       )
-  })
+  }).pipe(Effect.scoped)
+
+function retryable(info: Info) {
+  return info.targetBackend.backend === "native" || !!info.remoteSessionID ||
+    (info.targetBackend.backend === "cli" && info.phase !== "remote-requested" && info.phase !== "remote-rejected")
+}
 
 function finish(
   sessions: Ports,
@@ -500,23 +586,39 @@ function finish(
     let info = start
     const result = yield* Effect.exit(
       Effect.gen(function* () {
-        if (info.strategy === "native-copy") {
+        const local = info.resolvedAnchor.store === "legacy" && info.strategy !== "context-seed"
+        const change = (patch: Partial<Info>) => lineage.change(info, patch).pipe(Effect.tap(next => Effect.sync(() => { info = next })))
+        const localPrefix = info.strategy === "cli-native" && forksOnFirstInput(info.targetBackend.advisor)
+        const deferred = localPrefix && info.requestedAnchor.kind === "end"
+        if (deferred) {
+          yield* freezeTail(sessions, source, messages, info.targetSessionID)
+          yield* change({ phase: "copying" })
+          yield* copy(sessions, source.id, info.targetSessionID, messages, state)
+        } else if (localPrefix && messages.length) {
+          const prefix = yield* Effect.promise(() => import("./fork-prefix"))
+          yield* change({ phase: "copying" })
+          const copied = yield* copy(sessions, source.id, info.targetSessionID, messages, state)
+          yield* prefix.materialize(sessions, source, info, copied, change)
+        } else if (info.strategy === "cli-native" && messages.length) {
+          const cli = yield* Effect.promise(() => import("./fork-cli"))
+          const cuts = yield* cli.prepare(sessions, source, info, messages, change)
+          yield* change({ phase: "copying" })
+          const copied = yield* copy(sessions, source.id, info.targetSessionID, messages, state)
+          yield* saveCuts(sessions.storage, yield* sessions.get(info.targetSessionID), copied, cuts)
+        } else if (local) {
           info = yield* lineage.change(info, { phase: "copying" })
           yield* copy(sessions, source.id, info.targetSessionID, messages, state)
         }
-        if (info.targetBackend.backend === "acp") {
+        if (info.targetBackend.backend === "acp" && (!local || messages.length)) {
           const remote = yield* Effect.promise(() => import("./fork-remote"))
-          yield* remote.prepare({
+          if (local && info.targetBackend.advisor === "pi") {
+            const cli = yield* Effect.promise(() => import("./fork-cli"))
+            yield* cli.prepare(sessions, source, info, messages, change)
+          } else yield* remote.prepare({
             info,
             source,
-            change: (patch) =>
-              lineage.change(info, patch).pipe(
-                Effect.tap((next) =>
-                  Effect.sync(() => {
-                    info = next
-                  }),
-                ),
-              ),
+            cut: local ? (yield* readCuts(sessions.storage, source, messages)).at(-1) : undefined,
+            change,
           })
           yield* sessions.setChannel({
             sessionID: info.targetSessionID,
@@ -542,7 +644,7 @@ function finish(
         )
           fail("TARGET_DELETED", "Fork target was deleted", info.id)
         yield* sessions.setTitle({ sessionID: info.targetSessionID, title: `${source.title} (fork)` })
-        info = yield* lineage.change(info, { status: "ready", phase: "ready", error: undefined })
+        info = yield* lineage.change(info, { status: "ready", phase: deferred ? "awaiting-first-input" : "ready", error: undefined })
         if (info.status !== "ready" || info.targetDeleted) fail("FORK_CANCELLED", "Fork was cancelled", info.id)
         log.info("ready", { forkID: info.id, target: info.targetSessionID })
         return yield* sessions.get(info.targetSessionID)
@@ -570,7 +672,7 @@ function finish(
         error: {
           code,
           message,
-          retryable: !unknown && (info.targetBackend.backend === "native" || !!info.remoteSessionID),
+          retryable: !unknown && retryable(info),
         },
         ...(unknown ? { remoteOutcome: "unknown" as const } : {}),
       })
@@ -578,8 +680,13 @@ function finish(
   }).pipe(Effect.uninterruptible)
 }
 
+type Writer = {
+  updateMessage: (message: MessageV2.Info) => Effect.Effect<MessageV2.Info>
+  updatePart: (part: MessageV2.Part) => Effect.Effect<MessageV2.Part>
+}
+
 export function copy(
-  sessions: Ports,
+  sessions: Writer,
   sourceID: SessionID,
   targetID: SessionID,
   messages: MessageV2.WithParts[],
@@ -594,55 +701,57 @@ export function copy(
     CodeModeState.copy(sourceID, targetID, copied.ids, state?.code)
     SessionInstructionState.copy(sourceID, targetID, copied.ids, state?.instructions)
     mirror(targetID, copied.messages)
+    return copied.messages
   })
 }
 
-export function recordTransferCopy(
-  db: TxOrDb,
-  source: Session.Info,
-  target: Session.Info,
-  messages: MessageV2.WithParts[],
-) {
-  const now = Date.now()
-  const info: Info = {
-    id: ForkID.make(`fork_${randomUUID()}`),
-    requestID: RequestID.make(`transfer:${target.id}`),
-    requestScope: `project:${source.projectID}:workspace:${source.workspaceID ?? "local"}`,
-    requestHash: digest({ source: source.id, target: target.id, origin: "transfer-copy" }),
-    sourceSessionID: source.id,
-    targetSessionID: target.id,
-    source: endpoint(source),
-    target: endpoint(target),
-    sourceKind: "native",
-    targetBackend: { backend: "native" },
-    strategy: "native-copy",
-    origin: "transfer-copy",
-    requestedAnchor: { kind: "end", basis: "local-snapshot" },
-    resolvedAnchor: {
-      store: "legacy",
-      cutoffID: messages.at(-1)?.info.id ?? null,
-      count: messages.length,
-      digest: digest(messages),
-      precision: "exact-local",
-      time: now,
-    },
-    status: "preparing",
-    phase: "prepared",
-    attempt: 1,
-    revision: 0,
-    timeCreated: now,
-    timeUpdated: now,
+// Transfer owns an immediate transaction in the destination project. Keep its
+// writes synchronous while executing the same copy plan as a recoverable fork.
+export function transferCopy(db: TxOrDb, row: typeof SessionTable.$inferSelect, destination: Destination) {
+  const target = newTarget(destination, row.title, Date.now())
+  const request = normalize({ sessionID: row.id, requestID: RequestID.make(`transfer:${target.id}`) })
+  const frozen = prepare(readSnapshot(db, row, request.anchor), request)
+  const { source, messages, state } = frozen
+  if (source.time.compacting) fail("SOURCE_BUSY", "Source must be stable before copying")
+  db.insert(SessionTable)
+    .values({ ...Session.toRow(target), location_id: target.locationID, metadata: { localTransfer: true } })
+    .run()
+  const writer: Writer = {
+    updateMessage: (message) =>
+      Effect.sync(() => {
+        const { id, sessionID, ...data } = message
+        db.insert(MessageTable).values({ id, session_id: sessionID, time_created: data.time.created, data }).run()
+        return message
+      }),
+    updatePart: (part) =>
+      Effect.sync(() => {
+        const { id, messageID, sessionID, ...data } = part
+        db.insert(PartTable).values({ id, session_id: sessionID, message_id: messageID, data }).run()
+        if (part.type === "text") SessionContentSearch.insertNew(db, part)
+        return part
+      }),
   }
+  Effect.runSync(copy(writer, source.id, target.id, messages, state))
+  const info = prepared(
+    frozen,
+    target,
+    request,
+    "transfer-copy",
+    `project:${source.projectID}:workspace:${source.workspaceID ?? "local"}`,
+    digest({ source: source.id, target: target.id, origin: "transfer-copy" }),
+    request.target,
+  )
   SessionLineage.append(db, SessionLineage.Event.Prepared, {
     forkID: info.id,
     info,
-    target: { ...target, title: "Fork session" },
+    target,
   })
   SessionLineage.append(db, SessionLineage.Event.Changed, {
     forkID: info.id,
     previousRevision: 0,
     info: { ...info, status: "ready", phase: "ready", revision: 1 },
   })
+  return target
 }
 
 export const recover = Effect.gen(function* () {
@@ -672,7 +781,7 @@ export const recover = Effect.gen(function* () {
       error: {
         code: remote ? "REMOTE_OUTCOME_UNKNOWN" : "INTERRUPTED",
         message: "Fork was interrupted; explicit recovery is required",
-        retryable: !remote && (row.data.targetBackend.backend === "native" || !!row.data.remoteSessionID),
+        retryable: !remote && retryable(row.data),
       },
     })
   }
@@ -684,6 +793,7 @@ export const retry = (sessions: Ports, id: ForkID) =>
     const history = yield* SessionHistory.Service
     const info = SessionLineage.get(id)
     if (!info || info.requestScope !== (yield* scope)) fail("FORK_NOT_FOUND", "Fork not found in current scope")
+    if (info.strategy === "cli-native") yield* lockCli(info.sourceSessionID)
     return yield* history.withLock(
       info.sourceSessionID,
       Effect.gen(function* () {
@@ -703,7 +813,7 @@ export const retry = (sessions: Ports, id: ForkID) =>
             .get(),
         )
         const anchor: Anchor =
-          current.resolvedAnchor.store === "legacy" && current.resolvedAnchor.cutoffID
+          current.resolvedAnchor.store === "legacy" && current.resolvedAnchor.cutoffID && !forksOnFirstInput(current.targetBackend.advisor)
             ? { kind: "message", store: "legacy", messageID: current.resolvedAnchor.cutoffID, side: "after" }
             : current.requestedAnchor
         const frozen = yield* freeze(sessions, {
@@ -753,7 +863,7 @@ export const retry = (sessions: Ports, id: ForkID) =>
         )
       }),
     )
-  })
+  }).pipe(Effect.scoped)
 
 export const cancel = (id: ForkID) =>
   Effect.gen(function* () {

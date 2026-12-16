@@ -158,32 +158,31 @@ test("graph before-user fork restores the same text and image draft as the messa
       await seedProjects(page, { directory })
       await page.goto(sessionPath(directory, source.id))
       await page.getByText("restore my question and image", { exact: true }).hover()
-      await page.getByRole("button", { name: "Fork to new session", exact: true }).click()
-      const create = async () => {
-        const form = page.getByRole("dialog", { name: "Create independent branch", exact: true })
-        await form.getByRole("combobox", { name: "Fork strategy" }).selectOption("native-copy")
-        await form.getByRole("button", { name: "Preview and validate snapshot" }).click()
-        await expect(form.getByText(/Snapshot validated/)).toBeVisible()
-        const response = page.waitForResponse(
-          (response) =>
-            new URL(response.url()).pathname === `/session/${source.id}/fork` && response.request().method() === "POST",
-        )
-        await form.getByRole("button", { name: "Create independent branch", exact: true }).click()
-        const target = (await (await response).json()).id as string
+      const create = async (click: () => Promise<void>) => {
+        const [response] = await Promise.all([
+          page.waitForResponse(
+            (response) =>
+              new URL(response.url()).pathname === `/session/${source.id}/fork` && response.request().method() === "POST",
+          ),
+          click(),
+        ])
+        expect(response.ok()).toBe(true)
+        const target = (await response.json()).id as string
         branches.push(target)
         await expect(page).toHaveURL(new RegExp(`/session/${target}$`))
         await expect(page.locator(promptSelector)).toContainText("restore my question and image")
         await expect(page.locator('[data-attachment-kind="image"] img[alt="fork-draft.png"]')).toBeVisible()
         expect((await sdk.session.messages({ sessionID: target })).data).toHaveLength(0)
       }
-      await create()
+      await create(() => page.getByRole("button", { name: "Fork to new session", exact: true }).click())
       await page.getByRole("button", { name: "Current branch family", exact: true }).click()
       await page.getByRole("button", { name: "Go to source anchor", exact: true }).click()
-      await page
-        .getByRole("dialog", { name: "Source anchor message", exact: true })
-        .getByRole("button", { name: "Create independent branch", exact: true })
-        .click()
-      await create()
+      await create(() =>
+        page
+          .getByRole("dialog", { name: "Source anchor message", exact: true })
+          .getByRole("button", { name: "Fork automatically", exact: true })
+          .click(),
+      )
       expect(branches[0]).not.toBe(branches[1])
     } finally {
       for (const sessionID of branches) await cleanupSession({ sdk, sessionID })

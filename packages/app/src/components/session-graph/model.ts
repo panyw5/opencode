@@ -115,13 +115,14 @@ export const layeredLayout: LayoutAdapter = (model) => {
 export function fitViewport(
   layout: Pick<GraphLayout, "width" | "height">,
   size: { width: number; height: number },
+  minZoom = 0.15,
 ): Viewport {
-  const zoom = Math.max(0.15, Math.min(1, (size.width - 32) / layout.width, (size.height - 32) / layout.height))
+  const zoom = Math.max(minZoom, Math.min(1, (size.width - 32) / layout.width, (size.height - 32) / layout.height))
   return { zoom, x: (size.width - layout.width * zoom) / 2, y: (size.height - layout.height * zoom) / 2 }
 }
 
-export function zoomViewport(view: Viewport, factor: number, pivot: Point): Viewport {
-  const zoom = Math.max(0.15, Math.min(2.5, view.zoom * factor))
+export function zoomViewport(view: Viewport, factor: number, pivot: Point, minZoom = 0.15): Viewport {
+  const zoom = Math.max(minZoom, Math.min(2.5, view.zoom * factor))
   return {
     zoom,
     x: pivot.x - ((pivot.x - view.x) * zoom) / view.zoom,
@@ -129,7 +130,11 @@ export function zoomViewport(view: Viewport, factor: number, pivot: Point): View
   }
 }
 
-export function graphSessionHref(node: GraphNode, encode: (directory: string) => string, messageID?: string) {
+export function graphSessionHref(
+  node: Pick<GraphNode, "openable" | "access" | "directory" | "id">,
+  encode: (directory: string) => string,
+  messageID?: string,
+) {
   if (!node.openable || node.access !== "live" || !node.directory) return
   return `/${encode(node.directory)}/session/${node.id}${messageID ? `#message-${encodeURIComponent(messageID)}` : ""}`
 }

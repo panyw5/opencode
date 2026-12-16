@@ -19,6 +19,21 @@ import { clearStreamingText } from "./streaming-text"
 
 const log = Log.create({ service: "session.projector" })
 
+// Check inside the same write transaction as the channel mutation. A native
+// transcript can be shared across transports, but it must have one CLI writer.
+function checkBinding(db: TxOrDb, id: Session.Info["id"], channel: Session.Info["channel"] | null) {
+  if (!channel) return
+  const native = channel.cliSessionID ?? channel.acpSessionID
+  if (!native) return
+  const owner = db.select({ id: SessionTable.id }).from(SessionTable).where(and(
+    sql`${SessionTable.id} <> ${id}`,
+    sql`json_extract(${SessionTable.metadata}, '$.channel.advisor') = ${channel.advisor}`,
+    or(sql`json_extract(${SessionTable.metadata}, '$.channel.cliSessionID') = ${native}`,
+      channel.kind === "cli" ? sql`json_extract(${SessionTable.metadata}, '$.channel.acpSessionID') = ${native}` : undefined),
+  )).get()
+  if (owner) throw new Error("Native session is already bound to another conversation")
+}
+
 function foreign(err: unknown) {
   if (typeof err !== "object" || err === null) return false
   if ("code" in err && err.code === "SQLITE_CONSTRAINT_FOREIGNKEY") return true
@@ -117,9 +132,16 @@ export function toPartialRow(info: DeepPartial<Session.Info>) {
 export default [
   SyncEvent.project(Session.Event.Created, (db, data, _, context) => {
     if (SessionLineage.isDeleted(db, data.sessionID)) return
-    // Local createNext needs the unique constraint to return the winning row.
+    checkBinding(db, data.sessionID, data.info.channel)
+    // Fork reservation materializes its target before publishing Created.
+    // Ordinary createNext needs the unique constraint to return the winning row.
     const insert = db.insert(SessionTable).values(Session.toRow(data.info as Session.Info))
-    if (context.replay) insert.onConflictDoNothing().run()
+    const reserved = context.replay || db
+      .select({ id: SessionForkTable.id })
+      .from(SessionForkTable)
+      .where(eq(SessionForkTable.target_session_id, data.sessionID))
+      .get()
+    if (reserved) insert.onConflictDoNothing().run()
     else insert.run()
 
     if (data.info.workspaceID) {
@@ -130,6 +152,7 @@ export default [
   SyncEvent.project(Session.Event.Updated, (db, data, _, context) => {
     if (SessionLineage.isDeleted(db, data.sessionID)) return
     const info = data.info
+    checkBinding(db, data.sessionID, info.channel)
     const patch = toPartialRow(info as Session.Patch)
     const metadata = patch.metadata
     const row = db

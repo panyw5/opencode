@@ -2,12 +2,13 @@ import { describe, expect, test } from "bun:test"
 import { RequestError } from "@agentclientprotocol/sdk"
 import { Effect, Layer } from "effect"
 import path from "node:path"
-import { writeFile } from "node:fs/promises"
+import { chmod, writeFile } from "node:fs/promises"
 import { AcpChannelError } from "@/agent-backend/channel-error"
 import { McpServers } from "@/agent-backend/mcp-servers"
 import type { Config } from "@/config/config"
 import { Server } from "@/server/server"
 import { Advisor } from "@/session/external-schema"
+import { SessionLineage } from "@/session/lineage"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { TestInstance } from "../fixture/fixture"
 import { pollWithTimeout, testEffect } from "../lib/effect"
@@ -85,6 +86,106 @@ const messages = (instance: { directory: string }, sessionID: string) =>
   call(instance, `/session/${sessionID}/message`).pipe(Effect.map((result) => result.body as any[]))
 
 describe("session-level external channel", () => {
+  it.instance("CLI permissions are session scoped and only supported changes persist", () =>
+    Effect.gen(function* () {
+      const instance = yield* TestInstance
+      const createCli = () => call(instance, "/session", { method: "POST", body: { channel: {kind:"cli",advisor:"codex"} } })
+      const a = yield* createCli()
+      const b = yield* createCli()
+      const route = `/session/${a.body.id}/channel`
+      const initial = yield* call(instance, route)
+      expect(initial.body.mode).toBe("restricted")
+      expect(initial.body.modes).toContainEqual({id:"workspace-write", name:"workspace-write"})
+      expect((yield* call(instance, route, { method:"PATCH", body:{ mode:"workspace-write" } })).status).toBe(200)
+      expect((yield* call(instance, route, { method:"PATCH", body:{ mode:"ask" } })).status).toBe(400)
+      expect((yield* call(instance, route)).body.mode).toBe("workspace-write")
+      expect((yield* call(instance, `/session/${b.body.id}/channel`)).body.mode).toBe("restricted")
+      expect((yield* call(instance, route, { method:"PATCH", body:{ mode:"restricted" } })).status).toBe(200)
+      expect((yield* call(instance, route)).body.mode).toBe("restricted")
+    }),
+  )
+  it.instance("CLI rejects foreign identities, unsupported advisors and mixed channel state", () =>
+    Effect.gen(function* () {
+      const instance = yield* TestInstance
+      for (const channel of [
+        { kind: "cli", advisor: "codex", cliSessionID: "foreign-id" },
+        { kind: "cli", advisor: "codex", acpSessionID: "foreign-id" },
+        { kind: "cli", advisor: "codex", mode: "other" },
+        { kind: "cli", advisor: "devin" },
+        { kind: "acp", advisor: "claude", cliSessionID: "foreign-id" },
+      ]) {
+        const result = yield* call(instance, "/session", { method: "POST", body: { channel } })
+        expect(result.status).toBe(400)
+      }
+    }),
+  )
+
+  if (process.platform !== "win32") it.instance("CLI runs as a top-level session alongside ACP, binds one ID and resumes only its own history", () =>
+    Effect.gen(function* () {
+      const instance = yield* TestInstance
+      const binary = path.join(instance.directory, "fixture-codex")
+      const previous = process.env.OPENCODE_EXTERNAL_AGENTS
+      yield* Effect.acquireRelease(
+        Effect.sync(() => { process.env.OPENCODE_EXTERNAL_AGENTS = JSON.stringify({codex:{binaryPath: binary}}) }),
+        () => Effect.sync(() => {
+          if (previous === undefined) delete process.env.OPENCODE_EXTERNAL_AGENTS
+          else process.env.OPENCODE_EXTERNAL_AGENTS = previous
+        }),
+      )
+      yield* Effect.promise(async () => {
+        await writeFile(binary, `#!/usr/bin/env bun
+const args = process.argv.slice(2)
+// This fixture speaks only exec JSONL. Refuse history RPC without waiting for EOF.
+if (args[0] === "app-server") process.exit(1)
+const input = await Bun.stdin.text()
+const seeded = input.includes("Reference history from an independent fork")
+const id = seeded ? crypto.randomUUID() : args.includes("resume") ? args.at(-2) : "018f46a1-e696-7675-85b2-f3940ecca706"
+const resumed = args.includes("resume") && args.includes(id)
+console.log(JSON.stringify({ type: "thread.started", thread_id: id }))
+if (input.endsWith("fail after bind")) process.exit(1)
+console.log(JSON.stringify({ type: "item.completed", item: { id: "reply", type: "agent_message", text: seeded ? "seeded" : resumed ? "resumed" : "first" } }))
+console.log(JSON.stringify({ type: "turn.completed" }))
+`)
+        await chmod(binary, 0o700)
+      })
+      const createCli = () => call(instance, "/session", { method: "POST", body: { title: "CLI", channel: { kind: "cli", advisor: "codex" } } })
+      const created = yield* createCli()
+      expect(created.status).toBe(200)
+      expect(created.body.parentID).toBeUndefined()
+      expect(created.body.external).toBeUndefined()
+      const id = created.body.id
+      expect((yield* call(instance, `/session/${id}/channel`)).body.sessionImport).toBe(false)
+      const first = yield* prompt(instance, id, [textPart("first turn")])
+      expect(first.status).toBe(200)
+      expect(textOf(first.body)).toBe("first")
+      const channel = (yield* call(instance, `/session/${id}`)).body.channel
+      expect(channel).toMatchObject({ kind: "cli", advisor: "codex", cliSessionID: "018f46a1-e696-7675-85b2-f3940ecca706" })
+      expect(channel.acpSessionID).toBeUndefined()
+      expect(textOf((yield* prompt(instance, id, [textPart("second turn")])).body)).toBe("resumed")
+      const other = yield* createCli()
+      expect((yield* prompt(instance, other.body.id, [textPart("collision")])).status).not.toBe(200)
+      expect((yield* call(instance, `/session/${other.body.id}`)).body.channel.cliSessionID).toBeUndefined()
+      expect((yield* messages(instance, id)).map(textOf)).toEqual(["first turn", "first", "second turn", "resumed"])
+      const makeBranch = (requestID: string) => Effect.gen(function* () {
+        const request = { requestID, strategy: "context-seed", target: { backend: "cli", advisor: "codex" }, anchor: {kind: "end", basis: "local-snapshot"} }
+        const preview = yield* call(instance, `/session/${id}/fork-preview`, {method: "POST", body: request})
+        expect(preview.status).toBe(200)
+        const branch = yield* call(instance, `/session/${id}/fork`, {method: "POST", body: {...request, expectedSnapshot:preview.body.snapshot, seedConsent:{previewHash:preview.body.previewHash,acceptOmissions:true}}})
+        expect(branch.status).toBe(200)
+        expect(branch.body.channel).toEqual({kind:"cli",advisor:"codex"})
+        return branch.body.id
+      })
+      const branch = yield* makeBranch("cli-seed-success")
+      expect(textOf((yield* prompt(instance, branch, [textPart("branch first")])).body)).toBe("seeded")
+      expect(textOf((yield* prompt(instance, branch, [textPart("branch next")])).body)).toBe("resumed")
+      expect(SessionLineage.byTarget(branch)?.seed?.delivery).toBe("admitted")
+      expect((yield* call(instance, `/session/${branch}`)).body.channel.cliSessionID).not.toBe(channel.cliSessionID)
+      const uncertain = yield* makeBranch("cli-seed-failure")
+      expect((yield* prompt(instance, uncertain, [textPart("fail after bind")])).status).not.toBe(200)
+      expect(SessionLineage.byTarget(uncertain)?.seed?.delivery).toBe("unknown")
+      expect((yield* prompt(instance, uncertain, [textPart("retry")])).status).toBe(409)
+    }), { config },
+  )
   it.instance(
     "reports authentication required before the ACP session starts",
     () =>

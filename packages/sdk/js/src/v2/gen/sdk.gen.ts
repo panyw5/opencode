@@ -5532,9 +5532,9 @@ export class Session2 extends HeyApiClient {
             kind: "end"
             basis: "local-snapshot" | "agent-tail"
           }
-      strategy?: "native-copy" | "acp-native" | "context-seed"
+      strategy?: "native-copy" | "acp-native" | "cli-native" | "context-seed"
       target?: {
-        backend: "native" | "acp"
+        backend: "native" | "acp" | "cli"
         advisor?:
           | "codex"
           | "claude"
@@ -6644,9 +6644,9 @@ export class Session2 extends HeyApiClient {
             kind: "end"
             basis: "local-snapshot" | "agent-tail"
           }
-      strategy?: "native-copy" | "acp-native" | "context-seed"
+      strategy?: "native-copy" | "acp-native" | "cli-native" | "context-seed"
       target?: {
-        backend: "native" | "acp"
+        backend: "native" | "acp" | "cli"
         advisor?:
           | "codex"
           | "claude"

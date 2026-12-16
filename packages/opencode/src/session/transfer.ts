@@ -1,10 +1,8 @@
 import path from "node:path"
-import { Slug } from "@opencode-ai/core/util/slug"
 import { Path } from "@opencode-ai/core/util/path"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
-import { SessionMessage } from "@opencode-ai/core/session-message"
 import * as Log from "@opencode-ai/core/util/log"
-import { and, asc, eq, isNotNull, or, sql } from "drizzle-orm"
+import { and, eq, isNotNull, or, sql } from "drizzle-orm"
 import { Context, Effect, Layer, Schema } from "effect"
 import { BackgroundJob } from "@/background/job"
 import { BackgroundShell } from "@/background/shell"
@@ -25,30 +23,17 @@ import { Database, type TxOrDb } from "@/storage/db"
 import { Storage, NotFoundError } from "@/storage/storage"
 import { EventSequenceTable } from "@/sync/event.sql"
 import { CodeModeInstructionTable } from "./code-mode-state.sql"
-import { SessionContentSearch } from "./content-search"
 import { SessionHistory } from "./history"
 import { InstructionSnapshotTable } from "./instruction-state.sql"
 import { SessionRunState } from "./run-state"
-import { MessageID, PartID, SessionID } from "./schema"
+import { SessionID } from "./schema"
 import { Session } from "./session"
 import { SessionStatus } from "./status"
 import { SessionSummary } from "./summary"
 import { SessionFork } from "./fork"
 import { SessionLineage } from "./lineage"
-import { clone } from "./fork-history"
-import { mirror } from "./fork-mirror"
-import { CodeModeState } from "./code-mode-state"
-import { SessionInstructionState } from "./instruction-state"
-import type { MessageV2 } from "./message-v2"
-import {
-  MessageTable,
-  PartTable,
-  SessionContextEpochTable,
-  SessionInputTable,
-  SessionMessageTable,
-  SessionTable,
-  TodoTable,
-} from "./session.sql"
+import { ForkError } from "./fork-schema"
+import { PartTable, SessionContextEpochTable, SessionInputTable, SessionTable, TodoTable } from "./session.sql"
 
 export const Payload = Schema.Struct({
   targetDirectory: Schema.String,
@@ -95,21 +80,6 @@ function sourceRow(db: TxOrDb, id: SessionID, source: InstanceContext) {
 function restriction(db: TxOrDb, row: typeof SessionTable.$inferSelect, mode: Input["mode"]) {
   const id = row.id
   SessionLineage.assertNoPendingSeed(id)
-  if (mode === "copy") {
-    const messages = db
-      .select()
-      .from(MessageTable)
-      .where(eq(MessageTable.session_id, id))
-      .orderBy(asc(MessageTable.time_created), asc(MessageTable.id))
-      .all()
-    if (!messages.length && db.select().from(SessionMessageTable).where(eq(SessionMessageTable.session_id, id)).get())
-      return "V2-only history requires an explicit context-seed fork before copying."
-    if (
-      messages.at(-1)?.data.role === "user" ||
-      messages.some((m) => m.data.role === "assistant" && !m.data.time.completed)
-    )
-      return "Finish the current turn before copying this session."
-  }
   if (
     row.workspace_id ||
     db
@@ -150,37 +120,6 @@ function restriction(db: TxOrDb, row: typeof SessionTable.$inferSelect, mode: In
   if (db.select({ id: SessionInputTable.id }).from(SessionInputTable).where(eq(SessionInputTable.session_id, id)).get())
     return "Finish or clear the session's queued inputs before transferring it."
   return undefined
-}
-
-function copyHistory(db: TxOrDb, source: SessionID, target: SessionID, info: Session.Info) {
-  const messages = db
-    .select()
-    .from(MessageTable)
-    .where(eq(MessageTable.session_id, source))
-    .orderBy(asc(MessageTable.time_created), asc(MessageTable.id))
-    .all()
-  const parts = db.select().from(PartTable).where(eq(PartTable.session_id, source)).orderBy(asc(PartTable.id)).all()
-  const history: MessageV2.WithParts[] = messages.map((m) => ({
-    info: { ...m.data, id: m.id, sessionID: source },
-    parts: parts
-      .filter((p) => p.message_id === m.id)
-      .map((p) => ({ ...p.data, id: p.id, sessionID: source, messageID: m.id }) as MessageV2.Part),
-  }))
-  const frozen = SessionFork.resolve(history, { kind: "end", basis: "local-snapshot" }, info)
-  const copied = clone(frozen, target)
-  for (const message of copied.messages) {
-    const { id, sessionID, ...data } = message.info
-    db.insert(MessageTable).values({ id, session_id: sessionID, time_created: data.time.created, data }).run()
-    for (const part of message.parts) {
-      const { id, messageID, sessionID, ...data } = part
-      db.insert(PartTable).values({ id, session_id: sessionID, message_id: messageID, data }).run()
-      if (part.type === "text") SessionContentSearch.insertNew(db, part)
-    }
-  }
-  mirror(target, copied.messages)
-  CodeModeState.copy(source, target, copied.ids)
-  SessionInstructionState.copy(source, target, copied.ids)
-  return frozen
 }
 
 export const layer = Layer.effect(
@@ -236,96 +175,90 @@ export const layer = Layer.effect(
             )
               return yield* new Session.BusyError({ sessionID: id })
 
-            const result = yield* Effect.sync(() =>
-              Database.transaction(
-                (db) => {
-                  const row = sourceRow(db, id, source)
-                  if (row instanceof NotFoundError) return row
-                  const reason = restriction(db, row, input.mode)
-                  if (reason) return new Unsupported({ message: reason })
-                  const location = ProjectLocation.getByDirectory(directory)
-                  if (
-                    !location ||
-                    location.lifecycle.state !== "available" ||
-                    location.projectID === source.project.id ||
-                    location.projectID === ProjectID.global
-                  )
-                    return invalidTarget()
-                  const project = db.select().from(ProjectTable).where(eq(ProjectTable.id, location.projectID)).get()
-                  if (!project || project.visibility !== "user" || project.project_kind) return invalidTarget()
+            const result = yield* Effect.sync(() => {
+              try {
+                return Database.transaction(
+                  (db) => {
+                    const row = sourceRow(db, id, source)
+                    if (row instanceof NotFoundError) return row
+                    const reason = restriction(db, row, input.mode)
+                    if (reason) return new Unsupported({ message: reason })
+                    const location = ProjectLocation.getByDirectory(directory)
+                    if (
+                      !location ||
+                      location.lifecycle.state !== "available" ||
+                      location.projectID === source.project.id ||
+                      location.projectID === ProjectID.global
+                    )
+                      return invalidTarget()
+                    const project = db.select().from(ProjectTable).where(eq(ProjectTable.id, location.projectID)).get()
+                    if (!project || project.visibility !== "user" || project.project_kind) return invalidTarget()
 
-                  const targetDirectory = Path.logical(location.directory, localPathContext)
-                  const target: InstanceContext = {
-                    directory: targetDirectory,
-                    directoryKey: identity(targetDirectory),
-                    nativeDirectory: Path.native(targetDirectory, localPathContext),
-                    worktree: targetDirectory,
-                    project: Project.fromRow(project),
-                    location,
-                  }
-                  const binding = {
-                    project_id: project.id,
-                    location_id: location.id,
-                    directory: target.directory,
-                    path: "",
-                    workspace_id: null,
-                    metadata: localTransferMetadata,
-                    share_url: null,
-                    revert: null,
-                    permission: null,
-                    agent: null,
-                    model: null,
-                    mounted_task_id: null,
-                    inject_task_context: true,
-                    task_context_inject: null,
-                    time_compacting: null,
-                    summary_additions: null,
-                    summary_deletions: null,
-                    summary_files: null,
-                    summary_diffs: null,
-                  }
-                  if (input.mode === "move") {
-                    db.update(SessionTable)
-                      .set({ ...binding, time_updated: row.time_updated })
-                      .where(eq(SessionTable.id, id))
-                      .run()
-                    db.update(PartTable)
-                      .set({ data: sqlHistoricalPatch, time_updated: PartTable.time_updated })
-                      .where(and(eq(PartTable.session_id, id), isPatch))
-                      .run()
-                    db.delete(TodoTable).where(eq(TodoTable.session_id, id)).run()
-                    db.delete(InstructionSnapshotTable).where(eq(InstructionSnapshotTable.session_id, id)).run()
-                    db.delete(CodeModeInstructionTable).where(eq(CodeModeInstructionTable.session_id, id)).run()
-                    db.delete(SessionContextEpochTable).where(eq(SessionContextEpochTable.session_id, id)).run()
-                    SessionLineage.relocate(db, id, {
+                    const targetDirectory = Path.logical(location.directory, localPathContext)
+                    const target: InstanceContext = {
+                      directory: targetDirectory,
+                      directoryKey: identity(targetDirectory),
+                      nativeDirectory: Path.native(targetDirectory, localPathContext),
+                      worktree: targetDirectory,
+                      project: Project.fromRow(project),
+                      location,
+                    }
+                    const binding = {
+                      project_id: project.id,
+                      location_id: location.id,
+                      directory: target.directory,
+                      path: "",
+                      workspace_id: null,
+                      metadata: localTransferMetadata,
+                      share_url: null,
+                      revert: null,
+                      permission: null,
+                      agent: null,
+                      model: null,
+                      mounted_task_id: null,
+                      inject_task_context: true,
+                      task_context_inject: null,
+                      time_compacting: null,
+                      summary_additions: null,
+                      summary_deletions: null,
+                      summary_files: null,
+                      summary_diffs: null,
+                    }
+                    if (input.mode === "move") {
+                      db.update(SessionTable)
+                        .set({ ...binding, time_updated: row.time_updated })
+                        .where(eq(SessionTable.id, id))
+                        .run()
+                      db.update(PartTable)
+                        .set({ data: sqlHistoricalPatch, time_updated: PartTable.time_updated })
+                        .where(and(eq(PartTable.session_id, id), isPatch))
+                        .run()
+                      db.delete(TodoTable).where(eq(TodoTable.session_id, id)).run()
+                      db.delete(InstructionSnapshotTable).where(eq(InstructionSnapshotTable.session_id, id)).run()
+                      db.delete(CodeModeInstructionTable).where(eq(CodeModeInstructionTable.session_id, id)).run()
+                      db.delete(SessionContextEpochTable).where(eq(SessionContextEpochTable.session_id, id)).run()
+                      SessionLineage.relocate(db, id, {
+                        projectID: project.id,
+                        locationID: location.id,
+                        directory: target.directory,
+                      })
+                      return { before: Session.fromRow(row), info: Session.fromRow({ ...row, ...binding }), target }
+                    }
+                    const info = SessionFork.transferCopy(db, row, {
                       projectID: project.id,
                       locationID: location.id,
                       directory: target.directory,
+                      path: "",
                     })
-                    return { before: Session.fromRow(row), info: Session.fromRow({ ...row, ...binding }), target }
-                  }
-                  const copy = {
-                    ...row,
-                    ...binding,
-                    id: SessionID.descending(),
-                    slug: Slug.create(),
-                    time_favorited: null,
-                    cost: 0,
-                    tokens_input: 0,
-                    tokens_output: 0,
-                    tokens_reasoning: 0,
-                    tokens_cache_read: 0,
-                    tokens_cache_write: 0,
-                    time_archived: null,
-                  }
-                  db.insert(SessionTable).values(copy).run()
-                  const messages = copyHistory(db, id, copy.id, Session.fromRow(row))
-                  SessionFork.recordTransferCopy(db, Session.fromRow(row), Session.fromRow(copy), messages)
-                  return { info: Session.fromRow(copy), target }
-                },
-                { behavior: "immediate", operation: "session transfer" },
-              ),
-            )
+                    return { info, target }
+                  },
+                  { behavior: "immediate", operation: "session transfer" },
+                )
+              } catch (error) {
+                if (error instanceof ForkError) return new Unsupported({ message: error.message })
+                throw error
+              }
+            })
             if (result instanceof Error) return yield* result
             log.info("transfer committed", {
               sourceSessionID: id,

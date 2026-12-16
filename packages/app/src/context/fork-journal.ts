@@ -1,4 +1,5 @@
 import type { Accessor } from "solid-js"
+import { createStore } from "solid-js/store"
 import type { SetStoreFunction, Store } from "solid-js/store"
 import type { FrozenForkRequest } from "@/components/session-graph/fork-state"
 
@@ -11,9 +12,16 @@ export function createForkJournal(
   set: SetStoreFunction<ForkJournalState>,
   ready: Accessor<boolean>,
 ) {
+  const [running, setRunning] = createStore<Record<string, boolean | undefined>>({})
   return {
     state,
     ready,
+    running,
+    claim(key: string) {
+      if (running[key]) return
+      setRunning(key, true)
+      return () => setRunning(key, undefined)
+    },
     begin(key: string, request: FrozenForkRequest) {
       if (!ready() || state.entries[key]) return false
       set("entries", key, { request })

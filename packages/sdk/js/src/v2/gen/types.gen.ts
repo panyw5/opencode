@@ -996,9 +996,9 @@ export type SessionFork = {
     workspaceID?: string
     directory: string
   }
-  sourceKind: "native" | "subagent" | "acp" | "consultation" | "v2"
+  sourceKind: "native" | "subagent" | "acp" | "cli" | "consultation" | "v2"
   targetBackend: {
-    backend: "native" | "acp"
+    backend: "native" | "acp" | "cli"
     advisor?:
       | "codex"
       | "claude"
@@ -1014,7 +1014,7 @@ export type SessionFork = {
     model?: string
     mode?: string
   }
-  strategy: "native-copy" | "acp-native" | "context-seed"
+  strategy: "native-copy" | "acp-native" | "cli-native" | "context-seed"
   origin: "fork" | "transfer-copy"
   requestedAnchor:
     | {
@@ -1029,7 +1029,7 @@ export type SessionFork = {
       }
   resolvedAnchor: {
     store: "legacy" | "v2" | "remote"
-    cutoffID: string
+    cutoffID: string | null
     count: number
     digest: string
     precision: "exact-local" | "agent-tail"
@@ -1077,11 +1077,12 @@ export type ExternalSession = {
 }
 
 export type SessionChannel = {
-  kind: "acp"
+  kind: "acp" | "cli"
   advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
   model?: string
   mode?: string
   acpSessionID?: string
+  cliSessionID?: string
 }
 
 export type PermissionAction = "allow" | "deny" | "ask"
@@ -2978,7 +2979,7 @@ export type ProviderAuthError1 = {
 
 export type SessionForkCapabilities = {
   strategies: Array<{
-    strategy: "native-copy" | "acp-native" | "context-seed"
+    strategy: "native-copy" | "acp-native" | "cli-native" | "context-seed"
     availability: "available" | "unavailable" | "check-required"
     anchors: Array<"before" | "after" | "local-snapshot" | "agent-tail">
     reason?: string
@@ -2990,7 +2991,7 @@ export type SessionForkCapabilities = {
 
 export type SessionGraphNode = {
   id: string
-  kind: "native" | "subagent" | "acp" | "consultation" | "v2" | "unknown"
+  kind: "native" | "subagent" | "acp" | "cli" | "consultation" | "v2" | "unknown"
   access: "live" | "deleted" | "missing" | "restricted"
   title?: string
   projectID?: string
@@ -3017,7 +3018,7 @@ export type SessionGraphEdge = {
   source: string
   target: string
   type: "fork" | "subagent" | "consultation"
-  strategy?: "native-copy" | "acp-native" | "context-seed"
+  strategy?: "native-copy" | "acp-native" | "cli-native" | "context-seed"
   anchor?:
     | {
         kind: "message"
@@ -3031,7 +3032,7 @@ export type SessionGraphEdge = {
       }
   resolvedAnchor?: {
     store: "legacy" | "v2" | "remote"
-    cutoffID: string
+    cutoffID: string | null
     count: number
     digest: string
     precision: "exact-local" | "agent-tail"
@@ -3411,9 +3412,9 @@ export type SessionFork1 = {
     workspaceID?: string
     directory: string
   }
-  sourceKind: "native" | "subagent" | "acp" | "consultation" | "v2"
+  sourceKind: "native" | "subagent" | "acp" | "cli" | "consultation" | "v2"
   targetBackend: {
-    backend: "native" | "acp"
+    backend: "native" | "acp" | "cli"
     advisor?:
       | "codex"
       | "claude"
@@ -3429,7 +3430,7 @@ export type SessionFork1 = {
     model?: string
     mode?: string
   }
-  strategy: "native-copy" | "acp-native" | "context-seed"
+  strategy: "native-copy" | "acp-native" | "cli-native" | "context-seed"
   origin: "fork" | "transfer-copy"
   requestedAnchor:
     | {
@@ -3444,7 +3445,7 @@ export type SessionFork1 = {
       }
   resolvedAnchor: {
     store: "legacy" | "v2" | "remote"
-    cutoffID: string
+    cutoffID: string | null
     count: number
     digest: string
     precision: "exact-local" | "agent-tail"
@@ -11277,9 +11278,9 @@ export type SessionForkPreviewData = {
           kind: "end"
           basis: "local-snapshot" | "agent-tail"
         }
-    strategy: "native-copy" | "acp-native" | "context-seed"
+    strategy: "native-copy" | "acp-native" | "cli-native" | "context-seed"
     target: {
-      backend: "native" | "acp"
+      backend: "native" | "acp" | "cli"
       advisor?:
         | "codex"
         | "claude"
@@ -12516,9 +12517,9 @@ export type SessionForkData = {
           kind: "end"
           basis: "local-snapshot" | "agent-tail"
         }
-    strategy?: "native-copy" | "acp-native" | "context-seed"
+    strategy?: "native-copy" | "acp-native" | "cli-native" | "context-seed"
     target?: {
-      backend: "native" | "acp"
+      backend: "native" | "acp" | "cli"
       advisor?:
         | "codex"
         | "claude"

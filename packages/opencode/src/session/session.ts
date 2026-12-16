@@ -33,6 +33,7 @@ import { Storage } from "@/storage/storage"
 import * as Log from "@opencode-ai/core/util/log"
 import { MessageV2 } from "./message-v2"
 import { SessionFork } from "./fork"
+import { nativeCutKey } from "@/agent-backend/native-cuts"
 import type { ForkID, Request as ForkRequest } from "./fork-schema"
 import type { Preview as ForkPreview } from "./graph-schema"
 import { SessionHistory } from "./history"
@@ -59,6 +60,7 @@ import { NonNegativeInt, optionalOmitUndefined } from "@opencode-ai/core/schema"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { ExternalSession } from "./external-schema"
 import { SessionChannel } from "./channel-schema"
+import { setCliGrant, validateChannel } from "@/agent-backend/cli-identity"
 
 const log = Log.create({ service: "session" })
 
@@ -701,6 +703,18 @@ export const layer: Layer.Layer<
     const status = yield* SessionStatus.Service
     const lineage = yield* SessionLineage.Service
 
+    function verifyReplay(current: Info, directory: string, projectID: Info["projectID"], channel?: SessionChannel) {
+      if (current.channel?.kind !== "cli" && channel?.kind !== "cli") return current
+      if (
+        current.directory !== directory ||
+        current.projectID !== projectID ||
+        current.channel?.kind !== channel?.kind ||
+        current.channel?.advisor !== channel?.advisor ||
+        (current.channel?.mode ?? "restricted") !== (channel?.mode ?? "restricted")
+      ) throw new Error("Session ID belongs to a different channel or project")
+      return current
+    }
+
     const createNext = Effect.fn("Session.createNext")(function* (input: {
       id?: SessionID
       external?: ExternalSession
@@ -715,6 +729,8 @@ export const layer: Layer.Layer<
       permission?: Permission.Ruleset
       archived?: boolean
     }) {
+      if (input.channel) validateChannel(input.channel, true)
+      if (input.channel?.kind === "cli" && (input.parentID || input.external)) throw new Error("CLI channels require an independent session")
       const ctx = yield* InstanceState.context
       const now = Date.now()
       const result: Info = {
@@ -743,6 +759,7 @@ export const layer: Layer.Layer<
           archived: input.archived ? now : undefined,
         },
       }
+      const grant = result.channel?.kind === "cli" && result.channel.mode ? setCliGrant(result, storage) : undefined
       log.info("created", result)
 
       const created = yield* Effect.exit(sync.run(Event.Created, { sessionID: result.id, info: result }))
@@ -756,11 +773,17 @@ export const layer: Layer.Layer<
           const existing = yield* db((d) => d.select().from(SessionTable).where(eq(SessionTable.id, result.id)).get())
           if (existing) {
             log.info("create.idempotent-race", { sessionID: result.id })
-            return fromRow({ ...existing, location_id: existing.location_id ?? ctx.location.id })
+            return verifyReplay(
+              fromRow({ ...existing, location_id: existing.location_id ?? ctx.location.id }),
+              input.directory,
+              ctx.project.id,
+              input.channel,
+            )
           }
         }
         return yield* Effect.failCause(created.cause)
       }
+      if (grant) yield* grant
       yield* db((database) =>
         database
           .update(SessionTable)
@@ -853,6 +876,14 @@ export const layer: Layer.Layer<
 
         yield* sync.run(Event.Deleted, { sessionID, info: session }, { publish: hasInstance })
         yield* sync.remove(sessionID)
+        if (session.channel?.kind === "cli") yield* storage.remove(["cli-binding", sessionID]).pipe(Effect.ignore)
+        if (session.channel?.kind === "cli") {
+          yield* storage.remove(["cli-tail", sessionID]).pipe(Effect.ignore)
+          yield* storage.remove(["cli-grant", sessionID]).pipe(Effect.ignore)
+          yield* storage.remove(["cli-fork", sessionID]).pipe(Effect.ignore)
+        }
+        if (session.channel?.cliSessionID || session.channel?.acpSessionID)
+          yield* storage.remove(nativeCutKey(session)).pipe(Effect.ignore)
         yield* Effect.promise(() => removeSessionArtifacts(sessionID)).pipe(Effect.ignore)
       } catch (e) {
         log.error(e)
@@ -993,8 +1024,9 @@ export const layer: Layer.Layer<
         // the session it already made instead of failing on the unique key.
         const existing = yield* db((d) => d.select().from(SessionTable).where(eq(SessionTable.id, id)).get())
         if (existing) {
+          const current = verifyReplay(fromRow(existing), ctx.directory, ctx.project.id, input.channel)
           log.info("create.idempotent-replay", { sessionID: id })
-          return fromRow(existing)
+          return current
         }
       }
       return yield* createNext({
@@ -1014,14 +1046,14 @@ export const layer: Layer.Layer<
     })
 
     const fork: Interface["fork"] = (input) =>
-      SessionFork.execute({ get, messages, updateMessage, updatePart, setTitle, setChannel }, input).pipe(
+      SessionFork.execute(forkPorts(), input).pipe(
         Effect.provideService(SessionHistory.Service, history),
         Effect.provideService(SessionStatus.Service, status),
         Effect.provideService(SessionLineage.Service, lineage),
         Effect.provideService(SyncEvent.Service, sync),
       )
 
-    const forkPorts = () => ({ get, messages, updateMessage, updatePart, setTitle, setChannel })
+    const forkPorts = () => ({ get, messages, updateMessage, updatePart, setTitle, setChannel, storage })
     const forkContext = <A, E>(
       effect: Effect.Effect<
         A,

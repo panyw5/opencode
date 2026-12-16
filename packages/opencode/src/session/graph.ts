@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import { realpathSync } from "node:fs"
+import { forksOnFirstInput, supportsCliHistory } from "@opencode-ai/util/cli-capabilities"
 import { toLogicalPath } from "@opencode-ai/core/util/path"
 import { Effect } from "effect"
 import { sql, eq, and, inArray, or } from "drizzle-orm"
@@ -50,6 +51,7 @@ export const currentScope = (query: Pick<Query, "scope" | "projectID" | "locatio
   })
 
 type Light = {
+  advisor: string | null
   id: SessionID
   title: string
   projectID: Scope["projectID"]
@@ -60,6 +62,7 @@ type Light = {
   kind: Graph.Node["kind"]
 }
 const light = {
+  advisor: sql<string | null>`json_extract(${SessionTable.metadata}, '$.channel.advisor')`,
   id: SessionTable.id,
   title: SessionTable.title,
   projectID: SessionTable.project_id,
@@ -69,6 +72,7 @@ const light = {
   archived: SessionTable.time_archived,
   kind: sql<Graph.Node["kind"]>`CASE
     WHEN json_extract(${SessionTable.metadata}, '$.external') IS NOT NULL THEN 'consultation'
+    WHEN json_extract(${SessionTable.metadata}, '$.channel.kind') = 'cli' THEN 'cli'
     WHEN json_extract(${SessionTable.metadata}, '$.channel') IS NOT NULL THEN 'acp'
     WHEN ${SessionTable.parent_id} IS NOT NULL THEN 'subagent'
     WHEN NOT EXISTS (SELECT 1 FROM message AS gm WHERE gm.session_id = "session"."id")
@@ -76,7 +80,7 @@ const light = {
     ELSE 'native' END`,
 }
 
-export function capabilities(kind: Graph.Node["kind"], blocked?: string): Graph.Capabilities {
+export function capabilities(kind: Graph.Node["kind"], blocked?: string, advisor?: string | null): Graph.Capabilities {
   const local = ["before", "after", "local-snapshot"] as const
   return {
     strategies: [
@@ -91,8 +95,15 @@ export function capabilities(kind: Graph.Node["kind"], blocked?: string): Graph.
       {
         strategy: "acp-native",
         availability: !blocked && kind === "acp" ? "check-required" : "unavailable",
-        anchors: ["agent-tail"],
+        anchors: [...local, "agent-tail"],
         reason: blocked ?? (kind === "acp" ? "NEGOTIATION_REQUIRED" : "NOT_ACP_CHANNEL"),
+        restart: "check-required",
+      },
+      {
+        strategy: "cli-native",
+        availability: !blocked && kind === "cli" && supportsCliHistory(advisor) ? "check-required" : "unavailable",
+        anchors: local,
+        reason: blocked ?? (kind !== "cli" ? "NOT_CLI_CHANNEL" : forksOnFirstInput(advisor) ? "TAIL_FORK_ON_FIRST_INPUT" : "HISTORY_VALIDATION_REQUIRED"),
         restart: "check-required",
       },
       {
@@ -372,6 +383,7 @@ export function query(input: Query, scope: Scope, statuses = new Map<SessionID, 
         capabilities: capabilities(
           row?.kind ?? "unknown",
           access !== "live" ? access.toUpperCase() : fork && fork.status !== "ready" ? "FORK_NOT_READY" : undefined,
+          row?.advisor,
         ),
         unexpanded:
           access === "restricted"

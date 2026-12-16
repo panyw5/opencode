@@ -1,0 +1,174 @@
+[data-component="dialog"] [data-slot="dialog-container"] [data-slot="dialog-content"].fork-map-dialog {
+  height: 100%;
+  min-height: 0;
+  border-radius: 0;
+  border: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--background-stronger);
+  container-type: inline-size;
+
+  [data-slot="dialog-header"] {
+    position: absolute;
+    inset: 0;
+    padding: 0;
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  [data-slot="dialog-title-group"],
+  [data-slot="dialog-close-button"] {
+    position: absolute;
+    pointer-events: auto;
+    background: var(--surface-raised-stronger-non-alpha, var(--background-stronger));
+    border: 1px solid var(--border-base);
+    box-shadow: 0 4px 18px rgb(0 0 0 / 14%);
+  }
+
+  [data-slot="dialog-close-button"] {
+    top: 16px;
+    right: 16px;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+  }
+
+  [data-slot="dialog-title-group"] {
+    bottom: 22px;
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: calc(100% - 24px);
+    border-radius: 16px;
+    padding: 6px 8px 6px 16px;
+    white-space: nowrap;
+  }
+
+  [data-slot="dialog-title"] {
+    font-size: 14px;
+  }
+
+  [data-slot="dialog-title-group"]:has([data-collapsed="true"]) {
+    left: auto;
+    right: 20px;
+    transform: none;
+    padding: 4px;
+    border-radius: 13px;
+
+    [data-slot="dialog-title"] {
+      position: absolute;
+      clip-path: inset(50%);
+      width: 1px;
+      overflow: hidden;
+    }
+  }
+
+  @container (max-width: 440px) {
+    [data-slot="dialog-title-group"] {
+      padding: 5px;
+    }
+    [data-slot="dialog-title"] {
+      position: absolute;
+      clip-path: inset(50%);
+    }
+    .fork-tools {
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+  }
+}
+
+.fork-preview {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  overflow: auto;
+  overscroll-behavior: contain;
+  user-select: text;
+  cursor: auto;
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--border-base);
+  background: var(--surface-raised-stronger-non-alpha, var(--background-stronger));
+  color: var(--text-strong);
+  box-shadow: 0 8px 32px rgb(0 0 0 / 18%);
+  overflow-wrap: anywhere;
+}
+
+.session-graph-canvas.fork-map {
+  overflow: clip;
+  overscroll-behavior: contain;
+  min-height: 0;
+  user-select: none;
+  border-top: 1px solid var(--border-weak-base);
+}
+
+.fork-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.fork-tools output {
+  text-align: center;
+  min-width: 54px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-weak);
+}
+
+.fork-tools[data-collapsed="false"] [data-action="fork-toggle-tools"] {
+  margin-left: 4px;
+  color: var(--text-weak);
+}
+
+.fork-map-dialog .fork-tools button[data-variant="ghost"]:enabled {
+  border-radius: 8px;
+
+  &:hover,
+  &:focus-visible {
+    color: var(--text-strong);
+    background-color: color-mix(in srgb, var(--text-strong) 15%, transparent);
+  }
+
+  &:active {
+    background-color: color-mix(in srgb, var(--text-strong) 24%, transparent);
+  }
+}
+
+.fork-bubble {
+  position: absolute;
+  pointer-events: auto;
+  transform: translateX(-50%);
+  width: 254px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 13px;
+  text-align: left;
+  background: var(--surface-raised-stronger-non-alpha, var(--background-stronger));
+  color: var(--text-strong);
+  border: 1px solid var(--border-base);
+  border-radius: 14px;
+  cursor: pointer;
+}
+
+.fork-bubble[data-role="user"] {
+  background: color-mix(in srgb, var(--text-interactive-base) 7%, var(--background-stronger));
+}
+
+.fork-bubble[aria-current] {
+  outline: 2px solid var(--text-interactive-base);
+  outline-offset: 3px;
+}
+
+.fork-bubble:enabled:hover,
+.fork-bubble:focus-visible {
+  outline: 2px solid var(--text-interactive-base);
+  outline-offset: 1px;
+}
+
+.fork-bubble:disabled {
+  cursor: default;
+  color: var(--text-weak);
+}

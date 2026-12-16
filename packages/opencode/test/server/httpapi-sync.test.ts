@@ -11,6 +11,7 @@ import { Database, eq } from "@/storage/db"
 import { EventTable, EventSequenceTable } from "@/sync/event.sql"
 import { WorkspaceTable } from "@/control-plane/workspace.sql"
 import { WorkspaceID } from "@/control-plane/schema"
+import { createOpencodeClient } from "@opencode-ai/sdk/v2"
 import * as Log from "@opencode-ai/core/util/log"
 import { resetDatabase } from "../fixture/db"
 import { disposeAllInstances, TestInstance } from "../fixture/fixture"
@@ -34,6 +35,86 @@ afterEach(async () => {
 })
 
 describe("sync HttpApi", () => {
+  it.instance(
+    "generated SDK carries checked heads through read-only graph queries and rejects a consumed receipt",
+    () =>
+      Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const sync = yield* SyncEvent.Service
+        const tmp = yield* TestInstance
+        const workspace = WorkspaceID.ascending()
+        const chat = yield* sessions.create({ title: "SDK handoff", workspaceID: workspace })
+        yield* sync.claim(chat.id, workspace)
+        Database.use((db) =>
+          db
+            .insert(WorkspaceTable)
+            .values({
+              id: workspace,
+              project_id: chat.projectID,
+              type: "worktree",
+              name: "sdk",
+              directory: tmp.directory,
+            })
+            .run(),
+        )
+        const sdk = createOpencodeClient({
+          baseUrl: "http://test",
+          directory: tmp.directory,
+          fetch: ((req: Request) => app().fetch(req)) as unknown as typeof fetch,
+        })
+        const capabilities = yield* Effect.promise(() => sdk.sync.capabilities({ workspace }))
+        expect(capabilities.data).toMatchObject({ workspaceID: workspace, workspaceHandoff: "checked-head-v1" })
+        const rows = Database.use((db) =>
+          db.select().from(EventTable).where(eq(EventTable.aggregate_id, chat.id)).all(),
+        )
+        const events = rows.map((row) => ({
+          id: row.id!,
+          aggregateID: row.aggregate_id,
+          seq: row.seq,
+          type: row.type,
+          data: row.data,
+        }))
+        const imported = yield* Effect.promise(() =>
+          sdk.sync.replay({
+            workspace,
+            body_directory: tmp.directory,
+            workspaceImport: true,
+            expectedWorkspace: workspace,
+            events,
+          }),
+        )
+        expect(imported.response.status).toBe(200)
+        const head = { seq: events.at(-1)!.seq, id: events.at(-1)!.id }
+        expect(imported.data).toMatchObject({ sessionID: chat.id, verified: true, workspaceID: workspace, head })
+        const state = () =>
+          Database.use((db) => ({
+            sequence: db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, chat.id)).get(),
+            events: db.select().from(EventTable).where(eq(EventTable.aggregate_id, chat.id)).all(),
+          }))
+        const verified = state()
+        const graph = yield* Effect.promise(() => sdk.session.graph({ workspace, focus: chat.id }))
+        expect(graph.response.status).toBe(200)
+        expect(graph.data?.nodes.find((node) => node.id === chat.id)).toMatchObject({ access: "live" })
+        yield* Effect.promise(() => sdk.sync.capabilities({ workspace }))
+        expect(state()).toEqual(verified)
+        const accepted = yield* Effect.promise(() =>
+          sdk.sync.steal({ sessionID: chat.id, workspace, expectedWorkspace: workspace, head }),
+        )
+        expect(accepted.response.status).toBe(200)
+        expect(accepted.data).toEqual({ sessionID: chat.id, workspaceID: workspace })
+        const committed = state()
+        expect(committed.sequence?.verified_import).toBeNull()
+        expect(committed.sequence?.seq).toBe(head.seq + 1)
+        expect(committed.events).toHaveLength(verified.events.length + 1)
+        const duplicate = yield* Effect.promise(() =>
+          sdk.sync.steal({ sessionID: chat.id, workspace, expectedWorkspace: workspace, head }),
+        )
+        expect(duplicate.response.status).toBe(409)
+        expect(duplicate.error).toMatchObject({ code: "SYNC_REPLAY_CONFLICT", aggregateID: chat.id })
+        expect(state()).toEqual(committed)
+      }),
+    { git: true, config: { formatter: false, lsp: false } },
+  )
   for (const mode of [
     "owner",
     "head",

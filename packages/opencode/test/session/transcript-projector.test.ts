@@ -8,22 +8,11 @@ import { MessageID, PartID } from "@/session/schema"
 import { ModelID, ProviderID } from "@/provider/schema"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { testEffect } from "../lib/effect"
-import { Bus } from "@/bus"
-import { Storage } from "@/storage/storage"
-import { SyncEvent } from "@/sync"
-import { RuntimeFlags } from "@/effect/runtime-flags"
-import { BackgroundJob } from "@/background/job"
 import { BackgroundShell } from "@/background/shell"
 
 const it = testEffect(
   Layer.mergeAll(
-    SessionNs.layer.pipe(
-      Layer.provide(Bus.layer),
-      Layer.provide(Storage.defaultLayer),
-      Layer.provide(SyncEvent.defaultLayer),
-      Layer.provide(RuntimeFlags.layer({ experimentalWorkspaces: false })),
-      Layer.provide(BackgroundJob.defaultLayer),
-    ),
+    SessionNs.defaultLayer,
     BackgroundShell.defaultLayer,
     CrossSpawnSpawner.defaultLayer,
   ),
@@ -44,6 +33,19 @@ const toolParts = (messages: MessageV2.WithParts[]) =>
   messages.flatMap((msg) => msg.parts.filter((part): part is MessageV2.ToolPart => part.type === "tool"))
 
 describe("transcript projector chunk closure", () => {
+  it.instance("keeps a rejected CLI tool as one failed part after the final answer", () =>
+    Effect.gen(function* () {
+      const session = yield* SessionNs.Service
+      const info = yield* session.create({channel:{kind:"cli", advisor:"claude"}})
+      const projector = makeTranscriptProjector({ sessions:session, statuses, session:info, agent:"claude", model:ref, initialText:"test" })
+      const event = {id:"cli-tool:write", kind:"tool_use", title:"Write"}
+      yield* projector.apply([{...event,status:"running"}])
+      yield* projector.apply([{...event,status:"error",text:"denied"},{id:"reply",kind:"message",text:"finished"}],true)
+      const parts = toolParts(yield* session.messages({sessionID:info.id}))
+      expect(parts).toHaveLength(1)
+      expect(parts[0].state).toMatchObject({status:"error",error:"denied"})
+    }),
+  )
   it.instance("stamps time.end on a reasoning chunk once a newer transcript item arrives", () =>
     Effect.gen(function* () {
       const session = yield* SessionNs.Service

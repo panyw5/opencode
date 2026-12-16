@@ -127,6 +127,8 @@ export function relocate(db: TxOrDb, id: SessionID, endpoint: Info["source"]) {
 
 export function assertReady(id: SessionID) {
   const fork = byTarget(id)
+  if (fork?.strategy === "cli-native" && fork.status === "ready" && fork.remoteOutcome === "unknown")
+    throw new ForkError({ code: "REMOTE_OUTCOME_UNKNOWN", message: "The first CLI fork input may have been delivered. Automatic resend is disabled.", forkID: fork.id })
   if (fork && (fork.status !== "ready" || fork.targetDeleted))
     throw new ForkError({ code: "FORK_NOT_READY", message: "Fork is not ready for input", forkID: fork.id })
 }
@@ -137,7 +139,7 @@ export function seedText(id: SessionID) {
   if (info.seed.delivery === "unknown")
     throw new ForkError({
       code: "SEED_DELIVERY_UNKNOWN",
-      message: "The first ACP input may have been delivered; do not resend automatically",
+      message: "The first external input may have been delivered; do not resend automatically",
       forkID: info.id,
     })
   const snapshot = Database.use((db) =>

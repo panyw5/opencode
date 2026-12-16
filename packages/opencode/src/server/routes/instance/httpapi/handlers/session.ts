@@ -19,6 +19,7 @@ import { MessageV2 } from "@/session/message-v2"
 import { SessionPrompt } from "@/session/prompt"
 import { SessionChannel } from "@/agent-backend/channel"
 import { AcpChannelError } from "@/agent-backend/channel-error"
+import { validateChannel } from "@/agent-backend/cli-identity"
 import { ChannelUpdateInput } from "@/session/channel-schema"
 import { setContextLocale } from "@/session/context-locale"
 import { parseUILocale, UI_LOCALE_HEADER } from "@opencode-ai/core/locale"
@@ -1146,6 +1147,14 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     })
 
     const create = Effect.fn("SessionHttpApi.create")(function* (ctx: { payload?: Session.CreateInput }) {
+      if (ctx.payload?.channel) {
+        try {
+          validateChannel(ctx.payload.channel, true)
+          if (ctx.payload.channel.kind === "cli" && ctx.payload.parentID) return yield* new HttpApiError.BadRequest({})
+        } catch {
+          return yield* new HttpApiError.BadRequest({})
+        }
+      }
       return yield* shareSvc.create(ctx.payload)
     })
 

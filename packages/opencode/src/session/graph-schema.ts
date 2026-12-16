@@ -21,7 +21,7 @@ export const Capabilities = Schema.Struct({
 export type Capabilities = typeof Capabilities.Type
 export const Node = Schema.Struct({
   id: SessionID,
-  kind: Schema.Literals(["native", "subagent", "acp", "consultation", "v2", "unknown"]),
+  kind: Schema.Literals(["native", "subagent", "acp", "cli", "consultation", "v2", "unknown"]),
   access: Schema.Literals(["live", "deleted", "missing", "restricted"]),
   title: Schema.optional(Schema.String),
   projectID: Schema.optional(ProjectID),

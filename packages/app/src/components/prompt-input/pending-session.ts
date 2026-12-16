@@ -4,7 +4,7 @@ import { createStore } from "solid-js/store"
 
 export type SessionCreationTarget = { directory: string; cwd?: string }
 export type SessionCreationInput = Readonly<{
-  channel?: Readonly<{ kind: "acp"; advisor: string; model?: string; mode?: string }>
+  channel?: Readonly<{ kind: "acp" | "cli"; advisor: string; model?: string; mode?: string }>
   projectTask?: Readonly<{ taskID: string; inject: boolean }>
   target: Readonly<SessionCreationTarget> | Readonly<{ newWorktreeAt: string }>
 }>

@@ -18,6 +18,7 @@ export const useSessionHashScroll = (input: {
   directory?: () => string
   messagesReady: () => boolean
   visibleUserMessages: () => UserMessage[]
+  assistantParent?: (id: string) => string | undefined
   messagePartsReady: (id: string) => boolean
   historyMore: () => boolean
   historyBusy: () => boolean
@@ -41,11 +42,16 @@ export const useSessionHashScroll = (input: {
   const viewportTarget = () => navigationState.viewportTarget
   const viewportIntent = () => navigationState.target
   const messageById = createMemo(() => new Map(input.visibleUserMessages().map((message) => [message.id, message])))
+  const targetTurn = createMemo(() => {
+    const id = navigationTargetId()
+    if (!id) return
+    return messageById().get(id) ?? messageById().get(input.assistantParent?.(id) ?? "")
+  })
   // Summary/SSE updates can cache a user message before any of its parts.
   // Metadata alone cannot supply the timeline anchor that a seek requires.
   const targetReady = createMemo(() => {
     const id = navigationTargetId()
-    return !!id && messageById().has(id) && input.messagePartsReady(id)
+    return !!id && !!targetTurn() && input.messagePartsReady(id)
   })
 
   const trace = (stage: string, id?: string, extra = "") => {
@@ -78,7 +84,7 @@ export const useSessionHashScroll = (input: {
       trace(
         `action-${action.kind}`,
         id,
-        `metadata=${!!id && messageById().has(id)} parts=${!!id && input.messagePartsReady(id)}`,
+        `metadata=${!!targetTurn()} parts=${!!id && input.messagePartsReady(id)}`,
       )
       if (action.kind === "unavailable") {
         fail(action.token, action.id, "history exhausted or message hidden")
@@ -120,7 +126,7 @@ export const useSessionHashScroll = (input: {
       // Seeking takes viewport ownership after history has been captured/merged;
       // no prepend anchor from an earlier loading phase may restore the old view.
       input.prepareNavigation?.(target)
-      if (target.kind === "message") setActive(messageById().get(target.id))
+      if (target.kind === "message") setActive(targetTurn())
     })
 
   const applyIntent = (target: MessageNavigationTarget, hash?: string) => {

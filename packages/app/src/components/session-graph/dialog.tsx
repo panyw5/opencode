@@ -330,11 +330,15 @@ export function DialogSessionGraph(
     dialog.close()
     navigate(href)
   }
-  const fork = (node: GraphNode) => {
-    if (!node.directory || node.access !== "live") return
+  let forkOpened = false
+  const fork = (node: GraphNode, automatic = false) => {
+    if (forkOpened || !node.directory || node.access !== "live") return
+    forkOpened = true
     save()
     const scope = graphNodeScope(requestScope(), node)
-    dialog.show(() => <DialogForkBranch {...scope} sessionID={node.id} />)
+    dialog.show(() => (
+      <DialogForkBranch {...scope} sessionID={node.id} automatic={automatic} onRefresh={() => void query.refresh()} />
+    ))
   }
   const jump = async (edge: GraphEdge) => {
     const source = model().nodes.find((node) => node.id === edge.source)
@@ -351,6 +355,7 @@ export function DialogSessionGraph(
         messageID={anchor.messageID}
         store={anchor.store as "legacy" | "v2"}
         side={edge.anchor?.kind === "message" ? edge.anchor.side : "after"}
+        onRefresh={() => void query.refresh()}
       />
     ))
   }
@@ -579,7 +584,7 @@ export function DialogSessionGraph(
             onChange={(event) => setState("kind", event.currentTarget.value)}
           >
             <option value="">{language.t("sessionGraph.filter.kind")}</option>
-            <For each={["native", "acp", "subagent", "consultation", "v2", "unknown"] as const}>
+            <For each={["native", "acp", "cli", "subagent", "consultation", "v2", "unknown"] as const}>
               {(kind) => <option value={kind}>{language.t(`sessionGraph.kind.${kind}`)}</option>}
             </For>
           </select>
@@ -693,6 +698,12 @@ export function DialogSessionGraph(
                     </Button>
                     <Button
                       variant="primary"
+                      disabled={node().access !== "live" || !node().directory}
+                      onClick={() => fork(node(), true)}
+                    >
+                      {language.t("sessionGraph.automatic")}
+                    </Button>
+                    <Button
                       disabled={
                         node().access !== "live" ||
                         !node().capabilities.strategies.some((capability) => capability.availability !== "unavailable")

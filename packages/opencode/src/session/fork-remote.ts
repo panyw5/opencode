@@ -17,6 +17,7 @@ const log = Log.create({ service: "session.fork.remote" })
 export const prepare = (input: {
   info: Info
   source: Session.Info
+  cut?: string
   change: (patch: Partial<Info>) => Effect.Effect<Info>
 }) =>
   Effect.gen(function* () {
@@ -70,6 +71,8 @@ export const prepare = (input: {
             () =>
               Effect.gen(function* () {
                 yield* Effect.promise((signal) => client.start(signal, { initializeOnly: true }))
+                if (!remoteID && input.cut && !client.supportsCut(advisor))
+                  throw new ForkError({ code: "ANCHOR_UNSUPPORTED", message: "This ACP version has no verified history extension" })
                 if (!client.capabilities?.loadSession)
                   throw new ForkError({
                     code: "RESTORE_UNSUPPORTED",
@@ -90,7 +93,7 @@ export const prepare = (input: {
                 const outcome = yield* Effect.exit(
                   Effect.promise((signal) =>
                     input.info.strategy === "acp-native"
-                      ? client.forkSession(input.source.channel!.acpSessionID!, signal)
+                      ? client.forkSession(input.source.channel!.acpSessionID!, signal, input.cut)
                       : client.createSession(signal),
                   ),
                 )
@@ -115,8 +118,8 @@ export const prepare = (input: {
                       .from(SessionTable)
                       .all()
                       .some((row) => {
-                        const channel = row.metadata?.channel as { advisor?: string; acpSessionID?: string } | undefined
-                        return channel?.advisor === advisor && channel.acpSessionID?.trim() === id
+                        const channel = row.metadata?.channel as { advisor?: string; acpSessionID?: string; cliSessionID?: string } | undefined
+                        return channel?.advisor === advisor && (channel.acpSessionID ?? channel.cliSessionID)?.trim() === id
                       }),
                   )
                 if (!id || id === input.source.channel?.acpSessionID?.trim() || collision) {

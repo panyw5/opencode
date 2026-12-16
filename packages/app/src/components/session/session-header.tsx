@@ -233,8 +233,7 @@ export function SessionHeader() {
                 <Tooltip value={language.t("sessionGraph.family")} placement="bottom">
                   <Button
                     variant="ghost"
-                    class="titlebar-icon h-8 px-2 gap-1"
-                    icon="fork"
+                    class="titlebar-icon shrink-0"
                     aria-label={language.t("sessionGraph.family")}
                     data-action="session-graph-family"
                     disabled={!params.id}
@@ -247,7 +246,7 @@ export function SessionHeader() {
                       ))
                     }}
                   >
-                    <span class="hidden sm:inline">{language.t("sessionGraph.title")}</span>
+                    <Icon name="fork" size="normal" />
                   </Button>
                 </Tooltip>
               </Show>

@@ -120,8 +120,10 @@ export function readyChannels(config?: {
 
 export function ChannelToggles(props: {
   options: Array<{ id: string; label: string }>
+  cli: string[]
+  kind?: "acp" | "cli"
   current?: string
-  onSelect: (advisor: string | undefined) => void
+  onSelect: (advisor: string | undefined, kind?: "acp" | "cli") => void
 }) {
   const language = useLanguage()
   const choices = createMemo(() => [{ id: "opencode", label: language.t("prompt.channel.native") }, ...props.options])
@@ -131,7 +133,8 @@ export function ChannelToggles(props: {
       <div data-slot="prompt-channels" class="flex flex-wrap items-center justify-center gap-2">
         <For each={choices()}>
           {(item) => {
-            const active = () => item.id === (props.current ?? "opencode")
+            const active = () => props.kind !== "cli" && item.id === (props.current ?? "opencode")
+            const label = () => `${item.label}${props.cli.includes(item.id) ? " · ACP" : ""}`
             const quota = () => (item.id === "opencode" ? undefined : quotas.quota(item.id))
             const loading = () => (item.id === "opencode" ? false : quotas.loading(item.id))
             const hasQuota = () => Boolean(quota()?.available)
@@ -143,7 +146,7 @@ export function ChannelToggles(props: {
                 contentClass="channel-quota-tooltip-content"
                 value={
                   <Show when={quota()}>
-                    {(q) => <ChannelQuotaTooltipContent label={item.label} quota={q()} loading={loading()} />}
+                    {(q) => <ChannelQuotaTooltipContent label={label()} quota={q()} loading={loading()} />}
                   </Show>
                 }
               >
@@ -168,36 +171,50 @@ export function ChannelToggles(props: {
                   onClick={() => props.onSelect(item.id === "opencode" || active() ? undefined : item.id)}
                 >
                   <ChannelIcon id={item.id} />
-                  <span>{item.label}</span>
+                  <span>{label()}</span>
                   <ChannelQuotaRing quota={quota()} loading={loading()} size={15} />
                 </Button>
               </Tooltip>
             )
           }}
         </For>
+        <Show when={props.cli.length > 0}>
+          <Select
+            options={props.cli}
+            current={props.kind === "cli" ? props.current : undefined}
+            value={(id) => id}
+            label={(id) => `${CHANNEL_LABELS[id]} · CLI`}
+            placeholder="CLI"
+            onSelect={(id) => props.onSelect(id, "cli")}
+            variant="ghost"
+            class="rounded-full border border-border-weak-base px-3 h-10"
+            triggerProps={{ "aria-label": "CLI", "data-slot": "prompt-cli-picker" }}
+          />
+        </Show>
       </div>
     </Show>
   )
 }
 
 /** Read-only channel type hint for a session whose channel can no longer change. */
-export function ChannelBadge(props: { id: string; working?: boolean }) {
+export function ChannelBadge(props: { id: string; cli?: boolean; working?: boolean }) {
   const language = useLanguage()
-  const quotas = useChannelQuotas(() => [props.id])
+  const quotas = useChannelQuotas(() => (props.cli ? [] : [props.id]))
   let wasWorking = false
   createEffect(() => {
-    const busy = Boolean(props.working)
-    if (wasWorking && !busy) {
+    const cli = props.cli
+    const busy = !cli && Boolean(props.working)
+    if (!cli && wasWorking && !busy) {
       const advisor = props.id
       const timer = window.setTimeout(() => void quotas.refresh(advisor), 1500)
       onCleanup(() => window.clearTimeout(timer))
     }
     wasWorking = busy
   })
-  const quota = () => quotas.quota(props.id)
-  const loading = () => quotas.loading(props.id)
+  const quota = () => (props.cli ? undefined : quotas.quota(props.id))
+  const loading = () => !props.cli && quotas.loading(props.id)
   const hasQuota = () => Boolean(quota()?.available)
-  const label = () => CHANNEL_LABELS[props.id] ?? props.id
+  const label = () => `${CHANNEL_LABELS[props.id] ?? props.id}${props.cli ? " · CLI" : ""}`
   return (
     <Tooltip
       placement="top"

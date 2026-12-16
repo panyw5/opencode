@@ -15,10 +15,14 @@ import { SyncEvent } from "@/sync"
 import { EventTable, EventSequenceTable } from "@/sync/event.sql"
 import { SessionMessage } from "@opencode-ai/core/session-message"
 import { testEffect } from "../lib/effect"
+import { Storage } from "@/storage/storage"
+import { readCuts, saveCuts } from "@/agent-backend/native-cuts"
+import { checkPrefix } from "@/session/fork-prefix"
 
 const it = testEffect(
   Layer.mergeAll(
     Session.defaultLayer,
+    Storage.defaultLayer,
     SessionLineage.defaultLayer,
     SessionHistory.defaultLayer,
     SessionStatus.defaultLayer,
@@ -74,6 +78,92 @@ const historyText = (sessions: Session.Interface, id: SessionID) =>
     .pipe(
       Effect.map((messages) => messages.flatMap((m) => m.parts.flatMap((p) => (p.type === "text" ? [p.text] : [])))),
     )
+
+it.instance("message forks compare each native question and answer, including repeated user turns", () =>
+  Effect.gen(function* () {
+    const sessions = yield* Session.Service
+    const source = yield* sessions.create({})
+    yield* turn(source.id, "same")
+    yield* turn(source.id, "same")
+    const messages = yield* sessions.messages({ sessionID: source.id })
+    for (const advisor of ["grok", "droid"] as const) {
+      const pair = { user: advisor === "grok" ? "User message:\nsame" : "same", assistant: "reply:same" }
+      checkPrefix(advisor, messages, [pair, pair])
+      expect(() => checkPrefix(advisor, messages, [pair])).toThrow()
+      expect(() => checkPrefix(advisor, messages, [{ ...pair, assistant: "different" }, pair])).toThrow()
+      expect(() => checkPrefix(advisor, messages, [pair, { ...pair, user: "changed" }])).toThrow()
+      const target = yield* sessions.create({ channel: { kind: "cli", advisor } })
+      const first = yield* turn(target.id, "first")
+      const options = { sessionID: target.id, strategy: "cli-native", target: {backend: "cli", advisor} } as const
+      const empty = yield* sessions.fork({ ...options, messageID: first.user.id })
+      expect(empty.channel?.cliSessionID).toBeUndefined()
+      expect(yield* historyText(sessions, empty.id)).toEqual([])
+      const result = yield* failure(sessions.fork({ ...options, anchor: {
+        kind: "message", store: "legacy", messageID: first.assistant.id, side: "after",
+      }}))
+      expect(result.code).toBe("ANCHOR_UNSUPPORTED")
+    }
+  }),
+)
+
+it.instance("a CLI fork cannot inherit elevated permissions or accept an elevated target", () =>
+  Effect.gen(function* () {
+    const sessions = yield* Session.Service
+    const source = yield* sessions.create({ channel: {kind:"cli",advisor:"codex",mode:"full-access"} })
+    const first = yield* turn(source.id, "fixture")
+    const request = {sessionID:source.id,messageID:first.user.id,strategy:"cli-native",target:{backend:"cli",advisor:"codex"}} as const
+    const branch = yield* sessions.fork(request)
+    expect(branch.channel?.mode).toBeUndefined()
+    expect((yield* failure(sessions.fork({...request,target:{...request.target,mode:"full-access"}}))).code).toBe("TARGET_CONFIG")
+  }),
+)
+
+it.instance("CLI historical cuts are local to the bound identity and an empty fork inherits no identity", () =>
+  Effect.gen(function* () {
+    const sessions = yield* Session.Service
+    const storage = yield* Storage.Service
+    const channel = { kind: "cli", advisor: "codex", model: "test" } as const
+    const source = yield* sessions.create({ channel })
+    yield* sessions.setChannel({ sessionID: source.id, channel: { ...channel, cliSessionID: crypto.randomUUID() } })
+    const bound = yield* sessions.get(source.id)
+    const first = yield* turn(source.id, "first")
+    const second = yield* turn(source.id, "second")
+    const messages = yield* sessions.messages({ sessionID: source.id })
+    const request = { sessionID: source.id, strategy: "cli-native", target: { backend: "cli", advisor: "codex" } } as const
+    expect((yield* failure(sessions.fork(request))).code).toBe("ANCHOR_UNSUPPORTED")
+    const empty = yield* sessions.fork({ ...request, messageID: first.user.id })
+    expect(empty.channel).toMatchObject(channel)
+    expect(empty.channel?.cliSessionID).toBeUndefined()
+    expect(yield* historyText(sessions, empty.id)).toEqual([])
+    yield* saveCuts(storage, bound, messages, ["a", "b"])
+    const before = SessionFork.resolve(messages, { kind: "message", store: "legacy", messageID: second.user.id, side: "before" }, bound)
+    const after = SessionFork.resolve(messages, { kind: "message", store: "legacy", messageID: first.assistant.id, side: "after" }, bound)
+    expect(yield* readCuts(storage, bound, before)).toEqual(["a"])
+    expect(yield* readCuts(storage, bound, after)).toEqual(["a"])
+    expect(yield* readCuts(storage, bound, messages)).toEqual(["a", "b"])
+    expect((yield* failure(readCuts(storage, { ...bound, id: empty.id }, messages))).code).toBe("ANCHOR_UNSUPPORTED")
+    const part = messages[1].parts[0]
+    if (part.type === "text") part.text = "modified"
+    expect((yield* failure(readCuts(storage, bound, messages))).code).toBe("ANCHOR_UNSUPPORTED")
+  }),
+)
+
+it.instance("compaction remaps the local tail and invalidates an external cut", () =>
+  Effect.gen(function* () {
+    const sessions = yield* Session.Service
+    const source = yield* sessions.create({})
+    const first = yield* turn(source.id, "retained")
+    const next = yield* turn(source.id, "summary")
+    yield* sessions.updatePart({ id: PartID.ascending(), sessionID: source.id, messageID: next.user.id,
+      type: "compaction", auto: true, tail_start_id: first.user.id })
+    const branch = yield* sessions.fork({ sessionID: source.id })
+    const messages = yield* sessions.messages({ sessionID: branch.id })
+    expect(messages[2].parts.find(p => p.type === "compaction")?.tail_start_id).toEqual(messages[0].info.id)
+    const storage = yield* Storage.Service
+    const bound = { ...branch, channel: { kind: "acp", advisor: "codex", acpSessionID: "fixture" } } as const
+    expect((yield* failure(Effect.suspend(() => saveCuts(storage, bound, messages, ["first", "second"])))).code).toBe("ANCHOR_UNSUPPORTED")
+  }),
+)
 
 it.instance("A-B-C and siblings remain independent, reference IDs are remapped, deletion retains lineage", () =>
   Effect.gen(function* () {

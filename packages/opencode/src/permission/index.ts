@@ -252,6 +252,7 @@ export const layer = Layer.effect(
       log.info("permission execution context", { unattended, imSource, permission: input.permission })
       const { ruleset, ...request } = input
       const explicitConsultGrant = requiresExplicitConsultGrant(request.permission)
+      const cliPrompt = request.permission === "external_agent_tool" && request.metadata.backend === "cli"
       let needsAsk = false
 
       for (const pattern of request.patterns) {
@@ -282,6 +283,11 @@ export const layer = Layer.effect(
               ? [{ permission: request.permission, pattern, action: "deny" }]
               : ruleset.filter((rule) => Wildcard.match(request.permission, rule.permission)),
           })
+        }
+        if (cliPrompt) {
+          if (unattended || imSource) return yield* new RejectedError()
+          needsAsk = true
+          continue
         }
         if (rule.action === "allow") continue
         if (unattended || imSource) {
@@ -384,6 +390,7 @@ export const layer = Layer.effect(
 
       for (const [id, item] of pending.entries()) {
         if (item.info.sessionID !== existing.info.sessionID) continue
+        if (item.info.permission === "external_agent_tool" && item.info.metadata.backend === "cli") continue
         const ok = item.info.patterns.every(
           (pattern) => evaluate(item.info.permission, pattern, approved).action === "allow",
         )

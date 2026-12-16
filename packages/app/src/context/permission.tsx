@@ -169,6 +169,7 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
     }
 
     function shouldAutoRespond(permission: PermissionRequest, directory?: string) {
+      if (permission.permission === "external_agent_tool" && permission.metadata?.backend === "cli") return false
       const session = directory ? globalSync.child(directory, { bootstrap: false })[0].session : []
       return autoRespondsPermission(domainAutoAccept(), session, permission, directory)
     }

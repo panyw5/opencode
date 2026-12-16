@@ -3,6 +3,7 @@ import { Agent } from "@/agent/agent"
 import { Config } from "@/config/config"
 import { Provider } from "@/provider/provider"
 import { Advisor } from "@/session/external-schema"
+import { cliAdvisors } from "@/agent-backend/cli-protocol"
 import { Session } from "@/session/session"
 import { resolveAdvisorConfig } from "./external-cli"
 import * as Tool from "./tool"
@@ -18,6 +19,11 @@ const Parameters = Schema.Struct({
       kind: Schema.Literal("opencode"),
       agent: NonEmpty,
       model: Schema.optional(NonEmpty).annotate({ description: "OpenCode model as provider/model" }),
+    }),
+    Schema.Struct({
+      kind: Schema.Literal("cli"),
+      advisor: Schema.Literals(cliAdvisors),
+      model: Schema.optional(NonEmpty),
     }),
     Schema.Struct({
       kind: Schema.Literal("acp"),
@@ -45,7 +51,7 @@ export const SessionLaunchTool = Tool.define(
       }
 
       const caller = yield* sessions.get(ctx.sessionID)
-      const name = target.kind === "acp" ? target.advisor : target.agent
+      const name = target.kind === "opencode" ? target.agent : target.advisor
       const pattern = `${target.kind}:${name}`
       yield* ctx.ask({
         permission: id,
@@ -63,9 +69,9 @@ export const SessionLaunchTool = Tool.define(
       const start = ctx.launchPrompt
       const session = yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
-          if (target.kind === "acp") {
+          if (target.kind !== "opencode") {
             const info = yield* restore(config.get())
-            if (info.agent_backends?.[target.advisor]?.type !== "acp") {
+            if (target.kind === "acp" && info.agent_backends?.[target.advisor]?.type !== "acp") {
               return yield* Effect.fail(new Error(`${target.advisor} is not configured for ACP`))
             }
             if (resolveAdvisorConfig(target.advisor, info)?.enabled === false) {
@@ -73,7 +79,7 @@ export const SessionLaunchTool = Tool.define(
             }
             const created = yield* sessions.create({
               ...input,
-              channel: { kind: "acp", advisor: target.advisor, model: target.model },
+              channel: { kind: target.kind, advisor: target.advisor, model: target.model },
             })
             yield* start({ sessionID: created.id, parts })
             return created

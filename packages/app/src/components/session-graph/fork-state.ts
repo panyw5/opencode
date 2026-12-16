@@ -1,4 +1,4 @@
-import type { SessionFork, SessionForkData, SessionForkCapabilities } from "@opencode-ai/sdk/v2/client"
+import type { Session, SessionFork, SessionForkData, SessionForkCapabilities } from "@opencode-ai/sdk/v2/client"
 
 export type ForkStrategy = NonNullable<NonNullable<SessionForkData["body"]>["strategy"]>
 export type ForkAnchor = NonNullable<NonNullable<SessionForkData["body"]>["anchor"]>
@@ -10,6 +10,38 @@ export type FrozenForkRequest = {
   target: ForkTarget
   expectedSnapshot: string
   seedConsent?: { previewHash: string; acceptOmissions: boolean }
+}
+
+export function nativeFork(channel: Session["channel"]): { strategy: ForkStrategy; target: ForkTarget } {
+  if (!channel) return { strategy: "native-copy", target: { backend: "native" } }
+  if (channel.kind === "cli") {
+    return { strategy: "cli-native", target: { backend: "cli", advisor: channel.advisor, model: channel.model } }
+  }
+  return {
+    strategy: "acp-native",
+    target: { backend: "acp", advisor: channel.advisor, model: channel.model, mode: channel.mode },
+  }
+}
+
+export function referenceForkAvailable(code?: string) {
+  return [
+    "ANCHOR_UNSUPPORTED",
+    "STRATEGY_UNAVAILABLE",
+    "STRATEGY_REQUIRED",
+    "ADAPTER_UNAVAILABLE",
+    "RESTORE_UNSUPPORTED",
+    "FORK_UNSUPPORTED",
+    "FORK_METHOD_UNAVAILABLE",
+  ].includes(code ?? "")
+}
+
+export function referenceAfterOperation(operation: SessionFork) {
+  return (
+    operation.status === "failed" &&
+    operation.remoteOutcome !== "unknown" &&
+    !operation.remoteSessionID &&
+    referenceForkAvailable(operation.error?.code)
+  )
 }
 
 export function isPreflightFailure(code?: string) {
@@ -58,6 +90,7 @@ export function canRetryFork(operation: SessionFork) {
 export function nativeSeedAlternative(operation?: SessionFork) {
   return (
     operation?.status === "failed" &&
+    operation.remoteOutcome !== "unknown" &&
     operation.targetBackend.backend === "acp" &&
     ["ACP_EMPTY_SESSION_UNRESTORABLE", "ACP_RESTORE_FAILED", "RESTORE_UNSUPPORTED"].includes(
       operation.error?.code ?? "",

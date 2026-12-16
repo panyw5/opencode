@@ -2265,6 +2265,7 @@ export const layer = Layer.effect(
           return cancel(sessionID, { mode: request.action })
         })
         const { ctx, session: ownedSession } = yield* requireSessionOwner(sessionID, "run-loop")
+        if (ownedSession.channel) throw new Error("External sessions require the session channel runner")
         const slog = elog.with({ sessionID })
         let structured: unknown
         let step = 0

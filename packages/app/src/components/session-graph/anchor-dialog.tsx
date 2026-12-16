@@ -19,6 +19,7 @@ export function DialogSourceAnchor(
     messageID: string
     store: "legacy" | "v2"
     side: "before" | "after"
+    onRefresh?: () => void
   },
 ) {
   const language = useLanguage()
@@ -88,6 +89,20 @@ export function DialogSourceAnchor(
   }
   onMount(() => void load())
   const anchor: ForkAnchor = { kind: "message", store: props.store, messageID: props.messageID, side: props.side }
+  let forkOpened = false
+  const fork = (automatic: boolean) => {
+    if (forkOpened || !state.found) return
+    forkOpened = true
+    dialog.show(() => (
+      <DialogForkBranch
+        {...scope}
+        sessionID={props.sessionID}
+        anchor={anchor}
+        automatic={automatic}
+        onRefresh={props.onRefresh}
+      />
+    ))
+  }
   return (
     <Dialog title={language.t("sessionGraph.sourceMessage")} size="large">
       <div class="session-fork-form">
@@ -129,12 +144,10 @@ export function DialogSourceAnchor(
           >
             {language.t("sessionGraph.open")}
           </Button>
-          <Button
-            disabled={!state.found}
-            onClick={() =>
-              dialog.show(() => <DialogForkBranch {...scope} sessionID={props.sessionID} anchor={anchor} />)
-            }
-          >
+          <Button disabled={!state.found} variant="primary" onClick={() => fork(true)}>
+            {language.t("sessionGraph.automatic")}
+          </Button>
+          <Button disabled={!state.found} onClick={() => fork(false)}>
             {language.t("sessionGraph.create")}
           </Button>
         </div>

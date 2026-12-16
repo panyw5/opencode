@@ -10,8 +10,7 @@ import { useLanguage } from "@/context/language"
 import { DialogForkBranch, type ForkMessage } from "./session-graph/fork-dialog"
 import { forkFailure, type ForkAnchor } from "./session-graph/fork-state"
 
-// Slash command, message action and graph nodes all use the same engine form.
-export function DialogFork(props: { anchor?: ForkAnchor } = {}) {
+export function DialogFork(props: { anchor?: ForkAnchor; automatic?: boolean } = {}) {
   const params = useParams()
   const sync = useSync()
   const sdk = useSDK()
@@ -76,6 +75,7 @@ export function DialogFork(props: { anchor?: ForkAnchor } = {}) {
           workspace={session().workspaceID}
           sessionID={session().id}
           anchor={props.anchor}
+          automatic={props.automatic}
           messages={messages()}
         />
       )}

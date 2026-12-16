@@ -51,7 +51,7 @@ async function gotoGraphSession(
   await waitSessionGraphEntry(page, sessionID)
 }
 
-test("completed assistant response action selects an explicit after anchor", async ({ page, sdk, gotoSession }) => {
+test("automatic assistant fork offers reference only after a known unsupported anchor", async ({ page, sdk }) => {
   await withSession(sdk, "assistant anchor fixture", async (source) => {
     await sdk.session.prompt({
       sessionID: source.id,
@@ -122,14 +122,57 @@ test("completed assistant response action selects an explicit after anchor", asy
           ],
         }),
     )
+    const previews: { strategy: string; anchor: unknown }[] = []
+    const creates: unknown[] = []
+    await page.route(
+      (url) => url.pathname === `/session/${source.id}/fork-preview`,
+      async (route) => {
+        const request = route.request().postDataJSON()
+        previews.push(request)
+        if (request.strategy === "context-seed") {
+          await route.fulfill({
+            json: { snapshot: "snapshot", previewHash: "reference", omissions: ["tool output"], text: "reference text" },
+          })
+          return
+        }
+        await route.fulfill({
+          status: 409,
+          json: { _tag: "SessionForkError", code: "ANCHOR_UNSUPPORTED", message: "Unsupported boundary" },
+        })
+      },
+    )
+    await page.route(
+      (url) => url.pathname === `/session/${source.id}/fork`,
+      async (route) => {
+        creates.push(route.request().postDataJSON())
+        await route.abort()
+      },
+    )
     await gotoGraphSession(page, sdk, source.id)
     console.info("[graph-after-fixture] session ready")
     await expect(page.getByText("completed assistant fixture", { exact: true })).toBeVisible()
     await page.getByRole("button", { name: "Branch after this response", exact: true }).click()
     const form = page.getByRole("dialog", { name: "Create independent branch", exact: true })
+    const reference = form.getByRole("button", { name: "Choose native OpenCode reference context", exact: true })
+    await expect(reference).toBeVisible()
+    expect(previews).toHaveLength(1)
+    expect(previews[0]).toMatchObject({
+      strategy: "native-copy",
+      anchor: { kind: "message", store: "legacy", messageID: responseID, side: "after" },
+    })
+    expect(creates).toHaveLength(0)
+    await reference.click()
     await expect(form.getByRole("combobox", { name: "Fork point", exact: true })).toHaveValue(
       `legacy:${responseID}:after`,
     )
+    await form.getByRole("button", { name: "Preview and validate snapshot", exact: true }).click()
+    await expect(form.getByText("reference text", { exact: true })).toBeVisible()
+    await expect(form.getByText("tool output", { exact: true })).toBeVisible()
+    const create = form.getByRole("button", { name: "Create independent branch", exact: true })
+    await expect(create).toBeDisabled()
+    await form.getByRole("checkbox").check()
+    await expect(create).toBeEnabled()
+    expect(creates).toHaveLength(0)
   })
 })
 
@@ -287,8 +330,8 @@ test("ACP graph never advertises negotiated support or silently substitutes cont
     await graph.getByRole("button", { name: "Create independent branch", exact: true }).click()
     const form = page.getByRole("dialog", { name: "Create independent branch", exact: true })
     await form.getByRole("combobox", { name: "Fork strategy", exact: true }).selectOption("acp-native")
-    await expect(form.getByText(/does not support the selected anchor/)).toBeVisible()
-    await expect(form.getByRole("button", { name: "Preview and validate snapshot" })).toBeDisabled()
+    await expect(form.getByText(/Validated at creation, not negotiated yet/)).toBeVisible()
+    await expect(form.getByRole("button", { name: "Preview and validate snapshot" })).toBeEnabled()
     await form.getByRole("combobox", { name: "Fork point", exact: true }).selectOption("end:agent-tail")
     await expect(form.getByText(/never silently falls back/)).toBeVisible()
     await expect(form.getByRole("button", { name: "Create independent branch", exact: true })).toBeDisabled()
@@ -297,7 +340,46 @@ test("ACP graph never advertises negotiated support or silently substitutes cont
   }
 })
 
-test("a lost fork response survives closing and reopens with the same idempotency key", async ({
+for (const kind of ["cli", "acp"] as const) {
+  test(`automatic ${kind.toUpperCase()} fork inherits configuration and locks an unknown result`, async ({ page, sdk }) => {
+    const mode = kind === "acp" ? "fixture-mode" : undefined
+    const channel = { kind, advisor: "codex" as const, model: "fixture-model", mode }
+    const target = { backend: kind, advisor: channel.advisor, model: channel.model, ...(mode ? { mode } : {}) }
+    const source = (await sdk.session.create({ title: "Native channel fork fixture", channel })).data!
+    try {
+      const requests: Array<Record<string, unknown>> = []
+      await page.route(
+        (url) => url.pathname === `/session/${source.id}/fork-preview`,
+        (route) => route.fulfill({ json: { snapshot: "fixture-snapshot", omissions: [] } }),
+      )
+      await page.route(
+        (url) => url.pathname === `/session/${source.id}/fork`,
+        async (route) => {
+          requests.push(route.request().postDataJSON())
+          await route.abort("failed")
+        },
+      )
+      await gotoGraphSession(page, sdk, source.id)
+      await page.getByRole("button", { name: "Current branch family", exact: true }).click()
+      await page.getByRole("button", { name: "Fork automatically", exact: true }).click()
+      const form = page.getByRole("dialog", { name: "Create independent branch", exact: true })
+      await expect(form.getByRole("button", { name: "Retry same request", exact: true })).toBeVisible()
+      await expect(form.getByRole("button", { name: "Choose native OpenCode reference context", exact: true })).toHaveCount(0)
+      expect(requests).toEqual([
+        expect.objectContaining({
+          strategy: `${kind}-native`,
+          anchor: { kind: "end", basis: "local-snapshot" },
+          target,
+          expectedSnapshot: "fixture-snapshot",
+        }),
+      ])
+    } finally {
+      await cleanupSession({ sdk, sessionID: source.id })
+    }
+  })
+}
+
+test("a lost automatic fork response survives closing and reopens with the same idempotency key", async ({
   page,
   sdk,
   gotoSession,
@@ -318,25 +400,30 @@ test("a lost fork response survives closing and reopens with the same idempotenc
     try {
       await gotoGraphSession(page, sdk, source.id)
       await page.getByRole("button", { name: "Current branch family", exact: true }).click()
-      await page.getByRole("button", { name: "Create independent branch", exact: true }).click()
+      const automatic = page.getByRole("button", { name: "Fork automatically", exact: true })
+      await expect(automatic).toBeEnabled()
+      await automatic.evaluate((button: HTMLButtonElement) => {
+        button.click()
+        button.click()
+      })
       let form = page.getByRole("dialog", { name: "Create independent branch", exact: true })
-      await form.getByRole("combobox", { name: "Fork strategy", exact: true }).selectOption("native-copy")
-      await form.getByRole("button", { name: "Preview and validate snapshot" }).click()
-      await expect(form.getByText(/Snapshot validated/)).toBeVisible()
-      await form.getByRole("button", { name: "Create independent branch", exact: true }).click()
       await expect(form.getByRole("alert")).toBeVisible()
+      expect(requests).toHaveLength(1)
       await form.getByRole("button", { name: "Close", exact: true }).click()
       await page.reload()
       await page.getByRole("button", { name: "Current branch family", exact: true }).click()
-      await page.getByRole("button", { name: "Create independent branch", exact: true }).click()
+      await automatic.click()
       form = page.getByRole("dialog", { name: "Create independent branch", exact: true })
       await expect(form.getByText(/Request frozen/)).toBeVisible()
+      expect(requests).toHaveLength(1)
       await form.getByRole("button", { name: "Retry same request", exact: true }).click()
       await expect(page).toHaveURL(new RegExp(`/session/${targetID}$`))
       expect(requests).toHaveLength(2)
       expect(requests[0]).toBe(requests[1])
       const graph = (await sdk.session.graph({ focus: source.id, relationTypes: "fork" })).data!
-      expect(graph.edges.filter((edge) => edge.source === source.id)).toHaveLength(1)
+      expect(graph.edges.filter((edge) => edge.source === source.id)).toEqual([
+        expect.objectContaining({ strategy: "native-copy", anchor: { kind: "end", basis: "local-snapshot" } }),
+      ])
     } finally {
       if (targetID) await cleanupSession({ sdk, sessionID: targetID })
     }
@@ -362,12 +449,6 @@ test("message fork preserves before anchor, inspects the exact source and opens 
       await gotoGraphSession(page, sdk, source.id)
       await page.getByText("source anchor fixture, no model call", { exact: true }).hover()
       await page.getByRole("button", { name: "Fork to new session", exact: true }).click()
-      const form = page.getByRole("dialog", { name: "Create independent branch", exact: true })
-      await expect(form.getByRole("combobox", { name: "Fork point" })).toHaveValue(`legacy:${message.id}:before`)
-      await form.getByRole("combobox", { name: "Fork strategy" }).selectOption("native-copy")
-      await form.getByRole("button", { name: "Preview and validate snapshot" }).click()
-      await expect(form.getByText(/Snapshot validated/)).toBeVisible()
-      await form.getByRole("button", { name: "Create independent branch", exact: true }).click()
       await expect(page).not.toHaveURL(new RegExp(`/session/${source.id}$`))
       targetID = page.url().match(/\/session\/(ses_[^/?#]+)/)?.[1]
       expect(targetID).toBeTruthy()

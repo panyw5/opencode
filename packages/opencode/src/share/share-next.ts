@@ -197,7 +197,7 @@ export const layer = Layer.effect(
           Effect.gen(function* () {
             const info = evt.properties.info
             yield* sync(info.sessionID, [{ type: "message", data: info }])
-            if (info.role !== "user") return
+            if (info.role !== "user" || info.model.providerID.startsWith("external-")) return
             const model = yield* provider.getModel(info.model.providerID, info.model.modelID)
             yield* sync(info.sessionID, [{ type: "model", data: [model] }])
           }),
@@ -286,6 +286,7 @@ export const layer = Layer.effect(
             messages
               .filter((msg) => msg.info.role === "user")
               .map((msg) => (msg.info as SDK.UserMessage).model)
+              .filter((item) => !item.providerID.startsWith("external-"))
               .map((item) => [`${item.providerID}/${item.modelID}`, item] as const),
           ).values(),
         ),

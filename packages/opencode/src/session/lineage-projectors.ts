@@ -26,7 +26,10 @@ export default [
       throw new Error("Invalid prepared fork")
     if (db.select().from(SessionForkTable).where(eq(SessionForkTable.id, data.forkID)).get()) return
     const target = Schema.decodeUnknownSync(Session.Info)(JSON.parse(JSON.stringify(data.target))) as Session.Info
-    if (target.id !== info.targetSessionID || target.parentID || target.external || target.channel?.acpSessionID)
+    if (target.id !== info.targetSessionID || target.parentID || target.external || target.channel?.acpSessionID || target.channel?.cliSessionID ||
+      (target.channel?.kind === "cli" || info.targetBackend.backend === "cli") &&
+        (info.targetBackend.backend !== "cli" || !["context-seed", "cli-native"].includes(info.strategy) || target.channel?.kind !== "cli" || target.channel.advisor !== info.targetBackend.advisor ||
+          (target.channel.mode ?? "restricted") !== "restricted" || (info.targetBackend.mode ?? "restricted") !== "restricted"))
       throw new Error("Invalid independent fork target")
     db.insert(SessionForkTable).values(SessionLineage.row(info)).run()
     const location =
@@ -86,7 +89,7 @@ export default [
       .set(SessionLineage.row({ ...next, sourceDeleted: existing.sourceDeleted }))
       .where(and(eq(SessionForkTable.id, data.forkID), eq(SessionForkTable.revision, data.previousRevision)))
       .run()
-    if (next.remoteSessionID && next.targetBackend.backend === "acp") {
+    if (next.remoteSessionID && next.targetBackend.backend !== "native") {
       const collision = db
         .select({ id: SessionTable.id })
         .from(SessionTable)
@@ -94,16 +97,17 @@ export default [
           and(
             ne(SessionTable.id, next.targetSessionID),
             sql`json_extract(${SessionTable.metadata}, '$.channel.advisor') = ${next.targetBackend.advisor}`,
-            sql`json_extract(${SessionTable.metadata}, '$.channel.acpSessionID') = ${next.remoteSessionID}`,
+            sql`coalesce(json_extract(${SessionTable.metadata}, '$.channel.acpSessionID'), json_extract(${SessionTable.metadata}, '$.channel.cliSessionID')) = ${next.remoteSessionID}`,
           ),
         )
         .get()
       if (collision)
         throw new ForkError({
           code: "REMOTE_ID_COLLISION",
-          message: "ACP identity belongs to another local session",
+          message: "Native identity belongs to another local session",
           forkID: data.forkID,
         })
+      if (next.targetBackend.backend === "cli") return
       const target = db.select().from(SessionTable).where(eq(SessionTable.id, next.targetSessionID)).get()
       if (target)
         db.update(SessionTable)

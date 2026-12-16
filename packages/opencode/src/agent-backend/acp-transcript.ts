@@ -24,6 +24,7 @@ export class AcpTranscript {
   commands: AvailableCommand[] = []
   onTranscript?: (item: AgentEvent) => void
   text = ""
+  nativeMessageID?: string
   private turn = 0
   private sequence = 0
   private chunk?: AgentEvent
@@ -38,6 +39,7 @@ export class AcpTranscript {
   constructor(private readonly options: { captureUser?: boolean; limit?: number } = {}) {}
 
   beginTurn(message: string) {
+    this.nativeMessageID = undefined
     this.turn++
     this.text = ""
     this.chunk = undefined
@@ -81,6 +83,8 @@ export class AcpTranscript {
 
   apply({ update }: SessionNotification) {
     const type = update.sessionUpdate
+    if (type === "user_message_chunk" || type === "tool_call" || type === "tool_call_update") this.nativeMessageID = undefined
+    if (type === "agent_message_chunk") this.nativeMessageID = update.messageId ?? undefined
     if (type === "available_commands_update") {
       // Advertised slash commands are capability metadata, not transcript content.
       this.commands = update.availableCommands

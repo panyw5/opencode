@@ -18,6 +18,24 @@ import { ProjectTable } from "@/project/project.sql"
 
 const it = testEffect(Layer.mergeAll(Session.defaultLayer, SessionStatus.defaultLayer, SyncEvent.defaultLayer))
 
+it.instance("CLI graph advertises message cuts separately from deferred tail creation", () =>
+  Effect.gen(function* () {
+    const sessions = yield* Session.Service
+    const scope = yield* SessionGraph.currentScope()
+    for (const advisor of ["grok", "droid", "codex"] as const) {
+      const source = yield* sessions.create({ channel: { kind: "cli", advisor } })
+      const node = SessionGraph.query({ focus: source.id, limit: 1, depth: 0 }, scope).nodes[0]
+      expect(node.kind).toBe("cli")
+      const strategies = node.capabilities.strategies
+      const native = strategies.find(s => s.strategy === "cli-native")
+      expect(native?.availability).toBe("check-required")
+      expect(native?.anchors).toEqual(["before", "after", "local-snapshot"])
+      expect(native?.reason).toBe(advisor === "codex" ? "HISTORY_VALIDATION_REQUIRED" : "TAIL_FORK_ON_FIRST_INPUT")
+      expect(strategies.find(s => s.strategy === "context-seed")?.availability).toBe("check-required")
+    }
+  }),
+)
+
 it.instance(
   "unrelated project writes and runtime changes cannot expire scoped cursors, but boundary authorization changes do",
   () =>

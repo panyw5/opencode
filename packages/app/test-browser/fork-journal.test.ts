@@ -13,6 +13,18 @@ const request = (requestID: string): FrozenForkRequest => ({
   expectedSnapshot: "snapshot",
 })
 
+test("an in-flight create blocks another submission for the same source", () => {
+  const [state, set] = createStore<ForkJournalState>({ entries: {} })
+  const journal = createForkJournal(state, set, () => true)
+  const release = journal.claim("A")!
+  expect(journal.running.A).toBe(true)
+  expect(journal.claim("A")).toBeUndefined()
+  expect(journal.claim("B")).toBeFunction()
+  release()
+  expect(journal.running.A).toBeUndefined()
+  expect(journal.claim("A")).toBeFunction()
+})
+
 test("closed A late success/inspect/cancel cannot erase or rewrite B's durable unknown request", async () => {
   const memory = new Map<string, string>()
   const storage = {

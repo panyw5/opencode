@@ -111,6 +111,7 @@ export class AcpAgentClient {
   model?: string
   mode?: string
   capabilities?: AgentCapabilities
+  private adapter?: string
   authMethods: AuthMethod[] = []
   configOptions?: Array<SessionConfigOption>
   models?: SessionModelState
@@ -387,7 +388,8 @@ export class AcpAgentClient {
             throw new Error(`Unsupported ACP protocol version ${init.protocolVersion}`)
           this.capabilities = init.agentCapabilities
           this.authMethods = init.authMethods ?? []
-          log.info(`initialized protocol=${init.protocolVersion} agent=${init.agentInfo?.name ?? "unknown"}`)
+          this.adapter = init.agentInfo ? `${init.agentInfo.name}@${init.agentInfo.version}` : undefined
+          log.info(`initialized protocol=${init.protocolVersion} agent=${this.adapter ?? "unknown"}`)
           if (options.initializeOnly) return
           if (options.authMethod) {
             const method = this.authMethods.find((method) => method.id === options.authMethod)
@@ -613,8 +615,12 @@ export class AcpAgentClient {
     )
   }
 
-  /** Only SDK 0.21's remote tail; there is deliberately no historical anchor. */
-  async forkSession(sourceSessionID: string, signal: AbortSignal) {
+  supportsCut(advisor: string) {
+    return (advisor === "codex" && this.adapter === "@agentclientprotocol/codex-acp@2.2.2") ||
+      (advisor === "claude" && this.adapter === "@agentclientprotocol/claude-agent-acp@0.94.0")
+  }
+
+  async forkSession(sourceSessionID: string, signal: AbortSignal, cut?: string) {
     const connection = this.connection
     if (!connection || !this.canForkSession) throw new Error("ACP agent does not advertise session/fork")
     if (!this.capabilities?.loadSession) throw new Error("ACP fork requires restart-safe session/load")
@@ -623,7 +629,10 @@ export class AcpAgentClient {
         ? this.options.mcpServers(this.capabilities)
         : (this.options.mcpServers ?? [])
     const result = await this.bounded(
-      () => connection.unstable_forkSession({ sessionId: sourceSessionID, cwd: this.options.cwd, mcpServers }),
+      () => connection.unstable_forkSession({
+        sessionId: sourceSessionID, cwd: this.options.cwd, mcpServers,
+        ...(cut ? { _meta: { jetbrains: { air: { fork: { version: 1, messageId: cut } } } } } : {}),
+      }),
       signal,
       30000,
     )

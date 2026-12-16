@@ -19,9 +19,9 @@ export const Anchor = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("end"), basis: Schema.Literals(["local-snapshot", "agent-tail"]) }),
 ])
 export type Anchor = typeof Anchor.Type
-export const Strategy = Schema.Literals(["native-copy", "acp-native", "context-seed"])
+export const Strategy = Schema.Literals(["native-copy", "acp-native", "cli-native", "context-seed"])
 export const Target = Schema.Struct({
-  backend: Schema.Literals(["native", "acp"]),
+  backend: Schema.Literals(["native", "acp", "cli"]),
   advisor: Schema.optional(Advisor),
   model: Schema.optional(Schema.String),
   mode: Schema.optional(Schema.String),
@@ -64,7 +64,7 @@ export const Info = Schema.Struct({
   targetSessionID: SessionID,
   source: Endpoint,
   target: Endpoint,
-  sourceKind: Schema.Literals(["native", "subagent", "acp", "consultation", "v2"]),
+  sourceKind: Schema.Literals(["native", "subagent", "acp", "cli", "consultation", "v2"]),
   targetBackend: Target,
   strategy: Strategy,
   origin: Schema.Literals(["fork", "transfer-copy"]),

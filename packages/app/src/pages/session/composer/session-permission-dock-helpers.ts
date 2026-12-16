@@ -14,7 +14,8 @@ export function consultWriteOnceOnly(request: PermissionRequest) {
   )
 }
 
-export type AcpPermissionView = {
+export type ExternalPermissionView = {
+  backend: "acp" | "cli"
   advisor?: string
   kind?: string
   description?: string
@@ -61,11 +62,14 @@ const COMMAND_KEYS = ["command", "cmd"] as const
 const DESCRIPTION_KEYS = ["description", "reason", "summary"] as const
 const TARGET_KEYS = ["file_path", "filePath", "path", "url", "pattern", "query"] as const
 
-export function parseAcpPermission(request: PermissionRequest): AcpPermissionView | undefined {
+export function parseExternalPermission(request: PermissionRequest): ExternalPermissionView | undefined {
   const metadata = request.metadata
+  if (!metadata) return undefined
+  const backend = metadata.backend
+  if (backend !== "acp" && backend !== "cli") return undefined
   if (
-    !["external_agent_tool", "external_consult_operation"].includes(request.permission) ||
-    metadata?.backend !== "acp"
+    request.permission !== "external_agent_tool" &&
+    !(request.permission === "external_consult_operation" && backend === "acp")
   )
     return undefined
 
@@ -96,6 +100,24 @@ export function parseAcpPermission(request: PermissionRequest): AcpPermissionVie
   const content = Array.isArray(rawContent) && rawContent.length ? rawContent : undefined
 
   const rawInputValue = field("rawInput")
+  if (backend === "cli") {
+    return {
+      backend,
+      advisor,
+      kind,
+      description: title,
+      locations,
+      rawInput:
+        rawInputValue == null
+          ? undefined
+          : typeof rawInputValue === "string"
+            ? rawInputValue
+            : JSON.stringify(rawInputValue, null, 2),
+      collapseInput: false,
+      content,
+    }
+  }
+
   const inputRecord = record(rawInputValue)
   const consumedKeys = new Set<string>()
   let consumedPrimitiveInput = false
@@ -165,6 +187,7 @@ export function parseAcpPermission(request: PermissionRequest): AcpPermissionVie
   }
 
   return {
+    backend,
     advisor,
     kind,
     description,
@@ -176,7 +199,7 @@ export function parseAcpPermission(request: PermissionRequest): AcpPermissionVie
   }
 }
 
-export function formatAcpPermissionHint(acp: AcpPermissionView): string {
-  const detail = acp.description ?? acp.kind
-  return [acp.advisor, "ACP", detail].filter(Boolean).join(" · ")
+export function formatExternalPermissionHint(agent: ExternalPermissionView): string {
+  const detail = agent.backend === "acp" ? (agent.description ?? agent.kind) : agent.kind
+  return [agent.advisor, agent.backend.toUpperCase(), detail].filter(Boolean).join(" · ")
 }
