@@ -62,7 +62,7 @@ import { Button } from "./button"
 import { Dialog } from "./dialog"
 import { DropdownMenu } from "./dropdown-menu"
 import { codeFileLanguage } from "./file-language"
-import { FileMedia, type FileMediaOptions } from "./file-media"
+import { FileImage, FileMedia, type FileMediaOptions } from "./file-media"
 import { FileSearchBar } from "./file-search"
 import { Icon, type IconName } from "./icon"
 import { IconButton } from "./icon-button"
@@ -1298,6 +1298,7 @@ function TextViewer<T>(props: TextFileProps<T>) {
   const dialog = useDialog()
   const md = () => markdownFile(props.file.name)
   const svg = () => mediaKindFromPath(props.file.name) === "svg"
+  const imageEditor = () => svg() && props.media?.imageEditor
   const Source = SourceViewer as (props: SourceProps<T>) => JSX.Element
   const text = createMemo(() => fileText(props.file))
   const lines = createMemo(() => fileLines(text()))
@@ -1548,10 +1549,19 @@ function TextViewer<T>(props: TextFileProps<T>) {
     <Show
       when={mode() === "source"}
       fallback={
-        <FileRoot mode="markdown" class={props.class} classList={props.classList}>
-          <div class="relative flex min-h-0 flex-col overflow-hidden">
+        <FileRoot
+          mode="markdown"
+          class={props.class}
+          classList={imageEditor() ? { ...props.classList, "h-full": true } : props.classList}
+        >
+          <div class="relative flex min-h-0 flex-col overflow-hidden" classList={{ "h-full": imageEditor() }}>
             {bar}
-            <div data-slot="file-markdown-preview" ref={previewScroller} class="overflow-auto px-4 py-4">
+            <div
+              data-slot="file-markdown-preview"
+              ref={previewScroller}
+              data-image-editor={imageEditor() ? (bar ? "with-actions" : "plain") : undefined}
+              class={imageEditor() ? "overflow-auto" : "overflow-auto px-4 py-4"}
+            >
               <Show
                 when={md()}
                 fallback={
@@ -1560,14 +1570,12 @@ function TextViewer<T>(props: TextFileProps<T>) {
                     fallback={<div class="px-2 py-6 text-center text-text-weak">{props.file.name}</div>}
                   >
                     {(value) => (
-                      <div class="flex justify-center">
-                        <img
-                          src={value()}
-                          alt={props.file.name}
-                          class="max-h-[60vh] max-w-full rounded border border-border-weak-base bg-background-base object-contain"
-                          onLoad={() => props.media?.onLoad?.()}
-                        />
-                      </div>
+                      <FileImage
+                        src={value()}
+                        path={props.file.name}
+                        editable={imageEditor()}
+                        onLoad={() => props.media?.onLoad?.()}
+                      />
                     )}
                   </Show>
                 }

@@ -7,6 +7,7 @@ import {
   onCleanup,
   onMount,
   Show,
+  untrack,
   useContext,
 } from "solid-js"
 import { createStore } from "solid-js/store"
@@ -18,7 +19,7 @@ import { createImageEditor } from "./image-annotation-editor"
 import { Spinner } from "./spinner"
 
 export type PreviewImage = { id: string; src: string; filename: string }
-export const ImagePromptContext = createContext<() => ((image: PreviewImage) => boolean) | undefined>()
+export const ImagePromptContext = createContext<(inline?: boolean) => ((image: PreviewImage) => boolean) | undefined>()
 type GalleryImage = Omit<PreviewImage, "src"> & { src?: string }
 
 export function downloadPreviewImage(src: string, filename: string) {
@@ -31,13 +32,17 @@ export function downloadPreviewImage(src: string, filename: string) {
 }
 
 export function AttachmentImagePreview(props: {
+  inline?: boolean
+  onLoad?: () => void
   src?: string
   filename: string
   gallery?: { selected: string; images: () => readonly GalleryImage[] }
   loadImage?: (id: string, signal: AbortSignal) => Promise<Blob>
 }) {
   const i18n = useI18n()
-  const toPrompt = useContext(ImagePromptContext)?.()
+  const promptTarget = useContext(ImagePromptContext)
+  // A file tab can stay mounted while the active prompt changes. Dialogs keep their original target.
+  const toPrompt = createMemo(() => (props.inline ? promptTarget?.(true) : untrack(() => promptTarget?.())))
   const [state, setState] = createStore({ zoom: 1, selected: props.gallery?.selected })
   const images = () => props.gallery?.images() ?? []
   const index = createMemo(() => images().findIndex((image) => image.id === state.selected))
@@ -111,12 +116,14 @@ export function AttachmentImagePreview(props: {
       .replace(/-annotated$/, "") + (editor.edited() ? "-annotated.png" : ".png")
   const returnImage = () => {
     const url = src()
-    if (!url || !toPrompt) return
+    const attach = toPrompt()
+    if (!url || !attach) return
     const send = (src: string, filename: string) => {
-      if (!src.startsWith("data:image/") || !toPrompt({ id: state.selected ?? "", src, filename }))
-        editor.setError(true)
+      if (!src.startsWith("data:image/") || !attach({ id: state.selected ?? "", src, filename })) editor.setError(true)
     }
-    if (!editor.edited() && url.startsWith("data:image/")) return send(url, current().filename)
+    if (!editor.edited() && url.startsWith("data:image/") && !url.startsWith("data:image/svg+xml")) {
+      return send(url, current().filename)
+    }
     editor.renderImage((canvas) => send(canvas.toDataURL("image/png"), pngName()))
   }
   const save = () => {
@@ -146,6 +153,7 @@ export function AttachmentImagePreview(props: {
 
   return (
     <ImagePreview
+      inline={props.inline}
       src={src()}
       alt={current().filename}
       fallback={
@@ -157,11 +165,19 @@ export function AttachmentImagePreview(props: {
       }
       zoom={state.zoom}
       overlay={editor.overlay()}
-      onImageLoad={editor.setImage}
+      onImageLoad={(image) => {
+        editor.setImage(image)
+        props.onLoad?.()
+      }}
       onEscapeKeyDown={editor.escape}
       toolbarPosition="bottom"
       bodyRef={(element) => (body = element)}
       onKeyDown={(event) => {
+        if (props.inline && event.key === "Escape") {
+          editor.escape(event)
+          if (event.defaultPrevented) event.stopPropagation()
+          return
+        }
         if (!props.gallery || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
         const offset = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0
         if (!offset) return
@@ -242,16 +258,18 @@ export function AttachmentImagePreview(props: {
             >
               <span data-slot="image-preview-save-label">{saveLabel()}</span>
             </Button>
-            <Show when={toPrompt}>
+            <Show when={toPrompt()}>
               <Button
                 size="small"
                 variant="ghost"
                 icon="enter"
                 data-action="image-preview-prompt"
+                aria-label={i18n.t("ui.imagePreview.toPrompt")}
+                title={i18n.t("ui.imagePreview.toPrompt")}
                 disabled={!editor.ready()}
                 onClick={returnImage}
               >
-                {i18n.t("ui.imagePreview.toPrompt")}
+                <span data-slot="image-preview-prompt-label">{i18n.t("ui.imagePreview.toPrompt")}</span>
               </Button>
             </Show>
           </div>

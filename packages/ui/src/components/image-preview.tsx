@@ -4,6 +4,7 @@ import { useI18n } from "../context/i18n"
 import { IconButton } from "./icon-button"
 
 export interface ImagePreviewProps {
+  inline?: boolean
   src?: string
   alt?: string
   fallback?: JSX.Element
@@ -28,31 +29,44 @@ export function ImagePreview(props: ImagePreviewProps) {
   const toolbar = () => (
     <div data-slot={props.toolbarPosition === "bottom" ? "image-preview-footer" : "image-preview-header"}>
       {props.toolbar}
-      <Kobalte.CloseButton
-        data-slot="image-preview-close"
-        as={IconButton}
-        icon="close"
-        variant="ghost"
-        aria-label={i18n.t("ui.common.close")}
-        title={i18n.t("ui.common.close")}
-      />
+      <Show when={!props.inline}>
+        <Kobalte.CloseButton
+          data-slot="image-preview-close"
+          as={IconButton}
+          icon="close"
+          variant="ghost"
+          aria-label={i18n.t("ui.common.close")}
+          title={i18n.t("ui.common.close")}
+        />
+      </Show>
     </div>
   )
+  const Content = (content: { children: JSX.Element }) =>
+    props.inline ? (
+      <div data-slot="image-preview-content" role="group" aria-label={props.alt} onKeyDown={props.onKeyDown}>
+        {content.children}
+      </div>
+    ) : (
+      <Kobalte.Content
+        data-slot="image-preview-content"
+        aria-label={props.alt}
+        onKeyDown={props.onKeyDown}
+        onEscapeKeyDown={props.onEscapeKeyDown}
+      >
+        {content.children}
+      </Kobalte.Content>
+    )
   return (
     <div
       data-component="image-preview"
+      data-inline={props.inline || undefined}
       data-fit={props.fit ?? "contain"}
       data-toolbar-position={props.toolbarPosition}
       data-zoomable={props.zoom !== undefined ? "true" : undefined}
       data-zoom={props.zoom}
     >
       <div data-slot="image-preview-container">
-        <Kobalte.Content
-          data-slot="image-preview-content"
-          aria-label={props.alt}
-          onKeyDown={props.onKeyDown}
-          onEscapeKeyDown={props.onEscapeKeyDown}
-        >
+        <Content>
           <Show when={props.toolbarPosition !== "bottom"}>{toolbar()}</Show>
           <div
             data-slot="image-preview-body"
@@ -99,7 +113,7 @@ export function ImagePreview(props: ImagePreviewProps) {
             </Show>
           </div>
           <Show when={props.toolbarPosition === "bottom"}>{toolbar()}</Show>
-        </Kobalte.Content>
+        </Content>
       </div>
     </div>
   )

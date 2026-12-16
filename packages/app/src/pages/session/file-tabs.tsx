@@ -124,6 +124,10 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
     return file.get(p)
   })
   const pdf = createMemo(() => mediaKindFromPath(path()) === "pdf")
+  const image = createMemo(() => {
+    const kind = mediaKindFromPath(path())
+    return kind === "image" || kind === "svg"
+  })
   const contents = createMemo(() => state()?.content?.content ?? "")
   const fullPath = createMemo(() => {
     const p = path()
@@ -839,7 +843,7 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
   })
 
   const renderSource = () => (
-    <div class={`relative flex flex-col overflow-hidden ${pdf() ? "h-full" : "min-h-full"}`}>
+    <div class={`relative flex flex-col overflow-hidden ${pdf() || image() ? "h-full" : "min-h-full"}`}>
       <Dynamic
         component={fileComponent}
         mode="text"
@@ -865,6 +869,7 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
         actionsMount={actionsMount}
         media={{
           mode: "auto",
+          imageEditor: image(),
           path: path(),
           current: pdf() ? undefined : state()?.content,
           pdf: pdf() ? { readBytes, revision: revision(), active: props.active } : undefined,

@@ -26,8 +26,10 @@ import { fileViewerTarget, resolveFileViewers, type FileViewerFile } from "./fil
 import "./file-table-preview"
 import { IconButton } from "./icon-button"
 import { Tooltip } from "./tooltip"
+import { AttachmentImagePreview } from "./attachment-image-preview"
 
 export type FileMediaOptions = {
+  imageEditor?: boolean
   mode?: "auto" | "off"
   path?: string
   current?: unknown
@@ -42,6 +44,35 @@ export type FileMediaOptions = {
     readBytes(): Promise<Uint8Array>
     readText(): Promise<string>
   }
+}
+
+export function FileImage(props: { src: string; path?: string; editable?: boolean; onLoad: () => void }) {
+  return (
+    <Show
+      when={props.editable}
+      fallback={
+        <div class="flex justify-center">
+          <img
+            src={props.src}
+            alt={props.path}
+            onLoad={props.onLoad}
+            class="max-h-[60vh] max-w-full rounded border border-border-weak-base bg-background-base object-contain"
+          />
+        </div>
+      }
+    >
+      <Show when={props.src} keyed>
+        {(src) => (
+          <AttachmentImagePreview
+            inline
+            src={src}
+            filename={props.path?.split(/[\\/]/).pop() || "image"}
+            onLoad={props.onLoad}
+          />
+        )}
+      </Show>
+    </Show>
+  )
 }
 
 function mediaValue(cfg: FileMediaOptions, mode: "image" | "audio" | "pdf") {
@@ -431,17 +462,12 @@ export function FileMedia(props: {
             if (k !== "image" && k !== "audio") return props.fallback()
             if (k === "image") {
               return (
-                <div class="flex flex-col bg-background-stronger">
+                <div class="flex flex-col bg-background-stronger" classList={{ "h-full min-h-0": cfg()?.imageEditor }}>
                   <Show when={hasActions()}>
                     <div class="flex justify-end px-3 py-2">{actions()}</div>
                   </Show>
-                  <div class="flex justify-center px-6 pb-4">
-                    <img
-                      src={value()}
-                      alt={cfg()?.path}
-                      class="max-h-[60vh] max-w-full rounded border border-border-weak-base bg-background-base object-contain"
-                      onLoad={onLoad}
-                    />
+                  <div class={cfg()?.imageEditor ? "min-h-0 flex-1" : "px-6 pb-4"}>
+                    <FileImage src={value()} path={cfg()?.path} editable={cfg()?.imageEditor} onLoad={onLoad} />
                   </div>
                 </div>
               )

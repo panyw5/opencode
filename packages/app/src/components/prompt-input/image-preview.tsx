@@ -13,13 +13,13 @@ export function SessionImagePromptProvider(props: ParentProps) {
   const scope = () => JSON.stringify([params.dir, params.id, params.draftID])
   return (
     <ImagePromptContext.Provider
-      value={() => {
+      value={(inline) => {
         if (!params.dir || !(params.id || params.draftID)) return
         const source = scope()
         return (image) => {
           if (source !== scope() || !prompt.ready()) return false
           prompt.set(applyPreviewImage(prompt.current(), image), prompt.cursor())
-          dialog.close()
+          if (!inline) dialog.close()
           return true
         }
       }}
