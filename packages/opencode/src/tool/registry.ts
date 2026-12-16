@@ -357,7 +357,14 @@ export const layer: Layer.Layer<
                 const bridge = yield* EffectBridge.make()
                 const pluginCtx: PluginToolContext = {
                   ...toolCtx,
-                  ask: (req) => bridge.promise(toolCtx.ask(req)),
+                  // Delegation identity and combined checks are server-only fields.
+                  ask: (req) => {
+                    const { delegation: _delegation, requires: _requires, ...request } = req as typeof req & {
+                      delegation?: unknown
+                      requires?: unknown
+                    }
+                    return bridge.promise(toolCtx.ask(request))
+                  },
                   directory: ctx.directory,
                   worktree: ctx.worktree,
                 }

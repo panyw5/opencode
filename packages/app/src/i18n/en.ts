@@ -2405,6 +2405,19 @@ export const dict = {
   "session.permission.consult.promptScope":
     "This agent receives the approved directory limits in its prompt. It may still be able to modify files outside those directories.",
   "session.permission.consult.operation": "OpenCode cannot verify that this operation stays inside the workspace. Review its targets before approving.",
+  "session.permission.mode.label": "Approval mode",
+  "session.permission.mode.user": "Ask me",
+  "session.permission.mode.user.description": "Every permission request waits for your decision.",
+  "session.permission.mode.auto-internal": "Auto-approve internal",
+  "session.permission.mode.auto-internal.description":
+    "Approves OpenCode's own work: this session, directly opened ACP sessions and built-in subtasks. Requests from external delegations still ask.",
+  "session.permission.mode.auto-all": "Auto-approve all",
+  "session.permission.mode.auto-all.description":
+    "Also approves external delegations, including workspace writes, their tool calls and command execution. External agents run commands on your machine without asking.",
+  "session.permission.mode.auto-current-consultation": "Auto-approve this delegation",
+  "session.permission.mode.auto-current-consultation.description":
+    "Approves this request and every later request from this {{advisor}} run, including writes and commands. Expires when the run ends.",
+  "session.permission.mode.manualOnly": "Browser clicks and typing always ask. Deny rules, read-only mode and sandboxes still apply.",
   "session.permission.consult.onceOnly": "This request can only be approved once.",
   "session.permission.browser.action.navigate": "Navigate to",
   "session.permission.browser.action.read": "Read page",

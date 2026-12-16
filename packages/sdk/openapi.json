@@ -23973,6 +23973,19 @@
             },
             "required": ["messageID", "callID"],
             "additionalProperties": false
+          },
+          "delegation": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "advisor": {
+                "type": "string"
+              }
+            },
+            "required": ["id", "advisor"],
+            "additionalProperties": false
           }
         },
         "required": ["id", "sessionID", "permission", "patterns", "metadata", "always"],

@@ -251,6 +251,8 @@ describe("unified AgentBackend routing", () => {
           }),
         )
         const requests: string[] = []
+        const required: string[] = []
+        const delegations = new Set<string>()
         const result = yield* tool.execute(
           { prompt: "permission", permission_mode: mode },
           {
@@ -258,12 +260,19 @@ describe("unified AgentBackend routing", () => {
             ask: (req) =>
               Effect.sync(() => {
                 requests.push(req.permission)
+                required.push(...(req.requires ?? []).map((item) => item.permission))
+                expect(req.delegation?.advisor).toBe("kiro")
+                if (req.delegation) delegations.add(req.delegation.id)
               }),
           },
         )
         expect(result.output).toBe(`PERMISSION_${expected}`)
         expect(requests.includes("external_consult_operation")).toBe(separate)
-        expect(requests.includes("external_agent_tool")).toBe(expected === "allow")
+        // A confirmed operation is one prompt that still carries the tool rule check.
+        expect(requests.includes("external_agent_tool")).toBe(expected === "allow" && !separate)
+        expect(required).toEqual(separate ? ["external_agent_tool"] : [])
+        // Startup, write and operation requests share one server-minted delegation id.
+        expect(delegations.size).toBe(1)
       }),
     )
   }

@@ -4,6 +4,9 @@ import { Button } from "@opencode-ai/ui/button"
 import { DockPrompt } from "@opencode-ai/ui/dock-prompt"
 import { Icon } from "@opencode-ai/ui/icon"
 import { useLanguage } from "@/context/language"
+import { usePermission } from "@/context/permission"
+import { isInteractiveBrowserPermission } from "@/context/permission-auto-respond"
+import { ApprovalModeSelect, type ApprovalChoice } from "@/components/approval-mode-select"
 import {
   consultPermissionNotice,
   consultWriteOnceOnly,
@@ -13,11 +16,34 @@ import {
 
 export function SessionPermissionDock(props: {
   request: PermissionRequest
+  /** Directory that owns the request; enables the approval mode selector. */
+  directory?: string
+  /** Session whose approval mode the selector edits. Defaults to the requesting session. */
+  sessionID?: string
   responding: boolean
   automaticFailed?: boolean
   onDecide: (response: "once" | "always" | "reject") => void
 }) {
   const language = useLanguage()
+  const permission = usePermission()
+  const modeSession = () => props.sessionID ?? props.request.sessionID
+  const approval = (): ApprovalChoice | undefined => {
+    const directory = props.directory
+    if (!directory) return undefined
+    if (permission.isDelegationGranted(props.request, directory)) return "auto-current-consultation"
+    return permission.mode(modeSession(), directory)
+  }
+  const chooseApproval = (choice: ApprovalChoice) => {
+    const directory = props.directory
+    if (!directory) return
+    console.debug(
+      `[permission-dock] approval choice=${choice} request=${props.request.id} session=${modeSession()} delegation=${props.request.delegation?.id ?? "none"}`,
+    )
+    // Either path re-evaluates every waiting request, including this card.
+    if (choice === "auto-current-consultation") permission.grantDelegation(props.request, directory)
+    else permission.setMode(modeSession(), directory, choice)
+  }
+  const manualOnly = () => isInteractiveBrowserPermission(props.request)
   const acp = createMemo(() => parseAcpPermission(props.request))
   const consultNotice = () => consultPermissionNotice(props.request)
   const writeOnceOnly = () => consultWriteOnceOnly(props.request)
@@ -65,6 +91,19 @@ export function SessionPermissionDock(props: {
       }
       footer={
         <>
+          <Show when={approval()}>
+            {(current) => (
+              <div data-slot="permission-approval-mode" class="mr-auto min-w-0 pr-2">
+                <ApprovalModeSelect
+                  current={current()}
+                  advisor={props.request.delegation?.id.startsWith("dlg_unbound_") ? undefined : props.request.delegation?.advisor}
+                  disabled={props.responding}
+                  onSelect={chooseApproval}
+                  triggerClass="max-w-56"
+                />
+              </div>
+            )}
+          </Show>
           <div data-slot="permission-footer-actions">
             <Button
               variant="ghost"
@@ -101,6 +140,9 @@ export function SessionPermissionDock(props: {
     >
       <Show when={consultNotice()}>
         {(notice) => <p class="ml-7 mr-1 mt-2 text-13-regular text-text-strong">{language.t(notice())}</p>}
+      </Show>
+      <Show when={manualOnly()}>
+        <p class="ml-7 mr-1 mt-2 text-12-regular text-text-weak">{language.t("session.permission.mode.manualOnly")}</p>
       </Show>
       <Show when={writeOnceOnly()}>
         <p class="ml-7 mr-1 mt-2 text-12-regular text-text-weak">{language.t("session.permission.consult.onceOnly")}</p>

@@ -135,6 +135,12 @@ pure mode.
   permission requests other than read and search. Both modes reject reported targets
   outside the workspace. Commands, moves, unknown kinds and operations without locations
   also require `external_consult_operation` approval. Its pattern is `advisor:kind:cwd`.
+  That approval folds in the `external_agent_tool` check (`requires`), so one operation
+  raises one prompt while a deny on either permission still denies.
+- Every consult execution (ACP or CLI) gets a server-minted `delegation` `{ id, advisor }`
+  attached to all its permission requests: startup, writes, ACP tool calls and bridged
+  OpenCode tools. Bridged calls prove membership with a per-run bridge token, so parallel
+  delegations in one session stay separate. Clients use the id for per-run auto approval.
   These checks apply only to operations reported to the host. Native agent policy and the
   prompt can be the only constraints on unreported actions, even in read-only mode.
 - The client advertises no host filesystem or terminal callbacks. This does

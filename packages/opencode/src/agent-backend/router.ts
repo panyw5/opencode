@@ -7,6 +7,7 @@ import { resolveAdvisorConfig } from "@/tool/external-cli"
 import { acpBackend } from "./acp"
 import { legacyBackend, type AgentInput } from "./backend"
 import { applyAdapterLease, managedAgents } from "./install"
+import { AgentDelegation } from "./delegation"
 
 const log = Log.create({ service: "agent-backend.router" })
 
@@ -53,11 +54,17 @@ export function routeAgentBackend<P extends Schema.Decoder<AgentInput>>(
           ? yield* Effect.promise(() => managedAgents().acquire(managed.advisor, managed.version))
           : undefined
         if (lease) yield* Effect.addFinalizer(() => Effect.promise(lease.release))
+        // One server-minted identity per execution, shared by ACP and CLI transports alike.
+        const delegation = AgentDelegation.create(advisor)
         const backend =
-          selection?.type === "acp" ? acpBackend(advisor, applyAdapterLease(selection, lease), config) : legacy
-        log.info(`selected advisor=${advisor} backend=${backend.kind} session=${ctx.sessionID}`)
+          selection?.type === "acp"
+            ? acpBackend(advisor, applyAdapterLease(selection, lease), config, delegation)
+            : legacy
+        log.info(
+          `selected advisor=${advisor} backend=${backend.kind} session=${ctx.sessionID} delegation=${delegation.id}`,
+        )
         const context: Tool.Context = {
-          ...ctx,
+          ...AgentDelegation.tag(ctx, delegation),
           metadata: (value) => ctx.metadata({ ...value, metadata: { ...value.metadata, backend: backend.kind } }),
         }
         const result = yield* backend.execute(decoded as Schema.Schema.Type<P>, context)

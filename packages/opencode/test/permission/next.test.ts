@@ -318,6 +318,61 @@ it.instance(
 
 // fromConfig tests
 
+it.instance("one operation that needs two permissions raises a single prompt and keeps both rule sets", () =>
+  Effect.gen(function* () {
+    const service = yield* Permission.Service
+    const sessionID = SessionID.make("session_combined")
+    const delegation = { id: "dlg_combined", advisor: "kiro" }
+    const operation = (tool: "allow" | "ask" | "deny") =>
+      service.ask({
+        sessionID,
+        permission: "external_consult_operation",
+        patterns: ["kiro:execute:/repo"],
+        always: [],
+        metadata: {},
+        delegation,
+        requires: [{ permission: "external_agent_tool", patterns: ["run"] }],
+        ruleset: [{ permission: "external_agent_tool", pattern: "*", action: tool }],
+      })
+
+    // A deny on the folded tool layer still denies, without any prompt.
+    expect(yield* fail(operation("deny"))).toBeInstanceOf(Permission.DeniedError)
+    expect(yield* service.list()).toHaveLength(0)
+
+    for (const tool of ["ask", "allow"] as const) {
+      const pending = yield* Effect.forkChild(operation(tool))
+      const requests = yield* waitForPending(1)
+      expect(requests.map((item) => item.permission)).toEqual(["external_consult_operation"])
+      // The server-minted delegation identity travels with the request.
+      expect(requests[0]?.delegation).toEqual(delegation)
+      yield* service.reply({ requestID: requests[0]!.id, reply: "once" })
+      yield* Fiber.join(pending)
+    }
+  }),
+)
+
+it.instance("an explicit grant on the main permission still prompts when the folded layer asks", () =>
+  Effect.gen(function* () {
+    const service = yield* Permission.Service
+    const pending = yield* Effect.forkChild(
+      service.ask({
+        sessionID: SessionID.make("session_combined_allow"),
+        permission: "external_consult_operation",
+        patterns: ["kiro:execute:/repo"],
+        always: [],
+        metadata: {},
+        requires: [{ permission: "external_agent_tool", patterns: ["run"] }],
+        ruleset: [{ permission: "external_consult_operation", pattern: "*", action: "allow" }],
+      }),
+    )
+    const requests = yield* waitForPending(1)
+    expect(requests[0]?.permission).toBe("external_consult_operation")
+    expect(requests[0]?.delegation).toBeUndefined()
+    yield* service.reply({ requestID: requests[0]!.id, reply: "once" })
+    yield* Fiber.join(pending)
+  }),
+)
+
 test("fromConfig - string value becomes wildcard rule", () => {
   const result = Permission.fromConfig({ bash: "allow" })
   expect(result).toEqual([{ permission: "bash", pattern: "*", action: "allow" }])

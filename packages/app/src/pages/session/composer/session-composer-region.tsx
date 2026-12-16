@@ -1081,6 +1081,8 @@ export function SessionComposerRegion(props: {
             {(request) => (
               <SessionPermissionDock
                 request={request}
+                directory={sdk.directory}
+                sessionID={route.params.id}
                 responding={props.state.permissionResponding()}
                 automaticFailed={props.state.permissionFailed()}
                 onDecide={(response) => {

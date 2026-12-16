@@ -14,6 +14,7 @@ import { ToolJsonSchema } from "@/tool/json-schema"
 import type { Tool } from "@/tool/tool"
 import { ToolExposure } from "./tool-exposure"
 import { AcpTurn } from "./turn"
+import { AgentDelegation, type Delegation } from "./delegation"
 
 const log = Log.create({ service: "agent-backend.tool-host" })
 
@@ -149,7 +150,19 @@ type CallInput = {
 export const call = Effect.fn("AgentToolHost.call")(function* (input: CallInput) {
   const sessions = yield* Session.Service
   const session = yield* sessions.get(input.sessionID)
-  if (!session.channel) return yield* execute(input, sinks.get(input.sessionID))
+  if (!session.channel) {
+    // Only external consults bridge into non-channel sessions. Requests must
+    // stay attributed to that delegation, never to the hosting session.
+    const delegation =
+      AgentDelegation.resolve(input.connection, input.sessionID) ?? AgentDelegation.unbound(input.advisor)
+    log.info("consult bridge call", {
+      advisor: input.advisor,
+      sessionID: input.sessionID,
+      tool: input.name,
+      delegation: delegation.id,
+    })
+    return yield* execute(input, sinks.get(input.sessionID), undefined, delegation)
+  }
   const admission = AcpTurn.admit(input.sessionID, input.connection)
   if (!("turn" in admission)) {
     log.warn("call refused: no open turn", {
@@ -180,6 +193,7 @@ const execute = Effect.fn("AgentToolHost.execute")(function* (
   input: CallInput,
   sink: (() => Effect.Effect<MessageID>) | undefined,
   turnDeadline?: number,
+  delegation?: Delegation,
 ) {
   const registry = yield* ToolRegistry.Service
   const sessions = yield* Session.Service
@@ -298,9 +312,17 @@ const execute = Effect.fn("AgentToolHost.execute")(function* (
           } satisfies MessageV2.ToolPart)
         }),
       ask: (req) => {
-        log.info("permission requested", { tool: def.id, permission: req.permission })
+        // A nested consult tags its own delegation; otherwise the bridge's delegation applies.
+        const owner = req.delegation ?? delegation
+        log.info("permission requested", { tool: def.id, permission: req.permission, delegation: owner?.id })
         return permission
-          .ask({ ...req, sessionID: input.sessionID, tool: { messageID, callID }, ruleset })
+          .ask({
+            ...req,
+            ...(owner && { delegation: owner }),
+            sessionID: input.sessionID,
+            tool: { messageID, callID },
+            ruleset,
+          })
           .pipe(Effect.orDie)
       },
     })

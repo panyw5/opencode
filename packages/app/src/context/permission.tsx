@@ -14,8 +14,14 @@ import { decode64 } from "@/utils/base64"
 import {
   acceptKey,
   directoryAcceptKey,
-  isDirectoryAutoAccepting,
+  directoryApprovalMode,
   autoRespondsPermission,
+  delegationGranted,
+  hidePermissionPrompt,
+  resolveApprovalMode,
+  type ApprovalMode,
+  type ApprovalSettings,
+  type DelegationGrants,
 } from "./permission-auto-respond"
 import { useServer } from "./server"
 import { domainFromDirectory, mainDomain, type DomainId } from "@/pages/layout/extra-agents"
@@ -73,7 +79,7 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
         ...Persist.global("permission", ["permission.v3", "permission.v4"]),
         migrate(value) {
           if (!value || typeof value !== "object" || Array.isArray(value)) {
-            return { byDomain: { [mainDomain]: {} as Record<string, boolean> } }
+            return { byDomain: { [mainDomain]: {} as ApprovalSettings } }
           }
 
           const data = value as Record<string, unknown>
@@ -81,21 +87,23 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
 
           const autoAccept =
             "autoAccept" in data && typeof data.autoAccept === "object" && !Array.isArray(data.autoAccept)
-              ? (data.autoAccept as Record<string, boolean>)
+              ? (data.autoAccept as ApprovalSettings)
               : "autoAcceptEdits" in data &&
                   typeof data.autoAcceptEdits === "object" &&
                   !Array.isArray(data.autoAcceptEdits)
-                ? (data.autoAcceptEdits as Record<string, boolean>)
+                ? (data.autoAcceptEdits as ApprovalSettings)
                 : {}
 
           return { byDomain: { [mainDomain]: autoAccept } }
         },
       },
       createStore({
-        byDomain: { [mainDomain]: {} as Record<string, boolean> } as Partial<Record<DomainId, Record<string, boolean>>>,
+        // Values are approval modes; legacy booleans map true -> auto-internal, false -> user on read.
+        byDomain: { [mainDomain]: {} as ApprovalSettings } as Partial<Record<DomainId, ApprovalSettings>>,
       }),
     )
 
+    const interactions = globalSync.interactions
     const domainAutoAccept = (directory?: string) => store.byDomain[directory ? domainFromDirectory(directory) : currentDomain()] ?? {}
 
     // When config has permission: "allow", auto-enable directory-level auto-accept
@@ -115,14 +123,18 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
               if (!draft.byDomain[domain]) {
                 draft.byDomain[domain] = {}
               }
-              draft.byDomain[domain]![key] = true
+              draft.byDomain[domain]![key] = "auto-internal"
             }),
           )
         }
       }
     })
 
-    const interactions = globalSync.interactions
+    // Per-delegation grants live in memory only. Delegation ids are unique per
+    // execution, so a grant can never match a later delegation; idle sessions drop theirs.
+    const [grants, setGrants] = createStore<Record<string, DelegationGrants>>({})
+    const grantsFor = (directory: string) => grants[interactions.identity(directory) ?? directory]
+
     const [revision, changed] = createSignal(0)
     const replies = createPermissionReconciler({ changed: () => changed(n => n + 1) })
     let disposed = false
@@ -164,13 +176,28 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       }
     }
 
+    function sessionsOf(directory?: string) {
+      return directory ? globalSync.child(directory, { bootstrap: false })[0].session : []
+    }
+
+    function mode(sessionID: string | undefined, directory: string): ApprovalMode {
+      if (!sessionID) return directoryApprovalMode(domainAutoAccept(directory), directory)
+      return resolveApprovalMode(domainAutoAccept(directory), sessionsOf(directory), sessionID, directory)
+    }
+
     function isAutoAccepting(sessionID: string, directory?: string) {
-      const session = directory ? globalSync.child(directory, { bootstrap: false })[0].session : []
-      return autoRespondsPermission(domainAutoAccept(directory), session, { sessionID }, directory)
+      if (!directory) return resolveApprovalMode(domainAutoAccept(), [], sessionID) !== "user"
+      return mode(sessionID, directory) !== "user"
     }
 
     function isAutoAcceptingDirectory(directory: string) {
-      return isDirectoryAutoAccepting(domainAutoAccept(directory), directory)
+      return mode(undefined, directory) !== "user"
+    }
+
+    function willAutoReply(request: PermissionRequest, directory: string) {
+      const child = interactions.pending(directory)
+      return !!(ready() && child && interactions.identity(directory) &&
+        autoRespondsPermission(domainAutoAccept(directory), child.session, request, directory, grantsFor(directory)))
     }
 
     // Observe the same list for bootstrap, recovery, live delivery and policy changes.
@@ -182,8 +209,11 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
         for (const requests of Object.values(child.permission)) {
           for (const request of requests ?? []) {
             if (replyState(request, directory) !== "manual") continue
-            if (!autoRespondsPermission(domainAutoAccept(directory), child.session, request, directory)) continue
+            if (!willAutoReply(request, directory)) continue
             const { id: permissionID, sessionID } = request
+            console.debug(
+              `[permission-sync] auto reply session=${sessionID} request=${permissionID} permission=${request.permission} delegation=${request.delegation?.id ?? "none"} mode=${resolveApprovalMode(domainAutoAccept(directory), child.session, sessionID, directory)}`,
+            )
             untrack(() => void respond({ directory, sessionID, permissionID, response: "once" }, true)
               .catch(() => console.warn(`[permission-sync] automatic reply failed session=${sessionID} request=${permissionID}`)))
           }
@@ -195,64 +225,48 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       const id = key(name, details.properties.sessionID, details.properties.requestID)
       if (id) replies.finish(id)
     }))
+    onCleanup(globalSDK.listenAll(({ name, details }) => {
+      if (details.type !== "session.idle") return
+      const scope = interactions.identity(name) ?? name
+      const sessionID = details.properties.sessionID
+      const stale = Object.entries(grants[scope] ?? {}).filter(([, grant]) => grant?.sessionID === sessionID)
+      if (!stale.length) return
+      console.debug(`[permission-sync] delegation grants expired session=${sessionID} count=${stale.length}`)
+      setGrants(produce((draft) => {
+        for (const [id] of stale) delete draft[scope]?.[id]
+      }))
+    }))
 
-    function enableDirectory(directory: string) {
+    function setMode(sessionID: string | undefined, directory: string, next: ApprovalMode) {
       const domain = domainFromDirectory(directory)
-      const key = directoryAcceptKey(directory)
+      const key = sessionID ? acceptKey(sessionID, directory) : directoryAcceptKey(directory)
+      console.debug(`[permission-sync] approval mode session=${sessionID ?? "*"} mode=${next}`)
       setStore(
         produce((draft) => {
           if (!draft.byDomain[domain]) {
             draft.byDomain[domain] = {}
           }
-          draft.byDomain[domain]![key] = true
+          draft.byDomain[domain]![key] = next
+          if (sessionID) delete draft.byDomain[domain]![sessionID]
         }),
       )
+      // Pending requests are re-evaluated by the effect above; refresh catches anything missed.
+      if (next !== "user") refresh(directory)
+    }
 
+    function grantDelegation(request: PermissionRequest, directory: string) {
+      const delegation = request.delegation
+      if (!delegation || delegation.id.startsWith("dlg_unbound_")) return false
+      const scope = interactions.identity(directory) ?? directory
+      console.debug(
+        `[permission-sync] delegation granted session=${request.sessionID} advisor=${delegation.advisor} delegation=${delegation.id}`,
+      )
+      setGrants(produce((draft) => {
+        draft[scope] ??= {}
+        draft[scope]![delegation.id] = { sessionID: request.sessionID, advisor: delegation.advisor }
+      }))
       refresh(directory)
-    }
-
-    function disableDirectory(directory: string) {
-      const domain = domainFromDirectory(directory)
-      const key = directoryAcceptKey(directory)
-      setStore(
-        produce((draft) => {
-          if (!draft.byDomain[domain]) {
-            draft.byDomain[domain] = {}
-          }
-          draft.byDomain[domain]![key] = false
-        }),
-      )
-    }
-
-    function enable(sessionID: string, directory: string) {
-      const domain = domainFromDirectory(directory)
-      const key = acceptKey(sessionID, directory)
-      setStore(
-        produce((draft) => {
-          if (!draft.byDomain[domain]) {
-            draft.byDomain[domain] = {}
-          }
-          draft.byDomain[domain]![key] = true
-          delete draft.byDomain[domain]![sessionID]
-        }),
-      )
-
-      refresh(directory)
-    }
-
-    function disable(sessionID: string, directory?: string) {
-      const domain = directory ? domainFromDirectory(directory) : currentDomain()
-      const key = directory ? acceptKey(sessionID, directory) : sessionID
-      setStore(
-        produce((draft) => {
-          if (!draft.byDomain[domain]) {
-            draft.byDomain[domain] = {}
-          }
-          draft.byDomain[domain]![key] = false
-          if (!directory) return
-          delete draft.byDomain[domain]![sessionID]
-        }),
-      )
+      return true
     }
 
     return {
@@ -260,31 +274,36 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       respond,
       replyState,
       autoResponds(permission: PermissionRequest, directory?: string) {
-        return !!directory && replyState(permission, directory) === "auto-pending"
+        return !!directory && hidePermissionPrompt(replyState(permission, directory), () => willAutoReply(permission, directory))
       },
       isAutoAccepting,
       isAutoAcceptingDirectory,
+      mode,
+      setMode,
+      grantDelegation,
+      isDelegationGranted(request: PermissionRequest, directory: string) {
+        return delegationGranted(grantsFor(directory), request)
+      },
+      // The legacy toggle and its shortcut flip between user and auto-internal.
       toggleAutoAccept(sessionID: string, directory: string) {
-        if (isAutoAccepting(sessionID, directory)) {
-          disable(sessionID, directory)
-          return
-        }
-
-        enable(sessionID, directory)
+        setMode(sessionID, directory, isAutoAccepting(sessionID, directory) ? "user" : "auto-internal")
       },
       toggleAutoAcceptDirectory(directory: string) {
-        if (isAutoAcceptingDirectory(directory)) {
-          disableDirectory(directory)
-          return
-        }
-        enableDirectory(directory)
+        setMode(undefined, directory, isAutoAcceptingDirectory(directory) ? "user" : "auto-internal")
       },
       enableAutoAccept(sessionID: string, directory: string) {
         if (isAutoAccepting(sessionID, directory)) return
-        enable(sessionID, directory)
+        setMode(sessionID, directory, "auto-internal")
       },
       disableAutoAccept(sessionID: string, directory?: string) {
-        disable(sessionID, directory)
+        if (directory) return setMode(sessionID, directory, "user")
+        const domain = currentDomain()
+        setStore(
+          produce((draft) => {
+            if (!draft.byDomain[domain]) draft.byDomain[domain] = {}
+            draft.byDomain[domain]![sessionID] = "user"
+          }),
+        )
       },
       permissionsEnabled,
       isPermissionAllowAll(directory: string) {

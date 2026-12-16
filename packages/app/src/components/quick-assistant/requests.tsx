@@ -190,6 +190,7 @@ export function QuickAssistantRequests(props: {
             <>
               <SessionPermissionDock
                 request={request()}
+                directory={props.directory}
                 responding={manager.replyState(request(), props.directory) === "responding"}
                 automaticFailed={manager.replyState(request(), props.directory) === "auto-failed"}
                 onDecide={async (response) => {

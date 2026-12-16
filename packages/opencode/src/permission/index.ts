@@ -90,6 +90,13 @@ export const Request = Schema.Struct({
       callID: Schema.String,
     }),
   ),
+  /** Server-minted identity of the external delegation (one consult execution) that raised this request. */
+  delegation: Schema.optional(
+    Schema.Struct({
+      id: Schema.String,
+      advisor: Schema.String,
+    }),
+  ),
 }).annotate({ identifier: "PermissionRequest" })
 export type Request = Schema.Schema.Type<typeof Request>
 
@@ -150,10 +157,22 @@ export class NotFoundError extends Schema.TaggedErrorClass<NotFoundError>()("Per
 
 export type Error = DeniedError | RejectedError | CorrectedError
 
+export const Requirement = Schema.Struct({
+  permission: Schema.String,
+  patterns: Schema.Array(Schema.String),
+})
+export type Requirement = Schema.Schema.Type<typeof Requirement>
+
 export const AskInput = Schema.Struct({
   ...Request.fields,
   id: Schema.optional(PermissionID),
   ruleset: Ruleset,
+  /**
+   * Other permissions the same operation needs. Their rules are honoured (deny
+   * still denies), but a required prompt is merged into this single request, so
+   * one operation never asks the user twice.
+   */
+  requires: Schema.optional(Schema.Array(Requirement)),
 }).annotate({ identifier: "PermissionAskInput" })
 export type AskInput = Schema.Schema.Type<typeof AskInput>
 
@@ -171,6 +190,7 @@ export interface Interface {
 
 interface PendingEntry {
   info: Request
+  requires: readonly Requirement[]
   owner: Token | undefined
   deferred: Deferred.Deferred<void, RejectedError | CorrectedError>
 }
@@ -250,42 +270,49 @@ export const layer = Layer.effect(
       const unattended = yield* ScheduledTaskUnattended.ContextRef
       const imSource = yield* ScheduledTaskUnattended.IMContextRef
       log.info("permission execution context", { unattended, imSource, permission: input.permission })
-      const { ruleset, ...request } = input
-      const explicitConsultGrant = requiresExplicitConsultGrant(request.permission)
+      const { ruleset, requires = [], ...request } = input
       let needsAsk = false
+      const checks = [...requires, { permission: request.permission, patterns: request.patterns }]
+      if (requires.length)
+        log.info("combined permission check", {
+          permission: request.permission,
+          requires: requires.map((item) => item.permission),
+          delegation: request.delegation?.id,
+        })
 
-      for (const pattern of request.patterns) {
+      for (const [check, pattern] of checks.flatMap((item) => item.patterns.map((value) => [item, value] as const))) {
+        const explicitConsultGrant = requiresExplicitConsultGrant(check.permission)
         // Remembered consult grants must respect an effective session denial (e.g. Plan).
-        const sessionRule = explicitConsultGrant ? evaluate(request.permission, pattern, ruleset) : undefined
+        const sessionRule = explicitConsultGrant ? evaluate(check.permission, pattern, ruleset) : undefined
         const rule =
           sessionRule?.action === "deny"
             ? sessionRule
-            : evaluate(request.permission, pattern, ruleset, approved)
-        log.info("evaluated", { permission: request.permission, pattern, action: rule })
+            : evaluate(check.permission, pattern, ruleset, approved)
+        log.info("evaluated", { permission: check.permission, pattern, action: rule })
         const deniedByContext =
-          (unattended && !imSource && request.permission === "external_directory") ||
+          (unattended && !imSource && check.permission === "external_directory") ||
           ((unattended || imSource) && explicitConsultGrant && rule.action === "ask")
         if (deniedByContext || rule.action === "deny") {
-          log.info("permission denied", { permission: request.permission, pattern, deniedByContext, imSource })
+          log.info("permission denied", { permission: check.permission, pattern, deniedByContext, imSource })
           const messageID = yield* ScheduledTaskUnattended.IMMessageRef
           if (imSource && messageID) {
-            log.info("sending IM permission denial receipt", { permission: request.permission, messageID })
+            log.info("sending IM permission denial receipt", { permission: check.permission, messageID })
             const { permissionReceipt } = yield* Effect.promise(() => import("@/im/permission-receipt"))
             yield* permissionReceipt(
               messageID,
-              request.permission,
-              `${request.tool?.messageID ?? ""}:${request.tool?.callID ?? request.permission}`,
+              check.permission,
+              `${request.tool?.messageID ?? ""}:${request.tool?.callID ?? check.permission}`,
             ).pipe(Effect.timeout("5 seconds"), Effect.orDie)
           }
           return yield* new DeniedError({
             ruleset: deniedByContext
-              ? [{ permission: request.permission, pattern, action: "deny" }]
-              : ruleset.filter((rule) => Wildcard.match(request.permission, rule.permission)),
+              ? [{ permission: check.permission, pattern, action: "deny" }]
+              : ruleset.filter((rule) => Wildcard.match(check.permission, rule.permission)),
           })
         }
         if (rule.action === "allow") continue
         if (unattended || imSource) {
-          log.info("turn-local unattended permission allowed", { permission: request.permission, pattern, imSource })
+          log.info("turn-local unattended permission allowed", { permission: check.permission, pattern, imSource })
           continue
         }
         needsAsk = true
@@ -302,12 +329,19 @@ export const layer = Layer.effect(
         metadata: request.metadata,
         always: request.always,
         tool: request.tool,
+        ...(request.delegation && { delegation: request.delegation }),
       }
-      log.info("asking", { id, permission: info.permission, patterns: info.patterns })
+      log.info("asking", {
+        id,
+        permission: info.permission,
+        patterns: info.patterns,
+        delegation: info.delegation?.id,
+        requires: requires.length,
+      })
 
       const deferred = yield* Deferred.make<void, RejectedError | CorrectedError>()
       const owner = yield* RunRequest.register("permission", { ...info, id: String(id) })
-      pending.set(id, { info, deferred, owner })
+      pending.set(id, { info, requires, deferred, owner })
       return yield* Effect.ensuring(
         bus
           .publish(Event.Asked, info)
@@ -384,8 +418,8 @@ export const layer = Layer.effect(
 
       for (const [id, item] of pending.entries()) {
         if (item.info.sessionID !== existing.info.sessionID) continue
-        const ok = item.info.patterns.every(
-          (pattern) => evaluate(item.info.permission, pattern, approved).action === "allow",
+        const ok = [...item.requires, item.info].every((check) =>
+          check.patterns.every((pattern) => evaluate(check.permission, pattern, approved).action === "allow"),
         )
         if (!ok) continue
         if (!RunRequest.cascade(String(id), item.owner)) continue

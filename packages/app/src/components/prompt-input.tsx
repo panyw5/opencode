@@ -137,6 +137,7 @@ import { filterAtFileSources } from "./prompt-input/gpt-pro-private-files"
 import { pendingSessionSubmissions } from "./prompt-input/pending-session"
 import { commentCount as countComments, imagesOf, visibleContextEntries } from "./prompt-input/composer-attachments"
 import { useComposerAttachments } from "./prompt-input/use-composer-attachments"
+import { ApprovalModeSelect, type ApprovalChoice } from "./approval-mode-select"
 
 interface PromptInputProps {
   class?: string
@@ -2311,16 +2312,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     if (!id) return false
     return permission.isAutoAccepting(id, sdk.directory)
   })
-  const acceptLabel = createMemo(() =>
-    language.t(accepting() ? "command.permissions.autoaccept.disable" : "command.permissions.autoaccept.enable"),
-  )
-  const toggleAccept = () => {
-    if (!params.id) {
-      permission.toggleAutoAcceptDirectory(sdk.directory)
-      return
-    }
-
-    permission.toggleAutoAccept(params.id, sdk.directory)
+  // Without a session the selector edits the directory default.
+  const approval = createMemo(() => permission.mode(params.id, sdk.directory))
+  const chooseApproval = (choice: ApprovalChoice) => {
+    if (choice === "auto-current-consultation") return
+    permission.setMode(params.id, sdk.directory, choice)
   }
   const toggleRead = () => setPrefs("read", (v) => !v)
 
@@ -2829,10 +2825,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
             <Icon name="glasses" />
             {language.t("session.read")}
           </Button>
-          <Button variant="secondary" onClick={toggleAccept} aria-pressed={accepting()}>
-            <Icon name="shield" />
-            {acceptLabel()}
-          </Button>
+          <ApprovalModeSelect current={approval()} onSelect={chooseApproval} action="prompt-permissions-dialog" />
         </div>
       </Dialog>
     ))
@@ -3497,30 +3490,24 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     {...hover}
                     placement="top"
                     gutter={8}
-                    title={acceptLabel()}
+                    title={language.t("session.permission.mode.label")}
                     keybind={command.keybind("permissions.autoaccept")}
                   >
-                    <Button
-                      data-action="prompt-permissions"
-                      variant="ghost"
-                      onClick={toggleAccept}
+                    <div
+                      class="shrink-0"
                       classList={{
-                        "h-7 shrink-0 flex items-center justify-center gap-1 select-none font-medium transition-colors !important": true,
-                        "w-7 p-0 text-text-base": !accepting(),
-                        "px-2.5 rounded-md border border-border-success-base bg-surface-success-base text-text-on-success-base shadow-xs-border hover:border-border-success-hover active:border-border-success-selected":
-                          accepting(),
+                        "rounded-md border border-border-success-base bg-surface-success-base": approval() === "auto-internal",
+                        "rounded-md border border-border-critical-base bg-surface-critical-base": approval() === "auto-all",
                       }}
                       style={control()}
-                      aria-label={acceptLabel()}
-                      aria-pressed={accepting()}
                     >
-                      <Icon name="shield" size="small" classList={{ "text-icon-success-base": accepting() }} />
-                      <Show when={accepting()}>
-                        <span class="text-xs whitespace-nowrap">
-                          {language.t("prompt.permissions.autoaccept.active")}
-                        </span>
-                      </Show>
-                    </Button>
+                      <ApprovalModeSelect
+                        current={approval()}
+                        onSelect={chooseApproval}
+                        action="prompt-permissions"
+                        triggerClass="h-7"
+                      />
+                    </div>
                   </TooltipKeybind>
                 </Show>
                 <Show when={compactComposer()}>

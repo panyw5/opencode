@@ -18,6 +18,7 @@ import { askConsult, frameConsult } from "@/tool/consult-permission"
 import { AcpTranscript } from "./acp-transcript"
 import { acpMcpServers, type McpConfig } from "./mcp-servers"
 import { AgentToolHost } from "./tool-host"
+import { AgentDelegation, type Delegation } from "./delegation"
 
 const log = Log.create({ service: "agent-backend" })
 
@@ -25,6 +26,7 @@ export function acpBackend(
   advisor: Advisor,
   config: AcpConfig,
   info?: Pick<Config.Info, "mcp" | "agent_channels" | "external_agents">,
+  delegation: Delegation = AgentDelegation.create(advisor),
 ): AgentBackend {
   return {
     advisor,
@@ -55,6 +57,9 @@ export function acpBackend(
           const sink = () => Effect.succeed(ctx.messageID)
           AgentToolHost.registerSink(ctx.sessionID, sink)
           yield* Effect.addFinalizer(() => Effect.sync(() => AgentToolHost.unregisterSink(ctx.sessionID, sink)))
+          // The bridge token lets bridged tool calls prove which delegation they belong to.
+          const binding = AgentDelegation.bind(delegation, ctx.sessionID)
+          yield* Effect.addFinalizer(() => Effect.sync(() => binding.release()))
           let closed = false
           let publishing = Promise.resolve()
           let publicationError: unknown
@@ -114,6 +119,7 @@ export function acpBackend(
                   directory: instance.directory,
                   depth: typeof ctx.extra?.bridgeDepth === "number" ? ctx.extra.bridgeDepth : 0,
                   tools: mode === "read-only" ? [] : config.tools,
+                  connection: binding.token,
                 },
               }),
             onEvent: (event) => {

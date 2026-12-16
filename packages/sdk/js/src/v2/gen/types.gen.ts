@@ -463,6 +463,10 @@ export type PermissionRequest = {
     messageID: string
     callID: string
   }
+  delegation?: {
+    id: string
+    advisor: string
+  }
 }
 
 export type Project = {

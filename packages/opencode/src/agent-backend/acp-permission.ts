@@ -129,26 +129,32 @@ export async function handle<E>(
     hasLocations: toolCall.locations != null,
     hasContent: toolCall.content != null,
   })
+  // Keep the rule inputs exactly as sent in the permission request.
+  const patterns = request.toolCall.locations?.length
+    ? request.toolCall.locations.map((item) => item.path)
+    : [request.toolCall.toolCallId]
+  const operation = decision === "confirm" && input.consult ? input.consult : undefined
+  log.info("approval layers", {
+    advisor,
+    tool: toolCall.toolCallId,
+    // A confirmed operation folds the tool rule into the explicit confirmation: one prompt, both rule sets.
+    layers: operation ? "external_consult_operation+external_agent_tool" : "external_agent_tool",
+  })
   const fiber = bridge.fork(
-    Effect.gen(function* () {
-      yield* input.ask({
-        permission: "external_agent_tool",
-        // Keep the rule inputs exactly as sent in the permission request.
-        patterns: request.toolCall.locations?.length
-          ? request.toolCall.locations.map((item) => item.path)
-          : [request.toolCall.toolCallId],
-        always: [],
-        metadata: { advisor, backend: "acp", toolCall },
-      })
-      if (decision === "confirm" && input.consult && !signal.aborted) {
-        yield* input.ask({
+    operation
+      ? input.ask({
           permission: "external_consult_operation",
-          patterns: [`${advisor}:${toolCall.kind ?? "unknown"}:${input.consult.cwd}`],
+          patterns: [`${advisor}:${toolCall.kind ?? "unknown"}:${operation.cwd}`],
           always: [],
-          metadata: { advisor, backend: "acp", toolCall, working_directory: input.consult.cwd },
+          metadata: { advisor, backend: "acp", toolCall, working_directory: operation.cwd },
+          requires: [{ permission: "external_agent_tool", patterns }],
         })
-      }
-    }),
+      : input.ask({
+          permission: "external_agent_tool",
+          patterns,
+          always: [],
+          metadata: { advisor, backend: "acp", toolCall },
+        }),
   )
   const abort = () => {
     bridge.fork(Fiber.interrupt(fiber))

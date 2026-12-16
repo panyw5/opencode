@@ -2221,6 +2221,19 @@ export const dict = {
   "session.permission.consult.promptReadOnly": "此智能体仅通过提示词接收只读约束，仍可能修改文件。",
   "session.permission.consult.promptScope": "此智能体仅通过提示词接收已授权的目录范围，仍可能修改范围外的文件。",
   "session.permission.consult.operation": "OpenCode 无法确认此操作仅影响工作区内的文件。请在批准前检查操作目标。",
+  "session.permission.mode.label": "审批模式",
+  "session.permission.mode.user": "用户审批",
+  "session.permission.mode.user.description": "每个权限请求都等待你手动确认。",
+  "session.permission.mode.auto-internal": "内部自动审批",
+  "session.permission.mode.auto-internal.description":
+    "自动批准 OpenCode 自身的操作：主会话、直接打开的 ACP 会话和内置子任务。外部委派发起的请求仍需你确认。",
+  "session.permission.mode.auto-all": "全部自动审批",
+  "session.permission.mode.auto-all.description":
+    "外部委派也自动批准，包括工作区写入、工具调用和命令执行。外部智能体将不经确认直接在你的电脑上运行命令，风险较高。",
+  "session.permission.mode.auto-current-consultation": "自动审批本次委派",
+  "session.permission.mode.auto-current-consultation.description":
+    "批准本请求，以及本次 {{advisor}} 委派后续的全部请求（含写入和命令执行）。仅限本次委派，结束后自动失效。",
+  "session.permission.mode.manualOnly": "浏览器点击和输入始终需要手动确认；拒绝规则、只读模式和沙箱限制继续生效。",
   "session.permission.consult.onceOnly": "此请求仅支持单次允许。",
   "session.permission.browser.action.navigate": "导航到",
   "session.permission.browser.action.read": "读取页面",
