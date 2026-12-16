@@ -69,7 +69,7 @@ import { ToolStatusTitle } from "./tool-status-title"
 import { Spinner } from "./spinner"
 import { previousTodoList, todoSnapshot } from "./message-todo"
 import { animate } from "motion"
-import { attached, inline, kind, sessionAttachmentImages } from "./message-file"
+import { attached, kind, lineReferences, sessionAttachmentImages } from "./message-file"
 import { SessionAttachmentImagePreview } from "./session-attachment-image-preview"
 import { ExternalConsultStatusPanel } from "./external-consult-status-panel"
 import { externalConsultAdvisors, externalConsultPermission } from "./external-consult-status"
@@ -1397,7 +1397,11 @@ export function UserMessageDisplay(props: {
 
   const attachments = createMemo(() => files().filter(attached))
 
-  const inlineFiles = createMemo(() => files().filter(inline))
+  const references = createMemo(() => {
+    const items = lineReferences(files())
+    if (items.length) console.debug(`[line-reference] render message=${props.message.id} count=${items.length}`)
+    return items
+  })
 
   const agents = createMemo(() => (props.parts?.filter((p) => p.type === "agent") as AgentPart[]) ?? [])
   const hooks = createMemo(() =>
@@ -1497,6 +1501,22 @@ export function UserMessageDisplay(props: {
                 </Show>
               </A>
             )}
+          </For>
+        </div>
+      </Show>
+      <Show when={references().length}>
+        <div data-slot="user-message-line-references">
+          <For each={references()}>
+            {({ file, range }) => {
+              const name = file.filename ?? getFilename(file.url.split("?")[0])
+              return (
+                <div data-slot="user-message-attachment" data-type="reference" title={name + range}>
+                  <FileIcon node={{ path: name, type: "file" }} />
+                  <span data-slot="user-message-attachment-name">{name}</span>
+                  <span>{range}</span>
+                </div>
+              )
+            }}
           </For>
         </div>
       </Show>

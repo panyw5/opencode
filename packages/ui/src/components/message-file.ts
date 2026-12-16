@@ -10,6 +10,17 @@ export function inline(part: FilePart) {
   return part.source?.text?.start !== undefined && part.source?.text?.end !== undefined
 }
 
+export function lineReferences(files: readonly FilePart[]) {
+  return files.flatMap((file) => {
+    if (!file.url.startsWith("file://") || inline(file)) return []
+    const url = URL.parse(file.url)
+    const start = url?.searchParams.get("start")
+    const end = url?.searchParams.get("end") ?? start
+    if (!start || !end || !/^[1-9]\d*$/.test(start) || !/^[1-9]\d*$/.test(end) || Number(end) < Number(start)) return []
+    return [{ file, range: start === end ? `:${start}` : `:${start}-${end}` }]
+  })
+}
+
 export function kind(part: FilePart) {
   return part.mime.startsWith("image/") ? "image" : "file"
 }
