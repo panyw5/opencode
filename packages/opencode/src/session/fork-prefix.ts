@@ -19,16 +19,27 @@ type Binding = ReturnType<typeof cliBinding>
 
 // Compare every turn, even repeated prompts. A matching final message alone
 // cannot establish that the two histories have the same ordering or length.
-export function checkPrefix(advisor: "grok" | "droid", messages: MessageV2.WithParts[], native: {user: string; assistant: string}[]) {
+export function checkPrefix(advisor: "grok" | "droid", messages: MessageV2.WithParts[], native: {user: string; assistant: string; tools?: string[]}[]) {
   if (turns(messages).length !== native.length) unsupported()
-  const body = (message: MessageV2.WithParts) => {
-    const parts = message.parts.filter(p => p.type !== "step-start" && p.type !== "step-finish")
+  const body = (message: MessageV2.WithParts, tools: string[] = []) => {
+    let index = 0
+    const parts = message.parts.filter(p => {
+      if (p.type !== "tool") return p.type !== "step-start" && p.type !== "step-finish"
+      const id = tools[index++]
+      if (!id || (p.state.status !== "completed" && p.state.status !== "error")) unsupported()
+      // Historical parts receive fresh local IDs. The sealed tail covers the original call and result.
+      if (p.metadata?.historical !== true || !p.callID.startsWith("history_")) {
+        if (p.callID.split(":cli-tool:")[1] !== id) unsupported()
+      }
+      return false
+    })
+    if (index !== tools.length) unsupported()
     const part = parts[0]
     if (parts.length !== 1 || part?.type !== "text" || part.synthetic || part.ignored || !part.text.trim()) unsupported()
     return part.text
   }
   for (const [i, turn] of native.entries()) {
-    if (turn.user !== cliInput(advisor, body(messages[2*i])) || turn.assistant !== body(messages[2*i+1])) unsupported()
+    if (turn.user !== cliInput(advisor, body(messages[2*i])) || turn.assistant !== body(messages[2*i+1], turn.tools)) unsupported()
   }
 }
 

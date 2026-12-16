@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { readdir } from "node:fs/promises"
 import path from "node:path"
 import { droid, readDroidHistory, readNativeFile, requireNativeDirectory } from "./cli-droid"
+import { historyTools } from "./history-tools"
 
 function invalidGrokHistory(): never {
   throw new Error("Invalid or incomplete Grok session history")
@@ -36,9 +37,27 @@ function checkGrokHistory(history: Buffer) {
 
   let turn: "initial" | "prompt" | "answer" = "initial"
   let seenPrompt = false
+  const tools = historyTools()
   for (const line of lines) {
     const item = record(JSON.parse(line))
-    if (!item || !hasText(item.content) || item.tool_calls != null || item.error != null) invalidGrokHistory()
+    if (!item || item.error != null) invalidGrokHistory()
+    if (item.type === "tool_result") {
+      if (turn !== "prompt" || typeof item.content !== "string") invalidGrokHistory()
+      tools.result(item.tool_call_id)
+      continue
+    }
+    if (tools.pending) invalidGrokHistory()
+    if (item.tool_calls != null) {
+      if (turn !== "prompt" || item.type !== "assistant" || typeof item.content !== "string" ||
+          !Array.isArray(item.tool_calls) || !item.tool_calls.length) invalidGrokHistory()
+      for (const value of item.tool_calls) {
+        const call = record(value)
+        if (!call || typeof call.arguments !== "string") invalidGrokHistory()
+        tools.call(call.id, call.name, JSON.parse(call.arguments))
+      }
+      continue
+    }
+    if (!hasText(item.content)) invalidGrokHistory()
     if (item.type === "user") {
       if (item.synthetic_reason !== undefined) {
         if (typeof item.synthetic_reason !== "string" || !item.synthetic_reason || item.prompt_index !== undefined)
@@ -49,6 +68,7 @@ function checkGrokHistory(history: Buffer) {
       }
       // Grok writes an unindexed workspace preamble before the first real prompt.
       if (item.prompt_index === undefined && !seenPrompt) continue
+      if (turn === "prompt") invalidGrokHistory()
       if (!Number.isSafeInteger(item.prompt_index) || Number(item.prompt_index) < 0) invalidGrokHistory()
       seenPrompt = true
       turn = "prompt"

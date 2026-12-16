@@ -105,6 +105,29 @@ function piMessage(id: string, parentId: string | null, role: string, body: stri
   }
 }
 
+test("Pi exposes only the final answer after matched tool results", async () => {
+  const f = await fixture("pi")
+  try {
+    const file = path.join(f.directory, `fixture_${f.binding.id}.jsonl`)
+    const result = { role: "toolResult", toolCallId: "t", toolName: "read", isError: false, content: text("ok") }
+    const entries = [
+      { type: "session", version: 3, id: f.binding.id, cwd: f.cwd },
+      piMessage("u", null, "user", "read"),
+      { type: "message", id: "c", parentId: "u", message: { role: "assistant", stopReason: "toolUse",
+        content: [{ type: "toolCall", name: "read", id: "t", arguments: {} }] } },
+      { type: "message", id: "r", parentId: "c", message: result },
+      piMessage("a", "r", "assistant", "done"),
+    ]
+    await writeFile(file, jsonl(entries))
+    expect(await entryHistory(f.binding, signal)).toEqual(["a"])
+    result.toolName = "different"
+    await writeFile(file, jsonl(entries))
+    await expect(entryHistory(f.binding, signal)).rejects.toThrow()
+  } finally {
+    await f.cleanup()
+  }
+})
+
 test("Pi walks its active ancestry and ignores an abandoned branch with identical prompts", async () => {
   const f = await fixture("pi")
   try {
@@ -194,7 +217,20 @@ test("DSH forks completed v4 turns with stable IDs and omits original runtime st
       { type: "step/end", data: { turn, step: 1 } },
       { type: "turn/end", data: { turn, reason: { kind: "completed" } } },
     ]
-    const rows = [...payload(1), ...payload(2)].map((event, seq) => ({ ...event, seq, time: seq }))
+    const call = { turn: 1, step: 1, callId: "t", name: "read", arguments: "{}" }
+    const step = { turn: 1, step: 1 }
+    const complete = payload(1).map(event => event.type === "assistant/message" || event.type === "step/end"
+      ? { ...event, data: { ...event.data, step: 2 } } : event)
+    const rows = [...complete.slice(0, -3),
+      { type: "assistant/message", surfaceOp: "append", data: { ...step, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+        message: { id: "tool-step", role: "assistant", source: { kind: "model", model: "test", provider: "test" },
+          content: [{ type: "tool-call", id: "t", name: "read", arguments: "{}" }] } } },
+      { type: "tool/call", data: call },
+      { type: "job/registered", data: { private: "do not copy" } },
+      { type: "tool/result", surfaceOp: "append", data: { ...step, message: { id: "result", role: "tool", toolCallId: "t",
+        isError: false, source: { kind: "tool", callId: "t" }, content: text("tool output") } } },
+      { type: "step/end", data: step }, { type: "step/start", data: { turn: 1, step: 2 } },
+      ...complete.slice(-3), ...payload(2)].map((event, seq) => ({ ...event, seq, time: seq }))
     const encode = (objects: unknown[]) => zstdCompressSync(Buffer.from(jsonl(objects)))
     const original = Buffer.concat([encode([header]), encode(rows)])
     const file = path.join(session, filename)

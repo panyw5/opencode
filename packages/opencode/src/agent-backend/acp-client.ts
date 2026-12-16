@@ -341,6 +341,7 @@ export class AcpAgentClient {
               if (!this.sessionID) pendingOptions.set(event.sessionId, event.update.configOptions)
               else if (event.sessionId === this.sessionID) {
                 this.configOptions = event.update.configOptions
+                this.mode = this.configuredMode() ?? this.mode
                 log.info(`config options updated session=${this.sessionID} models=${modelOptions(this).length}`)
                 for (const listener of this.optionListeners) listener()
               }
@@ -458,13 +459,8 @@ export class AcpAgentClient {
           if (model) await this.applyModel(model, true)
           this.model = model ?? this.defaultModel()
           const mode = this.options.config.mode
-          if (mode && !(await this.selectConfigOption("mode", mode))) {
-            if (!this.modes?.availableModes.some((item) => item.id === mode))
-              throw new Error(`ACP agent does not advertise requested mode ${mode}`)
-            if (this.modes.currentModeId !== mode)
-              await connection.setSessionMode({ sessionId: this.sessionID, modeId: mode })
-          }
-          this.mode = mode ?? this.modes?.currentModeId ?? this.mode
+          if (mode) await this.setMode(mode)
+          else this.mode = this.configuredMode() ?? this.modes?.currentModeId
           log.info(`ready session=${this.sessionID} model=${this.model ?? "default"} mode=${this.mode ?? "default"}`)
         },
         signal,
@@ -484,6 +480,11 @@ export class AcpAgentClient {
     return this.models?.currentModelId ?? (typeof option?.currentValue === "string" ? option.currentValue : undefined)
   }
 
+  private configuredMode() {
+    const mode = this.configOptions?.find(item => item.category === "mode" || item.id === "mode")
+    return mode?.type === "select" ? mode.currentValue : undefined
+  }
+
   private async selectConfigOption(category: "model" | "mode", value: string) {
     const connection = this.connection
     if (!connection || !this.sessionID) throw new Error("ACP client is not ready")
@@ -493,8 +494,14 @@ export class AcpAgentClient {
     // A coarse select (e.g. model family) can coexist with a fine-grained
     // models/modes list; fall through so the caller can try that namespace.
     if (!values.some((item) => item.value === value)) return false
-    if (option.currentValue !== value)
-      await connection.setSessionConfigOption({ sessionId: this.sessionID, configId: option.id, value })
+    if (option.currentValue !== value) {
+      const result = await connection.setSessionConfigOption({ sessionId: this.sessionID, configId: option.id, value })
+      const confirmed = result.configOptions?.find(item => item.id === option.id)
+      if (confirmed?.type === "select" && confirmed.currentValue !== value)
+        throw new Error(`ACP agent did not accept requested ${category}`)
+      this.configOptions = confirmed ? result.configOptions : this.configOptions?.map(item =>
+        item.id === option.id ? { ...option, currentValue: value } : item)
+    }
     return true
   }
 

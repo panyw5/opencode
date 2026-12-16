@@ -11,6 +11,7 @@ import { which } from "@/util/which"
 import type { cliBinding } from "./cli-identity"
 import { validID } from "./cli-protocol"
 import { unsupported } from "./native-cuts"
+import { historyTools } from "./history-tools"
 
 type Binding = ReturnType<typeof cliBinding>
 type RecordValue = Record<string, unknown>
@@ -116,8 +117,50 @@ async function withRPC<T>(
   }
 }
 
+function text(value: unknown) {
+  if (typeof value !== "string") unsupported()
+  return value
+}
+
+// Codex v2 stores a tool call and its result in one thread item. Accept only agent
+// calls with a terminal result. Declined calls, user shells, client-hosted tools and
+// sub-agents depend on approvals or state outside the copied turn.
+function codexTool(item: RecordValue, ids: Set<string>) {
+  const reject = (reason: string): never => {
+    log.warn("codex tool item rejected", { type: String(item.type), status: String(item.status), reason })
+    return unsupported()
+  }
+  const id = text(item.id)
+  if (!id.trim() || id.length > 256) reject("id")
+  if (ids.has(id)) reject("duplicate-id")
+  ids.add(id)
+  if (item.type === "commandExecution") {
+    const source = item.source === undefined ? "agent" : item.source
+    if (source !== "agent" && source !== "unifiedExecStartup") reject("source")
+    if (item.status !== "completed" && item.status !== "failed") reject("status")
+    if (!Number.isInteger(item.exitCode) || (item.aggregatedOutput !== null && typeof item.aggregatedOutput !== "string"))
+      reject("result")
+    log.info("codex command verified", { source, status: item.status })
+    return [item.type, id, source, text(item.command), text(item.cwd), item.status, item.exitCode, item.aggregatedOutput]
+  }
+  if (item.type === "fileChange") {
+    if (item.status !== "completed" && item.status !== "failed") reject("status")
+    const changes = records(item.changes).map((change) => [text(change.path), record(change.kind), text(change.diff)])
+    if (!changes.length) reject("changes")
+    return [item.type, id, item.status, changes]
+  }
+  if (item.type === "mcpToolCall") {
+    const done = item.status === "completed" && item.result != null && item.error == null
+    const failed = item.status === "failed" && item.error != null && item.result == null
+    if (!done && !failed) reject("result")
+    return [item.type, id, text(item.server), text(item.tool), item.status, item.arguments ?? null, item.result ?? null, item.error ?? null]
+  }
+  return reject("type")
+}
+
 function codexTurns(thread: RecordValue): Turn[] {
   const seen = new Set<string>()
+  const tools = new Set<string>()
   return records(thread.turns).map((turn) => {
     const cut = nativeID(turn.id)
     if (seen.has(cut) || turn.status !== "completed" || turn.error != null || turn.itemsView !== "full") unsupported()
@@ -133,12 +176,13 @@ function codexTurns(thread: RecordValue): Turn[] {
     const response = answer.map((item) => {
       if (item.type === "reasoning" && Array.isArray(item.summary) && Array.isArray(item.content))
         return [item.type, item.summary, item.content]
-      if (item.type !== "agentMessage" || typeof item.text !== "string" || item.questions != null || item.moderation != null)
+      if (item.type !== "agentMessage") return codexTool(item, tools)
+      if (typeof item.text !== "string" || item.questions != null || item.moderation != null)
         unsupported()
       return [item.type, item.text, item.phase ?? null]
     })
     const last = answer.at(-1)!
-    if (typeof last.text !== "string" || !last.text.trim() || (last.phase != null && last.phase !== "finalAnswer")) unsupported()
+    if (last.type !== "agentMessage" || typeof last.text !== "string" || !last.text.trim() || (last.phase != null && last.phase !== "finalAnswer")) unsupported()
     return { cut, content: [prompt, response] }
   })
 }
@@ -197,6 +241,7 @@ async function claudeCommand(binary: string) {
 function claudeTurns(value: unknown, sessionId: string): Turn[] {
   const seen = new Set<string>()
   const responses = new Set<string>()
+  const tools = historyTools()
   const messages = records(value).map((entry) => {
     const uuid = nativeID(entry.uuid)
     if (entry.session_id !== sessionId || seen.has(uuid) || entry.parent_tool_use_id !== null || entry.parent_agent_id != null)
@@ -215,22 +260,49 @@ function claudeTurns(value: unknown, sessionId: string): Turn[] {
       return item.text
     })
     if (!prompt.join("").trim()) unsupported()
-    const responseID = messages[i]?.message.id
-    if (typeof responseID !== "string" || !responseID || responses.has(responseID)) unsupported()
-    responses.add(responseID)
     const response: RecordValue[][] = []
     const entries = [user.uuid]
-    while (messages[i]?.type === "assistant") {
-      const { uuid, message } = messages[i++]
-      if (message.id !== responseID || (message.stop_reason != null && !claudeComplete(message.stop_reason))) unsupported()
-      const content = records(message.content)
-      if (!content.length || content.some((item) => item.type !== "text" || typeof item.text !== "string")) unsupported()
-      entries.push(uuid)
-      response.push(content)
+    for (;;) {
+      const id = messages[i]?.message.id
+      if (typeof id !== "string" || !id || responses.has(id)) unsupported()
+      responses.add(id)
+      let hasText = false
+      while (messages[i]?.type === "assistant") {
+        const { uuid, message } = messages[i++]
+        if (message.id !== id || (messages[i]?.type === "assistant" && message.stop_reason != null)) unsupported()
+        const content = records(message.content)
+        if (!content.length) unsupported()
+        for (const block of content) {
+          if (block.type === "text") hasText = !!text(block.text).trim() || hasText
+          else if (block.type === "tool_use" && block.name !== "Agent" && block.name !== "Task")
+            tools.call(block.id, block.name, block.input)
+          else unsupported()
+        }
+        entries.push(uuid)
+        response.push(content)
+      }
+      const reason = messages[i - 1].message.stop_reason
+      if (!tools.pending) {
+        if (!hasText || !claudeComplete(reason)) unsupported()
+        break
+      }
+      if (reason !== "tool_use") unsupported()
+      while (tools.pending) {
+        const result = messages[i++]
+        if (result?.type !== "user") unsupported()
+        const blocks = records(result.message.content)
+        if (!blocks.length) unsupported()
+        for (const block of blocks) {
+          if (block.type !== "tool_result" || (block.is_error !== undefined && typeof block.is_error !== "boolean")) unsupported()
+          if (typeof block.content !== "string" && records(block.content).some(x => x.type !== "text" || typeof x.text !== "string")) unsupported()
+          tools.result(block.tool_use_id)
+        }
+        response.push(blocks)
+        entries.push(result.uuid)
+      }
+      log.info("verified Claude tool results", { entries: entries.length })
     }
     const last = messages[i - 1]
-    if (!response.length || !claudeComplete(last.message.stop_reason) || !response.flat().some((item) => String(item.text).trim()))
-      unsupported()
     turns.push({ cut: last.uuid, content: [prompt, response, last.message.stop_reason], entries })
   }
   return turns

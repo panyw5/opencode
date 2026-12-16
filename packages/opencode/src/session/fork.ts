@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { hostname } from "node:os"
 import { Cause, Effect, Exit, Schema } from "effect"
 import { Slug } from "@opencode-ai/core/util/slug"
-import { forksOnFirstInput, supportsCliHistory } from "@opencode-ai/util/cli-capabilities"
+import { forksOnFirstInput, supportsAcpHistory, supportsCliHistory } from "@opencode-ai/util/cli-capabilities"
 import { freezeTail } from "@/agent-backend/cli-deferred"
 import { Flock } from "@opencode-ai/core/util/flock"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
@@ -244,6 +244,7 @@ function prepare(snapshot: ReturnType<typeof readSnapshot>, request: Request) {
     if (source.external || source.channel?.kind !== kind || request.target.backend !== kind || request.target.advisor !== source.channel.advisor)
       fail("STRATEGY_UNAVAILABLE", "Native fork must stay on the original channel and adapter")
     const anchor = request.anchor
+    if (kind === "acp" && !supportsAcpHistory(source.channel.advisor) && !(anchor.kind === "end" && anchor.basis === "agent-tail")) unsupported()
     if (anchor.kind === "message" && anchor.side === "before" && snapshot.history.find(m => m.info.id === anchor.messageID)?.info.role === "assistant") unsupported()
   }
   const all = snapshot.history

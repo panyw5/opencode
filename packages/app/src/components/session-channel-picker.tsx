@@ -11,6 +11,7 @@ import { Select } from "@opencode-ai/ui/select"
 import { Tag } from "@opencode-ai/ui/tag"
 import { TextShimmer } from "@opencode-ai/ui/text-shimmer"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
+import { showToast } from "@opencode-ai/ui/toast"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { handoffCreatedSession } from "@/context/session-draft-handoff"
 import { loadChannelOptions } from "@/context/channel-options-cache"
@@ -267,6 +268,7 @@ export function ChannelModelSelect(props: {
     current?: string
     options: Array<{ id: string; name: string }>
     currentMode?: string
+    savingMode?: boolean
     modes: Array<{ id: string; name: string }>
   }>({ loading: false, loaded: false, options: [], modes: [] })
   const [revision, setRevision] = createSignal(0)
@@ -327,22 +329,26 @@ export function ChannelModelSelect(props: {
   }
 
   const selectMode = async (mode: string | undefined) => {
-    if (!mode) return
+    if (!mode || state.savingMode || !state.modes.some(option => option.id === mode)) return
     if (!props.sessionID) {
       props.onSelectMode?.(mode)
       return
     }
-    const previous = state.currentMode
-    setState("currentMode", mode)
+    const sessionID = props.sessionID
+    setState("savingMode", true)
     try {
-      await sdk.client.session.channelUpdate({
-        sessionID: props.sessionID,
+      const result = await sdk.client.session.channelUpdate({
+        sessionID,
         channelUpdateInput: { mode },
       })
+      if (!result.data) throw result.error ?? new Error("ACP mode update rejected")
+      if (props.sessionID === sessionID) setState("currentMode", mode)
       console.debug(`[channel] mode updated session=${props.sessionID} mode=${mode}`)
     } catch (error) {
       console.warn(`[channel] mode update failed session=${props.sessionID} mode=${mode} error=${String(error)}`)
-      setState("currentMode", previous)
+      if (props.sessionID === sessionID) showToast({ title: language.t("prompt.channel.mode"), description: String(error) })
+    } finally {
+      setState("savingMode", false)
     }
   }
 
@@ -376,7 +382,7 @@ export function ChannelModelSelect(props: {
     const list = modes()
     if (list.length === 0) return undefined
     const value = selectedMode()
-    return (value ? list.find((item) => item.id === value) : undefined) ?? list[0]
+    return list.find((item) => item.id === value)
   })
   const [open, setOpen] = createSignal(false)
   // Retry a failed or empty load when the menu is opened again.
@@ -390,6 +396,7 @@ export function ChannelModelSelect(props: {
     <Select
       size={props.compact ? "small" : "normal"}
       options={modes()}
+      disabled={state.savingMode}
       current={currentMode()}
       value={(item) => item.id}
       label={(item) => item.name}

@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import { realpathSync } from "node:fs"
-import { forksOnFirstInput, supportsCliHistory } from "@opencode-ai/util/cli-capabilities"
+import { forksOnFirstInput, supportsAcpHistory, supportsCliHistory } from "@opencode-ai/util/cli-capabilities"
 import { toLogicalPath } from "@opencode-ai/core/util/path"
 import { Effect } from "effect"
 import { sql, eq, and, inArray, or } from "drizzle-orm"
@@ -95,15 +95,15 @@ export function capabilities(kind: Graph.Node["kind"], blocked?: string, advisor
       {
         strategy: "acp-native",
         availability: !blocked && kind === "acp" ? "check-required" : "unavailable",
-        anchors: [...local, "agent-tail"],
+        anchors: supportsAcpHistory(advisor) ? [...local, "agent-tail"] : ["agent-tail"],
         reason: blocked ?? (kind === "acp" ? "NEGOTIATION_REQUIRED" : "NOT_ACP_CHANNEL"),
         restart: "check-required",
       },
       {
         strategy: "cli-native",
         availability: !blocked && kind === "cli" && supportsCliHistory(advisor) ? "check-required" : "unavailable",
-        anchors: local,
-        reason: blocked ?? (kind !== "cli" ? "NOT_CLI_CHANNEL" : forksOnFirstInput(advisor) ? "TAIL_FORK_ON_FIRST_INPUT" : "HISTORY_VALIDATION_REQUIRED"),
+        anchors: supportsCliHistory(advisor) ? local : [],
+        reason: blocked ?? (kind !== "cli" ? "NOT_CLI_CHANNEL" : !supportsCliHistory(advisor) ? "FORK_UNSUPPORTED" : forksOnFirstInput(advisor) ? "TAIL_FORK_ON_FIRST_INPUT" : "HISTORY_VALIDATION_REQUIRED"),
         restart: "check-required",
       },
       {

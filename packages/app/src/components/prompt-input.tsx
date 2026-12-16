@@ -1,5 +1,5 @@
 import { useFilteredList } from "@opencode-ai/ui/hooks"
-import { cliAdvisors } from "@opencode-ai/util/cli-capabilities"
+import { enabledCliAdvisors } from "@opencode-ai/util/cli-capabilities"
 import { CliModePicker } from "./cli-mode-picker"
 import { useSpring } from "@opencode-ai/ui/motion-spring"
 import { Popper } from "@kobalte/core/popper"
@@ -512,13 +512,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     fresh: boolean
   }>({ pending: false, fresh: false })
   const channelChoices = createMemo(() => readyChannels(channelState.config))
-  const cliChoices = createMemo(() =>
-    cliAdvisors.filter(
-      (id) =>
-        channelState.config?.external_agents?.[id]?.enabled !== false &&
-        (id !== "pi" || channelState.config?.pi?.enabled !== false),
-    ),
-  )
+  const cliChoices = createMemo(() => enabledCliAdvisors(channelState.config))
   let editorRef!: HTMLDivElement
   let fileInputRef: HTMLInputElement | undefined
   let scrollRef!: HTMLDivElement

@@ -34,6 +34,19 @@ export function cliModes(advisor: string): readonly CliMode[] {
   return key ? cliCapabilities[key].modes : []
 }
 
+export function enabledCliAdvisors(config?: {
+  external_agents?: Record<string, { enabled?: boolean } | undefined>
+  pi?: { enabled?: boolean }
+}) {
+  return cliAdvisors.filter(id => config?.external_agents?.[id]?.enabled !== false &&
+    (id !== "pi" || config?.pi?.enabled !== false))
+}
+
+// ACP message cuts also require a compatible adapter and a verified native turn ID.
+export function supportsAcpHistory(advisor?: string | null) {
+  return advisor === "codex" || advisor === "claude" || advisor === "pi"
+}
+
 export function cliMode(advisor: string, requested = "restricted"): CliMode {
   const mode = cliModes(advisor).find(item => item === requested)
   if (!mode) throw new Error(`Unsupported CLI permission mode for ${advisor}`)

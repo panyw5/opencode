@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from "node:util"
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib"
 import { piTranscript, type cliBinding } from "./cli-identity"
 import { validID } from "./cli-protocol"
+import { historyTools } from "./history-tools"
 
 type Binding = ReturnType<typeof cliBinding>
 type Row = Record<string, unknown>
@@ -107,12 +108,30 @@ async function piHistory(binding: Binding, id: string, cwd: string, signal: Abor
   const [session, ...entries] = lines(utf8.decode(bytes))
   await header(session, 3, id, cwd)
   const branch = piBranch(entries)
+  const tools = historyTools()
   const cuts = new Map<string, number>()
   let pending = false
   for (const [index, entry] of branch.entries()) {
     if (piStateEntries.has(entry.type as string)) continue
     requireHistory(entry.type === "message", "unsupported Pi entry")
     const message = record(entry.message)
+    if (message.role === "toolResult") {
+      requireHistory(pending && typeof message.isError === "boolean" && typeof message.toolName === "string", "invalid Pi result")
+      tools.result(message.toolCallId, message.toolName)
+      textBlocks(message.content)
+      continue
+    }
+    requireHistory(!tools.pending, "unresolved Pi tool call")
+    if (message.role === "assistant" && message.stopReason === "toolUse") {
+      requireHistory(pending && Array.isArray(message.content), "invalid Pi tool step")
+      for (const item of message.content) {
+        const block = record(item)
+        if (block.type === "toolCall") tools.call(block.id, block.name, block.arguments)
+        else textBlocks([block], true)
+      }
+      requireHistory(tools.pending, "missing Pi tool call")
+      continue
+    }
     if (message.role === "system") {
       requireHistory(typeof message.content === "string", "invalid Pi system message")
       continue
@@ -273,6 +292,8 @@ const dshMetadata = new Set([
   "session-log-deepseek/delivery-accepted",
   "session/end-seed",
   "model/selection",
+  "job/registered",
+  "job/settled",
 ])
 
 function dshRows(bytes: Buffer, signal: AbortSignal) {
@@ -300,7 +321,10 @@ function dshReplay(events: Row[]) {
   const replay: Row[] = []
   const ids = new Set<string>()
   let turn = 1
-  let state: "start" | "step" | "head" | "user" | "assistant" | "step-end" | "end" = "start"
+  let state: "start" | "step" | "head" | "user" | "assistant" | "tools" | "step-end" | "end" = "start"
+  let step = 1
+  const tools = historyTools()
+  const calls = new Map<string, Row>()
   let answer: string | undefined
   for (const [seq, event] of events.entries()) {
     requireHistory(
@@ -312,8 +336,8 @@ function dshReplay(events: Row[]) {
       "invalid DSH event envelope",
     )
     const messageEvent =
-      event.type === "user/message" || event.type === "assistant/message" || event.type === "system/message"
-    requireHistory(event.surfaceOp === (messageEvent ? "append" : undefined), "unsupported DSH surface operation")
+      event.type === "user/message" || event.type === "assistant/message" || event.type === "system/message" || event.type === "tool/result"
+    requireHistory(event.surfaceOp === (messageEvent ? "append" : undefined), "unsupported DSH event surface operation")
     if (dshMetadata.has(event.type)) continue
     const data = record(event.data)
     let saved: Row
@@ -321,12 +345,13 @@ function dshReplay(events: Row[]) {
       case "turn/start":
         requireHistory(state === "start" && data.turn === turn, "invalid DSH turn start")
         state = "step"
+        step = 1
         saved = { turn }
         break
       case "step/start":
-        requireHistory(state === "step" && data.turn === turn && data.step === 1, "unsupported DSH step")
-        state = turn === 1 ? "head" : "user"
-        saved = { turn, step: 1 }
+        requireHistory(state === "step" && data.turn === turn && data.step === step, "unsupported DSH step")
+        state = step > 1 ? "assistant" : turn === 1 ? "head" : "user"
+        saved = { turn, step }
         break
       case "system/message": {
         const message = record(data.message)
@@ -381,7 +406,7 @@ function dshReplay(events: Row[]) {
         requireHistory(
           state === "assistant" &&
             data.turn === turn &&
-            data.step === 1 &&
+            data.step === step &&
             message.role === "assistant" &&
             source.kind === "model" &&
             typeof source.provider === "string" &&
@@ -391,14 +416,20 @@ function dshReplay(events: Row[]) {
             !ids.has(message.id),
           "ambiguous DSH assistant message",
         )
-        const content = textBlocks(message.content)
-        requireHistory(
-          content.some((block) => block.text?.trim()),
-          "missing final DSH answer",
-        )
+        requireHistory(Array.isArray(message.content), "invalid DSH content")
+        const content = message.content.map(item => {
+          const block = record(item)
+          if (block.type !== "tool-call") return textBlocks([block])[0]
+          const { id, name, arguments: args } = block
+          requireHistory(typeof args === "string" && typeof id === "string", "invalid DSH tool call")
+          tools.call(id, name, JSON.parse(args))
+          calls.set(id, { turn, step, callId: id, name, arguments: args })
+          return { type: "tool-call", id, name, arguments: args }
+        })
+        requireHistory(tools.pending || content.some(block => "text" in block && block.text?.trim()), "missing final DSH answer")
         answer = message.id
         ids.add(answer)
-        state = "step-end"
+        state = tools.pending ? "tools" : "step-end"
         const usage = record(data.usage)
         const tokens = [usage.inputTokens, usage.outputTokens, usage.totalTokens]
         requireHistory(
@@ -407,7 +438,7 @@ function dshReplay(events: Row[]) {
         )
         saved = {
           turn,
-          step: 1,
+          step,
           message: {
             id: answer,
             role: "assistant",
@@ -419,10 +450,29 @@ function dshReplay(events: Row[]) {
         }
         break
       }
+      case "tool/call": {
+        const call = calls.get(String(data.callId))
+        requireHistory(state === "tools" && call && isDeepStrictEqual(call, data), "mismatched DSH tool call")
+        calls.delete(String(data.callId))
+        saved = call
+        break
+      }
+      case "tool/result": {
+        requireHistory(data.turn === turn && data.step === step, "mismatched DSH result step")
+        const {id, toolCallId, isError, role, source, content} = record(data.message)
+        requireHistory(state === "tools" && role === "tool" && typeof id === "string" && !!id && !ids.has(id) &&
+          typeof isError === "boolean" && !calls.has(String(toolCallId)) && record(source).kind === "tool" &&
+          record(source).callId === toolCallId, "unsupported DSH event: invalid result")
+        tools.result(toolCallId)
+        ids.add(id)
+        saved = { turn, step, message: { id, role, toolCallId, isError, source: { kind: "tool", callId: toolCallId }, content: textBlocks(content) } }
+        break
+      }
       case "step/end":
-        requireHistory(state === "step-end" && data.turn === turn && data.step === 1, "invalid DSH step end")
-        state = "end"
-        saved = { turn, step: 1 }
+        requireHistory((state === "step-end" || state === "tools") && !tools.pending && data.turn === turn && data.step === step, "invalid DSH step end")
+        saved = { turn, step }
+        state = state === "tools" ? "step" : "end"
+        step++
         break
       case "turn/end":
         requireHistory(

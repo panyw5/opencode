@@ -79,6 +79,23 @@ async function fixture(root: string) {
   }
 }
 
+test("Droid rewrites parents while preserving tool pairing", async () => {
+  await using tmp = await tmpdir()
+  const f = await fixture(tmp.path)
+  const rows = conversation()
+  const result = { type: "tool_result", tool_use_id: "t", content: "output", is_error: false }
+  const entries = [...rows.slice(0, 3),
+    { type: "message", id: "c", parentId: "first-user", message: { role: "assistant", content: [{ type: "tool_use", id: "t", name: "Read", input: {} }] } },
+    { type: "message", id: "r", parentId: "c", message: { role: "user", content: [result] } },
+    { ...rows[3], parentId: "r" }, ...rows.slice(4)]
+  await f.write(entries)
+  const child = await f.prefix(1, await f.digest())
+  expect((await droidTurns(f.home, f.directory, child))[0].tools).toEqual(["t"])
+  result.tool_use_id = "other"
+  await f.write(entries)
+  await expect(droidTurns(f.home, f.directory, source)).rejects.toThrow()
+})
+
 test("materializes independent native prefixes without copying source state", async () => {
   await using tmp = await tmpdir()
   const sample = await fixture(tmp.path)

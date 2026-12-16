@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createMemo, on, onCleanup, onMount, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
-import { cliAdvisors, forksOnFirstInput } from "@opencode-ai/util/cli-capabilities"
+import { enabledCliAdvisors, forksOnFirstInput } from "@opencode-ai/util/cli-capabilities"
+import { readyChannels } from "../session-channel-picker"
 import type { Session, SessionFork, SessionForkCapabilities, SessionForkPreview } from "@opencode-ai/sdk/v2/client"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { Button } from "@opencode-ai/ui/button"
@@ -57,6 +58,7 @@ export function DialogForkBranch(props: ForkDialogProps) {
   const journal = requests.state
   const journalReady = requests.ready
   const [state, setState] = createStore({
+    config: undefined as Parameters<typeof readyChannels>[0],
     source: undefined as Session | undefined,
     capabilities: undefined as SessionForkCapabilities | undefined,
     strategy: "" as ForkStrategy | "",
@@ -83,6 +85,9 @@ export function DialogForkBranch(props: ForkDialogProps) {
     generation++
   })
   onMount(async () => {
+    void client.config.get(scope).then(result => {
+      if (!disposed && result.data) setState("config", result.data)
+    }).catch(() => console.warn("[fork] unable to load channel options"))
     try {
       const [source, capabilities] = await Promise.all([
         client.session.get({ ...scope, sessionID: props.sessionID }),
@@ -156,7 +161,12 @@ export function DialogForkBranch(props: ForkDialogProps) {
   const anchorValue = () =>
     choices().find((choice) => JSON.stringify(choice.anchor) === JSON.stringify(state.anchor))?.value
   const capability = () => state.capabilities?.strategies.find((item) => item.strategy === state.strategy)
+  const targets = (backend: ForkTarget["backend"]) => {
+    if (!state.config || backend === "native") return []
+    return backend === "cli" ? enabledCliAdvisors(state.config) : readyChannels(state.config).map(item => item.id)
+  }
   const allowed = () => {
+    if (state.strategy === "context-seed" && state.backend !== "native" && !targets(state.backend).some(id => id === state.advisor)) return false
     const value = capability()
     return !!value && supportsAnchor(value, state.anchor)
   }
@@ -449,7 +459,7 @@ export function DialogForkBranch(props: ForkDialogProps) {
                 setState("anchor", choices().find((choice) => choice.value === event.currentTarget.value)!.anchor)
               }}
             >
-              <For each={choices()}>{(choice) => <option value={choice.value}>{choice.label}</option>}</For>
+              <For each={choices()}>{(choice) => <option value={choice.value} disabled={!!capability() && !supportsAnchor(capability()!, choice.anchor)}>{choice.label}</option>}</For>
             </select>
           </label>
           <label>
@@ -490,12 +500,13 @@ export function DialogForkBranch(props: ForkDialogProps) {
                 value={state.backend}
                 onChange={(event) => {
                   resetPreview()
-                  setState({ backend: event.currentTarget.value as ForkTarget["backend"], advisor: "codex" })
+                  const backend = event.currentTarget.value as ForkTarget["backend"]
+                  setState({ backend, advisor: targets(backend)[0] ?? "codex" })
                 }}
               >
                 <option value="native">OpenCode</option>
-                <option value="acp">ACP</option>
-                <option value="cli">CLI</option>
+                <option value="acp" disabled={!targets("acp").length}>ACP</option>
+                <option value="cli" disabled={!targets("cli").length}>CLI</option>
               </select>
             </label>
             <Show when={state.backend !== "native"}>
@@ -508,21 +519,7 @@ export function DialogForkBranch(props: ForkDialogProps) {
                     setState("advisor", event.currentTarget.value as typeof state.advisor)
                   }}
                 >
-                  <For
-                    each={state.backend === "cli" ? cliAdvisors : [
-                      "codex",
-                      "claude",
-                      "grok",
-                      "dsh",
-                      "pi",
-                      "cline",
-                      "droid",
-                      "qoder",
-                      "antigravity",
-                      "devin",
-                      "kiro",
-                    ]}
-                  >
+                  <For each={targets(state.backend)}>
                     {(advisor) => <option value={advisor}>{advisor}</option>}
                   </For>
                 </select>

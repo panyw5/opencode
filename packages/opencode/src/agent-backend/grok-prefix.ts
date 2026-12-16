@@ -3,10 +3,11 @@ import { mkdir, open, rmdir, unlink } from "node:fs/promises"
 import path from "node:path"
 import { readNativeFile, requireNativeDirectory } from "./cli-droid"
 import { tailDigest } from "./cli-tail"
+import { historyTools } from "./history-tools"
 
-type Turn = { user: string; assistant: string }
+type Turn = { user: string; assistant: string; tools?: string[] }
 type Text = string | [{ type: "text"; text: string }]
-type NativeTurn = { user: Text; assistant: Text }
+type NativeTurn = { user: Text; assistant: Text; events: unknown[]; tools: string[] }
 const historyLimit = 32 * 1024 * 1024
 
 function unsupported(): never {
@@ -49,8 +50,32 @@ function parse(history: Buffer): NativeTurn[] {
   const turns: NativeTurn[] = []
   let user: Text | undefined
   let preamble = false
+  const tracker = historyTools()
+  let events: unknown[] = []
+  let tools: string[] = []
   for (const line of lines) {
-    const item = fields(JSON.parse(line), ["type", "content", "prompt_index", "synthetic_reason", "model_id"])
+    const row = JSON.parse(line)
+    if (row?.type === "tool_result") {
+      const item = fields(row, ["type", "tool_call_id", "content"])
+      if (!user || typeof item.content !== "string") unsupported()
+      tracker.result(item.tool_call_id)
+      events.push(item)
+      continue
+    }
+    if (tracker.pending) unsupported()
+    if (row?.type === "assistant" && row.tool_calls !== undefined) {
+      const item = fields(row, ["type", "content", "tool_calls", "model_id"])
+      if (!user || typeof item.content !== "string" || !Array.isArray(item.tool_calls) || !item.tool_calls.length) unsupported()
+      for (const value of item.tool_calls) {
+        const call = fields(value, ["id", "name", "arguments"])
+        if (typeof call.id !== "string" || typeof call.arguments !== "string") unsupported()
+        tracker.call(call.id, call.name, JSON.parse(call.arguments))
+        tools.push(call.id)
+      }
+      events.push({ type: item.type, content: item.content, tool_calls: item.tool_calls })
+      continue
+    }
+    const item = fields(row, ["type", "content", "prompt_index", "synthetic_reason", "model_id"])
     const content = plain(item.content)
     if (item.type === "user") {
       if (Object.hasOwn(item, "model_id")) unsupported()
@@ -79,7 +104,9 @@ function parse(history: Buffer): NativeTurn[] {
       (Object.hasOwn(item, "model_id") && (typeof item.model_id !== "string" || !item.model_id))
     )
       unsupported()
-    turns.push({ user, assistant: content })
+    turns.push({ user, assistant: content, events, tools })
+    events = []
+    tools = []
     user = undefined
   }
   if (user || !turns.length) unsupported()
@@ -98,7 +125,7 @@ async function verifiedTurns(home: string, directory: string, id: string, expect
 /** Return the native bodies in order, including the CLI builder's user-message prefix. */
 export async function grokTurns(home: string, directory: string, id: string): Promise<Turn[]> {
   const { turns } = await verifiedTurns(home, directory, id)
-  return turns.map((turn) => ({ user: body(turn.user), assistant: body(turn.assistant) }))
+  return turns.map((turn) => ({ user: body(turn.user), assistant: body(turn.assistant), ...(turn.tools.length && { tools: turn.tools }) }))
 }
 
 /** Create an immediately resumable Grok CLI record from verified plain-text turns. */
@@ -123,6 +150,7 @@ export async function grokPrefix(
   const lines = [JSON.stringify({ type: "system", content: "You are Grok." })]
   for (const [prompt_index, turn] of turns.slice(0, count).entries()) {
     lines.push(JSON.stringify({ type: "user", content: turn.user, prompt_index }))
+    for (const event of turn.events) lines.push(JSON.stringify(event))
     lines.push(JSON.stringify({ type: "assistant", content: turn.assistant }))
   }
   const history = lines.join("\n") + "\n"

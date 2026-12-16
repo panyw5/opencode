@@ -20,6 +20,21 @@ const make = (config: Partial<AcpConfig> = {}, options: { mcpServers?: any[]; ke
 }
 
 describe("ACP client session channels", () => {
+  test("changes the negotiated startup mode back and rejects unadvertised CLI modes", async () => {
+    const { client } = make({ mode: "code" }, { keepAlive: true })
+    try {
+      await client.start(signal())
+      expect(client.mode).toBe("code")
+      expect(client.modes?.currentModeId).toBe("code")
+      await client.setMode("ask")
+      expect(client.modes?.currentModeId).toBe("ask")
+      await expect(client.setMode("full-access")).rejects.toThrow("does not advertise")
+      expect(client.mode).toBe("ask")
+    } finally {
+      await client.stop()
+    }
+  })
+
   test("resumes an existing agent session and forwards MCP servers", async () => {
     const { client, live } = make(
       { env: { ACP_FIXTURE_LOAD_SESSION: "1" } },

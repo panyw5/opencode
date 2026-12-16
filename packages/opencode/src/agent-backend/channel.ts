@@ -986,17 +986,27 @@ export const layer = Layer.effect(
         }))
         return
       }
-      const next: SessionChannelInfo = {
-        ...session.channel,
-        ...(input.model ? { model: input.model } : {}),
-        ...(input.mode ? { mode: input.mode } : {}),
-      }
-      yield* sessions.setChannel({ sessionID: input.sessionID, channel: next })
       const current = yield* InstanceState.get(state)
-      const entry = current.entries.get(input.sessionID)
-      if (!entry) return
-      if (input.model) yield* Effect.promise(() => entry.client.setModel(input.model!))
-      if (input.mode) yield* Effect.promise(() => entry.client.setMode(input.mode!))
+      const { sessionID, model, mode } = input
+      const advisor = session.channel.advisor
+      yield* history.withLock(sessionID, Effect.gen(function* () {
+        const latest = yield* sessions.get(sessionID).pipe(Effect.orDie)
+        SessionLineage.assertReady(sessionID)
+        if (current.lifecycle.active(sessionID) || latest.time.archived || latest.channel?.kind !== "acp" ||
+            latest.channel.advisor !== advisor || latest.directory !== (yield* InstanceState.context).directory)
+          throw new Error("ACP session is busy or changed location")
+        log.info("ACP channel update requested", { sessionID, advisor, mode, model })
+        const entry = yield* ensure(current, latest, latest.channel, yield* config.get())
+        if (mode && !modeOptions(entry.client).some(item => item.id === mode)) throw new Error("Unsupported ACP mode")
+        if (model) yield* Effect.promise(() => entry.client.setModel(model))
+        if (mode) yield* Effect.promise(() => entry.client.setMode(mode))
+        // Starting the adapter can bind a fresh native session. Preserve that identity.
+        const bound = (yield* sessions.get(sessionID).pipe(Effect.orDie)).channel
+        if (bound?.kind !== "acp" || bound.advisor !== advisor || bound.acpSessionID !== entry.client.sessionID)
+          throw new Error("ACP binding changed during update")
+        yield* sessions.setChannel({ sessionID, channel: { ...bound, ...(model && { model }), ...(mode && { mode }) } })
+        log.info("ACP channel update accepted", { sessionID, advisor, mode, model })
+      }))
     })
 
     const dispose = Effect.fn("SessionChannel.dispose")(function* (sessionID: SessionID) {

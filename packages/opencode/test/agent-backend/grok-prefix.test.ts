@@ -44,6 +44,19 @@ async function fixture(root: string, messages: unknown[] = [...first, ...second]
   return { home, cwd, bucket, record, history, raw, summary }
 }
 
+test("Grok preserves a matched call and rejects a mismatched result", async () => {
+  await using tmp = await tmpdir()
+  const call = { type: "assistant", content: "", tool_calls: [{ name: "read", id: "t", arguments: "{}" }] }
+  const result = { type: "tool_result", tool_call_id: "t", content: "tool output" }
+  const f = await fixture(tmp.path, [first[0], call, result, first[1], ...second])
+  const digest = await tailDigest("grok", f.home, f.cwd, source)
+  const child = await grokPrefix(f.home, f.cwd, source, 1, digest, new AbortController().signal)
+  expect((await grokTurns(f.home, f.cwd, child))[0].tools).toEqual(["t"])
+  expect(await readFile(path.join(f.bucket, child, "chat_history.jsonl"), "utf8")).toContain("tool output")
+  await writeFile(f.history, f.raw.replace('"tool_call_id":"t"', '"tool_call_id":"other"'))
+  await expect(grokTurns(f.home, f.cwd, source)).rejects.toThrow()
+})
+
 test("creates distinct native records from verified complete turns and preserves exact text", async () => {
   await using tmp = await tmpdir()
   const { home, cwd, bucket, record, history, raw, summary } = await fixture(tmp.path)
@@ -104,9 +117,16 @@ test("rejects invalid counts, a changed tail, and cancellation without publishin
   expect(await readdir(bucket)).toEqual([source])
 })
 
+test("rejects overlapping Grok prompts before recording a tail fingerprint", async () => {
+  await using tmp = await tmpdir()
+  const { home, cwd, bucket } = await fixture(tmp.path, [...first, second[0], ...second])
+  await expect(tailDigest("grok", home, cwd, source)).rejects.toThrow("Invalid or incomplete Grok session history")
+  await expect(grokTurns(home, cwd, source)).rejects.toThrow()
+  expect(await readdir(bucket)).toEqual([source])
+})
+
 test("rejects ambiguous and complex histories even when the tail fingerprint exists", async () => {
   for (const tail of [
-    [second[0], ...second],
     [second[0], { ...second[1], execution_control: "hidden" }],
     [second[0], { ...second[1], content: [...content("part one"), ...content("part two")] }],
     [{ type: "user", content: "injected", synthetic_reason: "unknown" }, ...second],

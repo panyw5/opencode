@@ -22,7 +22,7 @@ it.instance("CLI graph advertises message cuts separately from deferred tail cre
   Effect.gen(function* () {
     const sessions = yield* Session.Service
     const scope = yield* SessionGraph.currentScope()
-    for (const advisor of ["grok", "droid", "codex"] as const) {
+    for (const advisor of ["grok", "droid", "codex", "pi", "claude", "dsh"] as const) {
       const source = yield* sessions.create({ channel: { kind: "cli", advisor } })
       const node = SessionGraph.query({ focus: source.id, limit: 1, depth: 0 }, scope).nodes[0]
       expect(node.kind).toBe("cli")
@@ -30,7 +30,10 @@ it.instance("CLI graph advertises message cuts separately from deferred tail cre
       const native = strategies.find(s => s.strategy === "cli-native")
       expect(native?.availability).toBe("check-required")
       expect(native?.anchors).toEqual(["before", "after", "local-snapshot"])
-      expect(native?.reason).toBe(advisor === "codex" ? "HISTORY_VALIDATION_REQUIRED" : "TAIL_FORK_ON_FIRST_INPUT")
+      expect(native?.reason).toBe(["grok", "droid"].includes(advisor) ? "TAIL_FORK_ON_FIRST_INPUT" : "HISTORY_VALIDATION_REQUIRED")
+      const acp = SessionGraph.capabilities("acp", undefined, advisor).strategies.find(s => s.strategy === "acp-native")
+      expect(acp?.anchors).toEqual(["codex", "claude", "pi"].includes(advisor)
+        ? ["before", "after", "local-snapshot", "agent-tail"] : ["agent-tail"])
       expect(strategies.find(s => s.strategy === "context-seed")?.availability).toBe("check-required")
     }
   }),

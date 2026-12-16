@@ -41,11 +41,30 @@
 - **Antigravity 1.5.31**。在专用设置中选择 `modelProvider=gemini`，配合合成密钥和 `GOOGLE_GEMINI_BASE_URL` 成功访问本地 Gemini SSE。`init`、`step_update`、`result` 可组成完整回合，双向 NDJSON 和 `--conversation <UUID>` 跨进程续聊均保留历史。错误 UUID 在模型调用前被拒。指定 `tools: []` 且 `excludeDefaultComponents: true` 的 agent 后，模拟的写文件和 shell 工具均被拒，但 `manage_task` 的 list 可执行。接入前需隔离配置、核验任务工具的写入边界，避免依赖与禁用斜杠命令冲突的 plan 模式。[认证](https://antigravity.google/docs/install?tab=cli#using-a-gemini-api-key) · [协议](https://antigravity.google/docs/cli/headless) · [工具配置](https://antigravity.google/docs/subagents)
 - **Qoder 1.1.92**。独立 `--config-dir`、固定 `--cwd`、空工具及严格空 MCP 配置下，首问、NDJSON、指定 ID 和恢复均在登录检查停止。可核实参数互斥和 UUID 格式，无法据此确认成功终态。后续需在授权的测试账号中验证 `--resume <UUID>`、`--resume <UUID> --fork-session`、工具清单和错误 ID 处理。[参数](https://docs.qoder.com/cli/cli-reference) · [会话](https://docs.qoder.com/cli/sessions) · [模型](https://docs.qoder.com/cli/custom-models)
 
+### Codex CLI 含工具调用的历史分支
+
+Codex App Server v2 的 `thread/fork` 按 `lastTurnId` 截断到完整回合。[历史校验](../packages/opencode/src/agent-backend/cli-history.ts)要求工具调用 ID 在线程内唯一，分叉后读回分支，逐项比较保留的调用、状态与结果，再复读源线程确认历史未变。请求使用只读沙箱和 `never` 审批策略。分支从受限模式开始，磁盘文件仍保持当前工作区的状态。
+
+- `commandExecution` 支持 `agent`（含协议缺省值）和 `unifiedExecStartup`，要求终态和整数退出码。用户 Shell、交互式进程输入和未知来源会阻止分叉。
+- `fileChange` 要求终态和非空修改列表。`mcpToolCall` 要求成功结果或失败错误与状态一致。执行中、拒绝、动态工具、子智能体、附件和压缩等记录仍会阻止分叉。
+
+2026-12-16 使用独立配置目录、真实 Codex CLI、工作树 sidecar 和本地模拟模型验证了 `exec_command`。源会话第一轮写入项目成功，第二轮写入同级目录被拒。在第一轮回复后分叉，工具 ID 和结果通过读回校验，分支仅保留第一轮并能独立续聊，分支内写入项目被拒。
+
+另一个样本在同一轮通过 `exec_command` 调用 `apply_patch` 新建文件，再调用本地 stdio MCP 的 `ping`。Codex 0.174.0 原生线程读回 `fileChange` 和 `mcpToolCall`。第一轮后分叉，分支恢复时模型收到补丁和 MCP 返回值，第二轮标记已排除。直接发送 `custom_tool_call` 的测试配置未提供该工具。
+
+### 其他独立 CLI 的工具历史与权限
+
+所有验证均使用真实客户端、隔离目录和回环模型。只在完整回答后记录切点。[工具调用校验](../packages/opencode/src/agent-backend/history-tools.ts)按 ID 配对，拒绝重复调用、缺失结果和跨轮错配。
+
+- Claude 使用 Agent SDK 的 `forkSession`，按最后一条回答的 UUID 截断。原生 `tool_use`、`tool_result` 与回答一起读回比较。实测 `Write` 写入项目、同级目录拒绝、分支中 `Write` 禁用。子智能体和非文本结果仍受限制。
+- Pi 沿活动父链保留 `toolCall` 和 `toolResult`，核对名称和 ID。DSH v4 逐步校验模型调用、工具执行和结果，仅重建可验证的消息和步骤，排除作业登记、运行环境和审批。两家都验证了执行命令、重启、按首答分叉、分支带工具结果续聊。
+- 新建会话与参考分支按同一配置筛选可用通道。CLI 分支使用受限模式。ACP 按客户端协商切换模式，接受后才持久化。Codex、Claude 和 Pi 的 ACP 本地切点还需要通过运行时验证。其余 ACP 适配器只提供待协商的远端末尾入口。三家 ACP 实测覆盖文本分支、嵌套、删除本地祖先和重启恢复。
+
 ### Grok 和 Droid 的指定消息分支
 
 用户消息之前保留上一轮完整回答，助手回答之后包含该回答。首条用户消息前创建空分支。非空前缀在点击时直接建立独立 UUID，用户发送首问前即可恢复。两家公开 CLI 的末尾分叉参数都缺少按回合截断的能力，本功能使用[本地历史比对](../packages/opencode/src/session/fork-prefix.ts)和经过实测的 [Grok 1.0.112](../packages/opencode/src/agent-backend/grok-prefix.ts)、[Droid 1.29.0](../packages/opencode/src/agent-backend/droid-prefix.ts) 文件格式。厂商升级后需重新验证兼容性。
 
-先检查本机绑定、原生记录摘要、完整回合顺序与每条问答正文，再将所选问答写入全新记录并读回比对。Grok 使用固定的最小系统头，Droid 重建消息 ID 和父链。保留可见问答，排除厂商的历史系统提示、隐藏提醒、摘要、权限、工具状态及后续消息。遇到工具、附件、压缩、合成输入、未知格式或本机映射缺失时拒绝无法核实的切点。外部记录写入与本地数据库分属两个存储，写入成功后若进程退出可能留下未绑定记录。
+先检查本机绑定、原生记录摘要、完整回合顺序与每条问答正文，再将所选问答写入全新记录并读回比对。Grok 使用固定的最小系统头，Droid 重建消息 ID 和父链。保留问答和配对的工具调用与文本结果，排除历史系统提示、隐藏提醒、摘要、审批及后续消息。附件、压缩、合成输入、未知格式或本机映射缺失会阻止分叉。外部记录写入与本地数据库分属两个存储，写入成功后若进程退出可能留下未绑定记录。
 
 最终隔离 sidecar 实测两家均可从第二问前和首答后建立不同身份，重复同一请求返回同一分支，创建期间零模型请求。重启后分支请求仅含所选历史和分支输入，源会话续聊排除分支输入。从分支再次分叉后删除两层本地祖先并重启，仍可按独立身份续聊。
 

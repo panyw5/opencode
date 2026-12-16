@@ -63,6 +63,7 @@ export function isPreflightFailure(code?: string) {
 export function supportsAnchor(capability: SessionForkCapabilities["strategies"][number], anchor: ForkAnchor) {
   return (
     capability.availability !== "unavailable" &&
+    (anchor.kind !== "message" || anchor.store !== "v2" || capability.strategy === "context-seed") &&
     capability.anchors.includes(anchor.kind === "message" ? anchor.side : anchor.basis)
   )
 }

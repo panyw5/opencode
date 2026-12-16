@@ -3,8 +3,9 @@ import { link, mkdtemp, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { readDroidHistory, requireNativeDirectory } from "./cli-droid"
 import { tailDigest } from "./cli-tail"
+import { historyTools } from "./history-tools"
 
-type Turn = { user: string; assistant: string }
+type Turn = { user: string; assistant: string; tools?: string[]; events?: Entry[] }
 type Entry = Record<string, unknown>
 
 function unsupported(): never {
@@ -19,6 +20,9 @@ function parseTurns(history: Buffer, count?: number): Turn[] {
   const [, ...lines] = history.toString("utf8").slice(0, -1).split("\n")
   const turns: Turn[] = []
   let previous: string | undefined
+  const tracker = historyTools()
+  let events: Entry[] = []
+  let tools: string[] = []
   let pending: { id: string; user: string; assistant?: string } | undefined
   for (const line of lines) {
     // readDroidHistory already validated the JSON and the basic record shapes.
@@ -31,7 +35,9 @@ function parseTurns(history: Buffer, count?: number): Turn[] {
         entry.resultKind !== "text"
       )
         unsupported()
-      turns.push({ user: pending.user, assistant: pending.assistant })
+      turns.push({ user: pending.user, assistant: pending.assistant, ...(tools.length && { tools, events }) })
+      events = []
+      tools = []
       if (turns.length === count) return turns
       pending = undefined
       continue
@@ -48,6 +54,27 @@ function parseTurns(history: Buffer, count?: number): Turn[] {
 
     const message = entry.message as Entry
     const content = message.content as Entry[]
+    if (pending && !pending.assistant && message.role === "assistant" && content.some(b => b.type === "tool_use")) {
+      if (tracker.pending || !hasOnlyKeys(message, ["role", "content", "modelId", "reasoningEffort", "openaiMessageId"])) unsupported()
+      for (const block of content) {
+        if (block.type === "text" && typeof block.text === "string" && hasOnlyKeys(block, ["type", "text"])) continue
+        if (block.type !== "tool_use" || typeof block.id !== "string" || !hasOnlyKeys(block, ["type", "id", "name", "input"])) unsupported()
+        tracker.call(block.id, block.name, block.input)
+        tools.push(block.id)
+      }
+      events.push({ role: "assistant", content })
+      continue
+    }
+    if (tracker.pending) {
+      if (message.role !== "user" || !content.length || !hasOnlyKeys(message, ["role", "content"])) unsupported()
+      for (const block of content) {
+        if (block.type !== "tool_result" || typeof block.is_error !== "boolean" || typeof block.content !== "string" ||
+          !hasOnlyKeys(block, ["type", "tool_use_id", "is_error", "content"])) unsupported()
+        tracker.result(block.tool_use_id)
+      }
+      events.push({ role: "user", content })
+      continue
+    }
     if (
       !content.length ||
       content.some(
@@ -114,15 +141,17 @@ export async function droidPrefix(
   let seq = 0
   for (const turn of turns) {
     const turnId = randomUUID()
-    for (const role of ["user", "assistant"] as const) {
-      const messageId = role === "user" ? turnId : randomUUID()
+    const messages = [{ role: "user", content: [{ type: "text", text: turn.user }] }, ...(turn.events ?? []),
+      { role: "assistant", content: [{ type: "text", text: turn.assistant }] }]
+    for (const [index, message] of messages.entries()) {
+      const messageId = index === 0 ? turnId : randomUUID()
       records.push({
         type: "message",
         id: messageId,
         parentId,
         timestamp,
         seq: seq++,
-        message: { role, content: [{ type: "text", text: turn[role] }] },
+        message,
       })
       parentId = messageId
     }

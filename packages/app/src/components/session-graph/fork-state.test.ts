@@ -1,6 +1,17 @@
 import { expect, test } from "bun:test"
 import type { SessionFork } from "@opencode-ai/sdk/v2/client"
-import { nativeFork, nativeSeedAlternative, referenceAfterOperation, referenceForkAvailable } from "./fork-state"
+import { nativeFork, nativeSeedAlternative, referenceAfterOperation, referenceForkAvailable, supportsAnchor } from "./fork-state"
+import { enabledCliAdvisors, cliModes } from "@opencode-ai/util/cli-capabilities"
+
+test("fork choices respect disabled advisors, permissions and history stores", () => {
+  expect(enabledCliAdvisors({ pi: { enabled: false }, external_agents: { grok: { enabled: false } } })).toEqual(["codex", "claude", "dsh", "droid"])
+  expect(cliModes("grok")).not.toContain("workspace-write")
+  expect(cliModes("claude")).toContain("ask")
+  const capability = { availability: "check-required", restart: "check-required", anchors: ["after"], reason: "test" } as const
+  const anchor = { kind: "message", side: "after", store: "v2", messageID: "message" } as const
+  expect(supportsAnchor({ ...capability, strategy: "cli-native", anchors: ["after"] }, anchor)).toBe(false)
+  expect(supportsAnchor({ ...capability, strategy: "context-seed", anchors: ["after"] }, anchor)).toBe(true)
+})
 
 test("native forks retain the adapter and model and use restricted permissions for CLI", () => {
   expect(nativeFork(undefined)).toEqual({ strategy: "native-copy", target: { backend: "native" } })
