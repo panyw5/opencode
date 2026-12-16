@@ -280,6 +280,25 @@ describe("ModelsDev Service", () => {
     }),
   )
 
+  it.live("refresh(true) accepts models without a temperature field", () =>
+    Effect.gen(function* () {
+      yield* writeCache(fixture)
+      const { temperature: _, ...embedding } = fixture2.beta.models["beta-1"]
+      const catalog = { beta: { ...fixture2.beta, models: { "beta-1": embedding } } }
+      const state = yield* Ref.make({ ...initialState, body: JSON.stringify(catalog) })
+      const after = yield* provided(
+        state,
+        Effect.gen(function* () {
+          const svc = yield* ModelsDev.Service
+          yield* svc.get()
+          yield* svc.refresh(true)
+          return yield* svc.get()
+        }),
+      )
+      expect(after).toEqual(catalog)
+    }),
+  )
+
   it.live("refresh(false) skips fetch when on-disk file is fresh", () =>
     Effect.gen(function* () {
       // Fresh: mtime within the 5-minute TTL.
