@@ -1,9 +1,18 @@
 import { describe, expect, test } from "bun:test"
 import type { PermissionRequest, Project } from "@opencode-ai/sdk/v2/client"
-import { mergePermissionRefresh, upsertProject } from "./bootstrap"
+import { upsertProject } from "./bootstrap"
+import { interactionID, mergeInteractionSnapshot } from "./interactions"
 
 const permission = (id: string, sessionID = "session") =>
   ({ id, sessionID, permission: "bash", patterns: ["*"] }) as PermissionRequest
+
+function mergePermissionRefresh(
+  base: Record<string, PermissionRequest[]>,
+  current: Record<string, PermissionRequest[]>,
+  remote: PermissionRequest[],
+) {
+  return mergeInteractionSnapshot(new Set(Object.values(base).flat().map(interactionID)), current, remote)
+}
 
 describe("upsertProject", () => {
   test("inserts missing projects in id order", () => {

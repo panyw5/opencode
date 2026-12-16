@@ -5,13 +5,12 @@ import type {
   Config,
   Message,
   Part,
-  PermissionRequest,
   Project,
-  QuestionRequest,
   Session,
   Todo,
 } from "@opencode-ai/sdk/v2/client"
 import type { State, VcsCache } from "./types"
+import { applyInteractionEvent, type InteractionScope } from "./interactions"
 import { dropSessionCaches } from "./session-cache"
 import { publishSessionLifecycle } from "./session-lifecycle"
 import { bumpSessionStatusRevision, isNewerSessionStatus, sessionStatusEvent } from "./session-status-refresh"
@@ -112,11 +111,13 @@ export function applyDirectoryEvent(input: {
   push: (directory: string) => void
   directory: string
   directoryKey?: string
+  interactionScope?: () => InteractionScope | undefined
   loadLsp: () => void
   vcsCache?: VcsCache
   setSessionTodo?: (sessionID: string, todos: Todo[] | undefined) => void
 }) {
   const event = input.event
+  if (applyInteractionEvent(event, [input.store, input.setStore], input.interactionScope)) return
   switch (event.type) {
     case "session.revoked": {
       const { sessionID } = event.properties as { sessionID: string }
@@ -422,125 +423,6 @@ export function applyDirectoryEvent(input: {
       }
       input.setStore("vcs", next)
       if (input.vcsCache) input.vcsCache.setStore("value", next)
-      break
-    }
-    case "permission.asked": {
-      const permission = event.properties as PermissionRequest
-      const permissions = input.store.permission[permission.sessionID]
-      console.debug(
-        `[permission-sync] event asked session=${permission.sessionID} request=${permission.id} existing=${permissions?.length ?? 0}`,
-      )
-      if (!permissions) {
-        input.setStore("permission", permission.sessionID, [permission])
-        console.debug(
-          `[permission-sync] event asked inserted session=${permission.sessionID} request=${permission.id} index=0`,
-        )
-        break
-      }
-      const result = Binary.search(permissions, permission.id, (p) => p.id)
-      if (result.found) {
-        input.setStore("permission", permission.sessionID, result.index, reconcile(permission))
-        console.debug(
-          `[permission-sync] event asked updated session=${permission.sessionID} request=${permission.id} index=${result.index}`,
-        )
-        break
-      }
-      input.setStore(
-        "permission",
-        permission.sessionID,
-        produce((draft) => {
-          draft.splice(result.index, 0, permission)
-        }),
-      )
-      console.debug(
-        `[permission-sync] event asked inserted session=${permission.sessionID} request=${permission.id} index=${result.index}`,
-      )
-      break
-    }
-    case "permission.replied": {
-      const props = event.properties as { sessionID: string; requestID: string }
-      const permissions = input.store.permission[props.sessionID]
-      console.debug(
-        `[permission-sync] event replied session=${props.sessionID} request=${props.requestID} existing=${permissions?.length ?? 0}`,
-      )
-      if (!permissions) {
-        console.debug(`[permission-sync] event replied skipped session=${props.sessionID} request=${props.requestID}`)
-        break
-      }
-      const result = Binary.search(permissions, props.requestID, (p) => p.id)
-      if (!result.found) {
-        console.debug(`[permission-sync] event replied missing session=${props.sessionID} request=${props.requestID}`)
-        break
-      }
-      if (permissions.length === 1) {
-        input.setStore(
-          "permission",
-          produce((draft) => {
-            delete draft[props.sessionID]
-          }),
-        )
-        console.debug(
-          `[permission-sync] event replied removed session=${props.sessionID} request=${props.requestID} remaining=0`,
-        )
-        break
-      }
-      input.setStore(
-        "permission",
-        props.sessionID,
-        produce((draft) => {
-          draft.splice(result.index, 1)
-        }),
-      )
-      console.debug(
-        `[permission-sync] event replied removed session=${props.sessionID} request=${props.requestID} remaining=${permissions.length}`,
-      )
-      break
-    }
-    case "question.asked":
-    case "question.updated": {
-      const question = event.properties as QuestionRequest
-      const questions = input.store.question[question.sessionID]
-      if (!questions) {
-        input.setStore("question", question.sessionID, [question])
-        break
-      }
-      const result = Binary.search(questions, question.id, (q) => q.id)
-      if (result.found) {
-        input.setStore("question", question.sessionID, result.index, reconcile(question))
-        break
-      }
-      input.setStore(
-        "question",
-        question.sessionID,
-        produce((draft) => {
-          draft.splice(result.index, 0, question)
-        }),
-      )
-      break
-    }
-    case "question.replied":
-    case "question.rejected": {
-      const props = event.properties as { sessionID: string; requestID: string; answers?: unknown[] }
-      const questions = input.store.question[props.sessionID]
-      if (!questions) break
-      const result = Binary.search(questions, props.requestID, (q) => q.id)
-      if (!result.found) break
-      if (questions.length === 1) {
-        input.setStore(
-          "question",
-          produce((draft) => {
-            delete draft[props.sessionID]
-          }),
-        )
-        break
-      }
-      input.setStore(
-        "question",
-        props.sessionID,
-        produce((draft) => {
-          draft.splice(result.index, 1)
-        }),
-      )
       break
     }
     case "lsp.updated": {

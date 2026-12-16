@@ -1,4 +1,12 @@
-import type { Message, Session, Part, SnapshotFileDiff, SessionStatus, Provider } from "@opencode-ai/sdk/v2"
+import type {
+  Message,
+  Session,
+  Part,
+  SnapshotFileDiff,
+  SessionStatus,
+  Provider,
+  PermissionRequest,
+} from "@opencode-ai/sdk/v2"
 import { createMemo } from "solid-js"
 import { createSimpleContext } from "./helper"
 import { buildTaskSessionLookup, type TaskSessionLookup } from "../components/message-task-session"
@@ -75,6 +83,8 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
     onAbortSession?: AbortSessionFn
     onAdvisorIntervention?: AdvisorInterventionFn
     onOpenExternalSession?: (part: { sessionID: string; messageID: string; id: string }) => Promise<void>
+    getPermissionRequests?: (sessionID: string) => readonly PermissionRequest[] | undefined
+    onFocusPermissionRequest?: (requestID: string) => boolean
     loadPresentation?: LoadPresentationFn
     openPresentationSource?: OpenPresentationSourceFn
     loadOlderImageMessages?: (
@@ -102,6 +112,8 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
       abortSession: props.onAbortSession,
       advisorIntervention: props.onAdvisorIntervention,
       openExternalSession: props.onOpenExternalSession,
+      getPermissionRequests: props.getPermissionRequests,
+      focusPermissionRequest: props.onFocusPermissionRequest,
       loadPresentation: props.loadPresentation,
       openPresentationSource: props.openPresentationSource,
       loadOlderImageMessages: props.loadOlderImageMessages,

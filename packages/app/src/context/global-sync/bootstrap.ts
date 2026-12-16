@@ -2,18 +2,15 @@ import type {
   Config,
   OpencodeClient,
   Path,
-  PermissionRequest,
   Project,
   ProviderAuthResponse,
   ProviderListResponse,
-  QuestionRequest,
   Todo,
 } from "@opencode-ai/sdk/v2/client"
 import { showToast } from "@opencode-ai/ui/toast"
 import { getFilename } from "@opencode-ai/core/util/path"
 import { retry } from "@opencode-ai/core/util/retry"
-import { batch } from "solid-js"
-import { reconcile, type SetStoreFunction, type Store } from "solid-js/store"
+import type { SetStoreFunction, Store } from "solid-js/store"
 import type { State, VcsCache } from "./types"
 import { cmp, normalizeProviderList } from "./utils"
 import { formatServerError } from "@/utils/server-errors"
@@ -198,43 +195,6 @@ export async function bootstrapGlobal(input: {
   input.setGlobalStore("ready", true)
 }
 
-function groupBySession<T extends { id: string; sessionID: string }>(input: T[]) {
-  return input.reduce<Record<string, T[]>>((acc, item) => {
-    if (!item?.id || !item.sessionID) return acc
-    const list = acc[item.sessionID]
-    if (list) list.push(item)
-    if (!list) acc[item.sessionID] = [item]
-    return acc
-  }, {})
-}
-
-function flattenRequests<T extends { id: string }>(input: Record<string, T[]>) {
-  return Object.values(input).flatMap((items) => items ?? [])
-}
-
-export function mergePermissionRefresh(
-  base: Record<string, PermissionRequest[]>,
-  current: Record<string, PermissionRequest[]>,
-  remote: PermissionRequest[],
-) {
-  const baseIDs = new Set(flattenRequests(base).map((item) => item.id))
-  const currentByID = new Map(flattenRequests(current).map((item) => [item.id, item]))
-  const remoteByID = new Map(remote.map((item) => [item.id, item]))
-
-  // The list response is a snapshot taken after the request started. Preserve
-  // additions and removals delivered by the event stream while it was in flight.
-  for (const [id, item] of currentByID) {
-    if (baseIDs.has(id)) continue
-    remoteByID.set(id, item)
-  }
-  for (const id of baseIDs) {
-    if (currentByID.has(id)) continue
-    remoteByID.delete(id)
-  }
-
-  return groupBySession([...remoteByID.values()])
-}
-
 function projectID(directory: string, projects: Project[]) {
   return projectOwner(directory, projects)?.project.id
 }
@@ -253,6 +213,7 @@ export async function bootstrapDirectory(input: {
   setProject?: (projects: Project[]) => void
   translate: (key: string, vars?: Record<string, string | number>) => string
   refreshSessionStatuses: () => Promise<void>
+  refreshInteractions: () => Promise<void>
   global: {
     config: Config
     project: Project[]
@@ -295,60 +256,7 @@ export async function bootstrapDirectory(input: {
   const slow = [
     () => retry(() => input.sdk.app.agents().then((x) => input.setStore("agent", x.data ?? []))),
     () => retry(() => input.sdk.command.list().then((x) => input.setStore("command", x.data ?? []))),
-    () =>
-      retry(async () => {
-        const base = Object.fromEntries(
-          Object.entries(input.store.permission).map(([sessionID, items]) => [sessionID, [...(items ?? [])]]),
-        )
-        const baseCount = flattenRequests(base).length
-        console.debug(`[permission-sync] refresh start directory=${input.directory} base=${baseCount}`)
-        const x = await input.sdk.permission.list()
-        const remote = (x.data ?? []).filter((perm): perm is PermissionRequest => !!perm?.id && !!perm.sessionID)
-        const currentCount = flattenRequests(input.store.permission).length
-        const grouped = mergePermissionRefresh(base, input.store.permission, remote)
-        const mergedCount = flattenRequests(grouped).length
-        console.debug(
-          `[permission-sync] refresh merge directory=${input.directory} base=${baseCount} remote=${remote.length} current=${currentCount} merged=${mergedCount}`,
-        )
-        batch(() => {
-          for (const sessionID of Object.keys(input.store.permission)) {
-            if (grouped[sessionID]) continue
-            input.setStore("permission", sessionID, [])
-          }
-          for (const [sessionID, permissions] of Object.entries(grouped)) {
-            input.setStore(
-              "permission",
-              sessionID,
-              reconcile(
-                permissions.filter((p) => !!p?.id).sort((a, b) => cmp(a.id, b.id)),
-                { key: "id" },
-              ),
-            )
-          }
-        })
-      }),
-    () =>
-      retry(() =>
-        input.sdk.question.list().then((x) => {
-          const grouped = groupBySession((x.data ?? []).filter((q): q is QuestionRequest => !!q?.id && !!q.sessionID))
-          batch(() => {
-            for (const sessionID of Object.keys(input.store.question)) {
-              if (grouped[sessionID]) continue
-              input.setStore("question", sessionID, [])
-            }
-            for (const [sessionID, questions] of Object.entries(grouped)) {
-              input.setStore(
-                "question",
-                sessionID,
-                reconcile(
-                  questions.filter((q) => !!q?.id).sort((a, b) => cmp(a.id, b.id)),
-                  { key: "id" },
-                ),
-              )
-            }
-          })
-        }),
-      ),
+    () => retry(input.refreshInteractions),
     () =>
       retry(() =>
         input.sdk.provider.list().then((x) => {

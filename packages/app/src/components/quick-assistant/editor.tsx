@@ -3,6 +3,8 @@ import { createStore } from "solid-js/store"
 import { useFilteredList } from "@opencode-ai/ui/hooks"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { PromptImagePreview } from "../prompt-input/image-preview"
+import { ImagePromptContext } from "@opencode-ai/ui/attachment-image-preview"
+import { applyPreviewImage } from "../prompt-input/composer-attachments"
 import type { Agent, Command } from "@opencode-ai/sdk/v2/client"
 import type { ContentPart, ImageAttachmentPart, Prompt } from "@/context/prompt"
 import { useGlobalSDK } from "@/context/global-sdk"
@@ -384,7 +386,19 @@ export function QuickAssistantEditor(props: {
         onRemove={attachments.removeAttachment}
         onOpen={(attachment) => {
           const files = images()
-          dialog.showForOwner(() => <PromptImagePreview attachment={attachment} attachments={files} />)
+          const scope = props.scope
+          dialog.showForOwner(() => (
+            <ImagePromptContext.Provider
+              value={() => (image) => {
+                if (scope !== props.scope || !editor.isConnected) return false
+                change(applyPreviewImage(props.prompt, image))
+                dialog.close()
+                return true
+              }}
+            >
+              <PromptImagePreview attachment={attachment} attachments={files} />
+            </ImagePromptContext.Provider>
+          ))
         }}
         removeLabel={language.t("prompt.attachment.remove")}
       />

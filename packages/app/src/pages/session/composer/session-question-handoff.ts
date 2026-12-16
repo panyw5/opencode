@@ -61,7 +61,7 @@ function cleanupExpired(global: QuestionHandoffGlobal, now = handoffNow()): void
     if (!handoff || now - handoff.createdAt <= QUESTION_HANDOFF_MAX_AGE_MS) continue
     delete global.byRequest[requestID]
     const key = toolKey(handoff)
-    if (key) delete global.byTool[key]
+    if (key && global.byTool[key] === handoff) delete global.byTool[key]
     if (global.latest?.requestID === requestID) global.latest = undefined
   }
 }
@@ -86,7 +86,7 @@ function dispatchHandoffEvent(handoff: QuestionHandoff | undefined, clearedReque
   )
 }
 
-export function rememberQuestionHandoff(input: { request: QuestionRequest; answers: QuestionAnswer[] }): void {
+export function rememberQuestionHandoff(input: { request: QuestionRequest; answers: QuestionAnswer[] }) {
   const global = handoffGlobal()
   if (!global) return
   const now = handoffNow()
@@ -105,15 +105,17 @@ export function rememberQuestionHandoff(input: { request: QuestionRequest; answe
   const key = toolKey(handoff)
   if (key) global.byTool[key] = handoff
   dispatchHandoffEvent(handoff)
+  return handoff
 }
 
-export function clearQuestionHandoff(requestID: string): void {
+export function clearQuestionHandoff(handoff: QuestionHandoff): void {
   const global = handoffGlobal()
   if (!global) return
-  const handoff = global.byRequest[requestID]
+  const { requestID } = handoff
+  if (global.byRequest[requestID] !== handoff) return
   delete global.byRequest[requestID]
-  const key = handoff ? toolKey(handoff) : undefined
-  if (key) delete global.byTool[key]
-  if (global.latest?.requestID === requestID) global.latest = undefined
+  const key = toolKey(handoff)
+  if (key && global.byTool[key] === handoff) delete global.byTool[key]
+  if (global.latest === handoff) global.latest = undefined
   dispatchHandoffEvent(undefined, requestID)
 }

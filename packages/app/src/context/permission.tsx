@@ -1,9 +1,13 @@
-import { createEffect, createMemo, onCleanup } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js"
+import { createPermissionReconciler } from "./permission-reconciler"
+import { permissionRequestNotFound } from "@/pages/session/composer/session-question-dock-helpers"
 import { createStore, produce } from "solid-js/store"
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import type { PermissionRequest } from "@opencode-ai/sdk/v2/client"
 import { Persist, persisted } from "@/utils/persist"
 import { useGlobalSDK } from "@/context/global-sdk"
+import { useLanguage } from "@/context/language"
+import { showToast } from "@opencode-ai/ui/toast"
 import { useGlobalSync } from "./global-sync"
 import { useParams } from "@solidjs/router"
 import { decode64 } from "@/utils/base64"
@@ -16,12 +20,12 @@ import {
 import { useServer } from "./server"
 import { domainFromDirectory, mainDomain, type DomainId } from "@/pages/layout/extra-agents"
 
-type PermissionRespondFn = (input: {
+type Reply = {
   sessionID: string
   permissionID: string
   response: "once" | "always" | "reject"
-  directory?: string
-}) => void
+  directory: string
+}
 
 function isNonAllowRule(rule: unknown) {
   if (!rule) return false
@@ -51,6 +55,7 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
   init: () => {
     const params = useParams()
     const globalSDK = useGlobalSDK()
+    const language = useLanguage()
     const globalSync = useGlobalSync()
     const server = useServer()
 
@@ -91,7 +96,7 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       }),
     )
 
-    const domainAutoAccept = () => store.byDomain[currentDomain()] ?? {}
+    const domainAutoAccept = (directory?: string) => store.byDomain[directory ? domainFromDirectory(directory) : currentDomain()] ?? {}
 
     // When config has permission: "allow", auto-enable directory-level auto-accept
     createEffect(() => {
@@ -117,80 +122,79 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       }
     })
 
-    const MAX_RESPONDED = 1000
-    const RESPONDED_TTL_MS = 60 * 60 * 1000
-    const responded = new Map<string, number>()
-    const enableVersion = new Map<string, number>()
-
-    function pruneResponded(now: number) {
-      for (const [id, ts] of responded) {
-        if (now - ts < RESPONDED_TTL_MS) break
-        responded.delete(id)
-      }
-
-      for (const id of responded.keys()) {
-        if (responded.size <= MAX_RESPONDED) break
-        responded.delete(id)
-      }
+    const interactions = globalSync.interactions
+    const [revision, changed] = createSignal(0)
+    const replies = createPermissionReconciler({ changed: () => changed(n => n + 1) })
+    let disposed = false
+    onCleanup(() => {
+      disposed = true
+      replies.dispose()
+    })
+    const key = (directory: string, sessionID: string, id: string) => {
+      const scope = interactions.identity(directory)
+      return scope && JSON.stringify([scope, sessionID, id])
     }
-
-    const respond: PermissionRespondFn = (input) => {
-      const domain = input.directory ? domainFromDirectory(input.directory) : currentDomain()
-      globalSDK
-        .forDomain(domain)
-        .client.permission.respond(input)
-        .catch(() => {
-          responded.delete(input.permissionID)
+    function replyState(request: PermissionRequest, directory: string) {
+      revision()
+      const id = key(directory, request.sessionID, request.id)
+      return id ? replies.state(id) : "manual"
+    }
+    function refresh(directory: string) {
+      void interactions.refresh(directory, true).catch(() => console.warn("[permission-sync] refresh failed"))
+    }
+    async function respond(input: Reply, automatic = false) {
+      const { directory, sessionID, permissionID } = input
+      const id = key(directory, sessionID, permissionID)
+      if (!id) throw new Error("Permission backend unavailable")
+      const current = () => !disposed && key(directory, sessionID, permissionID) === id
+      const client = globalSDK.forDomain(domainFromDirectory(directory)).client
+      console.debug(`[permission-sync] submit session=${sessionID} request=${permissionID} automatic=${automatic}`)
+      try {
+        await replies.respond(id, automatic, async signal => {
+          try {
+            await client.permission.respond(input, { signal, throwOnError: true })
+          } catch (error) {
+            if (!permissionRequestNotFound(error, permissionID)) throw error
+            if (current() && !automatic) showToast({ title: language.t("session.permission.alreadySettled") })
+          }
         })
-    }
-
-    function respondOnce(permission: PermissionRequest, directory?: string) {
-      const now = Date.now()
-      const hit = responded.has(permission.id)
-      responded.delete(permission.id)
-      responded.set(permission.id, now)
-      pruneResponded(now)
-      if (hit) return
-      respond({
-        sessionID: permission.sessionID,
-        permissionID: permission.id,
-        response: "once",
-        directory,
-      })
+        if (current()) interactions.finish(directory, "permission", sessionID, permissionID)
+      } finally {
+        if (current()) refresh(directory)
+      }
     }
 
     function isAutoAccepting(sessionID: string, directory?: string) {
       const session = directory ? globalSync.child(directory, { bootstrap: false })[0].session : []
-      return autoRespondsPermission(domainAutoAccept(), session, { sessionID }, directory)
+      return autoRespondsPermission(domainAutoAccept(directory), session, { sessionID }, directory)
     }
 
     function isAutoAcceptingDirectory(directory: string) {
-      return isDirectoryAutoAccepting(domainAutoAccept(), directory)
+      return isDirectoryAutoAccepting(domainAutoAccept(directory), directory)
     }
 
-    function shouldAutoRespond(permission: PermissionRequest, directory?: string) {
-      if (permission.permission === "external_agent_tool" && permission.metadata?.backend === "cli") return false
-      const session = directory ? globalSync.child(directory, { bootstrap: false })[0].session : []
-      return autoRespondsPermission(domainAutoAccept(), session, permission, directory)
-    }
-
-    function bumpEnableVersion(sessionID: string, directory?: string) {
-      const key = acceptKey(sessionID, directory)
-      const next = (enableVersion.get(key) ?? 0) + 1
-      enableVersion.set(key, next)
-      return next
-    }
-
-    const unsubscribe = globalSDK.listenAll((e) => {
-      const event = e.details
-      if (event?.type !== "permission.asked") return
-
-      const perm = event.properties
-      if (!shouldAutoRespond(perm, e.name)) return
-
-      respondOnce(perm, e.name)
+    // Observe the same list for bootstrap, recovery, live delivery and policy changes.
+    createEffect(() => {
+      if (!ready()) return
+      for (const directory of interactions.loaded()) {
+        const child = interactions.pending(directory)
+        if (!child || !interactions.identity(directory)) continue
+        for (const requests of Object.values(child.permission)) {
+          for (const request of requests ?? []) {
+            if (replyState(request, directory) !== "manual") continue
+            if (!autoRespondsPermission(domainAutoAccept(directory), child.session, request, directory)) continue
+            const { id: permissionID, sessionID } = request
+            untrack(() => void respond({ directory, sessionID, permissionID, response: "once" }, true)
+              .catch(() => console.warn(`[permission-sync] automatic reply failed session=${sessionID} request=${permissionID}`)))
+          }
+        }
+      }
     })
-    onCleanup(unsubscribe)
+    onCleanup(globalSDK.listenAll(({name, details, domain}) => {
+      if (details.type !== "permission.replied" || domainFromDirectory(name) !== domain) return
+      const id = key(name, details.properties.sessionID, details.properties.requestID)
+      if (id) replies.finish(id)
+    }))
 
     function enableDirectory(directory: string) {
       const domain = domainFromDirectory(directory)
@@ -204,18 +208,7 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
         }),
       )
 
-      globalSDK
-        .forDomain(domain)
-        .client.permission.list({ directory })
-        .then((x) => {
-          if (!isAutoAcceptingDirectory(directory)) return
-          for (const perm of x.data ?? []) {
-            if (!perm?.id) continue
-            if (!shouldAutoRespond(perm, directory)) continue
-            respondOnce(perm, directory)
-          }
-        })
-        .catch(() => undefined)
+      refresh(directory)
     }
 
     function disableDirectory(directory: string) {
@@ -234,7 +227,6 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
     function enable(sessionID: string, directory: string) {
       const domain = domainFromDirectory(directory)
       const key = acceptKey(sessionID, directory)
-      const version = bumpEnableVersion(sessionID, directory)
       setStore(
         produce((draft) => {
           if (!draft.byDomain[domain]) {
@@ -245,24 +237,11 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
         }),
       )
 
-      globalSDK
-        .forDomain(domain)
-        .client.permission.list({ directory })
-        .then((x) => {
-          if (enableVersion.get(key) !== version) return
-          if (!isAutoAccepting(sessionID, directory)) return
-          for (const perm of x.data ?? []) {
-            if (!perm?.id) continue
-            if (!shouldAutoRespond(perm, directory)) continue
-            respondOnce(perm, directory)
-          }
-        })
-        .catch(() => undefined)
+      refresh(directory)
     }
 
     function disable(sessionID: string, directory?: string) {
       const domain = directory ? domainFromDirectory(directory) : currentDomain()
-      bumpEnableVersion(sessionID, directory)
       const key = directory ? acceptKey(sessionID, directory) : sessionID
       setStore(
         produce((draft) => {
@@ -279,8 +258,9 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
     return {
       ready,
       respond,
+      replyState,
       autoResponds(permission: PermissionRequest, directory?: string) {
-        return shouldAutoRespond(permission, directory)
+        return !!directory && replyState(permission, directory) === "auto-pending"
       },
       isAutoAccepting,
       isAutoAcceptingDirectory,

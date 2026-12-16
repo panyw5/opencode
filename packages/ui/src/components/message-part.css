@@ -162,6 +162,7 @@
     }
   }
 
+  [data-slot="user-message-line-references"],
   [data-slot="user-message-attachments"] {
     display: flex;
     flex-wrap: wrap;
@@ -204,6 +205,22 @@
       width: min(220px, 100%);
       height: 48px;
       padding: 0 10px;
+    }
+
+    &[data-type="reference"] {
+      flex-direction: row;
+      max-width: 100%;
+      padding: 4px 8px;
+      font-size: var(--font-size-small);
+      white-space: nowrap;
+      color: var(--text-weak);
+
+      [data-component="file-icon"] {
+        width: 16px;
+        height: 16px;
+        flex: none;
+        margin-right: 4px;
+      }
     }
   }
 

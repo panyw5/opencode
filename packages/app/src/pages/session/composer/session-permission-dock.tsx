@@ -14,6 +14,7 @@ import {
 export function SessionPermissionDock(props: {
   request: PermissionRequest
   responding: boolean
+  automaticFailed?: boolean
   onDecide: (response: "once" | "always" | "reject") => void
 }) {
   const language = useLanguage()
@@ -49,11 +50,14 @@ export function SessionPermissionDock(props: {
       expandLabel={language.t("session.question.expand")}
       collapseLabel={language.t("session.question.collapse")}
       header={
-        <div data-slot="permission-row">
+        <div data-slot="permission-row" data-permission-request-id={props.request.id}>
           <span data-slot="permission-icon">
             <Icon name="warning" size="normal" />
           </span>
           <span data-slot="permission-header-title">{language.t("notification.permission.title")}</span>
+          <Show when={props.automaticFailed}>
+            <span role="status" data-slot="permission-hint">{language.t("session.permission.automaticFailed")}</span>
+          </Show>
           <Show when={details()}>
             <span data-slot="permission-hint">{details()}</span>
           </Show>

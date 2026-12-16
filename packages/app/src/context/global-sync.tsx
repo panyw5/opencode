@@ -25,6 +25,12 @@ import {
   syncChannelOptionsConfig,
 } from "./channel-options-cache"
 import { applyDirectoryEvent, applyGlobalEvent, cleanupDroppedSessionCaches } from "./global-sync/event-reducer"
+import {
+  applyInteractionEvent,
+  createInteractionSync,
+  finishInteraction,
+  type InteractionKind,
+} from "./global-sync/interactions"
 import { createRefreshQueue } from "./global-sync/queue"
 import { clearSessionPrefetch, clearSessionPrefetchDirectory, markSessionCold } from "./global-sync/session-prefetch"
 import { canCoolSessionCache, coolSessionCaches } from "./global-sync/session-cache"
@@ -189,7 +195,8 @@ function createGlobalSync() {
     projectByDomain: projectCache.domains,
     project: projectCache.domains[mainDomain] ?? [],
   })
-  const [loaded, setLoaded] = createStore({ dir: {} as Record<string, true> })
+  const [loaded, setLoaded] = createStore({ dir: {} as Record<string, string | undefined> })
+  const interactionSync = createInteractionSync()
 
   let active = true
   let projectWritten = false
@@ -388,6 +395,7 @@ function createGlobalSync() {
       },
       onDispose: (directory) => {
         bump(directory, "dispose")
+        interactionSync.cancel(directory)
         sessionListRequests.clear(directory, "directory-dispose")
         sessionLoads.delete(directory)
         queueFor(domain).clear(directory)
@@ -431,23 +439,18 @@ function createGlobalSync() {
   // and the store's path.directory so external writers (e.g. scheduled tasks) still
   // update the open session UI.
   const resolveChild = (directory: string) => {
-    const manager = managerOf(directory)
+    const domain = domainFromDirectory(directory)
+    const manager = managers.get(domain)
+    if (!manager) return
     const key = storeKey(directory)
+    if (!key) return
     const exact = manager.children[key]
-    if (exact) return { key, child: exact, manager, domain: domainFromDirectory(key) }
+    if (exact) return { key, child: exact, manager, domain }
 
-    const want = storeKey(directory)
-    if (!want) return
-
-    for (const manager of managers.values()) {
-      for (const [key, child] of Object.entries(manager.children)) {
-        if (storeKey(key) === want) {
-          return { key, child, manager, domain: domainFromDirectory(key) }
-        }
-        const pathDir = child[0].path?.directory
-        if (pathDir && storeKey(pathDir) === want) {
-          return { key, child, manager, domain: domainFromDirectory(key) }
-        }
+    for (const [childKey, child] of Object.entries(manager.children)) {
+      const path = child[0].path.directory
+      if (storeKey(childKey) === key || (path && storeKey(path) === key)) {
+        return { key: childKey, child, manager, domain }
       }
     }
   }
@@ -627,6 +630,107 @@ function createGlobalSync() {
       lookup: opts.manager ? (key) => opts.manager!.children[key] : undefined,
     })
 
+  const interactionBackend = (domain: DomainId) => {
+    const connection = server.currentFor(domain)
+    if (!connection) return
+    const sdk = runtime(domain)
+    if (sdk.url !== connection.http.url) return
+    return `${sdk.url}\n${sdk.version}`
+  }
+
+  const refreshInteractions = async (directory: string, recover = false): Promise<void> => {
+    const resolved = resolveChild(directory)
+    if (!resolved) return Promise.resolve()
+    const { key, child, manager, domain } = resolved
+    const backend = interactionBackend(domain)
+    if (!backend || unavailableDirectories.has(key)) return Promise.resolve()
+    const logical = logicalDirectory(loaded.dir[key] ?? directory)
+    const current = guard(key, child, { manager, label: "interactions" })
+    const request = (fresh: boolean) => interactionSync.refresh(
+      {
+        directory: key,
+        child,
+        valid: () => current() && interactionBackend(domain) === backend,
+        sdk: () => runtime(domain).createClient({ directory: logical, throwOnError: true }),
+      },
+      interactionSync.scope(key, backend),
+      fresh,
+    )
+    if (!recover) return request(false)
+    // The network can remain offline briefly after the OS has resumed.
+    for (const delay of [0, 500, 2000]) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+      if (!current() || interactionBackend(domain) !== backend) return
+      try {
+        return await request(delay === 0)
+      } catch (error) {
+        if (delay === 2000 || isMissingDirectoryError(error)) throw error
+        console.warn(`[interaction-sync] recovery retry directory=${key} attemptDelay=${delay}`)
+      }
+    }
+  }
+
+  const interactions = {
+    refresh: (directory: string, fresh = false) => untrack(() => refreshInteractions(directory, fresh)),
+    pending: (directory: string) => resolveChild(directory)?.child[0],
+    identity: (directory: string) => {
+      const domain = domainFromDirectory(directory)
+      const backend = interactionBackend(domain)
+      if (backend) return JSON.stringify([domain, backend, resolveChild(directory)?.key ?? storeKey(directory)])
+    },
+    finish(directory: string, kind: InteractionKind, sessionID: string, requestID: string) {
+      const domain = domainFromDirectory(directory)
+      const backend = interactionBackend(domain)
+      if (!backend) return
+      const resolved = resolveChild(directory)
+      const key = resolved?.key ?? storeKey(directory)
+      if (!key) return
+      finishInteraction(resolved?.child, interactionSync.scope(key, backend), kind, sessionID, requestID)
+    },
+    // Read the Solid store directly so effects observe both loads and evictions.
+    loaded: () => Object.values(loaded.dir).filter((directory): directory is string => !!directory),
+  }
+
+  const interactionRecoveryKeys = new Set<string>()
+  let interactionRecoveryTimer: ReturnType<typeof setTimeout> | undefined
+  const recoverInteractions = (reason: string, domain?: DomainId) => {
+    for (const key of [...Object.keys(loaded.dir), ...booting.keys()]) {
+      if (domain === undefined || domainFromDirectory(key) === domain) interactionRecoveryKeys.add(key)
+    }
+    if (interactionRecoveryTimer !== undefined || !interactionRecoveryKeys.size) return
+    interactionRecoveryTimer = setTimeout(() => {
+      interactionRecoveryTimer = undefined
+      const keys = [...interactionRecoveryKeys]
+      interactionRecoveryKeys.clear()
+      console.debug(`[interaction-sync] recovery reason=${reason} directories=${keys.length}`)
+      for (const key of keys) {
+        const directory = loaded.dir[key] ?? (booting.has(key) ? resolveChild(key)?.child[0].path.directory || key : undefined)
+        if (!directory) continue
+        void refreshInteractions(directory, true).catch((error) => {
+          console.warn(
+            `[interaction-sync] recovery failed directory=${key} error=${error instanceof Error ? error.message : String(error)}`,
+          )
+        })
+      }
+    }, 100)
+  }
+  const onNetworkRecovery = (reason: string) => {
+    recoverInteractions(reason)
+    globalSDK.checkStreams()
+  }
+  const offWake = platform.onSystemWake?.(() => onNetworkRecovery("wake"))
+  const onOnline = () => onNetworkRecovery("online")
+  const onFocus = () => recoverInteractions("focus")
+  if (typeof window !== "undefined") window.addEventListener("focus", onFocus)
+  if (typeof window !== "undefined") window.addEventListener("online", onOnline)
+  onCleanup(() => {
+    offWake?.()
+    if (typeof window !== "undefined") window.removeEventListener("focus", onFocus)
+    if (typeof window !== "undefined") window.removeEventListener("online", onOnline)
+    if (interactionRecoveryTimer !== undefined) clearTimeout(interactionRecoveryTimer)
+    interactionSync.dispose()
+  })
+
   const protectedSessionIDs = (directory: string) => new Set(cacheProtection.sessions(directory))
 
   const sessionApi = {
@@ -677,6 +781,7 @@ function createGlobalSync() {
         sessionStatusHiddenAt = Date.now()
         return
       }
+      recoverInteractions("visibility")
       const hiddenAt = sessionStatusHiddenAt
       sessionStatusHiddenAt = undefined
       if (hiddenAt === undefined) return
@@ -781,7 +886,9 @@ function createGlobalSync() {
         sessionLoaded.add(directoryKey)
         setStore("sessions", "ready")
         setStore("session_error", undefined)
-        setLoaded("dir", directoryKey, true)
+        const initial = !loaded.dir[directoryKey] && !booting.has(directoryKey)
+        setLoaded("dir", directoryKey, logicalDirectory(logical))
+        if (initial) void interactions.refresh(logical).catch(() => console.warn("[interaction-sync] initial list failed"))
         console.debug(
           `[global-sync] load sessions success directory=${logical} identity=${directoryKey} roots=${total} sessions=${sessions.length} elapsed=${Date.now() - startedAt}ms`,
         )
@@ -950,9 +1057,10 @@ function createGlobalSync() {
         translate: language.t,
         refreshSessionStatuses: () =>
           ok() ? sessionService.api.status.refresh(logical, "bootstrap", { strict: true }) : Promise.resolve(),
+        refreshInteractions: () => (ok() ? interactions.refresh(logical) : Promise.resolve()),
       })
       if (!ok()) return
-      setLoaded("dir", directoryKey, true)
+      setLoaded("dir", directoryKey, logicalDirectory(logical))
     })()
 
     booting.set(directoryKey, promise)
@@ -972,6 +1080,7 @@ function createGlobalSync() {
 
     if (directory === "global") {
       if (event.type === "server.connected") {
+        recoverInteractions("server.connected", emittingDomain)
         for (const loadedDirectory of directoriesInDomain(emittingDomain)) {
           if (!loaded.dir[loadedDirectory]) continue
           reconcileOnStreamConnect(loadedDirectory)
@@ -1036,8 +1145,17 @@ function createGlobalSync() {
     if (emittingDomain !== dirDomain) return
     if (isolated(directory)) return
     const resolved = resolveChild(directory)
-    if (!resolved) return
+    const interactionScope = () => {
+      const backend = interactionBackend(emittingDomain)
+      const key = resolved?.key ?? storeKey(directory)
+      if (backend && key) return interactionSync.scope(key, backend)
+    }
+    if (!resolved) {
+      applyInteractionEvent(event, undefined, interactionScope)
+      return
+    }
     const { key, child, domain: resolvedDomain } = resolved
+    if (event.type === "server.instance.disposed") interactionSync.cancel(key)
     children.mark(key)
     const [store, setStore] = child
     const logical = store.path.directory || directory
@@ -1107,6 +1225,7 @@ function createGlobalSync() {
         event,
         directory: logical,
         directoryKey: key,
+        interactionScope,
         store,
         setStore,
         push: (dir: string) => {
@@ -1220,6 +1339,7 @@ function createGlobalSync() {
             booting.delete(dir)
             sessionLoads.delete(dir)
             sessionListRequests.clear(dir, "backend-reset")
+            interactionSync.cancel(dir)
             sessionLoaded.delete(dir)
             sessionService.clearDirectory(dir)
             bump(dir, "server-reset")
@@ -1401,6 +1521,7 @@ function createGlobalSync() {
     provider: providerApi,
     project: projectApi,
     session: sessionApi,
+    interactions,
   }
 }
 

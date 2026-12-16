@@ -3,6 +3,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createUniqueId,
   For,
   Index,
   Match,
@@ -68,8 +69,11 @@ import { ToolStatusTitle } from "./tool-status-title"
 import { Spinner } from "./spinner"
 import { previousTodoList, todoSnapshot } from "./message-todo"
 import { animate } from "motion"
-import { attached, inline, kind, sessionAttachmentImages } from "./message-file"
+import { attached, kind, lineReferences, sessionAttachmentImages } from "./message-file"
 import { SessionAttachmentImagePreview } from "./session-attachment-image-preview"
+import { ExternalConsultStatusPanel } from "./external-consult-status-panel"
+import { externalConsultAdvisors, externalConsultPermission } from "./external-consult-status"
+export { isExternalConsultTool } from "./external-consult-status"
 import { patchFiles } from "./apply-patch-file"
 import { text as diffText } from "./session-diff"
 import { skillText } from "./message-skill"
@@ -1394,7 +1398,11 @@ export function UserMessageDisplay(props: {
 
   const attachments = createMemo(() => files().filter(attached))
 
-  const inlineFiles = createMemo(() => files().filter(inline))
+  const references = createMemo(() => {
+    const items = lineReferences(files())
+    if (items.length) console.debug(`[line-reference] render message=${props.message.id} count=${items.length}`)
+    return items
+  })
 
   const agents = createMemo(() => (props.parts?.filter((p) => p.type === "agent") as AgentPart[]) ?? [])
   const hooks = createMemo(() =>
@@ -1494,6 +1502,22 @@ export function UserMessageDisplay(props: {
                 </Show>
               </A>
             )}
+          </For>
+        </div>
+      </Show>
+      <Show when={references().length}>
+        <div data-slot="user-message-line-references">
+          <For each={references()}>
+            {({ file, range }) => {
+              const name = file.filename ?? getFilename(file.url.split("?")[0])
+              return (
+                <div data-slot="user-message-attachment" data-type="reference" title={name + range}>
+                  <FileIcon node={{ path: name, type: "file" }} />
+                  <span data-slot="user-message-attachment-name">{name}</span>
+                  <span>{range}</span>
+                </div>
+              )
+            }}
           </For>
         </div>
       </Show>
@@ -3943,28 +3967,29 @@ for (const kind of [
   })
 }
 
-for (const advisor of [
-  "codex",
-  "claude",
-  "grok",
-  "dsh",
-  "pi",
-  "cline",
-  "droid",
-  "qoder",
-  "antigravity",
-  "devin",
-  "kiro",
-] as const) {
+for (const advisor of externalConsultAdvisors) {
   registerBuiltinTool({
     name: `${advisor}_consult`,
     render(props) {
       const data = useData()
       const i18n = useI18n()
+      const actionLabels = advisor === "kiro" || advisor === "devin" || advisor === "antigravity" ? "codex" : advisor
       const [requesting, setRequesting] = createSignal(false)
+      const [expanded, setExpanded] = createSignal(false)
       const running = () => props.status === "pending" || props.status === "running"
-      const childID = () =>
-        typeof props.metadata.externalSessionID === "string" ? props.metadata.externalSessionID : undefined
+      const childID = () => text(props.metadata.externalSessionID)
+      const starting = () => running() && !childID()
+      const permission = createMemo(() => {
+        const part = props.part
+        if (!starting() || !part) return undefined
+        return externalConsultPermission(
+          part,
+          data.getPermissionRequests?.(part.sessionID),
+          data.store.part[part.messageID],
+        )
+      })
+      const statusID = createUniqueId()
+      const viewLabel = () => i18n.t(starting() ? "ui.tool.advisor.starting.view" : `ui.tool.${actionLabels}.view`)
       const prompt = () => (typeof props.input.prompt === "string" ? props.input.prompt : "")
       const report = (error: unknown) =>
         showToast({
@@ -3976,8 +4001,16 @@ for (const advisor of [
         event.stopPropagation()
         event.preventDefault()
         if (requesting()) return
-        if (childID() && data.navigateToSession) {
-          data.navigateToSession(childID()!)
+        if (starting()) {
+          console.debug(
+            `[external-consult] startup status part=${props.part?.id} expanded=${!expanded()} request=${permission()?.id ?? "none"}`,
+          )
+          setExpanded(!expanded())
+          return
+        }
+        const id = childID()
+        if (id && data.navigateToSession) {
+          data.navigateToSession(id)
           return
         }
         if (!props.part || !data.openExternalSession) return
@@ -3996,11 +4029,12 @@ for (const advisor of [
         const id = childID()
         if (id) void Promise.resolve(data.abortSession?.(id)).catch(report)
       }
-      return (
+      const card = (
         <BasicTool
           icon="brain"
           status={props.status}
           hideDetails
+          staticTrigger
           showPendingMeta
           part={props.part}
           trigger={
@@ -4010,35 +4044,40 @@ for (const advisor of [
                   <TextShimmer text={i18n.t(`ui.tool.${advisor}`)} active={running()} />
                 </span>
                 <span data-slot="basic-tool-tool-subtitle">
-                  {running()
-                    ? i18n.t(`ui.tool.${advisor}.running`)
-                    : prompt()
-                        .split("\n")
-                        .find((line) => line.trim())
-                        ?.slice(0, 100)}
+                  {starting()
+                    ? i18n.t(permission() ? "ui.tool.advisor.waiting" : "ui.tool.advisor.starting")
+                    : running()
+                      ? i18n.t(`ui.tool.${actionLabels}.running`)
+                      : prompt()
+                          .split("\n")
+                          .find((line) => line.trim())
+                          ?.slice(0, 100)}
                 </span>
               </div>
               <span data-slot="basic-tool-tool-action" data-component="tool-action">
-                <Tooltip value={i18n.t(`ui.tool.${advisor}.view`)} placement="top" gutter={4} lazyMount>
+                <Tooltip value={viewLabel()} placement="top" gutter={4}>
                   <IconButton
                     icon="eye"
                     size="large"
                     variant="ghost"
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={open}
-                    disabled={requesting() || (running() && !childID())}
-                    aria-label={i18n.t(`ui.tool.${advisor}.view`)}
+                    disabled={requesting()}
+                    data-action="external-consult-view"
+                    aria-label={viewLabel()}
+                    aria-expanded={starting() ? expanded() : undefined}
+                    aria-controls={starting() && expanded() ? statusID : undefined}
                   />
                 </Tooltip>
                 <Show when={running() && childID() && data.abortSession}>
-                  <Tooltip value={i18n.t(`ui.tool.${advisor}.stop`)} placement="top" gutter={4} lazyMount>
+                  <Tooltip value={i18n.t(`ui.tool.${actionLabels}.stop`)} placement="top" gutter={4} lazyMount>
                     <IconButton
                       icon="stop"
                       size="large"
                       variant="ghost"
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={stop}
-                      aria-label={i18n.t(`ui.tool.${advisor}.stop`)}
+                      aria-label={i18n.t(`ui.tool.${actionLabels}.stop`)}
                     />
                   </Tooltip>
                 </Show>
@@ -4046,6 +4085,18 @@ for (const advisor of [
             </div>
           }
         />
+      )
+      return (
+        <>
+          {card}
+          <Show when={starting() && expanded()}>
+            <ExternalConsultStatusPanel
+              id={statusID}
+              request={permission()}
+              focusPermissionRequest={data.focusPermissionRequest}
+            />
+          </Show>
+        </>
       )
     },
   })

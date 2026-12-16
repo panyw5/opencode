@@ -8,9 +8,12 @@ import { usePlatform } from "@/context/platform"
 import { useSettings } from "@/context/settings"
 import { QUICK_ASSISTANT_SELECTION_EVENT } from "@/utils/selection-prompt"
 import { selectionMarkdown } from "./session-selection-markdown"
-import { createSelectionFrameScheduler, readSessionSelection } from "./session-selection-state"
-
-type SelectionPoint = Pick<PointerEvent, "clientX" | "clientY">
+import {
+  createSelectionFrameScheduler,
+  readSessionSelection,
+  selectionClickPoint,
+  type SelectionPoint,
+} from "./session-selection-state"
 
 function containsPoint(rect: DOMRect, { clientX, clientY }: SelectionPoint) {
   return clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom
@@ -35,7 +38,8 @@ export function SessionSelectionToolbar(props: {
   let dragging = false
   let pressPoint: SelectionPoint | undefined
   let releasePoint: SelectionPoint | undefined
-  let checkClickPosition = false
+  let clickPoint: SelectionPoint | undefined
+  let multiple = false
   let selectionLength = 0
   let trackedRoot: HTMLElement | undefined
   let releaseTracking: (() => void) | undefined
@@ -118,13 +122,11 @@ export function SessionSelectionToolbar(props: {
     const root = props.root()
     const selected = readSessionSelection(window.getSelection(), root)
     if (!selected || !root) return hide()
-    // Chromium can snap a click in trailing whitespace to a nearby word.
-    // Only check stationary mouse clicks so a drag can end beyond the text.
-    const clickPoint = checkClickPosition ? releasePoint : undefined
+    const point = clickPoint
     if (
-      clickPoint &&
+      point &&
       !Array.from(selected.range.getClientRects()).some(
-        (rect) => rect.width > 0 && rect.height > 0 && containsPoint(rect, clickPoint),
+        (rect) => rect.width > 0 && rect.height > 0 && containsPoint(rect, point),
       )
     ) {
       console.debug("[session-selection] ignored click outside selected text")
@@ -204,22 +206,26 @@ export function SessionSelectionToolbar(props: {
       pressPoint =
         event.pointerType === "mouse" && event.button === 0 ? { clientX: event.clientX, clientY: event.clientY } : undefined
       releasePoint = undefined
-      checkClickPosition = false
+      clickPoint = undefined
+      multiple = false
       hide()
+    }
+    // MouseDown carries the native click count before pointerup reads the selection.
+    const mouseDown = (event: MouseEvent) => {
+      if (!pressPoint || event.button !== 0 || event.detail < 2) return
+      multiple = true
+      console.debug(`[session-selection] checking multi-click origin count=${event.detail}`)
     }
     const up = (event: PointerEvent) => {
       if (!dragging) return
       dragging = false
       releasePoint = event.type === "pointerup" ? { clientX: event.clientX, clientY: event.clientY } : undefined
-      checkClickPosition =
-        !!pressPoint &&
-        !!releasePoint &&
-        Math.hypot(event.clientX - pressPoint.clientX, event.clientY - pressPoint.clientY) <= 2
+      clickPoint = pressPoint && releasePoint && selectionClickPoint(pressPoint, releasePoint, multiple)
       pressPoint = undefined
       refreshSelection()
     }
     const key = (event: KeyboardEvent) => {
-      checkClickPosition = false
+      clickPoint = undefined
       releasePoint = undefined
       if (event.key !== "Escape") return
       hide()
@@ -227,6 +233,7 @@ export function SessionSelectionToolbar(props: {
     }
     document.addEventListener("selectionchange", refreshSelection)
     document.addEventListener("pointerdown", down)
+    document.addEventListener("mousedown", mouseDown, true)
     document.addEventListener("pointerup", up)
     document.addEventListener("pointercancel", up)
     document.addEventListener("keydown", key)
@@ -234,6 +241,7 @@ export function SessionSelectionToolbar(props: {
     onCleanup(() => {
       document.removeEventListener("selectionchange", refreshSelection)
       document.removeEventListener("pointerdown", down)
+      document.removeEventListener("mousedown", mouseDown, true)
       document.removeEventListener("pointerup", up)
       document.removeEventListener("pointercancel", up)
       document.removeEventListener("keydown", key)

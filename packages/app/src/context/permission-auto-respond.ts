@@ -63,6 +63,7 @@ export function autoRespondsPermission(
 ) {
   if (permission.permission === "external_consult_write" || permission.permission === "external_consult_operation")
     return false
+  if (permission.permission === "external_agent_tool" && permission.metadata?.backend === "cli") return false
   if (
     permission.permission !== undefined &&
     isInteractiveBrowserPermission(permission as { permission: string; metadata?: { [key: string]: unknown } })

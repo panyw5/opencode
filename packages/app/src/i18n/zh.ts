@@ -2232,6 +2232,8 @@ export const dict = {
   "settings.permissions.tool.browser_close.title": "浏览器关闭标签页",
   "settings.permissions.tool.browser_close.description": "关闭本会话的内嵌浏览器标签页",
   "session.permission.acp.input": "工具参数",
+  "session.permission.automaticFailed": "自动批准未成功，请手动处理。",
+  "session.permission.alreadySettled": "该请求已经结束，本次操作未生效。",
   "session.permission.acp.content": "更多工具详情",
   "session.permission.acp.missing": "智能体未提供这次操作的具体详情。",
   "session.permission.consult.promptReadOnly": "此智能体仅通过提示词接收只读约束，仍可能修改文件。",

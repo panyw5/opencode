@@ -339,6 +339,7 @@ export type ElectronAPI = {
   browser: BrowserAPI
   installCli: () => Promise<string>
   reloadBackend: () => Promise<void>
+  onSystemWake: (listener: () => void) => () => void
   awaitInitialization: (onStep: (step: InitStep) => void) => Promise<ServerReadyData>
   getWindowConfig: () => Promise<WindowConfig>
   consumeInitialDeepLinks: () => Promise<string[]>

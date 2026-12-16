@@ -108,11 +108,36 @@ export function questionRequestNotFound(error: unknown, requestID: string) {
   if (body && typeof body === "object") {
     const tag = "_tag" in body ? (body as { _tag?: unknown })._tag : undefined
     const id = "requestID" in body ? (body as { requestID?: unknown }).requestID : undefined
-    if (tag === "QuestionNotFoundError" && id === requestID) return true
+    if (tag !== undefined || id !== undefined) return tag === "QuestionNotFoundError" && id === requestID
   }
 
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : ""
   return message === `Question request not found: ${requestID}`
+}
+
+export function finishQuestionResponse(input: {
+  directory: string
+  sessionID: string
+  id: string
+  current: () => boolean
+  missing: boolean
+  discard: () => void
+  interactions: {
+    finish: (directory: string, kind: "question", sessionID: string, id: string) => void
+    refresh: (directory: string, fresh?: boolean) => Promise<void>
+  }
+}) {
+  const { directory, sessionID, id, missing, interactions } = input
+  input.discard()
+  if (!input.current()) {
+    console.debug(`[question-response] backend changed id=${id} session=${sessionID}`)
+    return
+  }
+  interactions.finish(directory, "question", sessionID, id)
+  console.debug(`[question-response] finished id=${id} session=${sessionID} missing=${missing}`)
+  void interactions.refresh(directory, true).catch((error: unknown) => {
+    console.warn(`[question-response] refresh failed directory=${directory} id=${id}`, error)
+  })
 }
 
 export function permissionRequestNotFound(error: unknown, requestID: string) {

@@ -1,5 +1,7 @@
-import { beforeAll, describe, expect, test } from "bun:test"
+import { beforeAll, describe, expect, mock, test } from "bun:test"
 import type { Message, QuestionRequest } from "@opencode-ai/sdk/v2/client"
+import { createQuestionDraftCache, questionKey, type QuestionDraft } from "./session-question-draft"
+import { finishQuestionResponse } from "./session-question-dock-helpers"
 
 let questionAnswered: typeof import("./session-question-dock-helpers").questionAnswered
 let createQuestionSubmissionGuard: typeof import("./session-question-dock-helpers").createQuestionSubmissionGuard
@@ -174,6 +176,14 @@ describe("session question dock helpers", () => {
     expect(questionRequestNotFound(error, "que_2")).toBe(false)
   })
 
+  test("requires the error to identify this question request", () => {
+    expect(questionRequestNotFound({ _tag: "QuestionNotFoundError", requestID: "que_1" }, "que_1")).toBe(true)
+    expect(questionRequestNotFound(new Error("Not Found", { cause: { status: 404 } }), "que_1")).toBe(false)
+    expect(questionRequestNotFound(new Error("Question request not found: que_1", {
+      cause: { body: { _tag: "QuestionNotFoundError", requestID: "que_2" } },
+    }), "que_1")).toBe(false)
+  })
+
   test("recognizes stale permission request errors as already handled", () => {
     const error = new Error("Permission request not found: per_1", {
       cause: {
@@ -219,5 +229,89 @@ describe("session question dock helpers", () => {
     const source = message({ id: "msg_1", error: true })
     const later = message({ id: "msg_2", role: "user", created: 2 })
     expect(questionSessionEnded(request(source.id), [source, later])).toBe(true)
+  })
+})
+
+describe("question draft and response lifecycle", () => {
+  const key = questionKey("local", "/repo", request())
+  const draft: QuestionDraft = {
+    tab: 1,
+    answers: [["first choice"], ["custom draft"]],
+    custom: ["", "custom draft"],
+    customOn: [false, true],
+    editing: true,
+    images: [[], [{ type: "image", id: "img_1", mime: "image/png", filename: "proof.png", dataUrl: "AAAA" }]],
+  }
+
+  test("restores choices, text, attachments and editor state after a failed submission or same-ID refresh", () => {
+    const cache = createQuestionDraftCache()
+    const initial = cache.open(key)
+    expect(initial.submission.acquire()).toBe(true)
+    initial.save(draft)
+
+    const current = { ...request(), expiresAt: 2000, timeoutPause: { until: 1000, remaining: 2000 } }
+    const reopened = cache.open(questionKey("local", "/repo", current))
+    expect(reopened.draft).toEqual(draft)
+    expect(reopened.submission.acquire()).toBe(false)
+    initial.submission.release()
+    expect(reopened.submission.acquire()).toBe(true)
+    reopened.draft!.images[1][0].filename = "changed.png"
+    expect(cache.open(key).draft).toEqual(draft)
+  })
+
+  test("isolates the same request ID between directories, backends and sessions", () => {
+    const cache = createQuestionDraftCache()
+    cache.open(key).save(draft)
+    expect(cache.open(questionKey("local", "/other", request())).draft).toBeUndefined()
+    expect(cache.open(questionKey("remote", "/repo", request())).draft).toBeUndefined()
+    expect(cache.open(questionKey("local", "/repo", { ...request(), sessionID: "ses_2" })).draft).toBeUndefined()
+    expect(cache.open(key).draft).toEqual(draft)
+  })
+
+  for (const missing of [false, true]) {
+    test(missing ? "settles the explicitly missing question and refreshes" : "settles after HTTP success without SSE", () => {
+      const cache = createQuestionDraftCache()
+      const mounted = cache.open(key)
+      mounted.save(draft)
+      const finish = mock(() => {})
+      const refresh = mock(async () => {})
+      finishQuestionResponse({
+        directory: "/repo",
+        sessionID: "ses_1",
+        id: "que_1",
+        current: () => true,
+        missing,
+        discard: () => cache.finish(key),
+        interactions: { finish, refresh },
+      })
+      mounted.save(draft)
+      expect(cache.open(key).draft).toBeUndefined()
+      expect(finish).toHaveBeenCalledTimes(1)
+      expect(finish).toHaveBeenCalledWith("/repo", "question", "ses_1", "que_1")
+      expect(refresh).toHaveBeenCalledTimes(1)
+      expect(refresh).toHaveBeenCalledWith("/repo", true)
+    })
+  }
+
+  test("a late response clears only its original draft after a backend switch", () => {
+    const cache = createQuestionDraftCache()
+    const remoteKey = questionKey("remote", "/repo", request())
+    cache.open(key).save(draft)
+    cache.open(remoteKey).save(draft)
+    const finish = mock(() => {})
+    const refresh = mock(async () => {})
+    finishQuestionResponse({
+      directory: "/repo",
+      sessionID: "ses_1",
+      id: "que_1",
+      current: () => false,
+      missing: true,
+      discard: () => cache.finish(key),
+      interactions: { finish, refresh },
+    })
+    expect(finish).not.toHaveBeenCalled()
+    expect(refresh).not.toHaveBeenCalled()
+    expect(cache.open(key).draft).toBeUndefined()
+    expect(cache.open(remoteKey).draft).toEqual(draft)
   })
 })

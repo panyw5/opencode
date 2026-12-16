@@ -355,6 +355,7 @@ const createPlatform = (refreshExtraAgents?: () => Promise<unknown> | unknown): 
       console.info("[desktop] backend reload completed, notifying renderer")
       window.dispatchEvent(new Event("opencode:backend-reloaded"))
     },
+    onSystemWake: (listener) => desktopApi.onSystemWake?.(listener) ?? (() => {}),
 
     back() {
       window.history.back()

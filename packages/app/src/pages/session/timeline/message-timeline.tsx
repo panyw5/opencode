@@ -26,6 +26,7 @@ import {
   Message,
   MessageDivider,
   getToolInfo,
+  isExternalConsultTool,
   normalizeTool,
   type MessageProps,
   type UserActions,
@@ -2215,12 +2216,19 @@ export function MessageTimeline(props: {
           const part = getMessagePart(ref.messageID, ref.partID)
           return part?.type === "tool" ? part : undefined
         }
+        const hideAssistantContent = () => {
+          const current = part()
+          return (
+            workingTurn(item().userMessageID) &&
+            !(current?.type === "tool" && isExternalConsultTool(normalizeTool(current.tool)))
+          )
+        }
         return (
           <TimelineRowFrame row={item}>
             <div
               class="w-full px-4 md:px-5"
               data-slot="session-turn-assistant-content"
-              aria-hidden={workingTurn(item().userMessageID)}
+              aria-hidden={hideAssistantContent()}
             >
               <Show
                 when={item().group.type === "context"}

@@ -10,6 +10,9 @@ export interface ImagePreviewProps {
   fit?: "contain" | "width"
   zoom?: number
   toolbar?: JSX.Element
+  overlay?: JSX.Element
+  onImageLoad?: (image: HTMLImageElement) => void
+  onEscapeKeyDown?: (event: KeyboardEvent) => void
   toolbarPosition?: "top" | "bottom"
   onKeyDown?: JSX.EventHandler<HTMLDivElement, KeyboardEvent>
   bodyRef?: (element: HTMLDivElement) => void
@@ -44,7 +47,12 @@ export function ImagePreview(props: ImagePreviewProps) {
       data-zoom={props.zoom}
     >
       <div data-slot="image-preview-container">
-        <Kobalte.Content data-slot="image-preview-content" aria-label={props.alt} onKeyDown={props.onKeyDown}>
+        <Kobalte.Content
+          data-slot="image-preview-content"
+          aria-label={props.alt}
+          onKeyDown={props.onKeyDown}
+          onEscapeKeyDown={props.onEscapeKeyDown}
+        >
           <Show when={props.toolbarPosition !== "bottom"}>{toolbar()}</Show>
           <div
             data-slot="image-preview-body"
@@ -82,7 +90,9 @@ export function ImagePreview(props: ImagePreviewProps) {
                       alt={props.alt ?? i18n.t("ui.imagePreview.alt")}
                       data-slot="image-preview-image"
                       draggable={false}
+                      onLoad={(event) => props.onImageLoad?.(event.currentTarget)}
                     />
+                    {props.overlay}
                   </div>
                 </Show>
               )}

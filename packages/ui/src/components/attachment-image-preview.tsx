@@ -1,12 +1,24 @@
-import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show } from "solid-js"
+import {
+  createContext,
+  createEffect,
+  createMemo,
+  createSignal,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+  useContext,
+} from "solid-js"
 import { createStore } from "solid-js/store"
 import { useI18n } from "../context/i18n"
 import { Button } from "./button"
 import { IconButton } from "./icon-button"
 import { ImagePreview } from "./image-preview"
+import { createImageEditor } from "./image-annotation-editor"
 import { Spinner } from "./spinner"
 
 export type PreviewImage = { id: string; src: string; filename: string }
+export const ImagePromptContext = createContext<() => ((image: PreviewImage) => boolean) | undefined>()
 type GalleryImage = Omit<PreviewImage, "src"> & { src?: string }
 
 export function downloadPreviewImage(src: string, filename: string) {
@@ -25,6 +37,7 @@ export function AttachmentImagePreview(props: {
   loadImage?: (id: string, signal: AbortSignal) => Promise<Blob>
 }) {
   const i18n = useI18n()
+  const toPrompt = useContext(ImagePromptContext)?.()
   const [state, setState] = createStore({ zoom: 1, selected: props.gallery?.selected })
   const images = () => props.gallery?.images() ?? []
   const index = createMemo(() => images().findIndex((image) => image.id === state.selected))
@@ -35,6 +48,8 @@ export function AttachmentImagePreview(props: {
     return result?.id === state.selected ? result : undefined
   }
   const src = () => current().src ?? loaded()?.src
+  const editor = createImageEditor(() => state.selected ?? current().filename, src)
+  const saveLabel = () => i18n.t(editor.edited() ? "ui.imagePreview.saveCopy" : "ui.imagePreview.save")
   let body: HTMLDivElement | undefined
   let drag: { id: number; x: number; y: number; left: number; top: number } | undefined
 
@@ -90,10 +105,35 @@ export function AttachmentImagePreview(props: {
     console.debug(`[image-preview] zoom filename=${current().filename} from=${state.zoom} to=${next}`)
     setState("zoom", next)
   }
+  const pngName = () =>
+    current()
+      .filename.replace(/\.[^.]+$/, "")
+      .replace(/-annotated$/, "") + (editor.edited() ? "-annotated.png" : ".png")
+  const returnImage = () => {
+    const url = src()
+    if (!url || !toPrompt) return
+    const send = (src: string, filename: string) => {
+      if (!src.startsWith("data:image/") || !toPrompt({ id: state.selected ?? "", src, filename }))
+        editor.setError(true)
+    }
+    if (!editor.edited() && url.startsWith("data:image/")) return send(url, current().filename)
+    editor.renderImage((canvas) => send(canvas.toDataURL("image/png"), pngName()))
+  }
   const save = () => {
     const url = src()
     if (!url) return
     console.debug(`[image-preview] save requested filename=${current().filename}`)
+    if (editor.edited()) {
+      const name = pngName()
+      return editor.renderImage((canvas) =>
+        canvas.toBlob((blob) => {
+          if (!blob) return editor.setError(true)
+          const url = URL.createObjectURL(blob)
+          downloadPreviewImage(url, name)
+          setTimeout(() => URL.revokeObjectURL(url), 30000)
+        }, "image/png"),
+      )
+    }
     downloadPreviewImage(url, current().filename)
   }
   const end = (event: PointerEvent & { currentTarget: HTMLDivElement }) => {
@@ -116,6 +156,9 @@ export function AttachmentImagePreview(props: {
         </div>
       }
       zoom={state.zoom}
+      overlay={editor.overlay()}
+      onImageLoad={editor.setImage}
+      onEscapeKeyDown={editor.escape}
       toolbarPosition="bottom"
       bodyRef={(element) => (body = element)}
       onKeyDown={(event) => {
@@ -185,19 +228,32 @@ export function AttachmentImagePreview(props: {
               onClick={() => zoom(state.zoom + 0.25)}
             />
           </div>
+          {editor.toolbar()}
           <div data-slot="image-preview-controls">
             <Button
               icon="download"
               variant="ghost"
               size="small"
               data-action="image-preview-save"
-              aria-label={i18n.t("ui.imagePreview.save")}
-              title={i18n.t("ui.imagePreview.save")}
+              aria-label={saveLabel()}
+              title={saveLabel()}
               disabled={!src()}
               onClick={save}
             >
-              <span data-slot="image-preview-save-label">{i18n.t("ui.imagePreview.save")}</span>
+              <span data-slot="image-preview-save-label">{saveLabel()}</span>
             </Button>
+            <Show when={toPrompt}>
+              <Button
+                size="small"
+                variant="ghost"
+                icon="enter"
+                data-action="image-preview-prompt"
+                disabled={!editor.ready()}
+                onClick={returnImage}
+              >
+                {i18n.t("ui.imagePreview.toPrompt")}
+              </Button>
+            </Show>
           </div>
         </>
       }

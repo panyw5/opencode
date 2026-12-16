@@ -46,6 +46,7 @@ import { NotificationProvider } from "@/context/notification"
 import { PermissionProvider } from "@/context/permission"
 import { usePlatform } from "@/context/platform"
 import { PromptProvider } from "@/context/prompt"
+import { SessionImagePromptProvider } from "@/components/prompt-input/image-preview"
 import { ServerConnection, ServerProvider, serverName, useServer } from "@/context/server"
 import { SessionHistoryProvider } from "@/context/session-history"
 import { SettingsProvider, useSettings } from "@/context/settings"
@@ -485,12 +486,14 @@ function SessionProviders(props: ParentProps) {
 function RouterRoot(props: ParentProps<{ appChildren?: JSX.Element }>) {
   return (
     <PromptProvider>
-      <AppShellProviders>
-        <Suspense fallback={<Loading />}>
-          {props.appChildren}
-          {props.children}
-        </Suspense>
-      </AppShellProviders>
+      <SessionImagePromptProvider>
+        <AppShellProviders>
+          <Suspense fallback={<Loading />}>
+            {props.appChildren}
+            {props.children}
+          </Suspense>
+        </AppShellProviders>
+      </SessionImagePromptProvider>
     </PromptProvider>
   )
 }
