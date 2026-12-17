@@ -28,8 +28,8 @@
 | [Grok 1.0.112](../packages/opencode/src/agent-backend/cli-builders.ts) | 已接入 | 只读沙箱及工具限制。标准输入带固定正文前缀，避免开头的斜杠被解释为命令。隔离 sidecar 验证精确 UUID、重启续聊。另以模拟模型验证 CLI 与 ACP 在同一原生身份上往返 |
 | [Droid 1.29.0](../packages/opencode/src/agent-backend/cli-droid.ts) | 已接入 | 仅允许读取、搜索和列目录。厂商会为缺失 UUID 新建会话，恢复前检查默认 HOME 下的 .factory、目录、唯一文件、v2 记录和完成状态。最多 32 MiB。自定义配置根被拒绝。其他进程在验证后替换记录仍有竞态 |
 | Qoder CLI 1.1.92 | 待核验 | 隔离环境停在认证，尚待精确恢复与身份验证 |
-| Kiro 3.11.0 | 待核验 | 已确认原生 ID、按 ID 恢复和拒绝未知 ID。用户级 MCP 在自定义空工具配置下仍会启动，且隔离环境要求登录 |
-| Antigravity 1.5.31 | 续聊已验证，工具边界待核验 | 回环 Gemini SSE 和原 ID 恢复通过，受限 agent 仍可调用任务管理工具 |
+| Kiro 3.11.1 | 真实账号核验通过，待接入 | 受限 agent 拒绝写入和命令，跨进程续聊、未知 ID 拒绝、权限降级通过。专用 `KIRO_HOME` 保留登录，受限 agent 未启动用户级 MCP。首次运行自动升级为 V3 并加入 `fs_read ./**`，属只读档 |
+| Antigravity 1.6.0 | 续聊已验证，权限边界不达标 | 真实账号续聊和未知 ID 拒绝通过。受限 agent 仍可访问用户全局 MCP，deny `mcp(*)` 只拦截工具调用，资源列表和读取仍可用 |
 | Devin 3000.17.16 | 待核验 | 打印模式拒绝测试的流式 JSON 和只读参数。按时间猜测原生 ID 有并发歧义 |
 | [Cline 3.0.76](../packages/opencode/test/agent-backend/cli-cline.test.ts) | 待核验 | 交互终端续聊成功，JSON 输出中的运行 ID 与持久化 ID 不同，JSON 模式按持久化 ID 续聊失败 |
 
@@ -39,6 +39,9 @@
 
 - **Kiro 3.11.0**。`--v3 --workspace-trust=untrusted --trust-tools= --sandbox` 支持 stdin 和按 `sess_<UUID>` 续接。禁用工作区信任后用户级 MCP 仍会启动，即使 agent 设置了 `tools: []` 和 `includeMcpJson: false`。专用且独立于 HOME 的 `KIRO_HOME` 可以隔离普通用户配置。身份事件可能先于认证失败，建议等同轮 `runFinished.data.stopReason` 为 `end_turn`、回答非空且进程成功退出后再绑定。仍需验证认证后的工具拒绝与两轮成功事件。[Headless](https://kiro.dev/docs/cli/headless/) · [配置](https://kiro.dev/docs/custom-agents/configuration-reference/) · [沙箱](https://kiro.dev/docs/sandbox/)
 - **Antigravity 1.5.31**。在专用设置中选择 `modelProvider=gemini`，配合合成密钥和 `GOOGLE_GEMINI_BASE_URL` 成功访问本地 Gemini SSE。`init`、`step_update`、`result` 可组成完整回合，双向 NDJSON 和 `--conversation <UUID>` 跨进程续聊均保留历史。错误 UUID 在模型调用前被拒。指定 `tools: []` 且 `excludeDefaultComponents: true` 的 agent 后，模拟的写文件和 shell 工具均被拒，但 `manage_task` 的 list 可执行。接入前需隔离配置、核验任务工具的写入边界，避免依赖与禁用斜杠命令冲突的 plan 模式。[认证](https://antigravity.google/docs/install?tab=cli#using-a-gemini-api-key) · [协议](https://antigravity.google/docs/cli/headless) · [工具配置](https://antigravity.google/docs/subagents)
+- **2026-12-18 真实账号复核**。Kiro 3.11.1 与 Antigravity 1.6.0 使用本机已登录账号、临时工作目录和含 `notes.txt` 的样本执行，未改动用户配置。
+  - **Kiro**。`KIRO_HOME` 指向专用目录时 `whoami` 仍显示登录，会话写入该目录。命令为 `chat --v3 --no-interactive --output-format stream-json --workspace-trust=untrusted --trust-tools= --agent <受限 agent>`，agent 设 `tools: []`、`includeMcpJson: false`、`mcpServers: {}`。首轮要求写文件和执行 `touch`，只出现 `load_resource`，无文件产生。`--resume-id` 第二轮尝试加载 `fs_write`、`execute_bash` 等均返回不在目录中，模型复述两轮标记。在 `KIRO_HOME/settings/mcp.json` 放置记录启动的探针，受限 agent 两次运行均未启动，默认 agent 启动探针，并在非交互审批下拒绝写入和命令。`--trust-all-tools` 对照写入成功。以受限 agent 续接该会话后不再能写入。本机缺失的 ID 在 `--workspace-trust=untrusted` 下以 `runError` 拒绝；去掉该参数会转向云端查找。首次运行把 agent 改写为 V3 格式并加入 `fs_read ./**` 规则，产品应按只读档声明并预先写入升级后的定义。未使用 `--sandbox`，`sandboxStatus` 为 disabled。
+  - **Antigravity**。凭据随 HOME 存放，隔离 HOME 会触发网页登录并在 60 秒后失败，故保留真实 HOME。stdin 的 stream-json 三轮 `--conversation` 续聊保留全部标记，错误 UUID 返回 `conversation not found`。受限 agent 无法写文件、执行命令或读取样本，但始终保留 `call_mcp_tool`、`list_resources`、`read_resource`、`manage_task`，并实际调用用户全局 `exa` MCP 完成搜索。`inheritCustomizations: false` 无效。会话级 `--settings` 的 deny `mcp(*)` 拦截工具调用，资源列表和读取仍请求远端服务。`--settings` 不接受 `disabledTools`、`mcpServers` 等键，`--agent` 只接受已发现的名称，定义须写入项目 `.agents/agents/` 或全局 `~/.gemini/config/agents/`。`--no-server` 下 `manage_task` 看不到另一进程会话的后台命令，受限 agent 也无法创建任务。用户全局 `trustedWorkspaces` 覆盖主目录时，工作区 MCP 同样会加载。在找到关闭全局 MCP 的会话级办法前，不开放受限 CLI 通道。
 - **Qoder 1.1.92**。独立 `--config-dir`、固定 `--cwd`、空工具及严格空 MCP 配置下，首问、NDJSON、指定 ID 和恢复均在登录检查停止。可核实参数互斥和 UUID 格式，无法据此确认成功终态。后续需在授权的测试账号中验证 `--resume <UUID>`、`--resume <UUID> --fork-session`、工具清单和错误 ID 处理。[参数](https://docs.qoder.com/cli/cli-reference) · [会话](https://docs.qoder.com/cli/sessions) · [模型](https://docs.qoder.com/cli/custom-models)
 
 ### Codex CLI 含工具调用的历史分支
