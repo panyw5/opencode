@@ -214,6 +214,8 @@ export async function bootstrapDirectory(input: {
   translate: (key: string, vars?: Record<string, string | number>) => string
   refreshSessionStatuses: () => Promise<void>
   refreshInteractions: () => Promise<void>
+  /** Shared GET /config for this connection and project; defaults to a direct request. */
+  loadConfig?: () => Promise<Config | undefined>
   global: {
     config: Config
     project: Project[]
@@ -221,6 +223,7 @@ export async function bootstrapDirectory(input: {
   }
 }) {
   const loading = input.store.status !== "complete"
+  let configLoaded = false
   let projects = input.global.project
   const seededProject = projectID(input.directory, projects)
   if (seededProject) input.setStore("project", seededProject)
@@ -233,7 +236,14 @@ export async function bootstrapDirectory(input: {
   if (loading) input.setStore("status", "partial")
 
   const fast = [
-    () => retry(() => input.sdk.config.get().then((x) => input.setStore("config", x.data!))),
+    () =>
+      retry(() =>
+        (input.loadConfig?.() ?? input.sdk.config.get().then((x) => x.data)).then((config) => {
+          if (!config) return
+          input.setStore("config", config)
+          configLoaded = true
+        }),
+      ),
     () =>
       retry(() =>
         input.sdk.path.get().then((x) => {
@@ -304,5 +314,7 @@ export async function bootstrapDirectory(input: {
     })
   }
 
-  if (loading && errs.length === 0 && slowErrs.length === 0) input.setStore("status", "complete")
+  const complete = errs.length === 0 && slowErrs.length === 0
+  if (loading && complete) input.setStore("status", "complete")
+  return complete && configLoaded
 }

@@ -17,6 +17,7 @@ import { GlobalSyncProvider as GlobalSyncContextProvider, useGlobalSync } from "
 import { useGlobalSDK } from "./global-sdk"
 import { pendingSessionSubmissions } from "@/components/prompt-input/pending-session"
 import { bootstrapDirectory, bootstrapGlobal, isMissingDirectoryError } from "./global-sync/bootstrap"
+import { invalidateProjectConfig, loadProjectConfig } from "./project-config-request"
 import { createChildStoreManager } from "./global-sync/child-store"
 import { createDirectoryGuard, deleteIfCurrent } from "./global-sync/directory-guard"
 import {
@@ -101,6 +102,9 @@ function createGlobalSync() {
 
   const sdkCache = new Map<string, OpencodeClient>()
   const booting = new Map<string, Promise<void>>()
+  // Completed directory bootstraps; SyncProvider remounts within WARM_REUSE_MS reuse them.
+  const bootstrappedAt = new Map<string, number>()
+  const WARM_REUSE_MS = 120_000
   const sessionLoads = new Map<string, Promise<void>>()
   const sessionListRequests = createSessionListRequests()
   const sessionLoaded = new Set<string>()
@@ -394,6 +398,7 @@ function createGlobalSync() {
       },
       onDispose: (directory) => {
         bump(directory, "dispose")
+        bootstrappedAt.delete(directory)
         interactionSync.cancel(directory)
         sessionListRequests.clear(directory, "directory-dispose")
         sessionLoads.delete(directory)
@@ -1041,7 +1046,10 @@ function createGlobalSync() {
       if (!cache) return
       const sdk = sdkFor(logical)
       pathDebug("bootstrap-start", { rawPath: directory, logicalPath: logical, identity: directoryKey })
-      await bootstrapDirectory({
+      // Invalidation during the slow phase removes the marker. A late
+      // completion must not start another warm reuse interval in that case.
+      bootstrappedAt.set(directoryKey, 0)
+      const complete = await bootstrapDirectory({
         directory: logical,
         global: {
           config: fatFor(currentDomain()).config[0](),
@@ -1057,9 +1065,18 @@ function createGlobalSync() {
         refreshSessionStatuses: () =>
           ok() ? sessionService.api.status.refresh(logical, "bootstrap", { strict: true }) : Promise.resolve(),
         refreshInteractions: () => (ok() ? interactions.refresh(logical) : Promise.resolve()),
+        loadConfig: () => {
+          const connection = runtime(domainFromDirectory(logical))
+          return loadProjectConfig(
+            { url: connection.url, version: connection.version, directory: directoryKey },
+            () => sdk.config.get().then((x) => x.data),
+            "bootstrap",
+          )
+        },
       })
       if (!ok()) return
       setLoaded("dir", directoryKey, logicalDirectory(logical))
+      if (complete && bootstrappedAt.has(directoryKey)) bootstrappedAt.set(directoryKey, Date.now())
     })()
 
     booting.set(directoryKey, promise)
@@ -1078,6 +1095,14 @@ function createGlobalSync() {
     const recent = !!bootingRoot.get(dirDomain) || Date.now() - (bootedAt.get(dirDomain) ?? 0) < 1500
 
     if (directory === "global") {
+      if (
+        event.type === "global.config.updated" ||
+        event.type === "server.connected" ||
+        event.type === "global.disposed"
+      ) {
+        invalidateProjectConfig(runtime(emittingDomain).url, undefined, event.type)
+        for (const dir of directoriesInDomain(emittingDomain)) bootstrappedAt.delete(dir)
+      }
       if (event.type === "server.connected") {
         recoverInteractions("server.connected", emittingDomain)
         for (const loadedDirectory of directoriesInDomain(emittingDomain)) {
@@ -1154,7 +1179,11 @@ function createGlobalSync() {
       return
     }
     const { key, child, domain: resolvedDomain } = resolved
-    if (event.type === "server.instance.disposed") interactionSync.cancel(key)
+    if (event.type === "server.instance.disposed") {
+      interactionSync.cancel(key)
+      bootstrappedAt.delete(key)
+      invalidateProjectConfig(runtime(resolvedDomain).url, key, "instance-disposed")
+    }
     sessionListRequests.record(key, event)
     children.mark(key)
     const [store, setStore] = child
@@ -1321,9 +1350,11 @@ function createGlobalSync() {
         const dirs = directoriesInDomain(nextDomain)
         if (!domainSwitch && (serverChanged || connectionChanged)) {
           invalidateChannelOptions(runtime(nextDomain).url)
+          invalidateProjectConfig(runtime(nextDomain).url, undefined, "server-reset")
           sessionService.clearDomain(nextDomain)
           for (const dir of dirs) {
             booting.delete(dir)
+            bootstrappedAt.delete(dir)
             sessionLoads.delete(dir)
             sessionListRequests.clear(dir, "backend-reset")
             interactionSync.cancel(dir)
@@ -1351,6 +1382,38 @@ function createGlobalSync() {
   const projectApi = {
     loadSessions,
     warm(directory: string) {
+      const key = storeKey(directory)
+      const at = key ? bootstrappedAt.get(key) : undefined
+      const child = key ? managerOf(directory).children[key] : undefined
+      if (
+        key &&
+        at !== undefined && at > 0 &&
+        Date.now() - at < WARM_REUSE_MS &&
+        loaded.dir[key] &&
+        !booting.has(key) &&
+        child?.[0].status === "complete"
+      ) {
+        // SSE keeps a completed store current; recheck only the state that
+        // events can miss (session status and pending permission/question).
+        const logical = logicalDirectory(directory)
+        console.debug(
+          `[global-sync] warm reuse directory=${key} ageMs=${String(Date.now() - at)}; calibrating status and interactions`,
+        )
+        void sessionService.api.status.refresh(logical, "manual").catch((err) => {
+          console.warn(
+            `[global-sync] warm status calibrate failed directory=${key} err=${err instanceof Error ? err.message : String(err)}`,
+          )
+        })
+        void interactions.refresh(logical).catch((err) => {
+          console.warn(
+            `[global-sync] warm interaction calibrate failed directory=${key} err=${err instanceof Error ? err.message : String(err)}`,
+          )
+        })
+        return
+      }
+      console.debug(
+        `[global-sync] warm bootstrap directory=${key} reason=${at === undefined ? "not-bootstrapped" : "expired-or-incomplete"}`,
+      )
       void bootstrapInstance(directory).catch((err) => {
         console.warn(
           `[global-sync] warm failed directory=${directory} err=${err instanceof Error ? err.message : String(err)}`,

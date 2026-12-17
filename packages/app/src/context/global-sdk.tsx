@@ -1,8 +1,18 @@
 import type { GlobalEvent } from "@opencode-ai/sdk/v2/client"
-import { createContext, createEffect, createSignal, getOwner, onCleanup, useContext, type ParentProps } from "solid-js"
+import {
+  batch,
+  createContext,
+  createEffect,
+  createSignal,
+  getOwner,
+  onCleanup,
+  useContext,
+  type ParentProps,
+} from "solid-js"
 import { createGlobalEmitter, type GlobalEmitter } from "@solid-primitives/event-bus"
 import z from "zod"
 import { createSdkForServer } from "@/utils/server"
+import { createEventQueue, type QueuedEvent } from "./global-sdk-queue"
 import { permissionPerf } from "@/utils/permission-perf"
 import { domainFromIntegration, mainDomain, type DomainId } from "@/pages/layout/extra-agents"
 import { useLanguage } from "./language"
@@ -164,7 +174,6 @@ export function GlobalSDKProvider(props: ParentProps) {
       setState((prev) => ({ ...prev, [domain]: createRuntime(conn, next, domain) }))
       const domainEmitter = ensureEmitter(domain)
 
-      type Queued = { directory: string; payload: GlobalEvent["payload"] }
       const FLUSH_FRAME_MS = 16
       const FLUSH_BUDGET_MS = 6
       const FLUSH_EVENT_LIMIT = 12
@@ -173,13 +182,9 @@ export function GlobalSDKProvider(props: ParentProps) {
       // The sidecar targets a 10s heartbeat, but a busy event stream can delay
       // individual heartbeats. Allow several missed beats before reconnecting.
       const HEARTBEAT_TIMEOUT_MS = 45_000
-      let queue: Queued[] = []
-      let buffer: Queued[] = []
-      let flushing: Queued[] | undefined
+      const queue = createEventQueue()
+      let flushing: QueuedEvent[] | undefined
       let flushIndex = 0
-      let flushSkip: Set<string> | undefined
-      const coalesced = new Map<string, number>()
-      const stale = new Set<string>()
       let timer: ReturnType<typeof setTimeout> | undefined
       let last = 0
       let streamErrorLogged = false
@@ -198,50 +203,12 @@ export function GlobalSDKProvider(props: ParentProps) {
 
       const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
       const aborted = (error: unknown) => abortError.safeParse(error).success
-      const deltaKey = (directory: string, messageID: string, partID: string) => `${directory}:${messageID}:${partID}`
-      const key = (directory: string, payload: GlobalEvent["payload"]) => {
-        // Never coalesce session.status: preserving every busy/stopping/idle
-        // transition guarantees authoritative message reconciliation sees
-        // fast turns and rapid pause→wake cycles within a single 16ms frame.
-        if (payload.type === "lsp.updated") return `lsp.updated:${directory}`
-        if (payload.type === "message.part.updated") {
-          const part = payload.properties.part
-          return `message.part.updated:${directory}:${part.messageID}:${part.id}`
-        }
-      }
-      const urgent = (payload: GlobalEvent["payload"]) =>
-        payload.type === "question.asked" || payload.type === "permission.asked"
-      const prioritize = (events: Queued[]) => {
-        if (events.length < 2) return events
-        let found = false
-        for (const event of events) {
-          if (urgent(event.payload)) {
-            found = true
-            break
-          }
-        }
-        if (!found) return events
-        const next: Queued[] = []
-        for (const event of events) {
-          if (urgent(event.payload)) next.push(event)
-        }
-        for (const event of events) {
-          if (!urgent(event.payload)) next.push(event)
-        }
-        return next
-      }
-      const dispatch = (event: Queued) => {
+      const dispatch = (event: QueuedEvent) => {
         if (event.payload.type === "permission.replied") {
           permissionPerf(
             "dispatch-replied",
             `request=${(event.payload.properties as { requestID?: string }).requestID}`,
           )
-        }
-        if (flushSkip && event.payload.type === "message.part.delta") {
-          const props = event.payload.properties
-          if (flushSkip.has(deltaKey(event.directory, props.messageID, props.partID))) {
-            return
-          }
         }
         // The per-domain emitter's `emit` drives `.on(key)` subscribers
         // (see `SDKProvider`, `quick-assistant.tsx`). `listenAll`
@@ -262,36 +229,40 @@ export function GlobalSDKProvider(props: ParentProps) {
         if (timer) clearTimeout(timer)
         timer = undefined
         if (!flushing) {
-          if (queue.length === 0) return
-          const events = queue
-          flushSkip = stale.size > 0 ? new Set(stale) : undefined
-          queue = buffer
-          buffer = events
-          queue.length = 0
-          coalesced.clear()
-          stale.clear()
-          flushing = prioritize(events)
+          if (queue.size === 0) return
+          const taken = queue.take()
+          if (taken.stats.merged || taken.stats.superseded || taken.stats.replaced) {
+            console.debug(
+              `[global-sdk] flush domain=${domain} events=${String(taken.events.length)} mergedDeltas=${String(taken.stats.merged)} superseded=${String(taken.stats.superseded)} replaced=${String(taken.stats.replaced)}`,
+            )
+          }
+          flushing = taken.events
           flushIndex = 0
         }
 
         last = Date.now()
         const start = performance.now()
         let dispatched = 0
+        let deferred = false
         const events = flushing
-        while (flushIndex < events.length) {
-          dispatch(events[flushIndex])
-          flushIndex++
-          dispatched++
-          if (!drain && (dispatched >= FLUSH_EVENT_LIMIT || performance.now() - start >= FLUSH_BUDGET_MS)) {
-            timer = setTimeout(() => flush(), 0)
-            return
+        batch(() => {
+          while (flushIndex < events.length) {
+            dispatch(events[flushIndex])
+            flushIndex++
+            dispatched++
+            if (!drain && (dispatched >= FLUSH_EVENT_LIMIT || performance.now() - start >= FLUSH_BUDGET_MS)) {
+              deferred = true
+              return
+            }
           }
+        })
+        if (deferred) {
+          timer = setTimeout(() => flush(), 0)
+          return
         }
-        buffer.length = 0
         flushing = undefined
         flushIndex = 0
-        flushSkip = undefined
-        if (queue.length > 0) schedule()
+        if (queue.size > 0) schedule()
       }
       const schedule = () => {
         if (timer) return
@@ -364,7 +335,7 @@ export function GlobalSDKProvider(props: ParentProps) {
               if (payload.type === "permission.replied" || payload.type === "permission.asked") {
                 permissionPerf(
                   "sse-arrived",
-                  `type=${payload.type} queue=${queue.length} flushing=${flushing ? flushing.length - flushIndex : 0}`,
+                  `type=${payload.type} queue=${queue.size} flushing=${flushing ? flushing.length - flushIndex : 0}`,
                 )
               }
               lastEventType = payload.type
@@ -373,20 +344,7 @@ export function GlobalSDKProvider(props: ParentProps) {
                   `[global-sdk] event stream connected domain=${domain} attempt=${String(attemptID)} firstType=${payload.type} connectMs=${String(Date.now() - startedAt)}`,
                 )
               }
-              const k = key(directory, payload)
-              if (k) {
-                const i = coalesced.get(k)
-                if (i !== undefined) {
-                  queue[i] = { directory, payload }
-                  if (payload.type === "message.part.updated") {
-                    const part = payload.properties.part
-                    stale.add(deltaKey(directory, part.messageID, part.id))
-                  }
-                  continue
-                }
-                coalesced.set(k, queue.length)
-              }
-              queue.push({ directory, payload })
+              queue.push(directory, payload)
               schedule()
               if (Date.now() - yielded < STREAM_YIELD_MS) continue
               yielded = Date.now()
