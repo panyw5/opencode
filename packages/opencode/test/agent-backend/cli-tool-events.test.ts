@@ -12,7 +12,7 @@ test("each advertised mode has a distinct command, with legacy restrictions by d
     for (const mode of modes) expect(command(mode).join(" ")).not.toContain("secret-fixture")
     expect(() => command("unknown")).toThrow("permission mode")
     if (advisor !== "claude") expect(() => command("ask")).toThrow()
-    if (advisor === "droid" || advisor === "pi" || advisor === "grok") expect(() => command("workspace-write")).toThrow()
+    if (advisor === "droid" || advisor === "pi" || advisor === "grok" || advisor === "kiro") expect(() => command("workspace-write")).toThrow()
   }
 })
 
@@ -28,6 +28,8 @@ test("native events update the same observed tool and exclude hidden content", (
       {type:"tool_call_update",toolCallId:"1",status:"completed",content:[{content:{text:"done"}}]}],
     dsh: [{type:"tool_call",callId:"1",tool:"read"},{type:"tool_result",callId:"1",result:"done"}],
     droid: [{type:"tool_call",toolUse:{id:"1",name:"Read"}},{type:"tool_result",toolUseId:"1",text:"done"}],
+    kiro: [{type:"sessionUpdate",data:{update:{sessionUpdate:"tool_call",toolCallId:"1",title:"Read"}}},
+      {type:"sessionUpdate",data:{update:{sessionUpdate:"tool_call_update",toolCallId:"1",status:"completed",content:[{type:"content",content:{type:"text",text:"done"}}]}}}],
   }
   for (const advisor of cliAdvisors) {
     const events = createCliToolEvents(advisor)

@@ -21,14 +21,14 @@
 
 ## 第四阶段独立 CLI 适配
 
-2026-12-16 在 macOS arm64 复核七种客户端。新建会话、`session_launch`、参考分支目标和会话图使用[统一 CLI 能力声明](../packages/util/src/cli-capabilities.ts)。声明描述产品已支持的操作，安装状态、认证、配置和历史可恢复性仍需在执行时校验。ACP 按连接握手协商。六种已接入的独立 CLI 都支持可验证的纯文本消息切点。
+2026-12-16 在 macOS arm64 复核七种客户端，2026-12-18 接入 Kiro。新建会话、`session_launch`、参考分支目标和会话图使用[统一 CLI 能力声明](../packages/util/src/cli-capabilities.ts)。声明描述产品已支持的操作，安装状态、认证、配置和历史可恢复性仍需在执行时校验。ACP 按连接握手协商。六种历史类独立 CLI 都支持可验证的纯文本消息切点，Kiro 只提供续聊。
 
 | 客户端 | 独立 CLI 结果 | 证据和限制 |
 | --- | --- | --- |
 | [Grok 1.0.112](../packages/opencode/src/agent-backend/cli-builders.ts) | 已接入 | 只读沙箱及工具限制。标准输入带固定正文前缀，避免开头的斜杠被解释为命令。隔离 sidecar 验证精确 UUID、重启续聊。另以模拟模型验证 CLI 与 ACP 在同一原生身份上往返 |
 | [Droid 1.29.0](../packages/opencode/src/agent-backend/cli-droid.ts) | 已接入 | 仅允许读取、搜索和列目录。厂商会为缺失 UUID 新建会话，恢复前检查默认 HOME 下的 .factory、目录、唯一文件、v2 记录和完成状态。最多 32 MiB。自定义配置根被拒绝。其他进程在验证后替换记录仍有竞态 |
 | Qoder CLI 1.1.92 | 待核验 | 隔离环境停在认证，尚待精确恢复与身份验证 |
-| Kiro 3.11.1 | 真实账号核验通过，待接入 | 受限 agent 拒绝写入和命令，跨进程续聊、未知 ID 拒绝、权限降级通过。专用 `KIRO_HOME` 保留登录，受限 agent 未启动用户级 MCP。首次运行自动升级为 V3 并加入 `fs_read ./**`，属只读档 |
+| [Kiro 3.11.1](../packages/opencode/src/agent-backend/cli-kiro.ts) | 已接入，仅文本续聊 | 通道使用 OpenCode 数据目录下的专用 `KIRO_HOME`，登录保留，会话与受限 agent 不进入用户 `~/.kiro`。受限模式使用无工具的自建 agent 和不信任工作区；厂商默认与完全访问显式使用内置 `vibe` agent，因为续接会沿用上次的 agent。续接前核对本机记录，避免转向云端。不支持历史分叉 |
 | Antigravity 1.6.0 | 续聊已验证，权限边界不达标 | 真实账号续聊和未知 ID 拒绝通过。受限 agent 仍可访问用户全局 MCP，deny `mcp(*)` 只拦截工具调用，资源列表和读取仍可用 |
 | Devin 3000.17.16 | 待核验 | 打印模式拒绝测试的流式 JSON 和只读参数。按时间猜测原生 ID 有并发歧义 |
 | [Cline 3.0.76](../packages/opencode/test/agent-backend/cli-cline.test.ts) | 待核验 | 交互终端续聊成功，JSON 输出中的运行 ID 与持久化 ID 不同，JSON 模式按持久化 ID 续聊失败 |

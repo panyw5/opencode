@@ -2,8 +2,9 @@ import { describe, expect, test } from "bun:test"
 import { cliAdvisors, cliCapabilities, forksOnFirstInput, supportsCliHistory } from "@opencode-ai/util/cli-capabilities"
 
 describe("independent CLI assistant registration", () => {
-  test("omits Kiro while its CLI lacks an enforced read-only launch", () => {
-    expect(cliCapabilities.kiro.create).toBe(false)
+  test("registers Kiro as a text channel without native history forks", () => {
+    expect(cliCapabilities.kiro).toMatchObject({ create: true, resume: true, fork: false, forkAtMessage: false, tools: "disabled" })
+    expect(cliAdvisors).toContain("kiro")
   })
 
   test("omits Devin while print mode lacks a native identity receipt", () => {

@@ -18,7 +18,7 @@ export const cliCapabilities = {
   qoder: { ...unavailable, reason: "resume-unverified" },
   cline: { ...unavailable, reason: "interactive-resume" },
   devin: { ...unavailable, reason: "identity-unverified" },
-  kiro: { ...unavailable, reason: "permissions-unverified" },
+  kiro: { ...text, tools: "disabled", modes: ["restricted", "vendor-default", "full-access"] },
   antigravity: { ...unavailable, reason: "permissions-unverified" },
 } as const
 

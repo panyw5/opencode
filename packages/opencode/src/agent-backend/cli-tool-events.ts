@@ -39,8 +39,10 @@ export function createCliToolEvents(advisor: CliAdvisor) {
     items.set(id, { id: `cli-tool:${id}`, kind: old?.kind ?? (command ? "command" : "tool_use"), title, text, status })
     revision++
   }
-  function push(event: Row) {
-    const type = event.type
+  function push(raw: Row) {
+    // Kiro wraps ACP session updates in its stream-json envelope.
+    const event = advisor === "kiro" ? (raw.type === "sessionUpdate" ? row(row(row(raw.data).update)) : {}) : raw
+    const type = advisor === "kiro" ? event.sessionUpdate : event.type
     if (advisor === "codex") {
       const item = row(event.item)
       if (!str(type)?.startsWith("item.") || !["command_execution", "file_change", "mcp_tool_call", "web_search"].includes(str(item.type) ?? "")) return

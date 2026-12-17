@@ -13,6 +13,7 @@ import { resolveAdvisorConfig, resolveExternalCli } from "@/tool/external-cli"
 import { which } from "@/util/which"
 import { cliAdvisors, validID, type CliAdvisor } from "./cli-protocol"
 import { verifyDroid } from "./cli-droid"
+import { ensureKiroAgent, kiroHome, verifyKiro } from "./cli-kiro"
 
 export function isCliAdvisor(value: string): value is CliAdvisor {
   return cliAdvisors.some((id) => id === value)
@@ -60,6 +61,10 @@ function resolve(advisor: CliAdvisor, info: Config.Info) {
     const local = resolveExternalCli(advisor, config)
     if (advisor === "droid" && local.home !== path.resolve(process.env.HOME || homedir(), ".factory"))
       throw new Error("Droid requires its default HOME/.factory store for verified resume")
+    if (advisor === "kiro") {
+      const home = kiroHome()
+      return { ...local, home, env: { KIRO_HOME: home } }
+    }
     return local
   }
   const expand = (s: string) => s.startsWith("~/") ? path.join(homedir(), s.slice(2)) : s
@@ -111,6 +116,7 @@ export function cliBinding(session: Session.Info, info: Config.Info, storage: St
   ])).digest("hex")
   const key = ["cli-binding", session.id]
   const verify = Effect.gen(function* () {
+    if (advisor === "kiro") yield* Effect.promise(() => ensureKiroAgent(local.home))
     const stored = yield* storage.read<string>(key).pipe(Effect.catch((err) => NotFoundError.isInstance(err) ? Effect.succeed(undefined) : Effect.die(err)))
     if (!id) {
       if (stored) throw new Error("CLI identity missing; refusing to start a replacement session")
@@ -118,6 +124,7 @@ export function cliBinding(session: Session.Info, info: Config.Info, storage: St
     }
     if (stored !== signature(id)) throw new Error("CLI identity or configuration changed; restore the original binding")
     if (advisor === "droid") yield* Effect.promise(() => verifyDroid(local.home, session.directory, id))
+    if (advisor === "kiro") yield* Effect.promise(() => verifyKiro(local.home, session.directory, id))
     if (advisor === "pi") return yield* Effect.promise(() => piTranscript(local.home, session.directory, id))
   })
   const bind = (native: string) => Effect.scoped(Effect.gen(function* () {

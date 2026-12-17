@@ -66,13 +66,14 @@ async function mockCliSessions(page: Page, channel?: Session["channel"]) {
   return state
 }
 
-for (const [advisor, label] of [["codex", "Codex"], ["grok", "Grok"], ["droid", "Factory Droid"]] as const) {
+for (const [advisor, label] of [["codex", "Codex"], ["grok", "Grok"], ["droid", "Factory Droid"], ["kiro", "Kiro"]] as const) {
   test(`${advisor} cli uses restricted permissions through first submit and reload`, async ({ page }) => {
     const state = await mockCliSessions(page)
     await page.goto(sessionPath(DIRECTORY))
     await page.locator(CLI_PICKER).click()
     await expect(page.getByRole("option", { name: "Grok · CLI" })).toBeVisible()
     await expect(page.getByRole("option", { name: "Factory Droid · CLI" })).toBeVisible()
+    await expect(page.getByRole("option", { name: "Kiro · CLI" })).toBeVisible()
     await expect(page.getByRole("option", { name: "Cline · CLI" })).toHaveCount(0)
     await page.getByRole("option", { name: `${label} · CLI` }).click()
     const badge = page.locator('[data-slot="prompt-channel-badge"]')

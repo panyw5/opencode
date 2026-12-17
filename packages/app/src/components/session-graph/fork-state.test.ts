@@ -4,7 +4,7 @@ import { nativeFork, nativeSeedAlternative, referenceAfterOperation, referenceFo
 import { enabledCliAdvisors, cliModes } from "@opencode-ai/util/cli-capabilities"
 
 test("fork choices respect disabled advisors, permissions and history stores", () => {
-  expect(enabledCliAdvisors({ pi: { enabled: false }, external_agents: { grok: { enabled: false } } })).toEqual(["codex", "claude", "dsh", "droid"])
+  expect(enabledCliAdvisors({ pi: { enabled: false }, external_agents: { grok: { enabled: false } } })).toEqual(["codex", "claude", "dsh", "droid", "kiro"])
   expect(cliModes("grok")).not.toContain("workspace-write")
   expect(cliModes("claude")).toContain("ask")
   const capability = { availability: "check-required", restart: "check-required", anchors: ["after"], reason: "test" } as const

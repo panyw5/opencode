@@ -85,7 +85,7 @@ describe("CLI argv", () => {
   })
 
   test("rejects flag-shaped models and malformed argv values", () => {
-    expect(cliAdvisors).toEqual(["codex", "claude", "pi", "dsh", "grok", "droid"])
+    expect(cliAdvisors).toEqual(["codex", "claude", "pi", "dsh", "grok", "droid", "kiro"])
     for (const advisor of cliAdvisors) {
       expect(() => cliCommand({ advisor, cwd, prompt, model: "--help" })).toThrow("model")
       expect(() => cliCommand({ advisor, cwd: "repo", prompt })).toThrow("absolute")
