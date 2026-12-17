@@ -192,6 +192,45 @@ html[data-platform="desktop"][data-os="windows"] [data-component="select-content
   min-width: 160px;
 }
 
+/* Searchable form menus use List for filtering and Select for presentation. */
+[data-component="select-content"][data-select-searchable] {
+  display: flex;
+  flex-direction: column;
+  width: min(23rem, calc(100vw - 24px), var(--kb-popper-anchor-width, 23rem));
+  max-height: min(32rem, var(--kb-popper-content-available-height, calc(100dvh - 24px)));
+
+  [data-component="list"] {
+    min-height: 0;
+    gap: 4px;
+    padding: 0;
+    --list-item-hover-bg: var(--select-item-hover-bg);
+  }
+
+  [data-slot="list-search-wrapper"] {
+    margin-bottom: 0;
+  }
+
+  [data-slot="list-viewport"] {
+    mask: none;
+    animation: none;
+  }
+
+  [data-slot="list-item"] {
+    gap: 8px;
+    border-radius: var(--radius-md);
+    cursor: pointer;
+    text-align: start;
+
+    &[data-selected="true"] {
+      background-color: var(--select-item-hover-bg);
+    }
+
+    &:active {
+      background-color: var(--select-item-active-bg);
+    }
+  }
+}
+
 @keyframes select-open {
   from {
     opacity: 0;

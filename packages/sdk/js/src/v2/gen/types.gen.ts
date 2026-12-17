@@ -7208,6 +7208,28 @@ export type AgentBackendRecommendCommandResponse =
 export type AgentBackendChannelOptionsData = {
   body?: {
     advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
+    config?:
+      | {
+          type: "cli-json"
+        }
+      | {
+          type: "native-rpc"
+        }
+      | {
+          type: "acp"
+          command: Array<string>
+          managed?: {
+            advisor: "claude" | "codex" | "pi" | "cline" | "droid" | "qoder" | "devin"
+            version: string
+          }
+          env?: {
+            [key: string]: string
+          }
+          model?: string
+          mode?: string
+          permission?: "deny" | "ask"
+          tools?: Array<string>
+        }
   }
   path?: never
   query?: {

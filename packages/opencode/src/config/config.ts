@@ -471,12 +471,14 @@ function patchJsonc(input: string, patch: unknown, path: string[] = [], existing
   const providerHeaders = path.length === 4 && path[0] === "provider" && path[2] === "options" && path[3] === "headers"
   const providerApiKey = path.length === 4 && path[0] === "provider" && path[2] === "options" && path[3] === "apiKey"
   const dshDefaults = path.length === 3 && path[0] === "external_agents" && path[1] === "dsh" && path[2] === "defaults"
+  const clearBackendModel = path.length === 3 && path[0] === "agent_backends" && path[2] === "model" && patch === ""
   const replace = existing !== undefined && !isRecord(existing)
   if (!isRecord(patch) || replace || providerDelete || providerModels || providerHeaders || dshDefaults) {
     const value =
       providerDelete ||
       (providerHeaders && isRecord(patch) && Object.keys(patch).length === 0) ||
-      (providerApiKey && patch === "")
+      (providerApiKey && patch === "") ||
+      clearBackendModel
         ? undefined
         : patch
     if (value === undefined) {
@@ -510,6 +512,9 @@ function mergeWritableConfig(existing: Info, patch: Info): Info {
     merged.external_agents ??= {}
     merged.external_agents.dsh ??= {}
     merged.external_agents.dsh.defaults = patch.external_agents.dsh.defaults
+  }
+  for (const backend of Object.values(merged.agent_backends ?? {})) {
+    if (backend?.type === "acp" && backend.model === "") delete backend.model
   }
   for (const [providerID, provider] of Object.entries(patch.provider ?? {})) {
     if (Object.keys(provider).length === 0) {

@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/unstable/httpapi"
 import { InstallStatus, PrepareInput, PreparedInstall, ProbeInput, ProbeResult } from "@/agent-backend/install-schema"
+import { BackendConfig } from "@/agent-backend/schema"
 import { TOOL_GROUPS } from "@/agent-backend/tool-exposure"
 import { Advisor } from "@/session/external-schema"
 import { AgentQuota, AgentSessionList, AgentSessionPreview, ChannelOptions } from "@/session/channel-schema"
@@ -87,7 +88,7 @@ export const AgentBackendApi = HttpApi.make("agent-backend").add(
       ),
       HttpApiEndpoint.post("channelOptions", "/agent-backend/channel-options", {
         query: WorkspaceRoutingQuery,
-        payload: Schema.Struct({ advisor: Advisor }),
+        payload: Schema.Struct({ advisor: Advisor, config: Schema.optional(BackendConfig) }),
         success: ChannelOptions,
         error: errors,
       }).annotateMerge(

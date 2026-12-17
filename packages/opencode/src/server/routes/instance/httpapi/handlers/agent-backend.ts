@@ -60,28 +60,28 @@ export const agentBackendHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent
       .handle("recommendCommand", (ctx) => run((signal) => recommendAcpCommand(ctx.payload.advisor, signal)))
       .handle("channelOptions", (ctx) =>
         Effect.gen(function* () {
-          const info = yield* config.get()
-          const selection = info.agent_backends?.[ctx.payload.advisor]
+          const { advisor, config: draft } = ctx.payload
+          const selection = draft ?? (yield* config.get()).agent_backends?.[advisor]
           if (!selection || selection.type !== "acp")
             return yield* new InvalidRequestError({
               message: `${ctx.payload.advisor} is not configured for ACP`,
             })
           const cwd = yield* InstanceState.directory
-          const key = `${cwd}\n${ctx.payload.advisor}`
-          const cached = channelOptionsCache.get(key)
+          const key = `${cwd}\n${advisor}`
+          const cached = draft ? undefined : channelOptionsCache.get(key)
           if (cached && Date.now() - cached.at < CHANNEL_OPTIONS_TTL_MS) return cached.value
           const value = yield* run((signal) =>
             probeChannelOptions(
               {
-                advisor: ctx.payload.advisor,
-                config: selection,
+                advisor,
+                config: draft ? { ...selection, model: undefined, mode: undefined } : selection,
                 cwd,
                 signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
               },
               manager,
             ),
           )
-          channelOptionsCache.set(key, { at: Date.now(), value })
+          if (!draft) channelOptionsCache.set(key, { at: Date.now(), value })
           return value
         }),
       )

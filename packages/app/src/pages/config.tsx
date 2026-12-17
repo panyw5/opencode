@@ -3530,8 +3530,7 @@ function CustomEditor(props: {
                     onSelect={(value) => value && props.onField("npm", value)}
                     variant="secondary"
                     size="large"
-                    triggerClass="config-provider-port-trigger"
-                    valueClass="config-provider-port-value"
+                    triggerClass="config-field-select-trigger"
                     contentStyle={{
                       "--select-list-max-height":
                         "min(32rem, calc(var(--kb-popper-content-available-height, 100dvh) - 10px))",
@@ -3540,11 +3539,8 @@ function CustomEditor(props: {
                       if (open)
                         console.info(`[config] provider SDK menu opened options=${npmOptions().length} maxHeight=32rem`)
                     }}
-                    triggerStyle={{ width: "100%", "justify-content": "space-between", transform: "none" }}
                     triggerProps={{ "aria-label": language.t("config.custom.field.npm") }}
-                  >
-                    {(option) => <span class="config-provider-port-value">{option}</span>}
-                  </Select>
+                  />
                 </div>
               </div>
 

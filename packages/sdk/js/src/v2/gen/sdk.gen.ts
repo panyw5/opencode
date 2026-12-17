@@ -1576,6 +1576,28 @@ export class AgentBackend extends HeyApiClient {
         | "antigravity"
         | "devin"
         | "kiro"
+      config?:
+        | {
+            type: "cli-json"
+          }
+        | {
+            type: "native-rpc"
+          }
+        | {
+            type: "acp"
+            command: Array<string>
+            managed?: {
+              advisor: "claude" | "codex" | "pi" | "cline" | "droid" | "qoder" | "devin"
+              version: string
+            }
+            env?: {
+              [key: string]: string
+            }
+            model?: string
+            mode?: string
+            permission?: "deny" | "ask"
+            tools?: Array<string>
+          }
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -1587,6 +1609,7 @@ export class AgentBackend extends HeyApiClient {
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
             { in: "body", key: "advisor" },
+            { in: "body", key: "config" },
           ],
         },
       ],

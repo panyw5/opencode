@@ -58,6 +58,8 @@ export const dict = {
   "agentBackend.environment": "Environment (JSON object; avoid saving secrets)",
   "agentBackend.advanced": "Advanced settings",
   "agentBackend.model": "Model (optional)",
+  "agentBackend.modelDefault": "Use adapter default",
+  "agentBackend.modelLoadFailed": "Could not load adapter models. Check the connection and reopen the menu.",
   "agentBackend.mode": "Session mode (optional)",
   "agentBackend.permission": "ACP permission requests",
   "agentBackend.deny": "Deny by default",

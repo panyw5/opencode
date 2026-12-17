@@ -2,6 +2,7 @@ import { Component, For, Show, createMemo, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Button } from "@opencode-ai/ui/button"
 import { Icon } from "@opencode-ai/ui/icon"
+import { Select } from "@opencode-ai/ui/select"
 import { Switch } from "@opencode-ai/ui/switch"
 import { TextField } from "@opencode-ai/ui/text-field"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
@@ -96,6 +97,16 @@ export const SettingsSsh: Component = () => {
 
   const zh = () => language.t("common.cancel") === "取消"
   const text = (en: string, cn: string) => zh() ? cn : en
+  const identityOptions = createMemo(() => {
+    const selected = store.form?.identityKeyId
+    return [
+      { id: "", label: text("SSH agent or private key file", "SSH agent 或私钥文件") },
+      ...(selected && !store.keys.some((key) => key.id === selected)
+        ? [{ id: selected, label: text("Missing managed key", "托管密钥缺失") }]
+        : []),
+      ...store.keys.map(({ id, label }) => ({ id, label })),
+    ]
+  })
   const refreshKeys = async () => setStore("keys", await api.listKeys())
   const work = async (action: () => Promise<void>) => {
     if (store.working) return
@@ -304,13 +315,20 @@ export const SettingsSsh: Component = () => {
               />
             </div>
             <Show when={store.keys.length || form().identityKeyId}>
-              <label class="flex flex-col gap-1 text-13-regular">{text("SSH identity", "SSH 身份密钥")}
-                <select class="rounded border border-border-base bg-surface-base p-2" value={form().identityKeyId} onChange={(event) => patch({ identityKeyId: event.currentTarget.value })}>
-                  <option value="">{text("SSH agent or private key file", "SSH agent 或私钥文件")}</option>
-                  <Show when={form().identityKeyId && !store.keys.some((key) => key.id === form().identityKeyId)}><option value={form().identityKeyId}>{text("Missing managed key", "托管密钥缺失")}</option></Show>
-                  <For each={store.keys}>{(key) => <option value={key.id}>{key.label}</option>}</For>
-                </select>
-              </label>
+              <div class="flex min-w-0 flex-col gap-2">
+                <span data-slot="input-label">{text("SSH identity", "SSH 身份密钥")}</span>
+                <Select
+                  options={identityOptions()}
+                  current={identityOptions().find((option) => option.id === form().identityKeyId)}
+                  value={(option) => (option.id ? `key:${option.id}` : "default")}
+                  label={(option) => option.label}
+                  onSelect={(option) => option && patch({ identityKeyId: option.id })}
+                  variant="secondary"
+                  size="large"
+                  triggerStyle={{ width: "100%", "justify-content": "space-between" }}
+                  triggerProps={{ "aria-label": text("SSH identity", "SSH 身份密钥"), "data-field": "identityKeyId" }}
+                />
+              </div>
             </Show>
             <Show when={!form().identityKeyId}><TextField
               label={language.t("settings.ssh.field.identityFile")}

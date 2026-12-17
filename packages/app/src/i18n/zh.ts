@@ -60,6 +60,8 @@ export const dict = {
   "agentBackend.environment": "环境变量（JSON 对象，请勿保存敏感凭据）",
   "agentBackend.advanced": "高级设置",
   "agentBackend.model": "模型（可选）",
+  "agentBackend.modelDefault": "使用适配器默认模型",
+  "agentBackend.modelLoadFailed": "无法加载适配器模型。请检查连接后重新打开菜单。",
   "agentBackend.mode": "会话模式（可选）",
   "agentBackend.permission": "ACP 权限请求",
   "agentBackend.deny": "默认拒绝",

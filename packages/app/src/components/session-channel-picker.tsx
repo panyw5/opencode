@@ -17,7 +17,7 @@ import { loadChannelOptions } from "@/context/channel-options-cache"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { Identifier } from "@/utils/id"
 import { useNavigate } from "@solidjs/router"
-import type { AgentSession, Session } from "@opencode-ai/sdk/v2/client"
+import type { AgentBackendChannelOptionsResponse, AgentSession, Session } from "@opencode-ai/sdk/v2/client"
 import { ChannelQuotaRing, ChannelQuotaTooltipContent, useChannelQuotas } from "@/components/channel-quota"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
@@ -241,12 +241,20 @@ export function ChannelModelSelect(props: {
   modeClass?: string
   compact?: boolean
   onImportSupport?: (supported: boolean | undefined) => void
+  settings?: {
+    label: string
+    disabled: boolean
+    load: (signal: AbortSignal) => Promise<AgentBackendChannelOptionsResponse>
+  }
 }) {
-  const sdk = useSDK()
+  const sdk = props.settings ? undefined : useSDK()
   const language = useLanguage()
+  const abort = new AbortController()
+  onCleanup(() => abort.abort())
   const [state, setState] = createStore<{
     loading: boolean
     loaded: boolean
+    failed?: boolean
     current?: string
     options: Array<{ id: string; name: string }>
     currentMode?: string
@@ -257,16 +265,12 @@ export function ChannelModelSelect(props: {
   const load = async () => {
     if (state.loaded || state.loading) return
     if (!props.sessionID && !props.advisor) return
-    setState("loading", true)
+    setState({ loading: true, failed: false })
     const target = props.sessionID ? `session=${props.sessionID}` : `advisor=${props.advisor}`
     console.debug(`[channel] loading options ${target}`)
     try {
-      const result = props.sessionID
-        ? await sdk.client.session.channel({ sessionID: props.sessionID })
-        : await loadChannelOptions({ url: sdk.url, directory: sdk.directory, advisor: props.advisor! }, () =>
-            sdk.client.agentBackend.channelOptions({ advisor: props.advisor as ChannelID }),
-          )
-      const data = result.data
+      const data = props.settings ? await props.settings.load(abort.signal) : await loadSessionOptions()
+      if (abort.signal.aborted) return
       if (data) {
         props.onImportSupport?.(data.sessionImport)
         setState({
@@ -281,17 +285,30 @@ export function ChannelModelSelect(props: {
         )
       }
     } catch (error) {
+      if (abort.signal.aborted) return
       console.warn(`[channel] options failed ${target} error=${String(error)}`)
-      setState("loaded", true)
+      setState({ loaded: true, failed: true })
     } finally {
-      setState("loading", false)
-      setRevision((value) => value + 1)
+      if (!abort.signal.aborted) {
+        setState("loading", false)
+        setRevision((value) => value + 1)
+      }
     }
+  }
+
+  const loadSessionOptions = async () => {
+    if (!sdk) return
+    const result = props.sessionID
+      ? await sdk.client.session.channel({ sessionID: props.sessionID })
+      : await loadChannelOptions({ url: sdk.url, directory: sdk.directory, advisor: props.advisor! }, () =>
+          sdk.client.agentBackend.channelOptions({ advisor: props.advisor as ChannelID }),
+        )
+    return result.data
   }
 
   const select = async (model: string | undefined) => {
     if (!model) return
-    if (!props.sessionID) {
+    if (!props.sessionID || !sdk) {
       props.onSelectModel?.(model)
       return
     }
@@ -311,7 +328,7 @@ export function ChannelModelSelect(props: {
 
   const selectMode = async (mode: string | undefined) => {
     if (!mode) return
-    if (!props.sessionID) {
+    if (!props.sessionID || !sdk) {
       props.onSelectMode?.(mode)
       return
     }
@@ -339,7 +356,7 @@ export function ChannelModelSelect(props: {
   })
   // Load before the menu opens so the list is ready when the popover shows.
   createEffect(() => {
-    if (props.sessionID || props.advisor) void load()
+    if (!props.settings && (props.sessionID || props.advisor)) void load()
   })
   const selected = () => (props.sessionID ? state.current : (props.draftModel ?? state.current))
   const current = createMemo(() => {
@@ -369,6 +386,17 @@ export function ChannelModelSelect(props: {
     void load()
   }
   const label = () => CHANNEL_LABELS[props.advisor!] ?? props.advisor
+  const modelLabel = () =>
+    current()?.name ??
+    (props.settings ? props.draftModel || language.t("common.default") : language.t("prompt.channel.model"))
+  const defaultModel = createMemo(() => ({ id: "", name: language.t("agentBackend.modelDefault") }))
+  const menuModels = createMemo(() => (props.settings ? [defaultModel(), ...models()] : models()))
+  const menuCurrent = () => (props.settings && !props.draftModel ? defaultModel() : current())
+  const menuStatus = () => {
+    if (state.loading) return language.t("prompt.channel.loading")
+    if (state.failed) return language.t("agentBackend.modelLoadFailed")
+    if (!models().length) return language.t("prompt.channel.empty")
+  }
   const ModeSelect = () => (
     <Select
       size={props.compact ? "small" : "normal"}
@@ -390,7 +418,7 @@ export function ChannelModelSelect(props: {
 
   return (
     <>
-      <Show when={!props.compact && props.advisor && modes().length > 0}>
+      <Show when={!props.settings && !props.compact && props.advisor && modes().length > 0}>
         <ModeSelect />
       </Show>
       <Show
@@ -415,52 +443,76 @@ export function ChannelModelSelect(props: {
             if (next) retry()
           }}
           modal={false}
-          placement="top-start"
+          placement={props.settings ? "bottom-start" : "top-start"}
           flip
+          fitViewport={!!props.settings}
           gutter={4}
         >
           <Kobalte.Trigger
             as={Button}
             type="button"
-            variant="ghost"
-            size={props.compact ? "small" : "normal"}
-            class={props.class ?? "prompt-pick"}
+            variant={props.settings ? "secondary" : "ghost"}
+            size={props.settings ? "large" : props.compact ? "small" : "normal"}
+            class={props.settings ? "config-field-select-trigger" : (props.class ?? "prompt-pick")}
+            data-slot={props.settings ? "select-select-trigger" : undefined}
+            data-config-model-trigger={props.settings ? "" : undefined}
             style={props.triggerStyle}
-            aria-label={language.t("prompt.channel.model")}
+            disabled={props.settings?.disabled}
+            aria-label={props.settings?.label ?? language.t("prompt.channel.model")}
           >
-            <span class="truncate">{current()?.name ?? language.t("prompt.channel.model")}</span>
+            <span class="truncate">{modelLabel()}</span>
             <Icon name="chevron-down" size="small" class="shrink-0" />
           </Kobalte.Trigger>
           <Kobalte.Portal>
             <Kobalte.Content
-              data-component="popover-content"
+              data-component={props.settings ? "select-content" : "popover-content"}
+              data-select-searchable={props.settings ? "" : undefined}
               data-kb-top-layer=""
-              class="w-[390px] max-w-[calc(100vw-24px)] h-[39rem] max-h-[calc(100vh-96px)] flex flex-col p-2 overflow-hidden"
+              class={
+                props.settings
+                  ? undefined
+                  : "w-[390px] max-w-[calc(100vw-24px)] h-[39rem] max-h-[calc(100vh-96px)] flex flex-col p-2 overflow-hidden"
+              }
               style={{ "z-index": 100 }}
+              onEscapeKeyDown={(event) => {
+                if (!props.settings) return
+                setOpen(false)
+                event.preventDefault()
+                event.stopPropagation()
+              }}
             >
-              <Kobalte.Title class="sr-only">{language.t("prompt.channel.model")}</Kobalte.Title>
-              <Show when={props.compact && modes().length > 0}>
+              <Kobalte.Title class="sr-only">
+                {props.settings?.label ?? language.t("prompt.channel.model")}
+              </Kobalte.Title>
+              <Show when={!props.settings && props.compact && modes().length > 0}>
                 <div class="flex items-center gap-2 px-3 py-2">
                   <span class="text-13-medium text-text-weak">{language.t("prompt.channel.mode")}</span>
                   <ModeSelect />
                 </div>
               </Show>
-              <div
-                class="mb-2 rounded-lg border px-3 py-2.5"
-                style={{ "background-color": "var(--apple-light-alpha-5)", "border-color": "var(--border-weak-base)" }}
-              >
-                <div class="flex min-w-0 items-start gap-2.5">
-                  <ChannelIcon id={props.advisor!} class="mt-0.5 size-6 shrink-0" />
-                  <div class="min-w-0 flex-1">
-                    <div class="truncate text-16-medium font-semibold text-text-strong">
-                      {current()?.name ?? language.t("prompt.channel.model")}
+              <Show when={!props.settings}>
+                <div
+                  class="mb-2 rounded-lg border px-3 py-2.5"
+                  style={{
+                    "background-color": "var(--apple-light-alpha-5)",
+                    "border-color": "var(--border-weak-base)",
+                  }}
+                >
+                  <div class="flex min-w-0 items-start gap-2.5">
+                    <ChannelIcon id={props.advisor!} class="mt-0.5 size-6 shrink-0" />
+                    <div class="min-w-0 flex-1">
+                      <div class="truncate text-16-medium font-semibold text-text-strong">{modelLabel()}</div>
+                      <div class="mt-0.5 truncate text-12-regular text-text-weak">{label()}</div>
                     </div>
-                    <div class="mt-0.5 truncate text-12-regular text-text-weak">{label()}</div>
                   </div>
                 </div>
-              </div>
+              </Show>
               <List
-                class="model-selector-list flex-1 min-h-0 [&_[data-slot=list-viewport]]:flex-1 [&_[data-slot=list-viewport]]:min-h-0 p-1"
+                class={
+                  props.settings
+                    ? undefined
+                    : "model-selector-list flex-1 min-h-0 [&_[data-slot=list-viewport]]:flex-1 [&_[data-slot=list-viewport]]:min-h-0 p-1"
+                }
                 virtual={false}
                 search={{ placeholder: language.t("dialog.model.search.placeholder"), autofocus: true }}
                 emptyMessage={
@@ -471,11 +523,11 @@ export function ChannelModelSelect(props: {
                   )
                 }
                 key={(item) => item.id}
-                items={models()}
-                current={current()}
+                items={menuModels()}
+                current={menuCurrent()}
                 filterKeys={["name", "id"]}
-                sortBy={(a, b) => a.name.localeCompare(b.name)}
-                groupBy={label}
+                sortBy={(a, b) => Number(!!a.id) - Number(!!b.id) || a.name.localeCompare(b.name)}
+                groupBy={props.settings ? undefined : label}
                 groupHeader={() => (
                   <span data-slot="model-provider-heading">
                     <ChannelIcon id={props.advisor!} class="size-4 shrink-0" />
@@ -484,15 +536,28 @@ export function ChannelModelSelect(props: {
                 )}
                 onSelect={(item) => {
                   setOpen(false)
+                  if (props.settings) {
+                    if (item && !props.settings.disabled) props.onSelectModel?.(item.id)
+                    return
+                  }
                   void select(item?.id)
                 }}
               >
                 {(item) => (
-                  <div class="w-full flex items-center gap-x-2 text-13-regular">
+                  <div
+                    class={
+                      props.settings ? "min-w-0 flex-1 truncate" : "w-full flex items-center gap-x-2 text-13-regular"
+                    }
+                  >
                     <span class="truncate">{item.name}</span>
                   </div>
                 )}
               </List>
+              <Show when={props.settings && menuStatus()}>
+                <p role="status" class="px-2.5 py-1.5 text-12-regular text-text-weak">
+                  {menuStatus()}
+                </p>
+              </Show>
             </Kobalte.Content>
           </Kobalte.Portal>
         </Kobalte>

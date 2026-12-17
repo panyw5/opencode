@@ -21,6 +21,7 @@ import { createAgentBackendStatus, managedAcpLatest, managedAcpSelection, manage
 import { AgentSettingsCard, AgentSettingsDetails, AgentSettingsField, AgentSettingsGrid } from "./agent-settings-layout"
 import { AgentToolsExposure } from "./agent-tools-exposure"
 import { Link } from "./link"
+import { ChannelModelSelect } from "./session-channel-picker"
 
 export type AdvisorID =
   | "claude"
@@ -166,6 +167,13 @@ export function AgentBackendSettings(props: {
       ...(state.tools.length || (active() as AcpConfig | undefined)?.tools?.length ? { tools: [...state.tools] } : {}),
     }
   }
+  const modelSource = createMemo(() => ({
+    advisor: props.advisor,
+    client: props.client,
+    managed: managedMode() ? installed() : undefined,
+    command: state.command,
+    env: state.env,
+  }))
   const tested = () => {
     try {
       return state.tested === connectionKey(draft()) && state.result?.status === "ready"
@@ -440,8 +448,13 @@ export function AgentBackendSettings(props: {
       setState("busyDetail", "writing")
       console.info(`[agent-backend.settings] save submit advisor=${advisor} type=${backend.type}`)
       submitted = { advisor, client: props.client, signature: backendSignature(backend, advisor) }
+      const saved = active()
+      const clearModel = backend.type === "acp" && !backend.model && saved?.type === "acp" && !!saved.model
       await props.onSave({
-        agent_backends: { ...props.config.agent_backends, [advisor]: backend },
+        agent_backends: {
+          ...props.config.agent_backends,
+          [advisor]: clearModel ? { ...backend, model: "" } : backend,
+        },
       })
       console.info(`[agent-backend.settings] save completed advisor=${advisor} current=${current()}`)
       if (current()) setState("saved", true)
@@ -652,12 +665,33 @@ export function AgentBackendSettings(props: {
             <AgentSettingsDetails title={t("agentBackend.advanced")}>
               <AgentSettingsGrid>
                 <AgentSettingsField wide>
-                  <TextField
-                    label={t("agentBackend.model")}
-                    value={state.model}
-                    disabled={!!state.busy}
-                    onChange={(value) => change("model", value)}
-                  />
+                  <div class="flex min-w-0 flex-col gap-2">
+                    <span data-slot="input-label">{t("agentBackend.model")}</span>
+                    <Show when={modelSource()} keyed>
+                      {({ advisor, client }) => (
+                        <ChannelModelSelect
+                          advisor={advisor}
+                          draftModel={state.model}
+                          onSelectModel={(model) => {
+                            if (model !== state.model) change("model", model)
+                          }}
+                          settings={{
+                            label: t("agentBackend.model"),
+                            get disabled() {
+                              return !!state.busy
+                            },
+                            async load(signal) {
+                              const { data } = await client.agentBackend.channelOptions(
+                                { advisor, config: draft() },
+                                { signal, throwOnError: true },
+                              )
+                              return data
+                            },
+                          }}
+                        />
+                      )}
+                    </Show>
+                  </div>
                 </AgentSettingsField>
                 <AgentSettingsField wide>
                   <TextField
@@ -667,8 +701,8 @@ export function AgentBackendSettings(props: {
                     onChange={(value) => change("mode", value)}
                   />
                 </AgentSettingsField>
-                <label class="flex min-w-0 max-w-full flex-col items-start gap-2 text-12-medium text-text-base">
-                  {t("agentBackend.permission")}
+                <div class="flex min-w-0 max-w-full flex-col gap-2">
+                  <span data-slot="input-label">{t("agentBackend.permission")}</span>
                   <Select
                     triggerProps={{ "aria-label": t("agentBackend.permission") }}
                     options={permissionOptions()}
@@ -678,10 +712,10 @@ export function AgentBackendSettings(props: {
                     onSelect={(o) => o && change("permission", o.value)}
                     disabled={!!state.busy}
                     variant="secondary"
-                    size="small"
-                    triggerVariant="settings"
+                    size="large"
+                    triggerClass="config-field-select-trigger"
                   />
-                </label>
+                </div>
               </AgentSettingsGrid>
               <TextField
                 multiline
