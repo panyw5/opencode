@@ -1170,13 +1170,26 @@
   [data-component="quick-assistant-panel"][data-state="closed"] {
     pointer-events: none;
     /* Include the tabs and their shadows in the off-screen distance. */
-    transform: translateX(calc(100% + 192px));
+    transform: translateX(calc(100% + 256px));
     transition: transform 180ms cubic-bezier(0.4, 0, 1, 1);
   }
 
   [data-component="quick-assistant-panel"][data-state="open"][data-entering="true"] {
-    transform: translateX(calc(100% + 192px));
+    transform: translateX(calc(100% + 256px));
     transition: none;
+  }
+
+  /* The tab rail sits over session content: keep it opaque and lifted. */
+  [data-component="quick-assistant-tabs"] {
+    background: color-mix(in srgb, var(--background-base) 70%, var(--quick-assistant-surface));
+    backdrop-filter: blur(16px) saturate(1.2);
+    box-shadow: -10px 12px 28px -18px color-mix(in srgb, black 60%, transparent);
+  }
+
+  /* Hover stays between the rail and the active tab, which matches the panel surface. */
+  [data-component="quick-assistant-tabs"] [data-slot="quick-assistant-tab"]:not([aria-selected="true"]):hover,
+  [data-component="quick-assistant-tabs"] [data-action="quick-assistant-add-window"]:hover {
+    background-color: color-mix(in srgb, var(--quick-assistant-surface) 50%, transparent);
   }
 
   [data-component="quick-assistant-message"][data-role="user"] > [data-slot="quick-assistant-bubble"] {

@@ -433,13 +433,18 @@ export function QuickAssistant() {
   const updateTabJoin = (list: HTMLElement) => {
     const panel = list.closest<HTMLElement>('[data-component="quick-assistant-panel"]')
     const outline = panel?.querySelector<HTMLElement>('[data-slot="quick-assistant-outline"]')
+    const rail = list.closest<HTMLElement>('[data-component="quick-assistant-tabs"]')
     const active = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
-    if (!panel || !outline || !active) return
+    if (!panel || !outline || !rail || !active) return
     const bounds = panel.getBoundingClientRect()
     const viewport = list.getBoundingClientRect()
     const tab = active.getBoundingClientRect()
-    const start = Math.max(tab.top + 1, viewport.top) - bounds.top
-    const end = Math.min(tab.bottom - 1, viewport.bottom) - bounds.top
+    const box = rail.getBoundingClientRect()
+    // The active tab shares the panel surface; the rest of the rail meets the panel without a border.
+    const start = Math.max(tab.top, viewport.top) - bounds.top
+    const end = Math.min(tab.bottom, viewport.bottom) - bounds.top
+    const top = box.top + 1 - bounds.top
+    const bottom = box.bottom - 1 - bounds.top
     const join = panel.querySelector<HTMLElement>('[data-slot="quick-assistant-tab-join"]')
     if (join) {
       join.style.display = end > start ? "block" : "none"
@@ -448,26 +453,26 @@ export function QuickAssistant() {
     }
     // Cut the border and its shadow together, without touching the translucent surface.
     const clip =
-      end > start
-        ? `polygon(-96px -96px, calc(100% + 96px) -96px, calc(100% + 96px) calc(100% + 96px), -96px calc(100% + 96px), -96px ${end}px, 2px ${end}px, 2px ${start}px, -96px ${start}px)`
+      bottom > top
+        ? `polygon(-96px -96px, calc(100% + 96px) -96px, calc(100% + 96px) calc(100% + 96px), -96px calc(100% + 96px), -96px ${bottom}px, 2px ${bottom}px, 2px ${top}px, -96px ${top}px)`
         : "none"
     if (outline.style.clipPath === clip) return
     outline.style.clipPath = clip
     console.debug(
-      `[quick-assistant] tab join window=${panel.dataset.windowId} start=${start} end=${end} visible=${end > start ? 1 : 0} background=${getComputedStyle(active).backgroundColor} panelBackground=${getComputedStyle(panel).backgroundColor}`,
+      `[quick-assistant] tab join window=${panel.dataset.windowId} start=${start} end=${end} railTop=${top} railBottom=${bottom} visible=${end > start ? 1 : 0} background=${getComputedStyle(active).backgroundColor} panelBackground=${getComputedStyle(panel).backgroundColor}`,
     )
   }
   const tabs = () => (
     <div
       data-component="quick-assistant-tabs"
-      class="absolute right-full top-8 mr-px flex w-36 max-sm:w-20 flex-col gap-1"
-      style={{ "max-height": "calc(100% - 2rem)" }}
+      class="absolute right-full top-12 mr-px flex w-52 max-sm:w-24 flex-col overflow-hidden rounded-l-2xl border border-r-0 border-border-weak-base"
+      style={{ "max-height": "calc(100% - 6rem)" }}
     >
       <div
         role="tablist"
         aria-label={language.t("quickAssistant.windows")}
         aria-orientation="vertical"
-        class="flex min-h-0 min-w-0 flex-col gap-1 overflow-x-hidden overflow-y-auto"
+        class="flex min-h-0 min-w-0 flex-col overflow-x-hidden overflow-y-auto"
         style={{ "overflow-anchor": "none" }}
         onScroll={(event) => {
           setPanel("tabScroll", event.currentTarget.scrollTop)
@@ -499,10 +504,8 @@ export function QuickAssistant() {
                 aria-label={item.title || language.t("quickAssistant.window", { number: item.number })}
                 title={item.title || language.t("quickAssistant.window", { number: item.number })}
                 tabIndex={saved.active === item.id ? 0 : -1}
-                class="relative isolate flex h-9 w-full min-w-0 items-center gap-2 rounded-l-full border border-r-0 border-border-weak-base bg-surface-base-active pl-3 pr-7 text-left text-12-medium text-text-weak transition-colors hover:bg-surface-base-hover aria-selected:text-text-strong max-sm:h-10 max-sm:pl-2"
-                style={{
-                  "background-color": saved.active === item.id ? "var(--quick-assistant-surface)" : undefined,
-                }}
+                data-slot="quick-assistant-tab"
+                class="peer relative isolate flex h-11 w-full min-w-0 items-center gap-2 pl-3 pr-3 text-left text-12-medium text-text-base transition-[color,background-color,padding] duration-150 hover:text-text-strong group-hover:pr-7 group-focus-within:pr-7 aria-selected:bg-[var(--quick-assistant-surface)] aria-selected:pr-7 aria-selected:text-text-strong max-sm:h-12 max-sm:pl-2"
                 onClick={() => {
                   finishSlide("tab")
                   setSaved("active", item.id)
@@ -526,7 +529,14 @@ export function QuickAssistant() {
                   document.getElementById(`quick-assistant-tab-${saved.active}`)?.focus()
                 }}
               >
-                <Icon name="bubble-5" class="size-4 shrink-0 max-sm:hidden" />
+                <Icon
+                  name="bubble-5"
+                  class="size-4 shrink-0 max-sm:hidden"
+                  classList={{
+                    "text-icon-interactive-base": saved.active === item.id,
+                    "text-icon-weak": saved.active !== item.id,
+                  }}
+                />
                 <span data-slot="quick-assistant-tab-title" class="min-w-0 truncate">
                   {item.title || language.t("quickAssistant.window", { number: item.number })}
                 </span>
@@ -540,7 +550,7 @@ export function QuickAssistant() {
               <button
                 type="button"
                 data-action="quick-assistant-close-window"
-                class="absolute right-0.5 top-1/2 -translate-y-1/2 flex size-5 items-center justify-center rounded-full bg-transparent text-icon-weak hover:bg-surface-base-hover hover:text-icon-base disabled:opacity-40"
+                class="absolute right-1 top-1/2 -translate-y-1/2 flex size-5 items-center justify-center rounded-full bg-transparent text-icon-weak opacity-0 transition-opacity duration-150 hover:bg-surface-base-hover hover:text-icon-base focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 peer-aria-selected:opacity-100 disabled:opacity-40 max-sm:opacity-100"
                 aria-label={language.t("quickAssistant.window.close", { number: item.number })}
                 title={language.t("quickAssistant.window.close", { number: item.number })}
                 disabled={status[item.id]?.closing}
@@ -555,12 +565,13 @@ export function QuickAssistant() {
       <button
         type="button"
         data-action="quick-assistant-add-window"
-        class="flex h-8 w-12 shrink-0 self-end items-center justify-center rounded-full border border-border-weak-base bg-background-stronger/95 text-icon-weak transition-colors hover:bg-surface-base-hover hover:text-icon-base"
+        class="flex h-11 w-full min-w-0 shrink-0 items-center justify-center gap-2 border-t border-border-weak-base px-3 text-center text-12-medium text-text-weak transition-colors hover:text-text-strong"
         aria-label={language.t("quickAssistant.window.new")}
         title={language.t("quickAssistant.window.new")}
         onClick={add}
       >
-        <Icon name="plus" class="size-4" />
+        <Icon name="plus" class="size-4 shrink-0 text-icon-weak" />
+        <span class="min-w-0 truncate max-sm:hidden">{language.t("quickAssistant.window.new")}</span>
       </button>
     </div>
   )
@@ -1584,8 +1595,8 @@ function QuickAssistantWindow(props: {
           }}
           class="fixed right-5 bottom-5 z-40 pointer-events-auto h-[calc(100dvh-72px)] rounded-[calc(var(--radius-4xl)+0.75rem+1px)] border border-transparent outline-none"
           classList={{
-            "w-[min(1040px,calc(100vw-192px))] max-sm:w-[calc(100vw-128px)]": expanded(),
-            "w-[min(520px,calc(100vw-192px))] max-sm:w-[calc(100vw-128px)]": !expanded(),
+            "w-[min(1040px,calc(100vw-244px))] max-sm:w-[calc(100vw-128px)]": expanded(),
+            "w-[min(520px,calc(100vw-244px))] max-sm:w-[calc(100vw-128px)]": !expanded(),
           }}
           style={{
             "--quick-assistant-surface": "color-mix(in srgb, var(--background-base) 20%, var(--background-stronger))",

@@ -1397,7 +1397,7 @@ export const dict = {
   "quickAssistant.tools": "Tool calls",
   "quickAssistant.windows": "Quick assistants",
   "quickAssistant.window": "Assistant {{number}}",
-  "quickAssistant.window.new": "New quick assistant",
+  "quickAssistant.window.new": "New session",
   "quickAssistant.window.close": "Close assistant {{number}}",
   "quickAssistant.tool.pending": "Pending",
   "quickAssistant.tool.running": "Running",
