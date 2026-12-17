@@ -12,6 +12,8 @@ import {
   Switch,
   onMount,
   onCleanup,
+  untrack,
+  useContext,
   type JSX,
 } from "solid-js"
 import { createStore } from "solid-js/store"
@@ -52,7 +54,7 @@ import { DiagramCard } from "./diagram-card"
 import { PresentedTaskCard, readPresentedTask } from "./task-card"
 import { Checkbox } from "./checkbox"
 import { DiffChanges } from "./diff-changes"
-import { Markdown } from "./markdown"
+import { Markdown, MarkdownActive } from "./markdown"
 import type { MarkdownStage } from "./markdown"
 import { AttachmentImagePreview } from "./attachment-image-preview"
 import { getDirectory as _getDirectory, getFilename } from "@opencode-ai/core/util/path"
@@ -359,55 +361,66 @@ function nextLiveText(current: string, target: string) {
   return target.slice(0, end)
 }
 
-function createLiveValue(getValue: () => string) {
+function createLiveValue(getValue: () => string, enabled: () => boolean) {
   const [value, setValue] = createSignal(getValue())
   let rafId: number | undefined
   let target = getValue()
+  let paused = !untrack(enabled)
+
+  const cancel = () => {
+    if (rafId === undefined) return
+    cancelAnimationFrame(rafId)
+    rafId = undefined
+  }
 
   const step = () => {
     rafId = undefined
-    const current = value()
+    if (!enabled()) return
+    const current = untrack(value)
     const next = nextLiveText(current, target)
     if (next !== current) setValue(next)
     if (next !== target) schedule()
   }
 
   const schedule = () => {
-    if (rafId !== undefined) return
+    if (rafId !== undefined || !enabled()) return
     rafId = requestAnimationFrame(() => {
       step()
     })
   }
 
   createEffect(() => {
-    target = getValue()
-    if (target.length < value().length || !target.startsWith(value())) {
-      setValue(target)
+    if (!enabled()) {
+      paused = true
+      cancel()
       return
     }
-    schedule()
+    target = getValue()
+    const current = untrack(value)
+    if (paused || target.length < current.length || !target.startsWith(current)) {
+      paused = false
+      cancel()
+      if (target !== current) setValue(target)
+      return
+    }
+    if (target !== current) schedule()
   })
 
-  onCleanup(() => {
-    if (rafId !== undefined) cancelAnimationFrame(rafId)
-  })
+  onCleanup(cancel)
 
   return value
 }
 
 function createLiveText(getValue: () => string, active: () => boolean) {
-  const [value, setValue] = createSignal(getValue())
-  const live = createLiveValue(getValue)
+  const markdownActive = useContext(MarkdownActive)
+  const enabled = createMemo(() => active() && markdownActive())
+  const live = createLiveValue(getValue, enabled)
 
-  createEffect(() => {
-    if (active()) {
-      setValue(live())
-      return
-    }
-    setValue(getValue())
+  return createMemo((prev?: string) => {
+    if (!markdownActive()) return prev ?? untrack(live)
+    if (active()) return live()
+    return getValue()
   })
-
-  return value
 }
 
 function clip(text: string, size = 40) {
@@ -2422,19 +2435,24 @@ PART_MAPPING["reasoning"] = function ReasoningPartDisplay(props) {
         </Show>
         <Collapsible.Content>
           <Show when={open()}>
-            <div data-component="reasoning-part" data-mode="full">
-              <Markdown
-                text={text()}
-                cacheKey={part.id}
-                stage={props.markdownStage}
-                onStage={props.onMarkdownStage}
-                streaming={streaming()}
-                eager={props.markdownEager}
-                viewport={props.markdownViewport}
-                highlight={props.markdownHighlight}
-                math={props.markdownMath ?? (streaming() ? "defer" : "full")}
-              />
-            </div>
+            {(() => {
+              const liveReasoningText = createLiveText(text, () => streaming() && open())
+              return (
+                <div data-component="reasoning-part" data-mode="full">
+                  <Markdown
+                    text={liveReasoningText()}
+                    cacheKey={part.id}
+                    stage={props.markdownStage}
+                    onStage={props.onMarkdownStage}
+                    streaming={streaming()}
+                    eager={props.markdownEager}
+                    viewport={props.markdownViewport}
+                    highlight={props.markdownHighlight}
+                    math={props.markdownMath ?? (streaming() ? "defer" : "full")}
+                  />
+                </div>
+              )
+            })()}
           </Show>
         </Collapsible.Content>
       </Collapsible>

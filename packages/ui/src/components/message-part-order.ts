@@ -1,4 +1,4 @@
-import type { AssistantMessage, Part as PartType, ReasoningPart } from "@opencode-ai/sdk/v2"
+import type { AssistantMessage, Part as PartType, ReasoningPart, TextPart } from "@opencode-ai/sdk/v2"
 
 type PartRef = {
   messageID: string
@@ -52,6 +52,50 @@ export function orderTextReasoningSegments<T>(
 
   flush()
   return result
+}
+
+function plainText(part: PartType): part is TextPart {
+  return part.type === "text" && !part.synthetic && !part.ignored
+}
+
+/**
+ * Joins text parts that are adjacent after `orderTextReasoningSegments`.
+ *
+ * Streaming splits one answer into many text parts, and each part renders as its
+ * own Markdown block, so an inline `$...$` that spans two parts stays unrendered.
+ * The merged part keeps the first part's id, which keeps its render key stable as
+ * later chunks arrive. `alias` maps each absorbed part id to that id, so lookups
+ * by a part id (such as the copy target) still resolve.
+ */
+/** True when `text` leaves a `$$` display formula open. */
+function openDisplayMath(text: string) {
+  return text.split("$$").length % 2 === 0
+}
+
+export function mergeAdjacentTextParts(parts: readonly PartType[], alias = new Map<string, string>()) {
+  const merged: PartType[] = []
+  for (const part of parts) {
+    const previous = merged.at(-1)
+    // A stray `$$` would otherwise swallow every later part into one display formula.
+    // Joining is allowed only when the joined text closes the formula opened so far.
+    if (
+      !plainText(part) ||
+      !previous ||
+      !plainText(previous) ||
+      previous.messageID !== part.messageID ||
+      (openDisplayMath(previous.text) && openDisplayMath(previous.text + part.text))
+    ) {
+      merged.push(part)
+      continue
+    }
+    merged[merged.length - 1] = {
+      ...previous,
+      text: previous.text + part.text,
+      time: previous.time && { start: previous.time.start, end: part.time?.end },
+    }
+    alias.set(part.id, previous.id)
+  }
+  return merged
 }
 
 export function reasoningPartStreaming(part: ReasoningPart, message: AssistantMessage) {

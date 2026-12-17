@@ -10,6 +10,7 @@
     "./message-task-session": "./src/components/message-task-session.ts",
     "./session-activity": "./src/components/session-activity.ts",
     "./message-question": "./src/components/message-question.ts",
+    "./message-part-order": "./src/components/message-part-order.ts",
     "./session-reference": "./src/components/session-reference.ts",
     "./injected-prompt": "./src/components/injected-prompt.tsx",
     "./injected-prompt-model": "./src/components/injected-prompt-model.ts",

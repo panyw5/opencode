@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { AssistantMessage, Part, ReasoningPart, Session, TextPart, ToolPart } from "@opencode-ai/sdk/v2"
-import { groupParts, reasoningPartStreaming } from "./message-part-order"
+import { groupParts, mergeAdjacentTextParts, reasoningPartStreaming } from "./message-part-order"
 import {
   isTaskResume,
   resolveTaskChildSessionId,
@@ -89,6 +89,66 @@ function assistant(completed?: number): AssistantMessage {
     tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
   }
 }
+
+describe("message-part mergeAdjacentTextParts", () => {
+  test("joins split chunks of one answer so inline math stays in one block", () => {
+    const alias = new Map<string, string>()
+    const merged = mergeAdjacentTextParts(
+      [
+        text({ id: "part_1", text: "讲义要求 $\\alpha,\\beta", time: { start: 1, end: 2 } }),
+        text({ id: "part_2", text: "\\ge0$。下一句", time: { start: 2, end: 3 } }),
+        text({ id: "part_3", text: "\n\n- 要点", time: { start: 3 } }),
+      ],
+      alias,
+    )
+    expect(merged).toHaveLength(1)
+    expect(merged[0]).toMatchObject({ id: "part_1", text: "讲义要求 $\\alpha,\\beta\\ge0$。下一句\n\n- 要点" })
+    expect(merged[0]?.type === "text" && merged[0].time).toEqual({ start: 1, end: undefined })
+    expect([...alias]).toEqual([
+      ["part_2", "part_1"],
+      ["part_3", "part_1"],
+    ])
+  })
+  test("keeps text parts apart when a tool sits between them", () => {
+    const alias = new Map<string, string>()
+    const merged = mergeAdjacentTextParts(
+      [text({ id: "part_1" }), tool({ id: "part_tool" }), text({ id: "part_2" })],
+      alias,
+    )
+    expect(merged.map((part) => part.id)).toEqual(["part_1", "part_tool", "part_2"])
+    expect(alias.size).toBe(0)
+  })
+  test("keeps text parts apart across message boundaries", () => {
+    const alias = new Map<string, string>()
+    const merged = mergeAdjacentTextParts(
+      [text({ id: "part_1", messageID: "msg_1" }), text({ id: "part_2", messageID: "msg_2" })],
+      alias,
+    )
+    expect(merged.map((part) => part.id)).toEqual(["part_1", "part_2"])
+  })
+  test("does not let a stray open display formula swallow later parts", () => {
+    const alias = new Map<string, string>()
+    const merged = mergeAdjacentTextParts(
+      [text({ id: "part_1", text: "条件 $$C$ 内解析" }), text({ id: "part_2", text: "后面的正文" })],
+      alias,
+    )
+    expect(merged.map((part) => part.id)).toEqual(["part_1", "part_2"])
+  })
+  test("joins a display formula split across parts when a later part closes it", () => {
+    const alias = new Map<string, string>()
+    const merged = mergeAdjacentTextParts(
+      [text({ id: "part_1", text: "$$\nF(k)=1" }), text({ id: "part_2", text: "\n$$\n下一段" })],
+      alias,
+    )
+    expect(merged).toHaveLength(1)
+    expect(merged[0]).toMatchObject({ id: "part_1", text: "$$\nF(k)=1\n$$\n下一段" })
+  })
+  test("does not merge synthetic or ignored text", () => {
+    const alias = new Map<string, string>()
+    const merged = mergeAdjacentTextParts([text({ id: "part_1" }), text({ id: "part_2", synthetic: true })], alias)
+    expect(merged.map((part) => part.id)).toEqual(["part_1", "part_2"])
+  })
+})
 
 describe("message-part groupParts", () => {
   const isContextGroupTool = () => false
