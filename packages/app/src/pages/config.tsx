@@ -1420,7 +1420,7 @@ function SkillListButton(props: {
     >
       <div class="flex min-w-0 flex-1 items-start gap-3">
         <div
-          class="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md transition-colors duration-150"
+          class="config-entry-icon mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md transition-colors duration-150"
           classList={{
             "bg-surface-danger-base/15 text-text-danger-base": !!props.warn,
             "bg-surface-secondary text-text-strong": props.active && !props.warn,
@@ -1449,7 +1449,7 @@ function SkillListButton(props: {
           </div>
           <Show when={props.note}>
             <div
-              class="mt-2 line-clamp-2 text-12-regular leading-5 transition-colors"
+              class="config-entry-detail mt-2 line-clamp-2 text-12-regular leading-5 transition-colors"
               classList={{
                 "text-text-base": props.active,
                 "text-text-weak": !props.active,
@@ -1460,7 +1460,7 @@ function SkillListButton(props: {
           </Show>
           <Show when={props.meta}>
             <div
-              class="mt-2 break-all font-mono text-[12px] leading-5 transition-colors"
+              class="config-entry-detail mt-2 break-all font-mono text-[12px] leading-5 transition-colors"
               classList={{
                 "text-text-base": props.active,
                 "text-text-weak": !props.active,
@@ -1562,7 +1562,7 @@ function PluginListButton(props: {
     >
       <div class="flex min-w-0 flex-1 items-start gap-3">
         <div
-          class="mt-0.5 flex shrink-0 items-center justify-center rounded-md transition-colors duration-150"
+          class="config-entry-icon mt-0.5 flex shrink-0 items-center justify-center rounded-md transition-colors duration-150"
           classList={{
             "size-14": props.largeIcon,
             "size-7": !props.largeIcon,
@@ -1586,7 +1586,7 @@ function PluginListButton(props: {
           </div>
           <Show when={props.note}>
             <div
-              class="mt-2 line-clamp-2 text-12-regular leading-5 transition-colors"
+              class="config-entry-detail mt-2 line-clamp-2 text-12-regular leading-5 transition-colors"
               classList={{
                 "text-text-base": props.active,
                 "text-text-weak": !props.active,
@@ -1597,7 +1597,7 @@ function PluginListButton(props: {
           </Show>
           <Show when={props.meta}>
             <div
-              class="mt-2 break-all font-mono text-[12px] leading-5 transition-colors"
+              class="config-entry-detail mt-2 break-all font-mono text-[12px] leading-5 transition-colors"
               classList={{
                 "text-text-base": props.active,
                 "text-text-weak": !props.active,
@@ -1640,27 +1640,25 @@ function ProjectListGroup(props: {
   const [addPressed, setAddPressed] = createSignal(false)
 
   return (
-    <div class="relative overflow-hidden rounded-[14px] border border-border-weak-base bg-background-base transition-colors hover:border-border-base">
+    <div class="config-project-group flex flex-col overflow-hidden rounded-2xl border border-border-weak-base bg-background-base transition-colors hover:border-border-base">
       <div
         role="button"
         tabIndex={0}
         aria-expanded={props.open ? "true" : "false"}
-        class="group flex w-full items-center justify-between gap-3 rounded-[13px] px-3.5 py-3 text-left transition-colors hover:bg-surface-base-hover focus:outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-border-focus"
-        classList={{
-          "rounded-b-none border-b border-border-weak-base bg-surface-base": props.open,
-        }}
+        class="group flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors hover:bg-surface-base-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-border-focus"
+        classList={{ "bg-surface-base-active": props.open }}
         onClick={props.onToggle}
         onKeyDown={press}
       >
         <div class="flex min-w-0 items-center gap-3">
           <div
-            class="flex size-9 shrink-0 items-center justify-center rounded-xl text-text-base transition-colors"
+            class="config-entry-icon flex size-7 shrink-0 items-center justify-center rounded-md text-text-base transition-colors"
             classList={{
               "bg-surface-secondary text-text-strong": props.open,
               "bg-surface-secondary/60 group-hover:bg-surface-secondary group-hover:text-text-strong": !props.open,
             }}
           >
-            <Icon name="folder" size="small" />
+            <Icon name="folder" size="large" />
           </div>
           <div class="min-w-0">
             <div class="truncate text-13-medium text-text-strong">{props.label}</div>
@@ -1712,11 +1710,7 @@ function ProjectListGroup(props: {
           </Show>
         </div>
       </div>
-      <Show when={props.open}>
-        <div class="bg-surface-base/20 px-2 py-2">
-          <div class="flex flex-col gap-2">{props.children}</div>
-        </div>
-      </Show>
+      <Show when={props.open}>{props.children}</Show>
     </div>
   )
 }

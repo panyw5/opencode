@@ -113,9 +113,38 @@
     font-weight: 600;
   }
 
-  [data-config-pane="middle"] :has(> .config-list-entry):has(> :not(.config-list-entry)) > .config-list-entry {
+  [data-config-pane="middle"]
+    :not(.config-project-group):has(> .config-list-entry):has(> :not(.config-list-entry))
+    > .config-list-entry {
     border: 1px solid var(--border-weak-base);
     border-radius: 1rem;
+  }
+
+  .config-project-group .config-entry-icon {
+    align-self: center;
+    margin-top: 0;
+
+    > [data-component="icon"] {
+      width: 24px;
+      height: 24px;
+
+      > svg {
+        scale: none;
+      }
+    }
+  }
+
+  .config-project-group:has(> [aria-expanded="true"]) {
+    background: var(--config-group-bg);
+
+    > .config-list-entry {
+      padding-block: 0.625rem;
+    }
+
+    .config-entry-detail {
+      margin-top: 0.125rem;
+      line-height: 1.125rem;
+    }
   }
 
   [data-config-pane="middle"] :has(> .config-list-entry):not(:has(> :not(.config-list-entry))),
