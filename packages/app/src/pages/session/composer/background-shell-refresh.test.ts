@@ -1,6 +1,10 @@
 import { describe, expect, mock, spyOn, test } from "bun:test"
 import { listBackgroundShells, type BackgroundShellInfo } from "../background-shell-api"
-import { createBackgroundShellRefresh, watchBackgroundShellRefresh } from "./background-shell-refresh"
+import {
+  createBackgroundShellRefresh,
+  sameBackgroundShellScope,
+  watchBackgroundShellRefresh,
+} from "./background-shell-refresh"
 
 function shell(id: string, sessionID: string, status: BackgroundShellInfo["status"] = "running"): BackgroundShellInfo {
   return { id, sessionID, status, command: "example", cwd: "/example", background: true, startedAt: 1 }
@@ -167,5 +171,19 @@ describe("background Shell refresh", () => {
     expect(init?.cache).toBe("no-store")
     expect(init?.signal).toBe(controller.signal)
     expect(entries).toEqual([current])
+  })
+
+  test("treats rebuilt connection objects for the same session as the same scope", () => {
+    const platform = {}
+    const scopeOf = (sessionID: string, password = "secret") => ({
+      sessionID,
+      sdk: { url: "http://localhost:4096", directory: "/repo" },
+      platform,
+      auth: { url: "http://localhost:4096", username: "opencode", password },
+    })
+    expect(sameBackgroundShellScope(scopeOf("a"), scopeOf("a"))).toBe(true)
+    expect(sameBackgroundShellScope(scopeOf("a"), scopeOf("b"))).toBe(false)
+    expect(sameBackgroundShellScope(scopeOf("a"), scopeOf("a", "rotated"))).toBe(false)
+    expect(sameBackgroundShellScope(scopeOf("a"), undefined)).toBe(false)
   })
 })

@@ -1,3 +1,30 @@
+type ShellScope = {
+  sessionID: string
+  sdk: { url: string; directory: string }
+  platform: unknown
+  auth?: { url?: string; username?: string; password?: string }
+}
+
+/**
+ * Connection objects are rebuilt when the server list updates. Treat scopes
+ * with the same session, server, directory and credentials as one scope so the
+ * list request is not canceled and re-sent for the same session.
+ */
+export function sameBackgroundShellScope(a: ShellScope | undefined, b: ShellScope | undefined) {
+  if (a === b) return true
+  if (!a || !b) return false
+  const same =
+    a.sessionID === b.sessionID &&
+    a.sdk.url === b.sdk.url &&
+    a.sdk.directory === b.sdk.directory &&
+    a.platform === b.platform &&
+    a.auth?.url === b.auth?.url &&
+    a.auth?.username === b.auth?.username &&
+    a.auth?.password === b.auth?.password
+  if (!same) console.debug(`[background-shell] scope changed session=${a.sessionID}->${b.sessionID}`)
+  return same
+}
+
 type RefreshReason = "visible" | "focus" | "poll" | "event" | "manual" | "stop"
 
 export function createBackgroundShellRefresh<T>(options: {

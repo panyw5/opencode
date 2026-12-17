@@ -11,6 +11,7 @@ import { useSpring } from "@opencode-ai/ui/motion-spring"
 import { TextShimmer } from "@opencode-ai/ui/text-shimmer"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { PromptInput } from "@/components/prompt-input"
+import { useSessionViews } from "../timeline/keepalive"
 import { AgentBrandChip } from "@/components/agent-brand-chip"
 import { permissionPerf } from "@/utils/permission-perf"
 import { ProviderIcon } from "@opencode-ai/ui/provider-icon"
@@ -29,7 +30,11 @@ import {
   stopBackgroundShell,
   type BackgroundShellInfo,
 } from "@/pages/session/background-shell-api"
-import { createBackgroundShellRefresh, watchBackgroundShellRefresh } from "./background-shell-refresh"
+import {
+  createBackgroundShellRefresh,
+  sameBackgroundShellScope,
+  watchBackgroundShellRefresh,
+} from "./background-shell-refresh"
 import { SessionPermissionDock } from "@/pages/session/composer/session-permission-dock"
 import { SessionQuestionDock } from "@/pages/session/composer/session-question-dock"
 import { questionKey } from "./session-question-draft"
@@ -190,6 +195,7 @@ function backgroundShellStatusClass(value: string): string {
 
 function SessionBackgroundShellMenu(props: {
   entries: BackgroundShellInfo[]
+  count: number
   loading: boolean
   onRefresh: () => void
   onOpen: (entry: BackgroundShellInfo) => void
@@ -211,8 +217,8 @@ function SessionBackgroundShellMenu(props: {
       >
         <Icon name="console" size="small" class="text-icon-weak" />
         <TextShimmer text="查看背景shell" active={hasRunning()} />
-        <Show when={props.entries.length > 0}>
-          <span class="tabular-nums">({props.entries.length})</span>
+        <Show when={props.count > 0}>
+          <span class="tabular-nums">({props.count})</span>
         </Show>
         <Icon name="chevron-down" size="small" class="text-icon-weak" />
       </DropdownMenu.Trigger>
@@ -845,25 +851,40 @@ export function SessionComposerRegion(props: {
   const showTodoHover = createMemo(
     () => platform.platform === "desktop" && !props.externalSession && props.state.todos().length > 0,
   )
-  const backgroundScope = createMemo(() => {
-    const sessionID = route.params.id
-    if (!sessionID || platform.platform !== "desktop" || platform.remoteMode) return undefined
-    const directory = sdk.directory
-    return {
-      sessionID,
-      sdk: { url: sdk.url, directory },
-      platform,
-      auth: server.currentFor(domainFromDirectory(directory))?.http,
-    }
-  })
+  const backgroundScope = createMemo(
+    () => {
+      const sessionID = route.params.id
+      if (!sessionID || platform.platform !== "desktop" || platform.remoteMode) return undefined
+      const directory = sdk.directory
+      return {
+        sessionID,
+        sdk: { url: sdk.url, directory },
+        platform,
+        auth: server.currentFor(domainFromDirectory(directory))?.http,
+      }
+    },
+    undefined,
+    // Server list updates rebuild connection objects; keep the same-session scope.
+    { equals: sameBackgroundShellScope },
+  )
+  const views = useSessionViews()
   const backgroundList = createMemo(() => {
     const scope = backgroundScope()
     if (!scope) return undefined
-    const [state, setState] = createStore({ entries: [] as BackgroundShellInfo[], loading: false })
+    const [state, setState] = createStore({
+      entries: [] as BackgroundShellInfo[],
+      count: views.shellCount(scope.sdk.directory, scope.sessionID),
+      loading: false,
+    })
     const request = createBackgroundShellRefresh({
       kind: "list",
       load: (signal) => listBackgroundShells({ ...scope, signal }),
-      apply: (entries) => setState("entries", reconcile(entries, { key: "id" })),
+      apply: (entries) => {
+        views.shellCount(scope.sdk.directory, scope.sessionID, entries.length)
+        setState("entries", reconcile(entries, { key: "id" }))
+        setState("count", entries.length)
+      },
+      onError: () => setState("count", state.entries.length),
       onLoading: (loading) => setState("loading", loading),
     })
     onCleanup(request.cancel)
@@ -964,7 +985,7 @@ export function SessionComposerRegion(props: {
     () =>
       !!props.subagentTitle ||
       (childAgentMenu()?.entries.length ?? 0) > 0 ||
-      (backgroundList()?.state.entries.length ?? 0) > 0 ||
+      (backgroundList()?.state.count ?? 0) > 0 ||
       !!visibleSubagentNavigation() ||
       skippedQuestionCount() > 0 ||
       showTodoHover(),
@@ -1157,9 +1178,10 @@ export function SessionComposerRegion(props: {
                 <Show when={childAgentMenu()}>
                   {(menu) => <SessionChildAgentMenu entries={menu().entries} onOpen={menu().onOpen} />}
                 </Show>
-                <Show when={backgroundList()?.state.entries.length ? backgroundList() : undefined} keyed>
+                <Show when={backgroundList()?.state.count ? backgroundList() : undefined} keyed>
                   {(list) => (
                     <SessionBackgroundShellMenu
+                      count={list.state.count}
                       entries={list.state.entries}
                       loading={list.state.loading}
                       onRefresh={refreshBackgroundShells}
