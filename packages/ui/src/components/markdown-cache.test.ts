@@ -70,6 +70,26 @@ describe("Markdown cache integrity", () => {
     expect(cache.size).toBe(2)
     expect(cache.get("comment", "source")).toBeUndefined()
   })
+
+  test("enforces total and per-entry char budgets and clears stale values on oversized writes", () => {
+    const cache = new MarkdownHtmlCache(10, 100, 60)
+    expect(cache.set("a", "h1", "x".repeat(40), { source: "s".repeat(10) })).toBe(true)
+    expect(cache.chars).toBe(50)
+    expect(cache.set("b", "h2", "y".repeat(40), { source: "s".repeat(10) })).toBe(true)
+    expect(cache.size).toBe(2)
+    expect(cache.chars).toBe(100)
+    // Adding a third 50-char entry evicts the oldest ("a") to stay <= 100 chars.
+    expect(cache.set("c", "h3", "z".repeat(40), { source: "s".repeat(10) })).toBe(true)
+    expect(cache.size).toBe(2)
+    expect(cache.chars).toBe(100)
+    expect(cache.get("a", "h1", "s".repeat(10))).toBeUndefined()
+    expect(cache.get("b", "h2", "s".repeat(10))).toBe("y".repeat(40))
+    // Oversized entry (> maxEntryChars=60) is skipped and removes any prior entry for that key.
+    expect(cache.set("b", "h2-big", "w".repeat(60), { source: "s".repeat(10) })).toBe(false)
+    expect(cache.get("b", "h2", "s".repeat(10))).toBeUndefined()
+    expect(cache.size).toBe(1)
+    expect(cache.chars).toBe(50)
+  })
 })
 
 describe("Markdown rendering recovery", () => {

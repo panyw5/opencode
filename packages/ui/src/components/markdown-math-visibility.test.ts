@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import { Marked } from "marked"
 import { parseAnchoredMarkdown, renderMathExpressions } from "../context/marked"
-import { markdownMathVisibilityTargets, observeNearbyMath, prepareMarkdownDom } from "./markdown"
+import {
+  isMathAutoVisibilitySkipped,
+  markdownMathVisibilityTargets,
+  mathCopyButtonPositions,
+  observeNearbyMath,
+  prepareMarkdownDom,
+} from "./markdown"
 
 const display = '<span class="katex-display" data-opencode-math-tex="x"><span class="katex">x</span></span>'
 
@@ -90,5 +96,105 @@ describe("standalone Markdown math visibility", () => {
 
     root.firstElementChild?.remove()
     expect(markdownMathVisibilityTargets(root, 80 * 1024)).toEqual([])
+  })
+
+  test("measures tall visible formulas regardless of TeX line breaks and never forces layout on offscreen auto-visibility math", () => {
+    const root = document.createElement("div")
+    root.innerHTML =
+      '<span class="katex-display" data-opencode-math-tex="\\frac{1}{1+\\frac{1}{1+\\frac{1}{x}}}"><span class="katex">tall</span></span>' +
+      '<span class="katex-display" data-opencode-math-tex="a\\\\b\\\\c\\\\d\\\\e\\\\f"><span class="katex">short</span></span>'
+    prepareMarkdownDom(root)
+    const [tall, short] = Array.from(root.querySelectorAll<HTMLElement>('[data-component="markdown-math"]'))
+
+    let tallReads = 0
+    Object.defineProperty(tall, "offsetHeight", {
+      configurable: true,
+      get() {
+        tallReads++
+        return 210
+      },
+    })
+    let shortReads = 0
+    Object.defineProperty(short, "offsetHeight", {
+      configurable: true,
+      get() {
+        shortReads++
+        return 110
+      },
+    })
+
+    // Visible (not under data-markdown-math-visibility="auto"): uses actual height, not \\ count.
+    expect(isMathAutoVisibilitySkipped(tall)).toBe(false)
+    expect(mathCopyButtonPositions(tall)).toEqual(["top", "bottom"])
+    expect(tallReads).toBe(1)
+    expect(mathCopyButtonPositions(short)).toEqual(["top"])
+    expect(shortReads).toBe(1)
+
+    // Offscreen under data-markdown-math-visibility="auto" without boolean data-math-nearby:
+    // must NOT read offsetHeight at all.
+    root.dataset.markdownMathVisibility = "auto"
+    expect(isMathAutoVisibilitySkipped(tall)).toBe(true)
+    expect(mathCopyButtonPositions(tall)).toEqual(["top"])
+    expect(tallReads).toBe(1)
+
+    // Marked nearby via toggleAttribute("data-math-nearby", true) -> boolean empty attribute "".
+    tall.toggleAttribute("data-math-nearby", true)
+    expect(isMathAutoVisibilitySkipped(tall)).toBe(false)
+    expect(mathCopyButtonPositions(tall)).toEqual(["top", "bottom"])
+    expect(tallReads).toBe(2)
+  })
+
+  test("notifies onNearby only when formulas newly enter the nearby window while active", () => {
+    const original = globalThis.IntersectionObserver
+    let notify!: IntersectionObserverCallback
+    const observed: Element[] = []
+    globalThis.IntersectionObserver = class {
+      constructor(callback: IntersectionObserverCallback) {
+        notify = callback
+      }
+      observe(node: Element) {
+        observed.push(node)
+      }
+      disconnect() {}
+    } as unknown as typeof IntersectionObserver
+    try {
+      const root = document.createElement("div")
+      root.innerHTML = display.repeat(12)
+      prepareMarkdownDom(root)
+      let active = true
+      const enteredBatches: HTMLElement[][] = []
+      const targets = markdownMathVisibilityTargets(root, 80_000)
+      const release = observeNearbyMath(
+        root,
+        targets,
+        () => active,
+        (entered) => enteredBatches.push(entered),
+      )
+      const first = targets[0].parentElement!
+      const second = targets[1].parentElement!
+      notify(
+        [{ target: first, isIntersecting: true } as unknown as IntersectionObserverEntry],
+        {} as IntersectionObserver,
+      )
+      // Repeated intersection for already-nearby element should not re-notify.
+      notify(
+        [{ target: first, isIntersecting: true } as unknown as IntersectionObserverEntry],
+        {} as IntersectionObserver,
+      )
+      active = false
+      notify(
+        [{ target: second, isIntersecting: true } as unknown as IntersectionObserverEntry],
+        {} as IntersectionObserver,
+      )
+      active = true
+      notify(
+        [{ target: second, isIntersecting: true } as unknown as IntersectionObserverEntry],
+        {} as IntersectionObserver,
+      )
+      expect(enteredBatches).toEqual([[first], [second]])
+      release()
+    } finally {
+      globalThis.IntersectionObserver = original
+    }
   })
 })

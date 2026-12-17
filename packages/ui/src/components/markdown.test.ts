@@ -2,15 +2,24 @@ import { describe, expect, test } from "bun:test"
 import { Marked } from "marked"
 import { parseMarkdown as parseNativeMarkdown } from "../../../desktop/src/main/markdown"
 import {
+  MARKDOWN_DOM_STASH_LIMIT,
+  MARKDOWN_DOM_STASH_MAX_ENTRY_HTML,
+  MARKDOWN_DOM_STASH_MAX_ENTRY_NODES,
+  MARKDOWN_DOM_STASH_MAX_TOTAL_HTML,
+  MARKDOWN_DOM_STASH_MAX_TOTAL_NODES,
   applyLineAnnotations,
   beginMarkdownDomUpdate,
+  clearMarkdownDomStash,
   initialMarkdownEager,
   initialMarkdownMathSeen,
   markdownCacheMode,
+  markdownDomStashStats,
   markdownFileLink,
   prepareMarkdownSource,
+  putMarkdownDomStash,
   shouldShowMarkdownCodeTopCopy,
   shouldShowMarkdownMathBottomCopy,
+  takeMarkdownDomStash,
   upgradeStreamingMath,
 } from "./markdown"
 import {
@@ -818,5 +827,57 @@ describe("markdown code language", () => {
 
   test("falls back unsupported code languages to text", () => {
     expect(normalizeCodeLanguage("not-a-language")).toBe("text")
+  })
+})
+
+describe("markdown DOM stash memory limits", () => {
+  const makeFragment = (label: string) => {
+    const frag = document.createDocumentFragment()
+    const p = document.createElement("p")
+    p.textContent = label
+    frag.appendChild(p)
+    return frag
+  }
+
+  test("rejects oversized HTML or node entries and bounds total HTML, node count, and entry count", () => {
+    clearMarkdownDomStash()
+    try {
+      const mediumHtml = "a".repeat(64 * 1024)
+      const hugeHtml = "b".repeat(MARKDOWN_DOM_STASH_MAX_ENTRY_HTML + 1)
+
+      expect(putMarkdownDomStash("too-big-html", { html: hugeHtml, fileLinks: true, fragment: makeFragment("big"), nodes: 10 })).toBe(false)
+      expect(
+        putMarkdownDomStash("too-many-nodes", {
+          html: mediumHtml,
+          fileLinks: true,
+          fragment: makeFragment("nodes"),
+          nodes: MARKDOWN_DOM_STASH_MAX_ENTRY_NODES + 1,
+        }),
+      ).toBe(false)
+      expect(markdownDomStashStats()).toEqual({ size: 0, chars: 0, nodes: 0 })
+
+      // Total HTML budget evicts oldest entries.
+      const chunkHtml = "c".repeat(400 * 1024)
+      for (let i = 0; i < 8; i++) {
+        expect(putMarkdownDomStash(`html-${i}`, { html: chunkHtml, fileLinks: true, fragment: makeFragment(`h${i}`), nodes: 100 })).toBe(true)
+      }
+      const afterHtml = markdownDomStashStats()
+      expect(afterHtml.chars).toBeLessThanOrEqual(MARKDOWN_DOM_STASH_MAX_TOTAL_HTML)
+      expect(afterHtml.size).toBeLessThanOrEqual(MARKDOWN_DOM_STASH_LIMIT)
+      expect(takeMarkdownDomStash("html-0", chunkHtml, true)).toBeUndefined()
+      expect(takeMarkdownDomStash("html-7", chunkHtml, true)).toBeDefined()
+
+      clearMarkdownDomStash()
+      // Total detached node budget evicts oldest entries.
+      for (let i = 0; i < 6; i++) {
+        expect(putMarkdownDomStash(`nodes-${i}`, { html: mediumHtml, fileLinks: true, fragment: makeFragment(`n${i}`), nodes: 3_500 })).toBe(true)
+      }
+      const afterNodes = markdownDomStashStats()
+      expect(afterNodes.nodes).toBeLessThanOrEqual(MARKDOWN_DOM_STASH_MAX_TOTAL_NODES)
+      expect(takeMarkdownDomStash("nodes-0", mediumHtml, true)).toBeUndefined()
+      expect(takeMarkdownDomStash("nodes-5", mediumHtml, true)).toBeDefined()
+    } finally {
+      clearMarkdownDomStash()
+    }
   })
 })

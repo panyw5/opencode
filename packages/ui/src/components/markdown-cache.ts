@@ -1,8 +1,12 @@
 import { checksum } from "@opencode-ai/core/util/encode"
 
-type Entry = Readonly<{ hash: string; source: string; html: string; htmlHash: string }>
+type Entry = Readonly<{ hash: string; source: string; html: string; htmlHash: string; chars: number }>
 const rendererScopes = new WeakMap<object, number>()
 let rendererSequence = 0
+
+export const MARKDOWN_HTML_CACHE_DEFAULT_LIMIT = 600
+export const MARKDOWN_HTML_CACHE_DEFAULT_MAX_CHARS = 16 * 1024 * 1024
+export const MARKDOWN_HTML_CACHE_DEFAULT_MAX_ENTRY_CHARS = 4 * 1024 * 1024
 
 export function markdownRendererScope(renderer: object) {
   const hit = rendererScopes.get(renderer)
@@ -15,10 +19,30 @@ export function markdownRendererScope(renderer: object) {
 export class MarkdownHtmlCache {
   protected entries = new Map<string, Entry>()
   private verified = new WeakSet<Entry>()
-  private latest = new Map<string, { source: string; ticket: number }>()
+  private latest = new Map<string, { source: string; ticket: number; chars: number }>()
   private inflight = new Map<string, Promise<unknown>>()
   private sequence = 0
-  constructor(private limit = 200) {}
+  private totalChars = 0
+  private totalLatestChars = 0
+  constructor(
+    private limit = MARKDOWN_HTML_CACHE_DEFAULT_LIMIT,
+    private maxChars = MARKDOWN_HTML_CACHE_DEFAULT_MAX_CHARS,
+    private maxEntryChars = MARKDOWN_HTML_CACHE_DEFAULT_MAX_ENTRY_CHARS,
+  ) {}
+
+  private deleteEntry(key: string) {
+    const existing = this.entries.get(key)
+    if (!existing) return
+    this.entries.delete(key)
+    this.totalChars = Math.max(0, this.totalChars - existing.chars)
+  }
+
+  private deleteLatest(key: string) {
+    const existing = this.latest.get(key)
+    if (!existing) return
+    this.latest.delete(key)
+    this.totalLatestChars = Math.max(0, this.totalLatestChars - existing.chars)
+  }
 
   // Registers an in-flight render for `key` so a component mounting mid-render
   // can join it instead of painting a raw-text fallback first.
@@ -35,12 +59,14 @@ export class MarkdownHtmlCache {
 
   begin(key: string, hash: string, source = hash) {
     const ticket = ++this.sequence
-    this.latest.delete(key)
-    this.latest.set(key, { source, ticket })
-    while (this.latest.size > this.limit) {
+    this.deleteLatest(key)
+    const chars = source.length
+    this.latest.set(key, { source, ticket, chars })
+    this.totalLatestChars += chars
+    while (this.latest.size > this.limit || (this.latest.size > 1 && this.totalLatestChars > this.maxChars)) {
       const oldest = this.latest.keys().next().value
       if (oldest === undefined) break
-      this.latest.delete(oldest)
+      this.deleteLatest(oldest)
     }
     return ticket
   }
@@ -65,7 +91,7 @@ export class MarkdownHtmlCache {
       entry.source !== source ||
       !this.integrity(entry)
     ) {
-      this.entries.delete(key)
+      this.deleteEntry(key)
       console.debug(`[markdown-cache] discard key=${key} reason=integrity-or-source`)
       return
     }
@@ -107,18 +133,29 @@ export class MarkdownHtmlCache {
     } else {
       this.begin(key, hash, source)
     }
-    this.entries.delete(key)
-    this.entries.set(key, Object.freeze({ hash, source, html, htmlHash: checksum(html) ?? "empty" }))
-    while (this.entries.size > this.limit) {
+    const chars = source.length + html.length
+    if (chars > this.maxEntryChars || chars > this.maxChars) {
+      this.deleteEntry(key)
+      console.debug(`[markdown-cache] skip key=${key} reason=size-budget chars=${chars}`)
+      return false
+    }
+    this.deleteEntry(key)
+    this.entries.set(key, Object.freeze({ hash, source, html, htmlHash: checksum(html) ?? "empty", chars }))
+    this.totalChars += chars
+    while (this.entries.size > this.limit || this.totalChars > this.maxChars) {
       const oldest = this.entries.keys().next().value
       if (oldest === undefined) break
-      this.entries.delete(oldest)
+      this.deleteEntry(oldest)
     }
     return true
   }
 
   get size() {
     return this.entries.size
+  }
+
+  get chars() {
+    return this.totalChars
   }
 }
 

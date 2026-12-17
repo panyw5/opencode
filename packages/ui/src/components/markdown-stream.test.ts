@@ -146,4 +146,82 @@ describe("renderStreaming", () => {
     expect(seen).toHaveLength(2)
     expect(seen[1]).not.toContain("[a]:")
   })
+
+  test("incremental streaming matches stateless rendering across fences, math, refs, and blank lines", async () => {
+    const doc = [
+      "",
+      "Intro with [docs][1] and an unclosed `tick",
+      "",
+      "Paragraph after unclosed tick with $$x < y$$ inline-like display.",
+      "",
+      "```ts",
+      "const a = 1",
+      "",
+      "[fake]: https://fake.test",
+      "const b = 2",
+      "```",
+      "",
+      "$$",
+      "\\begin{aligned}",
+      "a &< b \\\\",
+      "",
+      "c &= d",
+      "\\end{aligned}",
+      "$$",
+      "",
+      "[1]: https://example.com",
+      "",
+      "Trailing **bold** and [docs][1]",
+    ].join("\n")
+
+    const renderStub = (src: string) => `<chunk>${src}</chunk>`
+    let state: Awaited<ReturnType<typeof renderStreaming>>["state"] | undefined
+    for (let len = 1; len <= doc.length; len += 3) {
+      const slice = doc.slice(0, len)
+      const incremental = await renderStreaming(slice, state, renderStub)
+      const fresh = await renderStreaming(slice, undefined, renderStub)
+      expect(incremental.html).toBe(fresh.html)
+      expect(incremental.state.inputs).toEqual(fresh.state.inputs)
+      expect(incremental.state.htmls).toEqual(fresh.state.htmls)
+      state = incremental.state
+    }
+    const finalInc = await renderStreaming(doc, state, renderStub)
+    const finalFresh = await renderStreaming(doc, undefined, renderStub)
+    expect(finalInc.html).toBe(finalFresh.html)
+    expect(finalInc.state.inputs).toEqual(finalFresh.state.inputs)
+  })
+
+  test("522KB streaming simulation re-renders only the changing tail chunk", async () => {
+    const block =
+      "## Section Heading\n\nParagraph with **bold** text, `inline_code`, and math $a_i < b_j$ for realistic density. " +
+      "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.\n\n" +
+      "```ts\nexport function compute(x: number) {\n  return x * x + 1\n}\n```\n\n" +
+      "$$\n\\sum_{k=1}^{n} \\frac{k^2}{n^3} = \\frac{1}{3}\n$$\n\n"
+    const repeats = Math.ceil((522 * 1024) / block.length)
+    const base = block.repeat(repeats)
+    expect(base.length).toBeGreaterThanOrEqual(522 * 1024)
+
+    let calls = 0
+    const renderStub = (src: string) => {
+      calls++
+      return `<p>${src.length}</p>`
+    }
+
+    const warm = await renderStreaming(`${base}Tail start`, undefined, renderStub)
+    const initialCalls = calls
+    expect(initialCalls).toBeGreaterThan(100)
+
+    let state = warm.state
+    const started = performance.now()
+    for (let step = 1; step <= 10; step++) {
+      calls = 0
+      const out = await renderStreaming(`${base}Tail start${" plus token".repeat(step)}`, state, renderStub)
+      expect(calls).toBe(1)
+      expect(out.state.htmls.length).toBe(state.htmls.length)
+      expect(out.state.htmls[0]).toBe(warm.state.htmls[0])
+      state = out.state
+    }
+    const elapsed = performance.now() - started
+    expect(elapsed).toBeLessThan(250)
+  })
 })

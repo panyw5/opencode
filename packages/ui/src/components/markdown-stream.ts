@@ -129,12 +129,21 @@ export type StreamingSplit = {
  * loose list split in two renders as two lists while streaming and merges back
  * in the final non-streaming render.
  */
-export function splitStreaming(text: string): StreamingSplit {
+type DetailedStreamingSplit = StreamingSplit & {
+  stableEnd: number
+  stableChunkCount: number
+  stableDefCount: number
+}
+
+function splitStreamingDetailed(text: string): DetailedStreamingSplit {
   const chunks: string[] = []
   const defs: string[] = []
   const state: BlockScan = { math: false, codeSpan: 0, fenceChar: "", fenceSize: 0 }
   let start = 0
   let line = 0
+  let stableEnd = 0
+  let stableChunkCount = 0
+  let stableDefCount = 0
   while (line <= text.length) {
     const nl = text.indexOf("\n", line)
     const end = nl < 0 ? text.length : nl
@@ -146,9 +155,18 @@ export function splitStreaming(text: string): StreamingSplit {
     // lines attach to whatever precedes them so whitespace-only chunks are
     // never emitted.
     if (!state.fenceChar && !state.math && /^[ \t]*\r?$/.test(slice)) {
+      // Inline code spans cannot cross blank lines in CommonMark.
+      state.codeSpan = 0
       const next = nl < 0 ? end : nl + 1
       if (/\S/.test(text.slice(start, end))) chunks.push(text.slice(start, next))
       start = next
+      // Only a real newline-terminated blank line (not EOF) guarantees the
+      // preceding chunks cannot merge with subsequent streamed text.
+      if (nl >= 0) {
+        stableEnd = next
+        stableChunkCount = chunks.length
+        stableDefCount = defs.length
+      }
     } else {
       scanLine(slice, state)
     }
@@ -159,7 +177,15 @@ export function splitStreaming(text: string): StreamingSplit {
     chunks,
     live: state.fenceChar ? "fence" : state.math ? "math" : "text",
     defs,
+    stableEnd,
+    stableChunkCount,
+    stableDefCount,
   }
+}
+
+export function splitStreaming(text: string): StreamingSplit {
+  const { chunks, live, defs } = splitStreamingDetailed(text)
+  return { chunks, live, defs }
 }
 
 export type StreamRenderState = {
@@ -167,6 +193,15 @@ export type StreamRenderState = {
   inputs: string[]
   /** Sanitized html per chunk. */
   htmls: string[]
+  /** Internal incremental scan/heal checkpoint for append-heavy streams. */
+  chunks?: string[]
+  trimmed?: string[]
+  healed?: boolean[]
+  prefix?: string
+  stableEnd?: number
+  stableText?: string
+  stableChunks?: string[]
+  stableDefs?: string[]
 }
 
 function isDefChunk(src: string) {
@@ -204,20 +239,101 @@ export async function renderStreaming(
   state: StreamRenderState | undefined,
   render: (src: string) => string | Promise<string>,
 ): Promise<{ html: string; state: StreamRenderState }> {
-  const { chunks, live, defs } = splitStreaming(text)
+  let chunks: string[]
+  let live: StreamTail
+  let defs: string[]
+  let stableEnd: number
+  let stableText: string
+  let stableChunks: string[]
+  let stableDefs: string[]
+
+  const canReuseSplit =
+    !!state &&
+    state.stableEnd !== undefined &&
+    state.stableEnd > 0 &&
+    state.stableText !== undefined &&
+    state.stableChunks !== undefined &&
+    state.stableDefs !== undefined &&
+    text.length >= state.stableEnd &&
+    text.startsWith(state.stableText)
+
+  if (canReuseSplit) {
+    const tail = splitStreamingDetailed(text.slice(state.stableEnd!))
+    chunks = state.stableChunks!.concat(tail.chunks)
+    defs = state.stableDefs!.concat(tail.defs)
+    live = tail.live
+    if (tail.stableEnd > 0) {
+      stableEnd = state.stableEnd! + tail.stableEnd
+      stableText = text.slice(0, stableEnd)
+      stableChunks = state.stableChunks!.concat(tail.chunks.slice(0, tail.stableChunkCount))
+      stableDefs = state.stableDefs!.concat(tail.defs.slice(0, tail.stableDefCount))
+    } else {
+      stableEnd = state.stableEnd!
+      stableText = state.stableText!
+      stableChunks = state.stableChunks!
+      stableDefs = state.stableDefs!
+    }
+  } else {
+    const full = splitStreamingDetailed(text)
+    chunks = full.chunks
+    live = full.live
+    defs = full.defs
+    stableEnd = full.stableEnd
+    stableText = stableEnd > 0 ? text.slice(0, stableEnd) : ""
+    stableChunks = full.chunks.slice(0, full.stableChunkCount)
+    stableDefs = full.defs.slice(0, full.stableDefCount)
+  }
+
   if (!chunks.length) return { html: "", state: { inputs: [], htmls: [] } }
 
   const prefix = defs.length ? `${defs.join("\n")}\n\n` : ""
+  const samePrefix = state?.prefix === prefix
+  const inputs: string[] = new Array(chunks.length)
+  const trimmedList: string[] = new Array(chunks.length)
+  const healedList: boolean[] = new Array(chunks.length)
 
-  const inputs = chunks.map((src, i) => {
-    if (isDefChunk(src)) return `${DEF_INPUT}${src}`
+  for (let i = 0; i < chunks.length; i++) {
+    const src = chunks[i]!
+    const needHeal = !(i === chunks.length - 1 && live !== "text")
+    healedList[i] = needHeal
+    if (
+      samePrefix &&
+      state?.chunks &&
+      state.trimmed &&
+      state.healed &&
+      state.chunks[i] === src &&
+      state.healed[i] === needHeal &&
+      state.inputs[i] !== undefined
+    ) {
+      inputs[i] = state.inputs[i]!
+      trimmedList[i] = state.trimmed[i]!
+      continue
+    }
+    if (isDefChunk(src)) {
+      trimmedList[i] = ""
+      inputs[i] = `${DEF_INPUT}${src}`
+      continue
+    }
     // Trim trailing blank lines: they only appear once a block completes, and
     // dropping them keeps a finished chunk's parse input identical to what it
     // was while the block was still growing.
     const trimmed = src.trimEnd()
-    const healed = i === chunks.length - 1 && live !== "text" ? trimmed : heal(trimmed)
-    return prefix + healed
-  })
+    trimmedList[i] = trimmed
+    if (
+      samePrefix &&
+      state?.trimmed &&
+      state.healed &&
+      state.trimmed[i] === trimmed &&
+      state.healed[i] === needHeal &&
+      state.inputs[i] !== undefined &&
+      !state.inputs[i]!.startsWith(DEF_INPUT)
+    ) {
+      inputs[i] = state.inputs[i]!
+      continue
+    }
+    const healed = needHeal ? heal(trimmed) : trimmed
+    inputs[i] = prefix + healed
+  }
 
   let common = 0
   while (common < inputs.length && inputs[common] === state?.inputs[common]) common++
@@ -226,5 +342,19 @@ export async function renderStreaming(
     const src = inputs[i]!
     htmls.push(src.startsWith(DEF_INPUT) ? "" : await render(src))
   }
-  return { html: htmls.join(""), state: { inputs, htmls } }
+  return {
+    html: htmls.join(""),
+    state: {
+      inputs,
+      htmls,
+      chunks,
+      trimmed: trimmedList,
+      healed: healedList,
+      prefix,
+      stableEnd,
+      stableText,
+      stableChunks,
+      stableDefs,
+    },
+  }
 }

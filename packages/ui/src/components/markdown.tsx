@@ -160,8 +160,14 @@ export function toggleCodeExpand(wrapper: HTMLElement, button: HTMLButtonElement
   setExpandButtonState(button, labels, expanded)
 }
 
-export function updateCodeCollapse(root: HTMLElement, streaming: boolean, labels: CopyLabels, viewportHeight?: number) {
-  const wrappers = Array.from(root.querySelectorAll<HTMLElement>('[data-component="markdown-code"]'))
+export function updateCodeCollapse(
+  root: HTMLElement,
+  streaming: boolean,
+  labels: CopyLabels,
+  viewportHeight?: number,
+  targets?: HTMLElement[],
+) {
+  const wrappers = targets ?? Array.from(root.querySelectorAll<HTMLElement>('[data-component="markdown-code"]'))
   if (!wrappers.length) return
   // Measure first, mutate second: the first scrollHeight read pays the forced
   // layout once, and interleaved writes below can't re-dirty it. Wrappers in
@@ -470,8 +476,33 @@ export function shouldShowMarkdownMathBottomCopy(height: number): boolean {
   return height >= mathBottomCopyMinHeight
 }
 
-function mathCopyButtonPositions(wrapper: HTMLElement): CopyButtonPosition[] {
+export function isMathAutoVisibilitySkipped(wrapper: HTMLElement): boolean {
+  if (wrapper.parentElement?.dataset.markdownMathVisibility === "auto" && !wrapper.hasAttribute("data-math-nearby")) {
+    return true
+  }
+  if (wrapper.style.contentVisibility === "auto") return true
+  const viewport = wrapper.querySelector<HTMLElement>(":scope > [data-slot='markdown-math-viewport']")
+  return viewport?.style.contentVisibility === "auto"
+}
+
+export function mathCopyButtonPositions(wrapper: HTMLElement): CopyButtonPosition[] {
+  // Never read `wrapper.offsetHeight` on an offscreen `content-visibility: auto`
+  // math block, which would force synchronous layout of the skipped KaTeX subtree.
+  // Visible and nearby formulas are measured directly; offscreen formulas are
+  // re-checked once IntersectionObserver marks them `data-math-nearby`.
+  if (isMathAutoVisibilitySkipped(wrapper)) return mathCopyButtonTopPositions
   return shouldShowMarkdownMathBottomCopy(wrapper.offsetHeight) ? copyButtonPositions : mathCopyButtonTopPositions
+}
+
+function updateMathCopyButtonsForWrappers(wrappers: HTMLElement[], labels: CopyLabels) {
+  const measured: { wrapper: HTMLElement; positions: CopyButtonPosition[] }[] = []
+  for (const wrapper of wrappers) {
+    if (!wrapper.isConnected || isMathAutoVisibilitySkipped(wrapper)) continue
+    measured.push({ wrapper, positions: mathCopyButtonPositions(wrapper) })
+  }
+  for (const { wrapper, positions } of measured) {
+    ensureCopyButtons(wrapper, labels, positions)
+  }
 }
 
 function createCopyButton(labels: CopyLabels, position: CopyButtonPosition) {
@@ -570,6 +601,77 @@ export function prepareMarkdownDom(root: HTMLElement, options: { fileLinks?: boo
   wrapMarkdownBlocks(root)
   if (options.fileLinks !== false) markMarkdownFileLinks(root)
   markCodeLinks(root)
+}
+
+const MARKDOWN_DOM_STASH_MIN_HTML = 32 * 1024
+export const MARKDOWN_DOM_STASH_MAX_ENTRY_HTML = 512 * 1024
+export const MARKDOWN_DOM_STASH_MAX_TOTAL_HTML = 2 * 1024 * 1024
+export const MARKDOWN_DOM_STASH_MAX_ENTRY_NODES = 6_000
+export const MARKDOWN_DOM_STASH_MAX_TOTAL_NODES = 12_000
+export const MARKDOWN_DOM_STASH_LIMIT = 8
+type DomStashEntry = { html: string; fileLinks: boolean; fragment: DocumentFragment; chars: number; nodes: number }
+const markdownDomStash = new Map<string, DomStashEntry>()
+let markdownDomStashChars = 0
+let markdownDomStashNodes = 0
+
+function deleteMarkdownDomStash(slotKey: string) {
+  const existing = markdownDomStash.get(slotKey)
+  if (!existing) return
+  markdownDomStash.delete(slotKey)
+  markdownDomStashChars = Math.max(0, markdownDomStashChars - existing.chars)
+  markdownDomStashNodes = Math.max(0, markdownDomStashNodes - existing.nodes)
+}
+
+export function putMarkdownDomStash(
+  slotKey: string,
+  entry: { html: string; fileLinks: boolean; fragment: DocumentFragment; nodes?: number },
+): boolean {
+  const chars = entry.html.length
+  const nodes = entry.nodes ?? entry.fragment.querySelectorAll("*").length
+  if (
+    chars < MARKDOWN_DOM_STASH_MIN_HTML ||
+    chars > MARKDOWN_DOM_STASH_MAX_ENTRY_HTML ||
+    nodes > MARKDOWN_DOM_STASH_MAX_ENTRY_NODES
+  ) {
+    deleteMarkdownDomStash(slotKey)
+    return false
+  }
+  deleteMarkdownDomStash(slotKey)
+  markdownDomStash.set(slotKey, { html: entry.html, fileLinks: entry.fileLinks, fragment: entry.fragment, chars, nodes })
+  markdownDomStashChars += chars
+  markdownDomStashNodes += nodes
+  while (
+    markdownDomStash.size > MARKDOWN_DOM_STASH_LIMIT ||
+    markdownDomStashChars > MARKDOWN_DOM_STASH_MAX_TOTAL_HTML ||
+    markdownDomStashNodes > MARKDOWN_DOM_STASH_MAX_TOTAL_NODES
+  ) {
+    const oldest = markdownDomStash.keys().next().value
+    if (oldest === undefined) break
+    deleteMarkdownDomStash(oldest)
+  }
+  return true
+}
+
+export function takeMarkdownDomStash(slotKey: string, html: string, fileLinks: boolean): DocumentFragment | undefined {
+  const entry = markdownDomStash.get(slotKey)
+  if (!entry) return
+  deleteMarkdownDomStash(slotKey)
+  if (entry.html !== html || entry.fileLinks !== fileLinks) return
+  return entry.fragment
+}
+
+export function clearMarkdownDomStash() {
+  markdownDomStash.clear()
+  markdownDomStashChars = 0
+  markdownDomStashNodes = 0
+}
+
+export function markdownDomStashStats() {
+  return {
+    size: markdownDomStash.size,
+    chars: markdownDomStashChars,
+    nodes: markdownDomStashNodes,
+  }
 }
 
 function updateMarkdownEnhancements(root: HTMLDivElement, labels: CopyLabels) {
@@ -817,31 +919,30 @@ async function upgradeNode(marked: MarkedApi, node: Element) {
   node.replaceWith(frag)
 }
 
+const NORMALIZE_TRIM_WS = /^[\t \u00A0\u200B\u3000]+|[\t \u00A0\u200B\u3000]+$/g
+const NORMALIZE_STRONG = /\*\*([\t \u00A0\u200B\u3000]*)([^\n]*?)([\t \u00A0\u200B\u3000]*)\*\*/g
+const NORMALIZE_UNDERLINE = /__([\t \u00A0\u200B\u3000]*)([^\n]*?)([\t \u00A0\u200B\u3000]*)__/g
+
+function normalizeStrong(m: string, pre: string, body: string, post: string) {
+  if (!pre && !post) return m
+  const trimmed = `${pre}${body}${post}`.replace(NORMALIZE_TRIM_WS, "")
+  if (!trimmed) return m
+  return `**${trimmed}**`
+}
+
+function normalizeUnderline(m: string, pre: string, body: string, post: string) {
+  if (!pre && !post) return m
+  const trimmed = `${pre}${body}${post}`.replace(NORMALIZE_TRIM_WS, "")
+  if (!trimmed) return m
+  return `__${trimmed}__`
+}
+
+function normalizeFix(s: string) {
+  if (!s.includes("**") && !s.includes("__")) return s
+  return s.replace(NORMALIZE_STRONG, normalizeStrong).replace(NORMALIZE_UNDERLINE, normalizeUnderline)
+}
+
 function normalize(text: string) {
-  const ws = /[\t \u00A0\u200B\u3000]/
-
-  const fix = (s: string) => {
-    const strong = (m: string, pre: string, body: string, post: string) => {
-      if (!pre && !post) return m
-      const inner = `${pre}${body}${post}`
-      const trimmed = inner.replace(new RegExp(`^(?:${ws.source})+|(?:${ws.source})+$`, "g"), "")
-      if (!trimmed) return m
-      return `**${trimmed}**`
-    }
-
-    const underline = (m: string, pre: string, body: string, post: string) => {
-      if (!pre && !post) return m
-      const inner = `${pre}${body}${post}`
-      const trimmed = inner.replace(new RegExp(`^(?:${ws.source})+|(?:${ws.source})+$`, "g"), "")
-      if (!trimmed) return m
-      return `__${trimmed}__`
-    }
-
-    return s
-      .replace(/\*\*([\t \u00A0\u200B\u3000]*)([^\n]*?)([\t \u00A0\u200B\u3000]*)\*\*/g, strong)
-      .replace(/__([\t \u00A0\u200B\u3000]*)([^\n]*?)([\t \u00A0\u200B\u3000]*)__/g, underline)
-  }
-
   const fence = (at: number, line: number) => {
     const ch = text[at]
     if (ch !== "`" && ch !== "~") return
@@ -895,10 +996,11 @@ function normalize(text: string) {
       line = i + 1
       continue
     }
+    if (ch !== "`" && ch !== "~") continue
 
     const block = fence(i, line)
     if (block) {
-      out += fix(text.slice(from, block.from))
+      out += normalizeFix(text.slice(from, block.from))
       out += text.slice(block.from, block.to)
       i = block.to - 1
       from = block.to
@@ -908,14 +1010,14 @@ function normalize(text: string) {
 
     const inline = code(i)
     if (inline) {
-      out += fix(text.slice(from, inline.from))
+      out += normalizeFix(text.slice(from, inline.from))
       out += text.slice(inline.from, inline.to)
       i = inline.to - 1
       from = inline.to
     }
   }
 
-  out += fix(text.slice(from))
+  out += normalizeFix(text.slice(from))
   return out
 }
 
@@ -944,14 +1046,27 @@ export function markdownMathVisibilityTargets(root: HTMLElement, htmlLength: num
   return viewports.length >= 12 ? Array.from(viewports) : []
 }
 
-export function observeNearbyMath(root: HTMLElement, targets: HTMLElement[], active: () => boolean) {
+export function observeNearbyMath(
+  root: HTMLElement,
+  targets: HTMLElement[],
+  active: () => boolean,
+  onNearby?: (elements: HTMLElement[]) => void,
+) {
   // Chromium can skip auto-visible formulas for the first paint after a tab
   // returns. Keep the last reading window eager, including during route preview.
   const boxes = targets.map((viewport) => viewport.parentElement!)
   const near = new IntersectionObserver(
     (entries) => {
       if (!active()) return
-      for (const entry of entries) entry.target.toggleAttribute("data-math-nearby", entry.isIntersecting)
+      const entered: HTMLElement[] = []
+      for (const entry of entries) {
+        const wasNearby = entry.target.hasAttribute("data-math-nearby")
+        entry.target.toggleAttribute("data-math-nearby", entry.isIntersecting)
+        if (entry.isIntersecting && !wasNearby && entry.target instanceof HTMLElement) {
+          entered.push(entry.target)
+        }
+      }
+      if (entered.length && onNearby) onNearby(entered)
     },
     { root: view(root), rootMargin: "800px 0px" },
   )
@@ -962,39 +1077,24 @@ export function observeNearbyMath(root: HTMLElement, targets: HTMLElement[], act
   }
 }
 
-function observeMarkdownMathVisibility(root: HTMLElement, htmlLength: number, active: () => boolean) {
-  if (typeof ResizeObserver === "undefined" || typeof IntersectionObserver === "undefined" || typeof CSS === "undefined") return
+function observeMarkdownMathVisibility(
+  root: HTMLElement,
+  htmlLength: number,
+  active: () => boolean,
+  onNearby?: (elements: HTMLElement[]) => void,
+) {
+  if (typeof IntersectionObserver === "undefined" || typeof CSS === "undefined") return
   if (!CSS.supports("content-visibility", "auto") || !CSS.supports("contain-intrinsic-block-size", "auto 0px")) {
     return undefined
   }
   const targets = markdownMathVisibilityTargets(root, htmlLength)
   if (!targets.length) return
-  const pending = new Set(targets)
 
-  const releaseNearby = observeNearbyMath(root, targets, active)
-
-  root.dataset.markdownMathVisibility = "measure"
-  let frame: number | undefined
-  const observer = new ResizeObserver((entries) => {
-    for (const { target, contentRect } of entries) {
-      if (!(target instanceof HTMLElement) || contentRect.width <= 0 || contentRect.height <= 0) continue
-      observer.unobserve(target)
-      pending.delete(target)
-    }
-    if (pending.size || frame !== undefined) return
-    // Changing containment can resize the observed parent timeline row.
-    // Commit after this delivery cycle, before the next layout pass.
-    frame = requestAnimationFrame(() => {
-      frame = undefined
-      root.dataset.markdownMathVisibility = "auto"
-    })
-  })
-  for (const viewport of pending) observer.observe(viewport)
+  const releaseNearby = observeNearbyMath(root, targets, active, onNearby)
+  root.dataset.markdownMathVisibility = "auto"
 
   return () => {
-    observer.disconnect()
     releaseNearby()
-    if (frame !== undefined) cancelAnimationFrame(frame)
     delete root.dataset.markdownMathVisibility
   }
 }
@@ -1127,12 +1227,12 @@ export function Markdown(
     if (mathReady()) return "full"
     return "structure"
   })
-  const normalizedSource = createMemo(() => prepareMarkdownSource(local.text, !!local.streaming))
-  const normalizedHash = createMemo(() => checksum(normalizedSource()))
+  const normalizedSource = createMemo(() => (active() ? prepareMarkdownSource(local.text, !!local.streaming) : ""))
+  const normalizedHash = createMemo(() => (active() && !local.streaming ? checksum(normalizedSource()) : undefined))
   const key = createMemo(() => local.cacheKey ?? (normalizedHash() || `len:${local.text.length}`))
 
   const src = createMemo(() => {
-    if (!ready()) return
+    if (!ready() || !active()) return
     const markdown = local.text
     const normalized = normalizedSource()
     const hash = normalizedHash()
@@ -1175,15 +1275,21 @@ export function Markdown(
   // Keyed by the cache slot so the same component re-used for another message
   // starts over.
   let streamRender: (StreamRenderState & { slot: string; text: string }) | undefined
+  let streamSeq = 0
+  let streamAppliedSeq = 0
+  let committedChunks: { htmls: string[]; nodeCounts: number[]; fileLinks: boolean } | undefined
+  let committedHtml = ""
+  let committedContainer: HTMLDivElement | undefined
+  const [committedVersion, setCommittedVersion] = createSignal(0)
 
   const [html] = createResource(
     src,
-    async (input) => {
+    async (input): Promise<{ html: string; fallback: boolean; chunks?: string[] }> => {
       if (!input) return { html: "", fallback: false }
       if (isServer) return { html: fallback(input.markdown), fallback: false }
 
       const key = input.cacheKey ?? input.key
-      if (key && input.hash) {
+      if (!input.streaming && key && input.hash) {
         const hit = cache.get(key, input.hash, input.normalized)
         if (hit !== undefined) {
           mark("cache-hit", {
@@ -1217,7 +1323,7 @@ export function Markdown(
         if (!live) return { html: "", fallback: false }
       }
 
-      const ticket = key && input.hash ? cache.begin(key, input.hash, input.normalized) : undefined
+      const ticket = !input.streaming && key && input.hash ? cache.begin(key, input.hash, input.normalized) : undefined
       const time = performance.now()
       // Line-annotated rendering requires the local full pipeline (KaTeX-aware
       // tokenization); anything else silently falls back to plain rendering.
@@ -1234,16 +1340,22 @@ export function Markdown(
           `[markdown] render failed key=${input.cacheKey ?? input.key ?? "none"} text=${input.markdown.length} error=${err instanceof Error ? err.message : String(err)}`,
         )
       }
+      let streamChunks: string[] | undefined
       const rendered = await renderMarkdownWithFallback({
         fallback: renderFallback,
         onError: renderFailure,
         render: async () => {
           if (input.streaming && input.mode === "fast") {
             // `input.key` embeds a content hash that changes every frame, so
-            // only `cacheKey` (the part id) is a stable slot identity. Without
-            // one, prefix-compare still keeps the state correct.
-            const slot = input.cacheKey ?? ""
-            if (streamRender?.slot !== slot) streamRender = undefined
+            // only `cacheKey` (the part id) is a stable slot identity. Include
+            // renderer/math/highlight scope when `cacheKey` is omitted so a mode
+            // flip cannot reuse stale chunk HTMLs.
+            const slot = input.cacheKey ?? `${rendererScope}:${input.math}:${input.highlight ?? "full"}`
+            if (streamRender?.slot !== slot) {
+              streamRender = undefined
+              streamAppliedSeq = 0
+            }
+            const seq = ++streamSeq
             const out = await renderStreaming(input.normalized, streamRender, async (src) =>
               sanitize(
                 upgradeStreamingMath(
@@ -1253,13 +1365,16 @@ export function Markdown(
                 ),
               ),
             )
-            // Overlapping fetches race: keep whichever state came from the
-            // longest text so a stale completion can't roll the chunks back.
-            if (!streamRender || input.normalized.length >= streamRender.text.length) {
+            // Overlapping fetches race: keep the newest completed render so a
+            // stale completion cannot roll the chunk state back.
+            if (seq >= streamAppliedSeq) {
+              streamAppliedSeq = seq
               streamRender = { ...out.state, slot, text: input.normalized }
             }
+            streamChunks = out.state.htmls
             return out.html
           }
+          streamRender = undefined
           const parsed =
             input.anchored && input.mode !== "plain"
               ? await marked.parseAnchored(input.normalized, { mode: input.mode, math: input.math })
@@ -1277,6 +1392,7 @@ export function Markdown(
           return upgradeStreamingMath(parsed, input, marked.renderMath)
         },
       })
+      if (!live) return { html: "", fallback: false }
       const safe =
         input.mode === "plain" || (input.streaming && !rendered.fallback) ? rendered.html : sanitize(rendered.html)
       mark("parse", {
@@ -1288,7 +1404,7 @@ export function Markdown(
         html: safe.length,
         took: Math.round(performance.now() - time),
       })
-      if (key && input.hash) {
+      if (!input.streaming && key && input.hash) {
         cache.set(key, input.hash, safe, {
           streaming: input.streaming,
           fallback: rendered.fallback,
@@ -1296,7 +1412,7 @@ export function Markdown(
           source: input.normalized,
         })
       }
-      return { html: safe, fallback: rendered.fallback }
+      return { html: safe, fallback: rendered.fallback, chunks: rendered.fallback ? undefined : streamChunks }
     },
     {
       initialValue: (() => {
@@ -1322,6 +1438,9 @@ export function Markdown(
   let cancelCopySetup: (() => void) | undefined
   let copyCleanup: (() => void) | undefined
   let mathVisibilityCleanup: (() => void) | undefined
+  let nearbyMathFrame: number | undefined
+  const pendingNearbyMath = new Set<HTMLElement>()
+  let measuredNearbyMath = new WeakSet<HTMLElement>()
   let live = true
   let domMathMode: "full" | "defer" | undefined
   let enhancedHtml: string | undefined
@@ -1329,6 +1448,34 @@ export function Markdown(
     key: local.cacheKey ?? "",
     text: local.text.length,
     streaming: !!local.streaming,
+  }
+
+  const cancelNearbyMathMeasure = () => {
+    if (nearbyMathFrame !== undefined) {
+      cancelAnimationFrame(nearbyMathFrame)
+      nearbyMathFrame = undefined
+    }
+    pendingNearbyMath.clear()
+  }
+
+  const scheduleNearbyMathEnhancement = (elements: HTMLElement[]) => {
+    if (!copyCleanup || !enhancedHtml || enhancedHtml !== committedHtml) return
+    for (const element of elements) {
+      if (!measuredNearbyMath.has(element)) pendingNearbyMath.add(element)
+    }
+    if (!pendingNearbyMath.size || nearbyMathFrame !== undefined) return
+    nearbyMathFrame = requestAnimationFrame(() => {
+      nearbyMathFrame = undefined
+      if (!live || !active() || !root()?.isConnected) {
+        pendingNearbyMath.clear()
+        return
+      }
+      const batch = Array.from(pendingNearbyMath).filter((el) => el.isConnected && el.hasAttribute("data-math-nearby"))
+      pendingNearbyMath.clear()
+      if (!batch.length) return
+      for (const el of batch) measuredNearbyMath.add(el)
+      updateMathCopyButtonsForWrappers(batch, untrack(labels))
+    })
   }
 
   createEffect(() => {
@@ -1348,6 +1495,7 @@ export function Markdown(
 
   onCleanup(() => {
     live = false
+    cancelNearbyMathMeasure()
     mathVisibilityCleanup?.()
     if (info.streaming) {
       console.debug(`[markdown] cleanup key=${info.key || "none"} text=${String(info.text)}`)
@@ -1470,32 +1618,63 @@ export function Markdown(
       stage: stage(),
     })
 
+    if (committedContainer !== container) {
+      committedContainer = container
+      committedHtml = ""
+      committedChunks = undefined
+    }
+
     const isStreaming = local.streaming
+    if (!isStreaming) committedChunks = undefined
     const resetMathVisibility = () => {
+      cancelNearbyMathMeasure()
       mathVisibilityCleanup?.()
       mathVisibilityCleanup = undefined
     }
     const updateMathVisibility = () => {
       if (!content || isStreaming || local.plain || html.loading || rendered?.fallback || stage() !== "full") return
-      mathVisibilityCleanup ??= observeMarkdownMathVisibility(container, content.length, active)
+      mathVisibilityCleanup ??= observeMarkdownMathVisibility(
+        container,
+        content.length,
+        active,
+        scheduleNearbyMathEnhancement,
+      )
     }
     if (isStreaming || local.plain) resetMathVisibility()
 
     if (!content) {
+      committedChunks = undefined
+      committedHtml = ""
+      enhancedHtml = undefined
+      cancelCopySetup?.()
+      copyCleanup?.()
+      copyCleanup = undefined
       fade?.clear()
       const afterDomUpdate = container.childNodes.length
         ? beginMarkdownDomUpdate(container, local.onBeforeDomUpdate)
         : undefined
       resetMathVisibility()
       container.innerHTML = ""
-      delete container.dataset.html
       if (!html.loading) container.dataset.markdownRenderedStage = stage()
       else delete container.dataset.markdownRenderedStage
       afterDomUpdate?.()
       return
     }
 
-    if (container.dataset.html === content) {
+    if (committedHtml === content) {
+      if (
+        !isStreaming &&
+        !html.loading &&
+        content.includes("<pre") &&
+        container.querySelector('[data-code-streaming="true"]')
+      ) {
+        const nextLabels = untrack(labels)
+        const frame = requestAnimationFrame(() => {
+          if (!live || !active() || !container.isConnected) return
+          updateCodeCollapse(container, false, nextLabels)
+        })
+        onCleanup(() => cancelAnimationFrame(frame))
+      }
       if (!html.loading) container.dataset.markdownRenderedStage = stage()
       updateMathVisibility()
       return
@@ -1503,7 +1682,7 @@ export function Markdown(
 
     const next = untrack(labels)
     const fileLinks = local.fileLinks !== false
-    const prevHtml = container.dataset.html ?? ""
+    const prevHtml = committedHtml
     const chunked = local.chunked
     const upgrading = !isStreaming && domMathMode === "defer" && src()?.math === "full"
     // Virtualized timelines own their anchors and all viewport corrections.
@@ -1543,9 +1722,21 @@ export function Markdown(
       )
     }
 
-    const done = (mode: string) => {
+    const done = (
+      mode: string,
+      options?: {
+        tailCodeWrappers?: HTMLElement[]
+        tailHasEnhancement?: boolean
+      },
+    ) => {
       const took = performance.now() - time
-      container.dataset.html = content
+      committedHtml = content
+      measuredNearbyMath = new WeakSet()
+      if (mode === "append" && options?.tailHasEnhancement === false && copyCleanup && enhancedHtml === prevHtml) {
+        enhancedHtml = content
+      } else {
+        setCommittedVersion((v) => v + 1)
+      }
       container.dataset.markdownRenderedStage = stage()
       afterDomUpdate?.()
       reveal?.()
@@ -1590,16 +1781,6 @@ export function Markdown(
         took: Math.round(took),
       })
 
-      if (isStreaming) {
-        const fileLinkCount = container.querySelectorAll("a[data-file-link]").length
-        const enhancementCount = container.querySelectorAll(markdownEnhancementSelector).length
-        if (fileLinkCount > 0 || enhancementCount > 0) {
-          console.debug(
-            `[markdown] streaming stable-dom key=${local.cacheKey ?? "none"} mode=${mode} files=${fileLinkCount} enhancements=${enhancementCount} text=${local.text.length}`,
-          )
-        }
-      }
-
       // Layout reads after the DOM write (scroll metrics for the jump
       // diagnostic, height delta for the upgrade compensation) run inside rAF
       // where the browser has already settled layout — reading them here would
@@ -1640,7 +1821,9 @@ export function Markdown(
 
       if (content.includes("<pre")) {
         if (isStreaming) {
-          updateCodeCollapse(container, true, next, before?.client)
+          if (!options?.tailCodeWrappers || options.tailCodeWrappers.length > 0) {
+            updateCodeCollapse(container, true, next, before?.client, options?.tailCodeWrappers)
+          }
         } else {
           const frame = requestAnimationFrame(() => {
             if (!live || !active() || !container.isConnected) return
@@ -1653,6 +1836,91 @@ export function Markdown(
       const m = src()?.math
       domMathMode = m === "full" || m === "defer" ? m : undefined
     }
+
+    // O(tail-chunk) incremental append path: during streaming, renderStreaming
+    // already preserves unchanged leading chunk HTMLs. Parse and append only
+    // the newly added/updated tail chunks instead of re-parsing the full HTML.
+    const incomingChunks = rendered?.chunks
+    if (isStreaming && incomingChunks && !local.annotateLines && !local.anchorBlocks) {
+      const committedTotal = committedChunks
+        ? committedChunks.nodeCounts.reduce((acc, n) => acc + n, 0)
+        : -1
+      let common = 0
+      if (
+        committedChunks &&
+        committedChunks.fileLinks === fileLinks &&
+        container.childNodes.length === committedTotal
+      ) {
+        while (
+          common < committedChunks.htmls.length &&
+          common < incomingChunks.length &&
+          committedChunks.htmls[common] === incomingChunks[common]
+        ) {
+          common++
+        }
+      }
+      if (common > 0 && committedChunks) {
+        let keepNodes = 0
+        for (let i = 0; i < common; i++) keepNodes += committedChunks.nodeCounts[i]!
+        beforeDomUpdate()
+        while (container.childNodes.length > keepNodes) {
+          const child = container.lastChild
+          if (!child) break
+          container.removeChild(child)
+        }
+        const nextNodeCounts = committedChunks.nodeCounts.slice(0, common)
+        const tailCodeWrappers: HTMLElement[] = []
+        let tailHasEnhancement = false
+        const temp = document.createElement("div")
+        for (let i = common; i < incomingChunks.length; i++) {
+          const chunkHtml = incomingChunks[i]
+          if (!chunkHtml) {
+            nextNodeCounts.push(0)
+            continue
+          }
+          temp.innerHTML = chunkHtml
+          prepareMarkdownDom(temp, { fileLinks })
+          if (chunkHtml.includes("<pre")) {
+            tailHasEnhancement = true
+            for (const wrapper of temp.querySelectorAll<HTMLElement>('[data-component="markdown-code"]')) {
+              tailCodeWrappers.push(wrapper)
+            }
+          }
+          if (!tailHasEnhancement && chunkHtml.includes("katex-display")) {
+            tailHasEnhancement = true
+          }
+          nextNodeCounts.push(temp.childNodes.length)
+          while (temp.firstChild) container.appendChild(temp.firstChild)
+        }
+        committedChunks = { htmls: incomingChunks.slice(), nodeCounts: nextNodeCounts, fileLinks }
+        done("append", { tailCodeWrappers, tailHasEnhancement })
+        return
+      }
+      // Establish or rebuild the chunk map when replacing an initial instant
+      // fallback, mounting into an empty container, or when chunk 0 changes
+      // (single-paragraph growth, late link-definition arrival, fileLinks toggle).
+      beforeDomUpdate()
+      const nextNodeCounts: number[] = []
+      const fragment = document.createDocumentFragment()
+      const temp = document.createElement("div")
+      for (let i = 0; i < incomingChunks.length; i++) {
+        const chunkHtml = incomingChunks[i]
+        if (!chunkHtml) {
+          nextNodeCounts.push(0)
+          continue
+        }
+        temp.innerHTML = chunkHtml
+        prepareMarkdownDom(temp, { fileLinks })
+        nextNodeCounts.push(temp.childNodes.length)
+        while (temp.firstChild) fragment.appendChild(temp.firstChild)
+      }
+      container.replaceChildren(fragment)
+      committedChunks = { htmls: incomingChunks.slice(), nodeCounts: nextNodeCounts, fileLinks }
+      done("replace")
+      return
+    }
+
+    committedChunks = undefined
 
     // Fast-append path: during streaming, if new HTML starts with the previous HTML,
     // find the common top-level node boundary and only morphdom the tail.
@@ -1699,6 +1967,26 @@ export function Markdown(
       }
     }
 
+    // Fast remount path for heavy cached blocks (e.g. large KaTeX math turns):
+    // reuse the stashed DocumentFragment from unmount instead of re-parsing
+    // hundreds of KB of HTML synchronously during virtualized scroll.
+    if (
+      !isStreaming &&
+      !prevHtml &&
+      container.childNodes.length === 0 &&
+      !local.annotateLines &&
+      !local.anchorBlocks &&
+      content.length >= MARKDOWN_DOM_STASH_MIN_HTML
+    ) {
+      const stashed = takeMarkdownDomStash(local.cacheKey ?? key(), content, fileLinks)
+      if (stashed) {
+        beforeDomUpdate()
+        container.replaceChildren(stashed)
+        done("replace")
+        return
+      }
+    }
+
     // Chunked path prefers a simple replace on first mount to avoid expensive diffing.
     const temp = document.createElement("div")
     temp.innerHTML = content
@@ -1720,21 +2008,26 @@ export function Markdown(
 
   createEffect(() => {
     if (!active() || !promoteActive()) return
-    const content = html()?.html
+    committedVersion()
     const container = root()
     const next = labels()
     if (!container) return
     if (isServer) return
-    if (!content || !container.dataset.html) return
+    const content = committedContainer === container ? committedHtml : ""
+    if (!content) return
     if (enhancedHtml === content && labelsEqual(container, next)) return
 
     cancelCopySetup?.()
     const setup = () => {
       if (!live || !active() || !promoteActive() || !container.isConnected) return
+      if (committedContainer !== container || committedHtml !== content) return
       if (copyCleanup) copyCleanup()
       copyCleanup = setupCodeCopy(container, next)
       setLabels(container, next)
       enhancedHtml = content
+      for (const wrapper of container.querySelectorAll<HTMLElement>('[data-component="markdown-math"]')) {
+        if (!isMathAutoVisibilitySkipped(wrapper)) measuredNearbyMath.add(wrapper)
+      }
     }
     if ("requestIdleCallback" in window) {
       const id = window.requestIdleCallback(setup, { timeout: 1_000 })
@@ -1749,6 +2042,32 @@ export function Markdown(
   onCleanup(() => {
     cancelCopySetup?.()
     if (copyCleanup) copyCleanup()
+    if (isServer) return
+    if (untrack(() => local.streaming || local.plain || local.annotateLines || local.anchorBlocks)) return
+    const container = untrack(root)
+    const committed = committedContainer === container ? committedHtml : ""
+    if (
+      !container ||
+      !committed ||
+      committed.length < MARKDOWN_DOM_STASH_MIN_HTML ||
+      committed.length > MARKDOWN_DOM_STASH_MAX_ENTRY_HTML ||
+      !container.childNodes.length
+    ) {
+      return
+    }
+    const nodes = container.getElementsByTagName("*").length
+    if (nodes > MARKDOWN_DOM_STASH_MAX_ENTRY_NODES) return
+    for (const button of container.querySelectorAll('[data-slot="markdown-copy-button"][data-copied]')) {
+      button.removeAttribute("data-copied")
+    }
+    const fragment = document.createDocumentFragment()
+    while (container.firstChild) fragment.appendChild(container.firstChild)
+    putMarkdownDomStash(untrack(() => local.cacheKey ?? key()), {
+      html: committed,
+      fileLinks: untrack(() => local.fileLinks !== false),
+      fragment,
+      nodes,
+    })
   })
 
   return (

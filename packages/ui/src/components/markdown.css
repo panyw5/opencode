@@ -262,7 +262,7 @@
   }
 
   &[data-markdown-math-visibility] > [data-component="markdown-math"] > [data-slot="markdown-math-viewport"] {
-    contain-intrinsic-block-size: auto 0px;
+    contain-intrinsic-block-size: auto 64px;
   }
 
   &[data-markdown-math-visibility="auto"] > [data-component="markdown-math"] {

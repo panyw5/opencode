@@ -651,9 +651,6 @@ function protectDisplayMath(markdown: string, display: RegExp, empty: string, tr
         if (track) track.emitted += 1
       }
       if (track) track.consumed += countNewlines(markdown.slice(lineStart, match.index + match[0].length))
-      console.debug(
-        `[markdown] protect display math indent=${linePrefix.length} quoteDepth=${quoteDepth} source=${math.length} tex=${clean.length}`,
-      )
     } else {
       const verbatim = markdown.slice(from, match.index)
       account(verbatim)
@@ -663,7 +660,6 @@ function protectDisplayMath(markdown: string, display: RegExp, empty: string, tr
         track.emitted += 4
         track.consumed += countNewlines(markdown.slice(match.index, match.index + match[0].length))
       }
-      console.debug(`[markdown] protect display math indent=0 tex=${clean.length}`)
     }
 
     if (track && track.emitted !== track.consumed) {
