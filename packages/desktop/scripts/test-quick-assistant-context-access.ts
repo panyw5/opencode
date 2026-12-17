@@ -309,7 +309,7 @@ try {
       detail: {sessionID: ${JSON.stringify(sourceID)}, path: 'fixture.txt'}
     }))`)
     const viewer = '[data-slot="file-preview-actions-layer"]'
-    const timeline = '[data-slot="timeline-keepalive-slot"][data-active="true"]'
+    const timeline = '[data-slot="timeline-keepalive-slot"][data-slot-active="true"]'
     await rendered(visible(viewer), "file preview mounted")
     await rendered(visible(timeline), "source timeline mounted")
     await cdp.evaluate(`(() => {
@@ -571,7 +571,7 @@ try {
   await cdp.call("Page.navigate", { url: `${url}&web` })
   const mobile = '[data-slot="session-mobile-tabs"]'
   await rendered(`location.search.includes('&web') && ${visible(mobile)}`, "web mobile layout")
-  await rendered(visible('[data-slot="timeline-keepalive-slot"][data-active="true"]'), "web timeline")
+  await rendered(visible('[data-slot="timeline-keepalive-slot"][data-slot-active="true"]'), "web timeline")
   await cdp.evaluate(`document.querySelector('[data-slot="timeline-keepalive-slot"]').dataset.qaOriginal = 'web'`)
   for (const tab of ["changes", "session", "changes", "session"]) {
     await click(`${mobile} [data-value="${tab}"] button`)
