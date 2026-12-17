@@ -105,7 +105,6 @@ export function SessionTabsBar() {
     restoredChannels: {} as Record<string, string | undefined>,
   })
   let tabsViewport: HTMLDivElement | undefined
-  let revealFrame: number | undefined
   const metadataLoads = new Set<string>()
 
   const tabs = createMemo(() => layout.sessionBar.all())
@@ -745,17 +744,29 @@ export function SessionTabsBar() {
     const target = scrollTarget()
     if (!shown() || !target) return
 
-    if (revealFrame !== undefined) cancelAnimationFrame(revealFrame)
-    revealFrame = requestAnimationFrame(() => {
-      revealFrame = undefined
-      tabsViewport
-        ?.querySelector<HTMLElement>('[data-active="true"]')
-        ?.scrollIntoView({ block: "nearest", inline: "nearest" })
+    let observer: IntersectionObserver | undefined
+    const frame = requestAnimationFrame(() => {
+      const viewport = tabsViewport
+      const tab = viewport?.querySelector<HTMLElement>('[data-active="true"]')
+      if (!tab || !viewport) return
+      // Reading geometry in the activation frame forces layout of the entire
+      // conversation. Let the browser report clipping after layout instead.
+      if (typeof IntersectionObserver === "undefined") {
+        tab.scrollIntoView({ block: "nearest", inline: "nearest" })
+        return
+      }
+      observer = new IntersectionObserver(([entry]) => {
+        observer?.disconnect()
+        if (!entry || entry.intersectionRatio >= 1 || !tab.isConnected || tab.dataset.active !== "true") return
+        if (entry.intersectionRect.width + 1 >= entry.boundingClientRect.width) return
+        tab.scrollIntoView({ block: "nearest", inline: "nearest" })
+      }, { root: viewport, threshold: 1 })
+      observer.observe(tab)
     })
-  })
-
-  onCleanup(() => {
-    if (revealFrame !== undefined) cancelAnimationFrame(revealFrame)
+    onCleanup(() => {
+      cancelAnimationFrame(frame)
+      observer?.disconnect()
+    })
   })
 
   const handleDragStart = (event: unknown) => {

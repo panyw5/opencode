@@ -604,7 +604,7 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
 
   const hoverAllowed = createMemo(() => !props.mobile && props.sidebarExpanded())
   const hoverEnabled = createMemo(() => hoverAllowed())
-  const tooltip = createMemo(() => !props.reduced && (props.mobile || !props.sidebarExpanded()))
+  const tooltip = createMemo(() => !props.reduced && props.mobile)
   const jumpIndex = createMemo(() => {
     const nav = props.navList?.()
     const list = nav?.some((item) => item.id === props.session.id && item.directory === props.session.directory)
@@ -1115,7 +1115,7 @@ export const NewSessionItem = (props: {
   const navigate = useNavigate()
   const language = useLanguage()
   const label = language.t("command.session.new")
-  const tooltip = () => props.mobile || !props.sidebarExpanded()
+  const tooltip = () => props.mobile
   const item = (
     <A
       href={`/${props.slug}`}

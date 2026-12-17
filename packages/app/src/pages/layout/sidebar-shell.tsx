@@ -74,6 +74,8 @@ export const SidebarContent = (props: {
   stashLabel: Accessor<string>
   onRestoreEntry: (entry: StashedRailEntry) => void
   onRemoveEntry: (entry: StashedRailEntry) => void
+  panelWidth?: Accessor<number>
+  panelVisible?: Accessor<boolean>
   renderPanel: () => JSX.Element
 }): JSX.Element => {
   const expanded = createMemo(() => !!props.mobile || props.opened())
@@ -489,11 +491,19 @@ export const SidebarContent = (props: {
           // into the main pane.
           "relative z-10 flex-1 flex h-full min-h-0 min-w-0 overflow-hidden arc-sidebar-scope": true,
           "pointer-events-none": !expanded(),
+          "[content-visibility:hidden]": props.panelVisible ? !props.panelVisible() : false,
         }}
         aria-hidden={!expanded()}
       >
         <ScoopJoin class="left-0 z-0" />
-        <div class="relative z-[1] flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <div
+          classList={{
+            "relative z-[1] flex h-full min-h-0 flex-col overflow-hidden": true,
+            "shrink-0": !!props.panelWidth,
+            "min-w-0 flex-1": !props.panelWidth,
+          }}
+          style={props.panelWidth ? { width: `${props.panelWidth()}px` } : undefined}
+        >
           {props.renderPanel()}
         </div>
       </div>

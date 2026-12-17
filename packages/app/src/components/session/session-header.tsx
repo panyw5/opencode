@@ -1,7 +1,7 @@
 import { Button } from "@opencode-ai/ui/button"
 import { Icon } from "@opencode-ai/ui/icon"
 import { Tooltip, TooltipKeybind } from "@opencode-ai/ui/tooltip"
-import { createMemo, Show } from "solid-js"
+import { createMemo, Show, type JSX } from "solid-js"
 import { createMediaQuery } from "@solid-primitives/media"
 import { Portal } from "solid-js/web"
 import { useCommand } from "@/context/command"
@@ -9,16 +9,14 @@ import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { usePlatform } from "@/context/platform"
 import { useServer } from "@/context/server"
-import { useTerminal } from "@/context/terminal"
 import { focusTerminalById } from "@/pages/session/helpers"
 import { browserApi } from "@/pages/session/browser-panel"
 import { useSessionLayout } from "@/pages/session/session-layout"
 import { decode64 } from "@/utils/base64"
-import { StatusPopover } from "@/components/status-popover"
 import { useComponentMountProfile } from "@/utils/component-mount-profile"
 import { SessionPanelMenu } from "./session-panel-menu"
 
-export function SessionHeader() {
+export function SessionHeader(props: { status: JSX.Element; activeTerminal: () => string | undefined }) {
   const layout = useLayout()
   const command = useCommand()
   const server = useServer()
@@ -26,7 +24,6 @@ export function SessionHeader() {
   const tabletWidth = createMediaQuery("(max-width: 1439px)")
   const singlePanel = () => platform.platform === "web" && tabletWidth()
   const language = useLanguage()
-  const terminal = useTerminal()
   const { params, view } = useSessionLayout()
 
   useComponentMountProfile(() => ({
@@ -41,7 +38,7 @@ export function SessionHeader() {
     view().terminal.toggle()
     if (!next) return
 
-    const id = terminal.active()
+    const id = props.activeTerminal()
     if (!id) return
     focusTerminalById(id)
   }
@@ -54,7 +51,7 @@ export function SessionHeader() {
         <Portal mount={mount()}>
           <div class="flex items-center gap-2">
             <Tooltip placement="bottom" value={language.t("status.popover.trigger")}>
-              <StatusPopover />
+              {props.status}
             </Tooltip>
             <div class="flex items-center gap-1">
               <Show when={!platform.remoteMode}>

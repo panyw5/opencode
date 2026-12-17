@@ -117,7 +117,15 @@ export function SessionContextUsage(props: SessionContextUsageProps) {
     return trimmed
   })
 
+  const detailsVisible = createMemo(() => {
+    const v = variant()
+    if (v === "panel") return panel.expanded
+    if (v === "indicator" || v === "capsule") return false
+    return shown()
+  })
+
   const breakdown = createMemo(() => {
+    if (!detailsVisible()) return []
     const c = context()
     if (!c?.input) return []
     return estimateSessionContextBreakdown({

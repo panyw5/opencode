@@ -385,7 +385,8 @@ export default function Layout(props: ParentProps) {
   // underneath them. Hidden only while the quick-assistant panel is closed —
   // an open panel is a fixed-position child of the same container.
   let floatingActions: HTMLDivElement | undefined
-  const floatingGap = createSessionContentGap(() => floatingActions?.parentElement ?? undefined)
+  const [mainEl, setMainEl] = createSignal<HTMLElement>()
+  const floatingGap = createSessionContentGap(mainEl)
   const [floatingWidth, setFloatingWidth] = createSignal(170)
   const [floatingHidden, setFloatingHidden] = createSignal(false)
   const floatingPanelOpen = () =>
@@ -2648,10 +2649,9 @@ export default function Layout(props: ParentProps) {
       return child.session.find((item) => item.id === tab.id)?.parentID
     },
     prepare: prepareSessionTabsTarget,
-    // A retained cross-project view paints with the tab highlight. Project
-    // controls bind after that paint. Same-project activation stays synchronous.
+    // A warm route can commit its timeline and controls in the same paint.
     yieldPaint(target) {
-      if (target.type === "session" && views.status(target.directory, target.id) !== "cold" && !views.preview()) return
+      if (target.type === "session" && views.status(target.directory, target.id) !== "cold") return
       if (typeof requestAnimationFrame !== "function") return Promise.resolve()
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return Promise.resolve()
       const started = performance.now()
@@ -2718,7 +2718,7 @@ export default function Layout(props: ParentProps) {
     scheduleTimeout: (run, ms) => setTimeout(run, ms),
     cancelTimeout: (timer) => clearTimeout(timer),
   })
-  const views = createSessionViews(sessionTabs.pendingTarget)
+  const views = createSessionViews()
   const stopSessionLifecycle = onSessionLifecycle((event) => {
     const tab = {
       directory: event.directory,
@@ -4432,7 +4432,17 @@ export default function Layout(props: ParentProps) {
     merged?: boolean
     headerOnly?: boolean
   }) => {
-    const project = panelProps.project
+    // Only defer the hidden desktop list. Route selection, commands and task
+    // panels always use the live project, even while the list is collapsed.
+    let version = globalSync.version
+    const project = createMemo((last: LocalProject | undefined) => {
+      const changed = version !== globalSync.version
+      version = globalSync.version
+      if (panelProps.mobile || panelProps.headerOnly || sidebarElevated() || layout.sidebar.opened()) {
+        return panelProps.project()
+      }
+      return changed ? undefined : last
+    })
     const merged = createMemo(() => panelProps.mobile || (panelProps.merged ?? layout.sidebar.opened()))
     const empty = createMemo(() => !params.dir && layout.projects.list().length === 0)
     const projectName = createMemo(() => {
@@ -5052,6 +5062,8 @@ export default function Layout(props: ParentProps) {
       stashLabel={() => language.t("sidebar.panels.stashed")}
       onRestoreEntry={restoreStashEntry}
       onRemoveEntry={(entry) => removeStashEntry(entry.id)}
+      panelWidth={!mobile ? panel : undefined}
+      panelVisible={!mobile ? sidebarElevated : undefined}
       renderPanel={() =>
         scheduledPanelActive() && (!mobile || layout.mobileSidebar.opened()) ? (
           <ScheduledTasksPanel
@@ -5350,6 +5362,7 @@ export default function Layout(props: ParentProps) {
                 }}
               >
                 <main
+                  ref={setMainEl}
                   classList={{
                     "size-full overflow-x-hidden flex flex-col items-start contain-strict border-t border-border-weak-base xl:border-l xl:rounded-tl-[12px]": true,
                     "bg-background-base": !onSessionRoute(),
