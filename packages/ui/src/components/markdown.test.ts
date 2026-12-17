@@ -704,7 +704,8 @@ describe("markdown link labels", () => {
 
   for (const [name, parse] of Object.entries(parsers)) {
     test(`${name}: renders emphasis and inline math inside a bibliography link`, async () => {
-      const source = "1. Kaidi 等, [*Classification of 4d $\\mathcal N=2$ SCFTs*](https://arxiv.org/abs/2202.06959)，§3。"
+      const source =
+        "1. Kaidi 等, [*Classification of 4d $\\mathcal N=2$ SCFTs*](https://arxiv.org/abs/2202.06959)，§3。"
       const html = renderMathExpressions(await parse(prepareMarkdown(source)), "html")
 
       expect(html).toContain('href="https://arxiv.org/abs/2202.06959"')
@@ -845,7 +846,14 @@ describe("markdown DOM stash memory limits", () => {
       const mediumHtml = "a".repeat(64 * 1024)
       const hugeHtml = "b".repeat(MARKDOWN_DOM_STASH_MAX_ENTRY_HTML + 1)
 
-      expect(putMarkdownDomStash("too-big-html", { html: hugeHtml, fileLinks: true, fragment: makeFragment("big"), nodes: 10 })).toBe(false)
+      expect(
+        putMarkdownDomStash("too-big-html", {
+          html: hugeHtml,
+          fileLinks: true,
+          fragment: makeFragment("big"),
+          nodes: 10,
+        }),
+      ).toBe(false)
       expect(
         putMarkdownDomStash("too-many-nodes", {
           html: mediumHtml,
@@ -859,7 +867,14 @@ describe("markdown DOM stash memory limits", () => {
       // Total HTML budget evicts oldest entries.
       const chunkHtml = "c".repeat(400 * 1024)
       for (let i = 0; i < 8; i++) {
-        expect(putMarkdownDomStash(`html-${i}`, { html: chunkHtml, fileLinks: true, fragment: makeFragment(`h${i}`), nodes: 100 })).toBe(true)
+        expect(
+          putMarkdownDomStash(`html-${i}`, {
+            html: chunkHtml,
+            fileLinks: true,
+            fragment: makeFragment(`h${i}`),
+            nodes: 100,
+          }),
+        ).toBe(true)
       }
       const afterHtml = markdownDomStashStats()
       expect(afterHtml.chars).toBeLessThanOrEqual(MARKDOWN_DOM_STASH_MAX_TOTAL_HTML)
@@ -870,7 +885,14 @@ describe("markdown DOM stash memory limits", () => {
       clearMarkdownDomStash()
       // Total detached node budget evicts oldest entries.
       for (let i = 0; i < 6; i++) {
-        expect(putMarkdownDomStash(`nodes-${i}`, { html: mediumHtml, fileLinks: true, fragment: makeFragment(`n${i}`), nodes: 3_500 })).toBe(true)
+        expect(
+          putMarkdownDomStash(`nodes-${i}`, {
+            html: mediumHtml,
+            fileLinks: true,
+            fragment: makeFragment(`n${i}`),
+            nodes: 3_500,
+          }),
+        ).toBe(true)
       }
       const afterNodes = markdownDomStashStats()
       expect(afterNodes.nodes).toBeLessThanOrEqual(MARKDOWN_DOM_STASH_MAX_TOTAL_NODES)
@@ -879,5 +901,31 @@ describe("markdown DOM stash memory limits", () => {
     } finally {
       clearMarkdownDomStash()
     }
+  })
+})
+
+describe("inline math failures stay local", () => {
+  test("a stray dollar sign does not pair with a distant one across Chinese prose", () => {
+    const out = prepareMarkdown("标题，$简单推论，示例风格）\n设 Sturm 方程中 $k(x)$ 在端点 $a$ 处")
+    expect(out).toContain("$简单推论，示例风格）")
+    expect(out).toContain('data-opencode-math-tex="k(x)"')
+    expect(out).toContain('data-opencode-math-tex="a"')
+  })
+
+  test("an unpaired double dollar does not swallow inline math after it", () => {
+    const out = prepareMarkdown("开头 $$ 之后的 $x^2$ 仍要渲染")
+    expect(out).toContain("$$ 之后的")
+    expect(out).toContain('data-opencode-math-tex="x^2"')
+  })
+
+  test("Chinese inside a text command is still formula content", () => {
+    const out = prepareMarkdown("条件 $\\text{函数连续}$ 成立")
+    expect(out).toContain('data-opencode-math-tex="&#92;text{函数连续}"')
+  })
+
+  test("an unpaired dollar sign stops at a blank line", () => {
+    const out = prepareMarkdown("段落一 $价格\n\n段落二 $x$ 正常")
+    expect(out).toContain("段落一 $价格")
+    expect(out).toContain('data-opencode-math-tex="x"')
   })
 })

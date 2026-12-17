@@ -843,13 +843,33 @@ function htmlTagEnd(text: string, at: number) {
   }
 }
 
+// Inline math is a short formula inside one paragraph. The search stops at a blank
+// line or after INLINE_MATH_MAX characters, so an unpaired `$` costs a bounded scan
+// and stays a literal dollar sign instead of pairing with a distant one.
+const INLINE_MATH_MAX = 300
+const proseRun = /[\p{Script=Han}\u3000-\u303f\uff00-\uffef]{3,}/u
+const textCommand = /\\(?:text|textrm|mathrm|mbox|operatorname)\{[^{}]*\}/g
+const blankLine = /\n[ \t]*\n/y
+function blankLineAt(text: string, at: number) {
+  if (text[at] !== "\n") return false
+  blankLine.lastIndex = at
+  return blankLine.test(text)
+}
+// A run of Chinese prose means the candidate span is text, not a formula.
+// Chinese inside \text{...} is formula content, so it is ignored.
+function proseIn(math: string) {
+  if (!proseRun.test(math)) return false
+  return proseRun.test(math.replace(textCommand, ""))
+}
 function rawInlineMathEnd(text: string, from: number) {
-  for (let i = from; i < text.length; i++) {
+  const limit = Math.min(text.length, from + INLINE_MATH_MAX)
+  for (let i = from; i < limit; i++) {
     const tag = htmlTagEnd(text, i)
     if (tag !== undefined) {
       i = tag
       continue
     }
+    if (blankLineAt(text, i)) return
     const ch = text[i]
     if (ch !== "$" || escapedDollar(text, i)) continue
     if (text[i + 1] === "$") {
@@ -904,10 +924,9 @@ function protectInlineMath(text: string) {
       continue
     }
     if (ch !== "$" || escapedDollar(text, i)) continue
+    // Display formulas were protected before this pass, so a `$$` left here is unpaired.
     if (text[i + 1] === "$") {
-      const end = text.indexOf("$$", i + 2)
-      if (end === -1) continue
-      i = end + 1
+      i++
       continue
     }
     if (/\s/.test(text[i + 1] ?? "")) continue
@@ -916,7 +935,7 @@ function protectInlineMath(text: string) {
     if (!end) continue
 
     const math = text.slice(i + 1, end)
-    if (!math.trim()) continue
+    if (!math.trim() || proseIn(math)) continue
     out += text.slice(from, i)
     out += mathPlaceholder(math, "inline")
     i = end
