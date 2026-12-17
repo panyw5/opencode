@@ -15,6 +15,9 @@ test("mention menu keeps header chrome and renders colored advisor chips", async
   try {
     const { PromptPopover } = await server.ssrLoadModule(fileURLToPath(new URL("./slash-popover.tsx", import.meta.url)))
     const { renderToString } = await server.ssrLoadModule("solid-js/web")
+    const { default: palette } = await server.ssrLoadModule(
+      fileURLToPath(new URL("../provider-chip.css", import.meta.url)) + "?inline",
+    )
     const props = {
       popover: "at",
       atLoading: true,
@@ -78,28 +81,24 @@ test("mention menu keeps header chrome and renders colored advisor chips", async
       )
       const rows = [...container.querySelectorAll("[data-prompt-popover-list] button")]
       expect(rows).toHaveLength(7)
-      const tones = ["openai", "codex", "claude", "neutral", "deepseek", "neutral"]
-      const backgrounds = [
-        "bg-surface-base",
-        "bg-[#2f8179]",
-        "bg-[#fff0d8]",
-        "bg-surface-secondary",
-        "bg-[#dceaff]",
-        "bg-surface-secondary",
-      ]
-      for (const [index, icon] of ["openai", "openai", "anthropic", "xai", "deepseek", "synthetic"].entries()) {
+      const tones = ["chatgpt", "codex", "claude", "grok", "deepseek", "opencode"]
+      const backgrounds = [null, "bg-[#2f8179]", "bg-[#fff0d8]", null, "bg-[#dceaff]", null]
+      for (const [index, icon] of ["openai", "openai", "anthropic", "grok", "deepseek", "opencode"].entries()) {
         expect(rows[index].getAttribute("data-slot")).toBe("completion-menu-item")
         const chip = rows[index].querySelector('[data-component="provider-chip"]')!
         expect(chip).not.toBeNull()
         expect(chip.getAttribute("data-tone")).toBe(tones[index])
         expect(chip.className).toContain("rounded-full")
-        expect(chip.className).toContain(backgrounds[index])
+        const background = backgrounds[index]
+        if (background) expect(chip.className).toContain(background)
+        else expect(palette).toMatch(new RegExp(`data-tone="${tones[index]}"[^}]+--provider-chip-bg:`))
         expect(chip.textContent).toBe(["gpt-pro", "codex", "claude", "grok", "dsh", "unknown"][index])
-        const svg = rows[index].querySelector('[data-component="provider-icon"]')!
+        const svg = chip.querySelector("svg")!
         expect(svg).not.toBeNull()
-        expect(svg.querySelector("use")?.getAttribute("href")).toEndWith(`#${icon}`)
+        if (icon === "grok") expect(svg.querySelectorAll("path")).toHaveLength(2)
+        else expect(svg.querySelector("use")?.getAttribute("href")).toEndWith(`#${icon}`)
         expect(svg.getAttribute("aria-hidden")).toBe("true")
-        expect(svg.getAttribute("class")).toContain("size-4")
+        expect(svg.getAttribute("class")).toContain(icon === "grok" ? "size-[18px]" : "size-4")
         expect(rows[index].textContent).toContain("prompt.at.badge.consult")
       }
       expect(rows[6].querySelector('[data-component="provider-icon"]')).toBeNull()

@@ -70,7 +70,13 @@ import { dict as enDict } from "@/i18n/en"
 import { usePlatform } from "@/context/platform"
 import { useServer } from "@/context/server"
 import { useSessionLayout } from "@/pages/session/session-layout"
-import { extraAgentByDirectory, extraAgentCapabilities, mainDomain } from "@/pages/layout/extra-agents"
+import {
+  domainFromDirectory,
+  extraAgentByDirectory,
+  extraAgentCapabilities,
+  mainDomain,
+} from "@/pages/layout/extra-agents"
+import { loadProjectConfig } from "@/context/project-config-request"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { createSessionTabs } from "@/pages/session/helpers"
 import { promptEnabled, promptProbe } from "@/testing/prompt"
@@ -112,6 +118,7 @@ import { useComponentMountProfile } from "@/utils/component-mount-profile"
 import { PromptImageAttachments } from "./prompt-input/image-attachments"
 import { PromptDragOverlay } from "./prompt-input/drag-overlay"
 import { promptPlaceholder, promptPlaceholderSuggestions } from "./prompt-input/placeholder"
+import { usePromptSurface } from "./prompt-input/surface"
 import { PromptImagePreview } from "./prompt-input/image-preview"
 import { createPromptPair } from "./prompt-input/autocomplete-pair"
 import { createModelAutocomplete, createAutocompleteSettings } from "./prompt-input/autocomplete-model"
@@ -457,7 +464,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const kw = (...keys: DictKey[]) => (language.locale() === "en" ? undefined : keys.map((k) => enDict[k]).join(" "))
   const platform = usePlatform()
   const server = useServer()
-  const [composerSize, setComposerSize] = createStore({ width: 0 })
+  const surface = usePromptSurface()
+  const [composerSize, setComposerSize] = createStore({ width: surface.width })
   const compactComposer = () => composerControls({ width: composerSize.width }).compact
   let composerElement: HTMLDivElement | undefined
   onMount(() => {
@@ -468,6 +476,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     }
     const observer = new ResizeObserver(([entry]) => {
       if (!entry) return
+      if (entry.contentRect.width > 0) surface.width = entry.contentRect.width
       setComposerSize("width", entry.contentRect.width)
     })
     observer.observe(composerElement)
@@ -713,7 +722,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     popover: null,
     historyIndex: -1,
     savedPrompt: null as PromptHistoryEntry | null,
-    placeholder: Math.floor(Math.random() * placeholderSuggestions().length),
+    placeholder: (surface.suggestion ??= Math.floor(Math.random() * placeholderSuggestions().length)),
     draggingType: null,
     mode: "normal",
     applyingHistory: false,
@@ -834,7 +843,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         setPlaceholderTyping(false)
         return
       }
-      if (!suggest() || compactComposer() || typeof window === "undefined") {
+      if (params.id || !suggest() || compactComposer() || typeof window === "undefined") {
         setAnimatedPlaceholder(next)
         setPlaceholderTyping(false)
         return
@@ -1123,7 +1132,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   createEffect(() => {
     if (!suggest()) return
     const interval = setInterval(() => {
-      setStore("placeholder", (prev) => (prev + 1) % placeholderSuggestions().length)
+      setStore("placeholder", (prev) => (surface.suggestion = (prev + 1) % placeholderSuggestions().length))
     }, 6500)
     onCleanup(() => clearInterval(interval))
   })
@@ -1179,13 +1188,21 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     console.debug(
       `[agent-backend] channel config seed directory=${directory} cached=${String(!!seeded)} acp=${Object.values(seeded?.agent_backends ?? {}).filter((item) => item?.type === "acp").length}`,
     )
-    const refresh = async () => {
+    // Bootstrap and this composer both read GET /config on a project switch;
+    // share the in-flight request for the same connection and project.
+    const scope = untrack(() => ({
+      url: sdk.url,
+      version: globalSDK.forDomain(domainFromDirectory(directory)).version,
+      directory: workspaceKey(directory, sdk.pathContext),
+    }))
+    const refresh = async (event?: Event) => {
       const id = ++request
       const started = performance.now()
-      const config = await client.config
-        .get()
-        .then((result) => result.data)
-        .catch(() => undefined)
+      const config = await loadProjectConfig(
+        scope,
+        () => client.config.get().then((result) => result.data),
+        `composer-${event?.type ?? "mount"}`,
+      ).catch(() => undefined)
       if (cancelled || id !== request) return
       window.clearTimeout(loading)
       setChannelState((state) => ({ pending: false, fresh: state.fresh || !!config, config: config ?? state.config }))
@@ -2718,6 +2735,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const variants = createMemo(() => ["default", ...local.model.variant.list()])
   const trace = dbg()
   const hover = { skipDelayDuration: 0 }
+  surface.bind({
+    get normal() { return store.mode === "normal" },
+    get read() { return read() },
+    get style() { return buttons() },
+    pick, attachMarkdown, expand, toggleRead,
+  })
 
   const variantLabel = createMemo(() => {
     const defaultText = language.t("common.default")
@@ -2958,13 +2981,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
             >
               <div
                 data-slot="prompt-editor-scroll"
-                class="relative max-h-[280px] overflow-y-auto no-scrollbar"
+                class="relative min-h-[96px] max-h-[280px] overflow-y-auto no-scrollbar"
                 ref={(el) => (scrollRef = el)}
                 onScroll={() => setStore("hoveredFile", undefined)}
               >
-                <div
-                  data-component="prompt-input"
-                  ref={(el) => {
+                <surface.Editor
+                  bind={(el) => {
                     editorRef = el
                     mirror.input = false
                     setStore("editor", el)
@@ -2972,17 +2994,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     onCleanup(() => {
                       if (store.editor !== el) return
                       setStore("editor", undefined)
+                      // Late async work owned by the old route must never target
+                      // the editor that now belongs to another project.
+                      editorRef = document.createElement("div")
                       console.debug("[prompt-editor-sync] editor unmounted")
                     })
                     props.ref?.(el)
                   }}
-                  role="textbox"
-                  aria-multiline="true"
                   aria-label={placeholder()}
-                  contenteditable="true"
-                  autocapitalize="off"
-                  autocorrect="off"
-                  spellcheck={false}
                   onPointerOver={(event) => {
                     if (event.pointerType === "touch" || !(event.target instanceof Element)) return
                     const pill = event.target.closest<HTMLElement>('[data-type="file"][data-path]')
@@ -3096,42 +3115,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                       e.currentTarget.value = ""
                     }}
                   />
-                  <TooltipKeybind
-                    {...hover}
-                    placement="top"
-                    title={language.t("prompt.action.attachFile")}
-                    keybind={command.keybind("file.attach")}
-                  >
-                    <Button
-                      data-action="prompt-attach"
-                      type="button"
-                      variant="ghost"
-                      class="size-9 rounded-full p-0"
-                      style={buttons()}
-                      onClick={pick}
-                      disabled={store.mode !== "normal"}
-                      tabIndex={store.mode === "normal" ? undefined : -1}
-                      aria-label={language.t("prompt.action.attachFile")}
-                    >
-                      <Icon name={claudeTheme() ? "plus" : "link"} class="size-5" />
-                    </Button>
-                  </TooltipKeybind>
+                  {surface.attach}
                   <Show when={!compactComposer() && platform.createTempMarkdownAttachment}>
-                    <Tooltip {...hover} placement="top" value={language.t("prompt.action.markdownAttachment")}>
-                      <IconButton
-                        data-action="prompt-markdown-attachment"
-                        type="button"
-                        icon="sticky-note"
-                        iconSize="normal"
-                        variant="ghost"
-                        class="size-9 rounded-full"
-                        style={buttons()}
-                        onClick={attachMarkdown}
-                        disabled={store.mode !== "normal"}
-                        tabIndex={store.mode === "normal" ? undefined : -1}
-                        aria-label={language.t("prompt.action.markdownAttachment")}
-                      />
-                    </Tooltip>
+                    {surface.markdown}
                   </Show>
                   <Show when={!compactComposer()}>
                     <Tooltip {...hover} placement="top" value={language.t("prompt.action.insertSession")}>
@@ -3150,38 +3136,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     <ProBackgroundToggle />
                   </Show>
                   <Show when={!compactComposer() && platform.platform === "desktop"}>
-                    <Tooltip {...hover} placement="top" value={language.t("prompt.action.expand")}>
-                      <Button
-                        data-action="prompt-expand"
-                        type="button"
-                        variant="ghost"
-                        class="size-9 rounded-full p-0"
-                        style={buttons()}
-                        onClick={expand}
-                        disabled={store.mode !== "normal"}
-                        tabIndex={store.mode === "normal" ? undefined : -1}
-                        aria-label={language.t("prompt.action.expand")}
-                      >
-                        <Icon name="expand-corners" size="medium" style={{ transform: "rotate(45deg)" }} />
-                      </Button>
-                    </Tooltip>
+                    {surface.expand}
                   </Show>
                 </div>
                 <Show when={!compactComposer()}>
-                  <Tooltip {...hover} placement="top" value={language.t("session.read")}>
-                    <IconButton
-                      data-action="prompt-read"
-                      type="button"
-                      icon="glasses"
-                      variant="ghost"
-                      class="size-9 shrink-0 rounded-full"
-                      iconSize="medium"
-                      style={{ ...buttons(), "border-radius": "9999px" }}
-                      onClick={toggleRead}
-                      aria-label={language.t("session.read")}
-                      aria-pressed={read()}
-                    />
-                  </Tooltip>
+                  {surface.read}
                 </Show>
                 <Show
                   when={hasAgentChoose()}
