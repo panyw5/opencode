@@ -461,4 +461,22 @@ describe("quick assistant shared viewport ownership", () => {
     expect(f.writes()).toBe(writes)
     expect(f.frames.size).toBe(0)
   })
+
+  test("compensate shifts scrollTop as layout without switching to reading mode", () => {
+    const f = fixture()
+    f.grow(2000)
+    const before = f.root.scrollTop
+    f.scroll.compensate(400)
+    expect(f.root.scrollTop).toBe(before + 400)
+    expect(f.scroll.following()).toBe(true)
+    expect(f.scroll.reading()).toBe(false)
+  })
+
+  test("exposes saved anchorMessageID while reading", () => {
+    const f = fixture()
+    expect(f.scroll.anchorMessageID()).toBeUndefined()
+    f.scroll.position(600, -1)
+    f.scroll.endInput()
+    expect(f.scroll.anchorMessageID()).toBe("reading")
+  })
 })

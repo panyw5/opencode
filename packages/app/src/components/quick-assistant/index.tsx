@@ -5,6 +5,7 @@ import type {
   Session,
 } from "@opencode-ai/sdk/v2/client"
 import { Icon } from "@opencode-ai/ui/icon"
+import { MarkdownPromoteActive } from "@opencode-ai/ui/markdown"
 import { showToast } from "@opencode-ai/ui/toast"
 import { Binary } from "@opencode-ai/core/util/binary"
 import { linkedSessionIDs, sessionContextRules } from "@opencode-ai/core/session-context-access"
@@ -92,6 +93,7 @@ const QUICK_ASSISTANT_MESSAGE_LIMIT = 80
 const QUICK_ASSISTANT_SETTLE_MS = 3_000
 const QUICK_ASSISTANT_STALE_MS = 300_000
 const QUICK_ASSISTANT_EXIT_MS = 220
+const QUICK_ASSISTANT_ENTER_SETTLE_MS = 320
 
 type WindowControls = {
   stop: () => Promise<boolean>
@@ -267,23 +269,50 @@ export function QuickAssistant() {
   const [panel, setPanel] = createStore({
     present: false,
     entering: false,
+    sliding: false,
     tabScroll: 0,
     pendingSession: undefined as string | undefined,
   })
+  let slideStartAt = 0
+  let settleSlideTimer: ReturnType<typeof setTimeout> | undefined
+  const finishSlide = (reason: "transitionend" | "timeout" | "close" | "tab") => {
+    if (settleSlideTimer) {
+      clearTimeout(settleSlideTimer)
+      settleSlideTimer = undefined
+    }
+    if (!untrack(() => panel.sliding)) return
+    const elapsed = slideStartAt ? (performance.now() - slideStartAt).toFixed(1) : "0"
+    setPanel("sliding", false)
+    console.debug(`[quick-assistant] panel slide settled reason=${reason} elapsedMs=${elapsed}`)
+  }
+  onCleanup(() => {
+    if (settleSlideTimer) clearTimeout(settleSlideTimer)
+  })
   createEffect(() => {
     if (saved.open) {
-      console.debug("[quick-assistant] panel slide-in requested motion=always")
       const entering = !untrack(() => panel.present)
-      setPanel({ present: true, entering })
+      slideStartAt = performance.now()
+      console.debug(
+        `[quick-assistant] panel slide-in requested motion=always entering=${entering ? 1 : 0} active=${untrack(() => saved.active ?? "none")} windows=${untrack(() => saved.windows.length)}`,
+      )
+      setPanel({ present: true, entering, sliding: entering })
       if (!entering) return
-      // Paint the off-screen position before transitioning in, without replaying on tab switches.
-      let frame = requestAnimationFrame(() => {
-        frame = requestAnimationFrame(() => setPanel("entering", false))
+      if (settleSlideTimer) clearTimeout(settleSlideTimer)
+      // Commit the off-screen transform in the first animation frame so the slide-in transition starts immediately without waiting an extra frame.
+      const frame = requestAnimationFrame(() => {
+        const el = document.querySelector<HTMLElement>('[data-component="quick-assistant-panel"]')
+        if (el) void getComputedStyle(el).transform
+        console.debug(
+          `[quick-assistant] panel slide-in commit delayMs=${(performance.now() - slideStartAt).toFixed(1)} found=${el ? 1 : 0}`,
+        )
+        setPanel("entering", false)
+        settleSlideTimer = setTimeout(() => finishSlide("timeout"), QUICK_ASSISTANT_ENTER_SETTLE_MS)
       })
       onCleanup(() => cancelAnimationFrame(frame))
       return
     }
     console.debug("[quick-assistant] panel slide-out requested motion=always")
+    finishSlide("close")
     setPanel("entering", false)
     // Leave enough time for the 180ms CSS exit transition before removing the UI.
     const timer = setTimeout(() => {
@@ -475,6 +504,7 @@ export function QuickAssistant() {
                   "background-color": saved.active === item.id ? "var(--quick-assistant-surface)" : undefined,
                 }}
                 onClick={() => {
+                  finishSlide("tab")
                   setSaved("active", item.id)
                   console.debug(`[quick-assistant] window selected window=${item.id}`)
                 }}
@@ -559,11 +589,13 @@ export function QuickAssistant() {
             open={saved.open}
             present={panel.present}
             entering={panel.entering}
+            sliding={panel.sliding}
             maximized={saved.maximized}
             primary={saved.windows[0]?.id === item.id}
             tabs={tabs}
             onOpen={open}
             onClose={() => setSaved("open", false)}
+            onSlideComplete={() => finishSlide("transitionend")}
             onNew={add}
             onMaximize={() => setSaved("maximized", !saved.maximized)}
             onSession={(session) =>
@@ -600,11 +632,13 @@ function QuickAssistantWindow(props: {
   open: boolean
   present: boolean
   entering: boolean
+  sliding: boolean
   maximized: boolean
   primary: boolean
   tabs: () => JSX.Element
   onOpen: () => void
   onClose: () => void
+  onSlideComplete: () => void
   onNew: () => void
   onMaximize: () => void
   onSession: (id: string | undefined) => void
@@ -1089,11 +1123,11 @@ function QuickAssistantWindow(props: {
   })
 
   createEffect(() => {
-    if (!props.open || !props.active) return
+    if (!props.open || !props.active || !props.present) return
     queueMicrotask(() => {
-      if (!props.open || !props.active) return
+      if (!props.open || !props.active || !props.present) return
       if (document.activeElement?.closest('[data-component="quick-assistant-tabs"]')) return
-      input?.focus()
+      input?.focus({ preventScroll: true })
     })
   })
 
@@ -1528,7 +1562,7 @@ function QuickAssistantWindow(props: {
 
   return (
     <>
-      <Show when={props.present}>
+      <Show when={props.present && props.active}>
         <div
           data-component="quick-assistant-panel"
           data-state={props.open ? "open" : "closed"}
@@ -1537,27 +1571,18 @@ function QuickAssistantWindow(props: {
           onTransitionEnd={(event) => {
             if (event.target !== event.currentTarget || event.propertyName !== "transform") return
             console.debug(`[quick-assistant] panel slide complete window=${saved.id} open=${props.open}`)
+            if (props.open) props.onSlideComplete()
           }}
           data-window-id={saved.id}
           id={`quick-assistant-window-${saved.id}`}
           role="tabpanel"
           aria-labelledby={`quick-assistant-tab-${saved.id}`}
-          hidden={!props.active}
           data-command-scope="quick-assistant"
           tabIndex={-1}
           onPointerDown={(event) => {
             if (event.button === 0 && !event.defaultPrevented) focusCommandScope(event.currentTarget, event.target)
           }}
           class="fixed right-5 bottom-5 z-40 pointer-events-auto h-[calc(100dvh-72px)] rounded-[calc(var(--radius-4xl)+0.75rem+1px)] border border-transparent outline-none"
-          ref={(element) =>
-            requestAnimationFrame(() => {
-              if (!element.isConnected) return
-              const composer = element.querySelector('[data-prompt-kind="quick"]')
-              console.debug(
-                `[quick-assistant] panel geometry empty=${list().length === 0 ? 1 : 0} height=${element.getBoundingClientRect().height} background=${getComputedStyle(element).backgroundColor} radius=${getComputedStyle(element).borderRadius} composerRadius=${composer ? getComputedStyle(composer).borderRadius : "none"} contentOverflow=${getComputedStyle(element.lastElementChild!).overflow}`,
-              )
-            })
-          }
           classList={{
             "w-[min(1040px,calc(100vw-192px))] max-sm:w-[calc(100vw-128px)]": expanded(),
             "w-[min(520px,calc(100vw-192px))] max-sm:w-[calc(100vw-128px)]": !expanded(),
@@ -1581,7 +1606,7 @@ function QuickAssistantWindow(props: {
               "background-color": "var(--quick-assistant-surface)",
             }}
           />
-          <Show when={props.active}>{props.tabs()}</Show>
+          {props.tabs()}
           <button
             type="button"
             class="inset-control absolute -top-3.5 right-5 z-10 flex size-7 items-center justify-center rounded-full border border-border-weak-base bg-background-base/90 text-icon-weak shadow-xs-border transition hover:border-border-strong-base hover:bg-surface-base-hover hover:text-icon-base"
@@ -1602,14 +1627,17 @@ function QuickAssistantWindow(props: {
             <Icon name="close" size="small" class="text-icon-weak" />
           </button>
           <div class="flex h-full min-h-0 flex-col rounded-[inherit]">
-            <QuickAssistantMessages
-              scroll={scroll}
-              fill
-              list={list()}
-              parts={data()?.part}
-              busy={busy()}
-              waiting={waiting()}
-            />
+            <MarkdownPromoteActive.Provider value={() => !props.sliding}>
+              <QuickAssistantMessages
+                scroll={scroll}
+                fill
+                deferHistory={props.sliding}
+                list={list()}
+                parts={data()?.part}
+                busy={busy()}
+                waiting={waiting()}
+              />
+            </MarkdownPromoteActive.Provider>
             <QuickAssistantRequests
               directory={root()}
               permissions={permissions()}

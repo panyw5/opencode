@@ -44,6 +44,17 @@ export function createQuickAssistantScroll(
   let restoring = false
   let observer: Pick<ResizeObserver, "observe" | "disconnect"> | undefined
   let follow: ReturnType<typeof createLiveBottomFollow<HTMLDivElement>> | undefined
+  let followQueued = false
+  const scheduleFollow = () => {
+    if (followQueued) return
+    followQueued = true
+    const binding = epoch
+    queueMicrotask(() => {
+      followQueued = false
+      if (disposed || binding !== epoch || !following()) return
+      layout()
+    })
+  }
   const ledger = createScrollLedger()
   const navigation = createMessageNavigation({
     onChange: (next, previous) => {
@@ -210,6 +221,16 @@ export function createQuickAssistantScroll(
     },
     overflow: () => state.overflow,
     active: () => follow?.active() ?? false,
+    anchorMessageID: () => saved?.key.messageID,
+    compensate(delta: number) {
+      if (!valid() || !root || !delta) return
+      const before = root.scrollTop
+      root.scrollTop = Math.max(0, Math.min(maximum(), before + delta))
+      const after = root.scrollTop
+      ledger.recordWrite(before, after, "layout")
+      knownTop = after
+      knownMaximum = maximum()
+    },
     bind,
     content(node: HTMLElement | undefined) {
       content = node
@@ -277,6 +298,17 @@ export function createQuickAssistantScroll(
     },
     layout,
     beforeUpdate(node: HTMLElement) {
+      if (!reading()) {
+        if (disposed || !visible || !root?.isConnected || !root.contains(node)) return () => {}
+        const owner = token()
+        let committed = false
+        return () => {
+          if (committed) return
+          committed = true
+          if (owner.epoch !== epoch || !current(owner)) return
+          if (following()) scheduleFollow()
+        }
+      }
       if (!valid() || !root?.contains(node)) return () => {}
       observe()
       const owner = token()

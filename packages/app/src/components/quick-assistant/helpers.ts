@@ -252,3 +252,57 @@ export function isSessionNotFoundError(err: unknown, seen = new Set<unknown>()):
 
   return false
 }
+
+const QUICK_ASSISTANT_SLIDE_MIN_MESSAGES = 6
+const QUICK_ASSISTANT_SLIDE_MAX_MESSAGES = 16
+const QUICK_ASSISTANT_SLIDE_CHAR_BUDGET = 12_000
+
+function messagePartChars(parts: Part[] | undefined) {
+  let total = 0
+  for (const part of parts ?? []) {
+    if (part.type === "text" || part.type === "reasoning") total += part.text.length
+  }
+  return total
+}
+
+/**
+ * Selects a small message window around the active viewport (tail or reading anchor)
+ * so the slide-in transition paints immediately without laying out dozens of off-screen messages.
+ */
+export function quickAssistantInitialSlice(
+  list: Message[],
+  parts: Record<string, Part[] | undefined> | undefined,
+  anchorMessageID?: string,
+): Message[] {
+  if (list.length <= QUICK_ASSISTANT_SLIDE_MIN_MESSAGES) return list
+  if (anchorMessageID) {
+    const index = list.findIndex((item) => item.id === anchorMessageID)
+    if (index !== -1) {
+      let start = index
+      let end = index + 1
+      let chars = messagePartChars(parts?.[list[index].id])
+      while (end - start < QUICK_ASSISTANT_SLIDE_MAX_MESSAGES && (start > 0 || end < list.length)) {
+        const count = end - start
+        if (count >= QUICK_ASSISTANT_SLIDE_MIN_MESSAGES && chars >= QUICK_ASSISTANT_SLIDE_CHAR_BUDGET) break
+        if (start > 0) {
+          start -= 1
+          chars += messagePartChars(parts?.[list[start].id])
+        }
+        if (end < list.length && end - start < QUICK_ASSISTANT_SLIDE_MAX_MESSAGES) {
+          chars += messagePartChars(parts?.[list[end].id])
+          end += 1
+        }
+      }
+      return list.slice(start, end)
+    }
+  }
+  let start = list.length
+  let chars = 0
+  while (start > 0 && list.length - start < QUICK_ASSISTANT_SLIDE_MAX_MESSAGES) {
+    const count = list.length - start
+    if (count >= QUICK_ASSISTANT_SLIDE_MIN_MESSAGES && chars >= QUICK_ASSISTANT_SLIDE_CHAR_BUDGET) break
+    start -= 1
+    chars += messagePartChars(parts?.[list[start].id])
+  }
+  return list.slice(start)
+}

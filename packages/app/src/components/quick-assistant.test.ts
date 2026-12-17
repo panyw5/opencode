@@ -11,6 +11,7 @@ import {
   patchAgentQuestionDeny,
   prompt,
   quickQuestionAnswers,
+  quickAssistantInitialSlice,
   quickAssistantMessageContent,
   quickRequestNotFound,
   removeQuickRequest,
@@ -420,5 +421,36 @@ describe("quick assistant task requests", () => {
     const next = { id: "next", sessionID: "grandchild" } as PermissionRequest
     const requests = { child: removeQuickRequest([first], first.id), grandchild: [next] }
     expect(sessionPermissionRequests(sessions, requests, "quick")).toEqual([next])
+  })
+})
+
+describe("quickAssistantInitialSlice", () => {
+  const makeList = (count: number) =>
+    Array.from({ length: count }, (_, index) => msg(`msg_${index}`, index % 2 ? "assistant" : "user"))
+
+  test("returns the full list when message count is small", () => {
+    const list = makeList(5)
+    expect(quickAssistantInitialSlice(list, undefined)).toBe(list)
+  })
+
+  test("slices a bounded tail window for long histories using character budget", () => {
+    const list = makeList(40)
+    const heavyParts = Object.fromEntries(list.map((item) => [item.id, [{ type: "text", text: "x".repeat(4_000) } as Part]]))
+    const heavySlice = quickAssistantInitialSlice(list, heavyParts)
+    expect(heavySlice.map((item) => item.id)).toEqual(list.slice(-6).map((item) => item.id))
+
+    const shortParts = Object.fromEntries(list.map((item) => [item.id, [{ type: "text", text: "hi" } as Part]]))
+    const shortSlice = quickAssistantInitialSlice(list, shortParts)
+    expect(shortSlice.map((item) => item.id)).toEqual(list.slice(-16).map((item) => item.id))
+  })
+
+  test("centers the initial slice around a reading anchor when provided", () => {
+    const list = makeList(40)
+    const heavyParts = Object.fromEntries(list.map((item) => [item.id, [{ type: "text", text: "x".repeat(4_000) } as Part]]))
+    const anchored = quickAssistantInitialSlice(list, heavyParts, "msg_15")
+    expect(anchored.some((item) => item.id === "msg_15")).toBe(true)
+    expect(anchored.length).toBeGreaterThanOrEqual(6)
+    expect(anchored.length).toBeLessThanOrEqual(8)
+    expect(anchored[0]!.id).toBe("msg_12")
   })
 })

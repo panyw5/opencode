@@ -78,6 +78,7 @@ export function QuickAssistantEditor(props: {
   }
   const images = createMemo(() => props.prompt.filter((part): part is ImageAttachmentPart => part.type === "image"))
   createEffect(() => {
+    if (state.popover !== "at") return
     let cancelled = false
     const refresh = async () => {
       const config = await sdk
@@ -101,6 +102,7 @@ export function QuickAssistantEditor(props: {
     })
   })
   createEffect(() => {
+    if (state.popover !== "at") return
     const directory = props.directory
     if (!directory) return
     let cancelled = false
@@ -238,34 +240,39 @@ export function QuickAssistantEditor(props: {
     closeMenu()
   }
   const at = useFilteredList<AtOption>({
-    items: async (query) => [
-      ...state.consults.map((item) => ({ ...item, type: "consult" as const })),
-      ...(state.channels.length
-        ? state.channels.map((item) => ({
-            ...item,
-            type: "im" as const,
-            display: `${item.channelName}${item.botName ? ` · ${item.botName}` : ""}`,
-          }))
-        : [{ type: "im" as const, display: language.t("prompt.at.im") }]),
-      ...filterAgentsForConsultMentions(props.agents.filter((agent) => !agent.hidden && agent.mode !== "primary")).map(
-        (agent) => ({ type: "agent" as const, name: agent.name, display: agent.name }),
-      ),
-      ...(await search(query)).map((path) => ({ type: "file" as const, path, display: path })),
-    ],
+    items: async (query) => {
+      if (state.popover !== "at") return []
+      return [
+        ...state.consults.map((item) => ({ ...item, type: "consult" as const })),
+        ...(state.channels.length
+          ? state.channels.map((item) => ({
+              ...item,
+              type: "im" as const,
+              display: `${item.channelName}${item.botName ? ` · ${item.botName}` : ""}`,
+            }))
+          : [{ type: "im" as const, display: language.t("prompt.at.im") }]),
+        ...filterAgentsForConsultMentions(props.agents.filter((agent) => !agent.hidden && agent.mode !== "primary")).map(
+          (agent) => ({ type: "agent" as const, name: agent.name, display: agent.name }),
+        ),
+        ...(await search(query)).map((path) => ({ type: "file" as const, path, display: path })),
+      ]
+    },
     key: atKey,
     filterKeys: ["display", "name"],
     onSelect: selectAt,
   })
   const slash = useFilteredList<SlashCommand>({
-    items: () =>
-      props.commands.map((cmd) => ({
+    items: () => {
+      if (state.popover !== "slash") return []
+      return props.commands.map((cmd) => ({
         id: cmd.name,
         trigger: cmd.name,
         title: cmd.name,
         description: cmd.description,
         source: cmd.source,
         type: "custom" as const,
-      })),
+      }))
+    },
     key: (item) => item?.id,
     filterKeys: ["trigger", "title"],
     onSelect: selectSlash,

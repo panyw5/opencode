@@ -33,6 +33,9 @@ export type MarkdownStage = "lite" | "structure" | "full"
 /** A retained surface can pause Markdown DOM work without remounting its contents. */
 export const MarkdownActive = createContext<() => boolean>(() => true)
 
+/** An animating surface can defer heavy Markdown upgrades until motion settles. */
+export const MarkdownPromoteActive = createContext<() => boolean>(() => true)
+
 export function beginMarkdownDomUpdate(
   container: HTMLDivElement,
   before?: (container: HTMLDivElement) => void | (() => void),
@@ -1067,6 +1070,7 @@ export function Markdown(
   ])
   const marked = useMarked()
   const active = useContext(MarkdownActive)
+  const promoteActive = useContext(MarkdownPromoteActive)
   const rendererScope = markdownRendererScope(marked)
   const i18n = useI18n()
   const [root, setRoot] = createSignal<HTMLDivElement>()
@@ -1101,13 +1105,15 @@ export function Markdown(
     if (mathReady()) return "full"
     return "structure"
   })
-  const key = createMemo(() => local.cacheKey ?? (checksum(normalize(local.text)) || `len:${local.text.length}`))
+  const normalizedSource = createMemo(() => prepareMarkdownSource(local.text, !!local.streaming))
+  const normalizedHash = createMemo(() => checksum(normalizedSource()))
+  const key = createMemo(() => local.cacheKey ?? (normalizedHash() || `len:${local.text.length}`))
 
   const src = createMemo(() => {
     if (!ready()) return
     const markdown = local.text
-    const normalized = prepareMarkdownSource(markdown, !!local.streaming)
-    const hash = checksum(normalized)
+    const normalized = normalizedSource()
+    const hash = normalizedHash()
     const current = mode()
     const math: "full" | "defer" = mathReady() ? "full" : "defer"
     const annotated = !!local.annotateLines && !local.streaming
@@ -1182,6 +1188,11 @@ export function Markdown(
             return { html: joined, fallback: false }
           }
         }
+      }
+
+      if (!untrack(promoteActive)) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+        if (!live) return { html: "", fallback: false }
       }
 
       const ticket = key && input.hash ? cache.begin(key, input.hash, input.normalized) : undefined
@@ -1323,22 +1334,22 @@ export function Markdown(
 
   createEffect(
     on(
-      () => [root(), local.viewport, eager(), local.anchorBlocks, active()] as const,
-      ([container, viewport, eager, anchored, visible]) => {
-        if (!visible) return
+      () => [root(), local.viewport, eager(), local.anchorBlocks, active(), promoteActive()] as const,
+      ([container, viewport, eager, anchored, visible, canPromote]) => {
+        if (!visible || !canPromote) return
         if (!container || eager) {
           if (eager) setSeen(true)
           return
         }
         const observer = new IntersectionObserver(
           (entries) => {
-            if (!live || !active() || !container.isConnected) return
+            if (!live || !active() || !promoteActive() || !container.isConnected) return
             if (!entries.some((entry) => entry.isIntersecting)) return
             if (anchored) {
               if (untrack(() => seen() && mathSeen())) return
               anchoredUpgrades.set(container, {
                 viewport,
-                active,
+                active: () => active() && promoteActive(),
                 promote: () => {
                   if (!live || !container.isConnected) return
                   console.debug(`[markdown] anchored promote key=${info.key || "none"} text=${info.text}`)
@@ -1369,9 +1380,9 @@ export function Markdown(
 
   createEffect(
     on(
-      () => [root(), local.viewport, eager(), mathMode(), local.anchorBlocks, active()] as const,
-      ([container, viewport, eager, math, anchored, visible]) => {
-        if (!visible) return
+      () => [root(), local.viewport, eager(), mathMode(), local.anchorBlocks, active(), promoteActive()] as const,
+      ([container, viewport, eager, math, anchored, visible, canPromote]) => {
+        if (!visible || !canPromote) return
         if (anchored && !eager && math === "defer") return
         if (!container || eager || math !== "defer") {
           setMathSeen(true)
@@ -1379,7 +1390,7 @@ export function Markdown(
         }
         const observer = new IntersectionObserver(
           (entries) => {
-            if (!live || !active() || !container.isConnected) {
+            if (!live || !active() || !promoteActive() || !container.isConnected) {
               console.debug("[markdown] skip stale math observer", {
                 key: info.key,
                 text: info.text,
@@ -1605,7 +1616,17 @@ export function Markdown(
         onCleanup(() => cancelAnimationFrame(frame))
       }
 
-      updateCodeCollapse(container, !!isStreaming, next, before?.client)
+      if (content.includes("<pre")) {
+        if (isStreaming) {
+          updateCodeCollapse(container, true, next, before?.client)
+        } else {
+          const frame = requestAnimationFrame(() => {
+            if (!live || !active() || !container.isConnected) return
+            updateCodeCollapse(container, false, next, before?.client)
+          })
+          onCleanup(() => cancelAnimationFrame(frame))
+        }
+      }
 
       const m = src()?.math
       domMathMode = m === "full" || m === "defer" ? m : undefined
@@ -1663,7 +1684,7 @@ export function Markdown(
     prepareMarkdownDom(temp, { fileLinks })
     if (local.anchorBlocks) applyLineAnnotations(temp)
 
-    if (chunked && !prevHtml) {
+    if ((chunked || container.childNodes.length === 0) && !prevHtml) {
       beforeDomUpdate()
       container.replaceChildren(...Array.from(temp.childNodes))
       done("replace")
@@ -1676,7 +1697,7 @@ export function Markdown(
   })
 
   createEffect(() => {
-    if (!active()) return
+    if (!active() || !promoteActive()) return
     const content = html()?.html
     const container = root()
     const next = labels()
@@ -1687,7 +1708,7 @@ export function Markdown(
 
     cancelCopySetup?.()
     const setup = () => {
-      if (!live || !active() || !container.isConnected) return
+      if (!live || !active() || !promoteActive() || !container.isConnected) return
       if (copyCleanup) copyCleanup()
       copyCleanup = setupCodeCopy(container, next)
       setLabels(container, next)
