@@ -265,8 +265,14 @@
     contain-intrinsic-block-size: auto 0px;
   }
 
-  &[data-markdown-math-visibility="auto"] > [data-component="markdown-math"] > [data-slot="markdown-math-viewport"] {
-    content-visibility: auto;
+  &[data-markdown-math-visibility="auto"] > [data-component="markdown-math"] {
+    &:not([data-math-nearby]) > [data-slot="markdown-math-viewport"] {
+      content-visibility: auto;
+    }
+
+    &[data-math-nearby] > [data-slot="markdown-math-viewport"] {
+      contain: layout style paint;
+    }
   }
 
   [data-slot="markdown-math-viewport"] {

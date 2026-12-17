@@ -944,13 +944,34 @@ export function markdownMathVisibilityTargets(root: HTMLElement, htmlLength: num
   return viewports.length >= 12 ? Array.from(viewports) : []
 }
 
-function observeMarkdownMathVisibility(root: HTMLElement, htmlLength: number) {
-  if (typeof ResizeObserver === "undefined" || typeof CSS === "undefined") return undefined
+export function observeNearbyMath(root: HTMLElement, targets: HTMLElement[], active: () => boolean) {
+  // Chromium can skip auto-visible formulas for the first paint after a tab
+  // returns. Keep the last reading window eager, including during route preview.
+  const boxes = targets.map((viewport) => viewport.parentElement!)
+  const near = new IntersectionObserver(
+    (entries) => {
+      if (!active()) return
+      for (const entry of entries) entry.target.toggleAttribute("data-math-nearby", entry.isIntersecting)
+    },
+    { root: view(root), rootMargin: "800px 0px" },
+  )
+  for (const box of boxes) near.observe(box)
+  return () => {
+    near.disconnect()
+    for (const box of boxes) box.removeAttribute("data-math-nearby")
+  }
+}
+
+function observeMarkdownMathVisibility(root: HTMLElement, htmlLength: number, active: () => boolean) {
+  if (typeof ResizeObserver === "undefined" || typeof IntersectionObserver === "undefined" || typeof CSS === "undefined") return
   if (!CSS.supports("content-visibility", "auto") || !CSS.supports("contain-intrinsic-block-size", "auto 0px")) {
     return undefined
   }
-  const pending = new Set(markdownMathVisibilityTargets(root, htmlLength))
-  if (pending.size === 0) return undefined
+  const targets = markdownMathVisibilityTargets(root, htmlLength)
+  if (!targets.length) return
+  const pending = new Set(targets)
+
+  const releaseNearby = observeNearbyMath(root, targets, active)
 
   root.dataset.markdownMathVisibility = "measure"
   let frame: number | undefined
@@ -972,6 +993,7 @@ function observeMarkdownMathVisibility(root: HTMLElement, htmlLength: number) {
 
   return () => {
     observer.disconnect()
+    releaseNearby()
     if (frame !== undefined) cancelAnimationFrame(frame)
     delete root.dataset.markdownMathVisibility
   }
@@ -1455,7 +1477,7 @@ export function Markdown(
     }
     const updateMathVisibility = () => {
       if (!content || isStreaming || local.plain || html.loading || rendered?.fallback || stage() !== "full") return
-      mathVisibilityCleanup ??= observeMarkdownMathVisibility(container, content.length)
+      mathVisibilityCleanup ??= observeMarkdownMathVisibility(container, content.length, active)
     }
     if (isStreaming || local.plain) resetMathVisibility()
 
