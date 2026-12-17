@@ -1069,21 +1069,24 @@ export type BackgroundShell = {
   outputTail?: string
 }
 
-export type SessionExecution = {
-  revision: number
-  activeUserMessageID?: string
-  activeAssistantMessageID?: string
-  queuedUserMessageIDs: string[]
-}
-
 export type SessionStatus =
   | {
       type: "idle"
-      execution?: SessionExecution
+      execution?: {
+        revision: number
+        activeUserMessageID?: string
+        activeAssistantMessageID?: string
+        queuedUserMessageIDs: Array<string>
+      }
     }
   | {
       type: "retry"
-      execution?: SessionExecution
+      execution?: {
+        revision: number
+        activeUserMessageID?: string
+        activeAssistantMessageID?: string
+        queuedUserMessageIDs: Array<string>
+      }
       attempt: number
       message: string
       action?: {
@@ -1100,7 +1103,12 @@ export type SessionStatus =
     }
   | {
       type: "busy"
-      execution?: SessionExecution
+      execution?: {
+        revision: number
+        activeUserMessageID?: string
+        activeAssistantMessageID?: string
+        queuedUserMessageIDs: Array<string>
+      }
       stopAfterStep?: boolean
       stopping?: boolean
     }
@@ -1328,6 +1336,8 @@ export type PermissionConfig =
       bash?: PermissionRuleConfig
       task?: PermissionRuleConfig
       session_launch?: PermissionRuleConfig
+      external_consult_write?: PermissionRuleConfig
+      external_consult_operation?: PermissionRuleConfig
       external_directory?: PermissionRuleConfig
       todowrite?: PermissionActionConfig
       project_task_create?: PermissionActionConfig
