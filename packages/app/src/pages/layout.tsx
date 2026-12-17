@@ -376,7 +376,7 @@ export default function Layout(props: ParentProps) {
   // resolvers keep working, but the icon should not look "selected".
   const onConfigRoute = createMemo(() => /\/config(?:\/|$)/.test(location.pathname))
   const onSessionRoute = createMemo(() => /\/session(?:\/|$)/.test(location.pathname))
-  const onHomeRoute = createMemo(() => !routeDir() && !onConfigRoute())
+  const onHomeRoute = createMemo(() => location.pathname === "/")
   const sessionDockVisible = createMediaQuery(
     platform.platform === "web" ? "(min-width: 1024px)" : "(min-width: 768px)",
   )
@@ -2579,6 +2579,7 @@ export default function Layout(props: ParentProps) {
   }
 
   const currentSessionTabsRoute = (): SessionTabsRoute => ({
+    pathname: location.pathname,
     directory: routeDir(),
     id: params.id,
     draftID: params.draftID,
@@ -3674,9 +3675,10 @@ export default function Layout(props: ParentProps) {
           currentProjectRoot(),
           routeDir(),
           onSessionRoute(),
+          location.pathname,
         ] as const
       },
-      ([ready, persistedReady, slug, id, draftID, root, dir, sessionRoute]) => {
+      ([ready, persistedReady, slug, id, draftID, root, dir, sessionRoute, pathname]) => {
         console.debug(
           `[session-tabs] route observed ready=${ready} persistedReady=${persistedReady} slug=${slug ?? "none"} id=${id ?? "none"} draftID=${draftID ?? "none"} root=${root ?? "none"} directory=${dir || "none"} sessionRoute=${sessionRoute}`,
         )
@@ -3690,7 +3692,8 @@ export default function Layout(props: ParentProps) {
         if (!sessionRoute || !slug || !dir) {
           // Non-session routes (home, config, …) still commit pending close
           // transactions so closed tabs leave the bar instead of timing out.
-          sessionTabs.observeRoute({ directory: dir ?? "", session: false })
+          console.debug(`[session-tabs] non-session route committed pathname=${pathname}`)
+          sessionTabs.observeRoute({ directory: dir ?? "", session: false, pathname })
           return
         }
         if (root && server.projects.last() !== root) server.projects.touch(root)
@@ -3706,7 +3709,7 @@ export default function Layout(props: ParentProps) {
             console.debug(
               `[session-tabs] reject implicit draft route draftID=${draftID ?? "none"} directory=${dir} target=project-root`,
             )
-            sessionTabs.observeRoute({ directory: dir, session: false })
+            sessionTabs.observeRoute({ directory: dir, session: false, pathname })
             navigateWithSidebarReset(`/${slug}`)
             return
           }
@@ -4964,7 +4967,7 @@ export default function Layout(props: ParentProps) {
       mobile={mobile}
       opened={() => layout.sidebar.opened()}
       homeLabel={() => language.t("home.title")}
-      homeActive={() => location.pathname === "/"}
+      homeActive={onHomeRoute}
       onOpenHome={() => {
         const started = performance.now()
         ;(window as Window & { __homeNavClickAt?: number }).__homeNavClickAt = started

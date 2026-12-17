@@ -41,7 +41,7 @@ import { useNotification } from "@/context/notification"
 import { usePermission } from "@/context/permission"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useSettings } from "@/context/settings"
-import { useSessionTabs } from "@/context/session-tabs"
+import { pickSessionTabsTarget, useSessionTabs, type SessionTabsTarget } from "@/context/session-tabs"
 import { useServer } from "@/context/server"
 import { sessionTabOnServer } from "@/context/session-tab-owner"
 import { pendingSessionSubmissions } from "@/components/prompt-input/pending-session"
@@ -98,6 +98,7 @@ export function SessionTabsBar() {
   const kw = (...keys: DictKey[]) => (language.locale() === "en" ? undefined : keys.map((k) => enDict[k]).join(" "))
 
   const [state, setState] = createStore({
+    home: false,
     activeDraggable: undefined as string | undefined,
     activeDraggableWidth: undefined as number | undefined,
     config: undefined as { href: string; directory: string; origin?: ConfigReturnTarget } | undefined,
@@ -148,6 +149,26 @@ export function SessionTabsBar() {
   })
   const onSessionRoute = createMemo(() => /\/session(?:\/|$)/.test(location.pathname))
   const onConfigRoute = createMemo(() => isConfigRoute(location.pathname))
+  const onHomeRoute = createMemo(() => location.pathname === "/")
+  let homeOrigin: Exclude<SessionTabsTarget, { type: "home" }> | "config" | undefined
+  createEffect(
+    on(
+      () => location.pathname,
+      (path, previous) => {
+        if (path === "/") {
+          // The desktop memory router starts at / before restoring the last project.
+          if (previous) setState("home", true)
+          console.debug(`[home-tab] enter previous=${previous ?? "startup"}`)
+          return
+        }
+        if (onConfigRoute()) homeOrigin = "config"
+        else if (onSessionRoute() && params.id) homeOrigin = { type: "session", directory: routeDir(), id: params.id }
+        else if (onSessionRoute() && params.draftID)
+          homeOrigin = { type: "draft", directory: routeDir(), id: params.draftID }
+        else homeOrigin = undefined
+      },
+    ),
+  )
   createEffect(
     on(
       () => `${location.pathname}${location.search}${location.hash}`,
@@ -200,6 +221,32 @@ export function SessionTabsBar() {
     setState("config", undefined)
     console.debug("[config-tab] closed")
   }
+  const openHomeTab = () => void sessionTabs.activate({ type: "home" })
+  const homeReturnTarget = () => {
+    const origin = homeOrigin
+    if (origin === "config" && state.config) return "config"
+    if (origin && origin !== "config") {
+      const items = origin.type === "session" ? tabs() : drafts()
+      if (items.some((item) => item.id === origin.id && sameWorkspacePath(item.directory, origin.directory)))
+        return origin
+    }
+    const target = pickSessionTabsTarget({ tabs: tabs(), drafts: drafts() })
+    return target.type === "home" && state.config ? "config" : target
+  }
+  const closeHomeTab = async () => {
+    console.debug(`[home-tab] close active=${onHomeRoute()}`)
+    if (onHomeRoute()) {
+      const target = homeReturnTarget()
+      if (target === "config") openConfigTab()
+      else {
+        if (target.type === "home") return
+        const result = await sessionTabs.activate(target, { replace: true })
+        console.debug(`[home-tab] return target=${target.type} result=${result}`)
+        if (result !== "navigated") return
+      }
+    } else if (sessionTabs.pendingTarget()?.type === "home") sessionTabs.cancelNavigation("home-tab-close")
+    setState("home", false)
+  }
   // While a draft promotes into a real session the router transition keeps
   // params.id stale, so both the draft tab and the "no active tab" state would
   // flash for the whole transition. The handoff envelope marks the promotion;
@@ -213,10 +260,11 @@ export function SessionTabsBar() {
   })
   const pendingTarget = createMemo(() => sessionTabs.pendingTarget())
   type ActiveItem =
+    | { kind: "home" }
     | { kind: "config" }
     | { kind: "session"; tab: SessionBarTab }
     | { kind: "draft"; draft: SessionBarDraft }
-  // Single source of truth: pendingTarget > config route > route session > promoting draft > route draft
+  // Pending navigation takes precedence over the committed route.
   const active = createMemo<ActiveItem | undefined>(() => {
     const pending = pendingTarget()
     if (pending) {
@@ -229,8 +277,9 @@ export function SessionTabsBar() {
         const draft = drafts().find((d) => d.id === pending.id && sameWorkspacePath(d.directory, pending.directory))
         return draft ? { kind: "draft", draft } : undefined
       }
-      return undefined
+      return { kind: "home" }
     }
+    if (onHomeRoute()) return { kind: "home" }
     if (onConfigRoute()) return { kind: "config" }
     const id = params.id
     const directory = routeDir()
@@ -250,6 +299,7 @@ export function SessionTabsBar() {
     return draft ? { kind: "draft", draft } : undefined
   })
   const isConfigActive = () => active()?.kind === "config"
+  const isHomeActive = () => active()?.kind === "home"
   const activeTab = createMemo(() => {
     const value = active()
     return value?.kind === "session" ? value.tab : undefined
@@ -281,6 +331,7 @@ export function SessionTabsBar() {
     if (!settings.general.sessionTabsBar()) return false
     return tabs().length > 0 || visibleDrafts().length > 0
   })
+  const showHomeTab = () => (state.home || onHomeRoute()) && settings.general.sessionTabsBar() && shown()
 
   const activeTabKey = createMemo(() => {
     const tab = activeTab()
@@ -548,16 +599,26 @@ export function SessionTabsBar() {
   const switchBy = (delta: number) => {
     const roots = groups().map((group) => group.tab)
     const draftRoots = visibleDrafts()
-    const count = roots.length + draftRoots.length + (state.config ? 1 : 0)
+    const configIndex = roots.length + draftRoots.length
+    const homeIndex = configIndex + (state.config ? 1 : 0)
+    const count = homeIndex + (showHomeTab() ? 1 : 0)
     if (count === 0) return
     const draftIndex = draftRoots.findIndex((draft) => isDraftActive(draft))
     const sessionIndex = groups().findIndex(
       (group) => isActive(group.tab) || group.children.some((item) => isActive(item.tab)),
     )
-    const index = isConfigActive() ? count - 1 : draftIndex >= 0 ? roots.length + draftIndex : sessionIndex
+    const index =
+      isHomeActive() && showHomeTab()
+        ? homeIndex
+        : isConfigActive()
+          ? configIndex
+          : draftIndex >= 0
+            ? roots.length + draftIndex
+            : sessionIndex
     const next = cycleSessionBarIndex(count, index, delta)
     if (next < 0) return
-    if (state.config && next === count - 1) {
+    if (next === homeIndex) return openHomeTab()
+    if (state.config && next === configIndex) {
       openConfigTab()
       return
     }
@@ -579,6 +640,7 @@ export function SessionTabsBar() {
   }
 
   const closeActive = () => {
+    if (isHomeActive()) return void closeHomeTab()
     if (isConfigActive()) {
       void closeConfigTab()
       return
@@ -592,7 +654,7 @@ export function SessionTabsBar() {
   }
 
   command.register(() => [
-    ...(onConfigRoute()
+    ...(onConfigRoute() || (onHomeRoute() && showHomeTab())
       ? [
           {
             id: "tab.close",
@@ -600,7 +662,7 @@ export function SessionTabsBar() {
             keywords: kw("command.tab.close"),
             category: language.t("command.category.file"),
             keybind: "mod+w",
-            onSelect: () => void closeConfigTab(),
+            onSelect: closeActive,
           },
         ]
       : []),
@@ -609,12 +671,14 @@ export function SessionTabsBar() {
       title: language.t("command.sessionTabs.close"),
       keywords: kw("command.sessionTabs.close"),
       category: language.t("command.category.session"),
-      disabled: !onConfigRoute() && !activeDraft() && !tabs().some((tab) => isActive(tab)),
+      disabled:
+        !onConfigRoute() &&
+        !(isHomeActive() && showHomeTab()) &&
+        !activeDraft() &&
+        !tabs().some((tab) => isActive(tab)),
       onSelect: (source) => {
         if (closeFocusedBrowserTab(source, command.trigger)) return
-        console.debug(
-          `[session-tabs] close active source=${source ?? "unknown"} target=${onConfigRoute() ? "config" : "session"}`,
-        )
+        console.debug(`[session-tabs] close active source=${source ?? "unknown"} target=${active()?.kind}`)
         closeActive()
       },
     },
@@ -640,6 +704,7 @@ export function SessionTabsBar() {
 
   const keys = createMemo(() => groups().map((group) => sessionBarKey(group.tab)))
   const scrollTarget = createMemo(() => {
+    if (isHomeActive() && showHomeTab()) return "home"
     if (isConfigActive()) return `config:${state.config?.href}`
     const draft = activeDraft()
     if (draft) return `draft:${draft.id}:${tabs().length}:${visibleDrafts().length}`
@@ -787,7 +852,17 @@ export function SessionTabsBar() {
       </Show>
       <Show when={state.config}>
         <div class="flex min-w-0 max-w-40 items-center xl:hidden">
-          <ConfigTab active={isConfigActive()} onOpen={openConfigTab} onClose={() => void closeConfigTab()} />
+          <PageTab
+            page="config"
+            active={isConfigActive()}
+            onOpen={openConfigTab}
+            onClose={() => void closeConfigTab()}
+          />
+        </div>
+      </Show>
+      <Show when={showHomeTab()}>
+        <div class="flex min-w-0 max-w-40 items-center xl:hidden">
+          <PageTab page="home" active={isHomeActive()} onOpen={openHomeTab} onClose={() => void closeHomeTab()} />
         </div>
       </Show>
       <Show when={shown()}>
@@ -831,7 +906,15 @@ export function SessionTabsBar() {
                 </For>
               </Show>
               <Show when={state.config}>
-                <ConfigTab active={isConfigActive()} onOpen={openConfigTab} onClose={() => void closeConfigTab()} />
+                <PageTab
+                  page="config"
+                  active={isConfigActive()}
+                  onOpen={openConfigTab}
+                  onClose={() => void closeConfigTab()}
+                />
+              </Show>
+              <Show when={showHomeTab()}>
+                <PageTab page="home" active={isHomeActive()} onOpen={openHomeTab} onClose={() => void closeHomeTab()} />
               </Show>
             </div>
             <DragOverlay>
@@ -1966,19 +2049,22 @@ function SessionTabPermissionCapsule(props: {
   )
 }
 
-function ConfigTab(props: { active: boolean; onOpen: () => void; onClose: () => void }) {
+function PageTab(props: { page: "config" | "home"; active: boolean; onOpen: () => void; onClose: () => void }) {
   const language = useLanguage()
   const command = useCommand()
+  const title = () => language.t(props.page === "home" ? "home.title" : "config.title")
   return (
     <div
-      data-component="config-tab"
+      data-component={`${props.page}-tab`}
       data-active={props.active ? "true" : undefined}
       role="button"
-      aria-label={language.t("config.title")}
+      aria-label={title()}
       aria-current={props.active ? "page" : undefined}
       tabIndex={0}
-      class="group relative flex h-7 min-w-28 max-w-80 shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-[10px] pl-2 pr-1 text-13-medium"
+      class="group relative flex h-7 min-w-28 max-w-80 shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-[10px] text-13-medium"
       classList={{
+        "justify-center px-7": props.page === "home",
+        "pl-2 pr-1": props.page === "config",
         "bg-surface-interactive-weak-hover text-text-strong": props.active,
         "session-tab-inactive text-text-weak hover:bg-surface-base-hover hover:text-text-base": !props.active,
       }}
@@ -1989,11 +2075,29 @@ function ConfigTab(props: { active: boolean; onOpen: () => void; onClose: () => 
         props.onOpen()
       }}
     >
-      <Icon name="settings-gear" size="small" />
-      <span class="min-w-0 flex-1 truncate">{language.t("config.title")}</span>
+      <Show
+        when={props.page === "config"}
+        fallback={
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M2 7 8 2l6 5v7h-4V9H6v5H2Z" />
+          </svg>
+        }
+      >
+        <Icon name="settings-gear" size="small" />
+      </Show>
+      <span class="min-w-0 truncate" classList={{ "flex-1": props.page === "config" }}>{title()}</span>
       <button
         type="button"
-        data-action="config-tab-close"
+        data-action={`${props.page}-tab-close`}
+        classList={{ "absolute right-1": props.page === "home" }}
         class="flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] text-icon-base hover:bg-surface-base-hover hover:text-text-strong"
         aria-label={language.t("common.closeTab")}
         title={[language.t("common.closeTab"), command.keybind("tab.close")].filter(Boolean).join(" · ")}

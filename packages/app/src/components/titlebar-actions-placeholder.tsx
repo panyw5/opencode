@@ -1,7 +1,7 @@
 import { Button } from "@opencode-ai/ui/button"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
-import { createMemo, onMount, Show } from "solid-js"
+import { createMemo, onCleanup, onMount, Show } from "solid-js"
 import { Portal } from "solid-js/web"
 import { useLanguage } from "@/context/language"
 import { browserApi } from "@/browser/types"
@@ -15,6 +15,7 @@ import { SessionPanelTriggerIcon, sessionPanelTriggerClass } from "./session/ses
 export function TitlebarActionsPlaceholder(props: { surface: string }) {
   const language = useLanguage()
   const rightMount = createMemo(() => document.getElementById("opencode-titlebar-right"))
+  onCleanup(() => console.debug(`[titlebar-actions] placeholder disposed surface=${props.surface}`))
 
   onMount(() => {
     queueMicrotask(() => {

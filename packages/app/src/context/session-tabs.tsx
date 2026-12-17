@@ -10,6 +10,7 @@ import {
 } from "@/components/session/session-tab-groups"
 
 export type SessionTabsRoute = {
+  pathname?: string
   directory: string
   id?: string
   draftID?: string
@@ -185,7 +186,7 @@ type NavigationIntent = {
 }
 
 const routeKey = (route: SessionTabsRoute) => {
-  if (!route.session) return "home"
+  if (!route.session) return route.pathname === "/" ? "home" : `route:${route.pathname ?? "unknown"}`
   if (!route.id) return `draft:${route.draftID ?? "missing"}`
   return `session:${canonical(route.directory)}:${sessionBarKey({ directory: route.directory, id: route.id })}`
 }

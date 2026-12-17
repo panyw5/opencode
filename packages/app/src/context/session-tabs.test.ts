@@ -235,6 +235,23 @@ function harness(input?: {
 }
 
 describe("session tabs coordinator", () => {
+  test.each(["/config", "/repo/config", "/scheduled", "/project-tasks", "/repo"])(
+    "Home navigates from %s and only commits at the root",
+    async (pathname) => {
+      const h = harness({ route: { directory: "", session: false, pathname } })
+      await h.coordinator.activate({ type: "home" })
+      expect(h.targets).toEqual([{ type: "home" }])
+      expect(h.coordinator.pendingTarget()).toEqual({ type: "home" })
+      const home = { directory: "", session: false, pathname: "/" }
+      h.setRoute(home)
+      h.coordinator.observeRoute(home)
+      expect(h.coordinator.pendingTarget()).toBeUndefined()
+      await h.coordinator.activate({ type: "home" })
+      expect(h.targets).toHaveLength(1)
+      h.dispose()
+    },
+  )
+
   test("id-less route observation never creates a draft", () => {
     const h = harness()
 
@@ -709,8 +726,8 @@ describe("session tabs coordinator", () => {
     expect(await h.coordinator.requestClose(tab("one"))).toBe(true)
     expect(h.targets).toEqual([{ type: "home" }])
 
-    h.setRoute({ directory: "/", session: false })
-    h.coordinator.observeRoute({ directory: "/", session: false })
+    h.setRoute({ directory: "", session: false, pathname: "/" })
+    h.coordinator.observeRoute({ directory: "", session: false, pathname: "/" })
     expect(h.tabs()).toEqual([])
     expect(h.drafts()).toEqual([])
     h.dispose()

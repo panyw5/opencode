@@ -258,8 +258,10 @@ export function Titlebar(props: { workspaceDirectory?: string }) {
           onMouseDown={drag}
         >
           <div id="opencode-titlebar-center-project" class="hidden md:flex shrink-0" />
-          <div id="opencode-titlebar-right" class="flex items-center gap-2 shrink-0 justify-end">
+          <div class="flex items-center gap-2 shrink-0 justify-end">
+            {/* The workspace Show can clear its parent. Keep routed portals in a dedicated host. */}
             <TitlebarOpenWorkspace directory={props.workspaceDirectory ?? ""} />
+            <div id="opencode-titlebar-right" class="flex items-center empty:hidden" />
           </div>
           <Show when={windows()}>
             <div data-tauri-decorum-tb class="flex flex-row" />
