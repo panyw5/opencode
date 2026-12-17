@@ -32,15 +32,15 @@ class FakeResizeObserver {
 class FakeMutationObserver {
   static instances: FakeMutationObserver[] = []
   disconnected = false
-  constructor(readonly cb: ObserverCallback) {
+  constructor(readonly cb: (records: Pick<MutationRecord, "target">[]) => void) {
     FakeMutationObserver.instances.push(this)
   }
   observe() {}
   disconnect() {
     this.disconnected = true
   }
-  trigger() {
-    this.cb()
+  trigger(target?: Node) {
+    this.cb(target ? [{ target }] : [])
   }
 }
 
@@ -85,6 +85,7 @@ afterEach(() => {
 function makeHost(hostWidth: () => number, rowWidth: () => number) {
   const row = {
     isConnected: true,
+    closest: () => null,
     getBoundingClientRect: () => rect(100, rowWidth()),
   } as unknown as HTMLElement
   const host = {
@@ -96,8 +97,44 @@ function makeHost(hostWidth: () => number, rowWidth: () => number) {
 }
 
 describe("createSessionContentGap", () => {
+  test("switches columns without measuring the hidden conversation or resetting margins", () => {
+    const host = document.createElement("div")
+    host.getBoundingClientRect = () => rect(0, 800)
+    document.body.append(host)
+    const slots = [600, 560].map((width, index) => {
+      const slot = document.createElement("div")
+      slot.dataset.slot = "timeline-keepalive-slot"
+      slot.dataset.slotActive = String(index === 0)
+      const row = document.createElement("div")
+      row.dataset.sessionContentColumn = ""
+      row.getBoundingClientRect = () => {
+        expect(slot.dataset.slotActive).toBe("true")
+        return rect(100, width)
+      }
+      slot.append(row)
+      host.append(slot)
+      return slot
+    })
+    const { gap, dispose } = createRoot((dispose) => ({ gap: createSessionContentGap(() => host), dispose }))
+    try {
+      flushFrames()
+      slots[0].dataset.slotActive = "false"
+      slots[1].dataset.slotActive = "true"
+      FakeMutationObserver.instances[0].trigger(slots[1])
+      expect(gap().right).toBe(100)
+      flushFrames()
+      expect(gap().right).toBe(140)
+    } finally {
+      dispose()
+      host.remove()
+    }
+  })
+
   test("measures left/right gap and reacts when host signal arrives late", () => {
-    const { host } = makeHost(() => 800, () => 600)
+    const { host } = makeHost(
+      () => 800,
+      () => 600,
+    )
     let gap!: ReturnType<typeof createSessionContentGap>
     let setHost!: (el: HTMLElement | undefined) => void
     const dispose = createRoot((d) => {
@@ -116,7 +153,10 @@ describe("createSessionContentGap", () => {
   test("preserves last measurement while KeepAlive hides the host (width 0)", () => {
     let width = 800
     let rowW = 600
-    const { host } = makeHost(() => width, () => rowW)
+    const { host } = makeHost(
+      () => width,
+      () => rowW,
+    )
     let gap!: ReturnType<typeof createSessionContentGap>
     const dispose = createRoot((d) => {
       const [h] = createSignal<HTMLElement | undefined>(host)

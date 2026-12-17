@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test"
+import { createRoot } from "solid-js"
 import type { AssistantMessage, Message, Part, UserMessage } from "@opencode-ai/sdk/v2"
 import {
   assistantCopySummary,
+  createDisplayPartIndex,
   displayParts,
   loadOlderTimeline,
   selectUserMessages,
@@ -180,5 +182,36 @@ describe("timeline model", () => {
     ).rejects.toThrow("history failed")
 
     expect(restore).toBe(1)
+  })
+})
+
+describe("createDisplayPartIndex", () => {
+  test("joins adjacent answer text under the first part id", () => {
+    createRoot((dispose) => {
+      const index = createDisplayPartIndex(
+        () => [assistant("msg_1")],
+        () => [
+          text("part_1", "msg_1", "讲义要求 $\\alpha,\\beta"),
+          text("part_2", "msg_1", "\\ge0$。下一句"),
+          tool("part_tool", "msg_1"),
+          text("part_3", "msg_1", "工具之后"),
+        ],
+      )
+      expect(index.parts("msg_1").map((part) => part.id)).toEqual(["part_1", "part_tool", "part_3"])
+      expect(index.part("msg_1", "part_1")).toMatchObject({ text: "讲义要求 $\\alpha,\\beta\\ge0$。下一句" })
+      expect(index.part("msg_1", "part_2")).toBeUndefined()
+      dispose()
+    })
+  })
+
+  test("leaves user text parts unmerged", () => {
+    createRoot((dispose) => {
+      const index = createDisplayPartIndex(
+        () => [user("msg_u")],
+        () => [text("part_a", "msg_u", "first"), text("part_b", "msg_u", "second")],
+      )
+      expect(index.parts("msg_u").map((part) => part.id)).toEqual(["part_a", "part_b"])
+      dispose()
+    })
   })
 })

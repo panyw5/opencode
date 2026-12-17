@@ -5,6 +5,7 @@ import {
   createMemo,
   createSignal,
   For,
+  Show,
   mergeProps,
   on,
   onCleanup,
@@ -17,22 +18,18 @@ import {
   type ParentProps,
 } from "solid-js"
 import { useGlobalSync } from "@/context/global-sync"
+import { SessionHeader } from "@/components/session/session-header"
+import { PromptSurfaceProvider } from "@/components/prompt-input/surface"
 import { focusCommandScope } from "@/context/command-focus"
 import { useLayout } from "@/context/layout"
-import type { SessionTabsTarget } from "@/context/session-tabs"
 import { usePlatform } from "@/context/platform"
 import { SDKProvider } from "@/context/sdk"
 import { SyncProvider } from "@/context/sync"
 import { ProjectMessageData } from "@/pages/directory-layout"
-import {
-  emptyTimelineSlots,
-  previewTimeline,
-  updateTimelineSlots,
-  type TimelineSlot,
-  type TimelineSlots,
-} from "./keepalive-slots"
+import { emptyTimelineSlots, updateTimelineSlots, type TimelineSlot, type TimelineSlots } from "./keepalive-slots"
 import type { TabReadingPosition } from "./measure"
 import type { MessageTimeline } from "./message-timeline"
+import { createSessionContentGap } from "../session-content-gap"
 import type { SessionViewStatus } from "../session-render-state"
 
 type TimelinePage = Omit<
@@ -59,6 +56,7 @@ type FrameProps = {
   onHover: (event: MouseEvent) => void
   onContextMenu: (event: MouseEvent) => void
   header: JSX.Element
+  activeTerminal: () => string | undefined
   mobile: JSX.Element
   overlay: JSX.Element
   floats: JSX.Element
@@ -69,7 +67,7 @@ type FrameProps = {
 
 // One owner per application window. Tabs own small bookmarks until close,
 // whereas only the five most recently selected views own mounted renderers.
-export function createSessionViews(pending: () => SessionTabsTarget | undefined) {
+export function createSessionViews() {
   const layout = useLayout()
   const sync = useGlobalSync()
   const desktop = usePlatform().platform === "desktop"
@@ -77,6 +75,15 @@ export function createSessionViews(pending: () => SessionTabsTarget | undefined)
   const [page, setPage] = createSignal<TimelinePage>()
   const [frame, setFrame] = createSignal<FrameProps>()
   const tabs = new Map<string, TabView>()
+  // Keep only the badge count for the lifetime of its retained timeline.
+  // Commands, output and credentials always come from a fresh scoped request.
+  const counts = new WeakMap<TimelineSlot, number>()
+  const shellCount = (directory: string, id: string, count?: number) => {
+    const slot = tabs.get(id)?.mounted
+    if (!slot || slot.directory !== directory) return 0
+    if (count !== undefined) counts.set(slot, count)
+    return counts.get(slot) ?? 0
+  }
   const active = createMemo(() => page()?.target)
   let version = sync.version
   const state = createMemo<TimelineSlots>((previous) => {
@@ -95,12 +102,6 @@ export function createSessionViews(pending: () => SessionTabsTarget | undefined)
     return next
   }, emptyTimelineSlots)
 
-  const preview = createMemo(() => {
-    const target = pending()
-    if (target?.type !== "session" || status(target.directory, target.id) !== "mounted") return
-    return previewTimeline(state(), target, tabs.get(target.id)?.mounted)
-  })
-
   createEffect(
     on(open, (ids) => {
       for (const id of tabs.keys()) if (!ids.has(id)) tabs.delete(id)
@@ -113,7 +114,6 @@ export function createSessionViews(pending: () => SessionTabsTarget | undefined)
     const current = createMemo(() => (active()?.key === slot.key ? page() : undefined))
     // Changes covers the current timeline without navigating away from it.
     const interactive = () => current()?.suspended === false
-    const visible = () => (preview() ? preview() === slot : interactive())
     // Background views retain immutable display inputs, never the old page's
     // handlers or its reactive route. Rebinding supplies the new page actions.
     function snapshot<T>(read: (input: TimelinePage) => T) {
@@ -128,6 +128,29 @@ export function createSessionViews(pending: () => SessionTabsTarget | undefined)
     const users = snapshot((input) => input.userMessages)
     const navigation = snapshot((input) => input.navigationState())
     const centered = snapshot((input) => input.centered)
+    // Retain button nodes without retaining a disposed route's callbacks.
+    function action<Args extends unknown[]>(
+      read: (page: TimelinePage) => ((...args: Args) => void | Promise<void>) | undefined,
+    ) {
+      const enabled = snapshot((page) => !!read(page))
+      const run = (...args: Args) => {
+        const page = current()
+        if (!page || page.suspended) return
+        return read(page)?.(...args)
+      }
+      return () => (enabled() ? run : undefined)
+    }
+    const fork = action((page) => page.actions?.fork)
+    const revert = action((page) => page.actions?.revert)
+    const sendQueued = action((page) => page.onSendQueued)
+    const editQueued = action((page) => page.onEditQueued)
+    const cancelQueued = action((page) => page.onCancelQueued)
+    createEffect(() => {
+      if (!interactive()) return
+      console.debug(
+        `[timeline-keepalive] actions key=${slot.key} fork=${!!fork()} revert=${!!revert()} queued=${!!sendQueued()}`,
+      )
+    })
     const revisited = tabs.has(slot.sessionID)
     if (desktop) onCleanup(sync.session.retainMessages(slot.directory, slot.sessionID))
     console.debug(`[timeline-keepalive] create key=${slot.key}`)
@@ -142,20 +165,33 @@ export function createSessionViews(pending: () => SessionTabsTarget | undefined)
       if (tab) tab.mounted = slot
       else tabs.set(slot.sessionID, { mounted: slot })
     }
+    // Chromium skips focus and hit testing inside content-visibility:hidden.
+    // Clip the slot itself too. Inherited pointer-events and inert would force
+    // a style update throughout the KaTeX tree on every activation. Use a
+    // dedicated slot attribute to avoid global [data-active] descendant rules.
+    const skipHidden = typeof CSS !== "undefined" && CSS.supports("content-visibility", "hidden")
     return (
       <div
-        class="absolute inset-0 data-[active=false]:pointer-events-none data-[active=false]:[content-visibility:hidden]"
+        class="absolute inset-0"
+        style={{
+          "content-visibility": interactive() ? undefined : "hidden",
+          "clip-path": interactive() ? undefined : "inset(50%)",
+        }}
         data-slot="timeline-keepalive-slot"
-        data-active={visible() ? "true" : "false"}
+        data-slot-active={interactive() ? "true" : "false"}
         data-session-key={slot.key}
-        inert={!visible()}
-        aria-hidden={visible() ? undefined : "true"}
+        inert={!skipHidden && !interactive()}
+        aria-hidden={interactive() ? undefined : "true"}
       >
         <Timeline
           {...current()!}
           sessionID={slot.sessionID}
           sessionKey={slot.key}
           active={interactive()}
+          actions={{ fork: fork(), revert: revert() }}
+          onSendQueued={sendQueued()}
+          onEditQueued={editQueued()}
+          onCancelQueued={cancelQueued()}
           userMessages={users()}
           navigationState={navigation}
           centered={centered()}
@@ -195,7 +231,6 @@ export function createSessionViews(pending: () => SessionTabsTarget | undefined)
       <div
         ref={root}
         data-component={frame() ? "session-page" : undefined}
-        inert={!!preview()}
         data-mobile-tab={frame()?.mobileTab}
         data-session-id={frame()?.sessionID}
         data-history-phase={frame()?.historyPhase}
@@ -206,7 +241,9 @@ export function createSessionViews(pending: () => SessionTabsTarget | undefined)
         class="relative bg-background-stronger size-full overflow-hidden flex-col"
         style={{ display: frame() ? "flex" : "none" }}
       >
-        {frame()?.header}
+        <Show when={frame()}>
+          <SessionHeader status={frame()?.header} activeTerminal={() => frame()?.activeTerminal()} />
+        </Show>
         <div data-slot="session-workspace" class="flex-1 min-h-0 flex flex-col md:flex-row">
           {frame()?.mobile}
           <div
@@ -240,10 +277,12 @@ export function createSessionViews(pending: () => SessionTabsTarget | undefined)
         {frame()?.footer}
       </div>
     )
+    // The panel survives project switches. Its measured margins should too.
+    const contentGap = createSessionContentGap(() => panel)
     return (
-      <Context.Provider value={{ root, panel, setFrame, attach, status, remember, position }}>
+      <Context.Provider value={{ root, panel, contentGap, setFrame, attach, status, remember, position, shellCount }}>
         {shell}
-        {props.children}
+        <PromptSurfaceProvider>{props.children}</PromptSurfaceProvider>
       </Context.Provider>
     )
   }
@@ -261,17 +300,19 @@ export function createSessionViews(pending: () => SessionTabsTarget | undefined)
     if (tab) tab.position = value
   }
   const position = (id: string) => tabs.get(id)?.position
-  return { Provider, status, preview }
+  return { Provider, status }
 }
 
 const Context = createContext<{
   root: HTMLDivElement
   panel: HTMLDivElement
+  contentGap: ReturnType<typeof createSessionContentGap>
   setFrame: import("solid-js").Setter<FrameProps | undefined>
   attach: (input: TimelinePage) => void
   status: ReturnType<typeof createSessionViews>["status"]
   remember: (id: string, value: TabReadingPosition | undefined) => void
   position: (id: string) => TabReadingPosition | undefined
+  shellCount: (directory: string, id: string, count?: number) => number
 }>()
 
 export function useSessionViews() {

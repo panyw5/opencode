@@ -118,6 +118,93 @@ import { inspectCachedTimelineLayout } from "../initial-timeline-layout"
 const emptyMessages: MessageType[] = []
 const emptyParts: PartType[] = []
 const emptyAssistantMessages: AssistantMessage[] = []
+
+export const TIMELINE_CACHED_BOTTOM_GUARD = 96
+
+export function shouldCheckPhysicalBottomImmediately(input: {
+  cachedGap: number
+  geometry: { scrollTop: number; scrollHeight: number; clientHeight: number }
+  contentHeightStyle?: string
+}) {
+  if (input.geometry.clientHeight <= 0 || input.geometry.scrollHeight <= 0) return true
+  if (input.cachedGap <= TIMELINE_CACHED_BOTTOM_GUARD) return true
+  if (input.contentHeightStyle !== undefined && input.contentHeightStyle !== `${input.geometry.scrollHeight}px`) {
+    return true
+  }
+  return false
+}
+
+export function createTimelineBottomDetector(options: {
+  canCheck: () => boolean
+  atBottom: (root: HTMLElement) => boolean
+  onReturnBottom: (root: HTMLElement, cachedGap: number) => void
+  request?: (cb: FrameRequestCallback) => number
+  cancel?: (id: number) => void
+}) {
+  const scheduleFrame = options.request ?? ((cb) => requestAnimationFrame(cb))
+  const cancelFrame = options.cancel ?? ((id) => cancelAnimationFrame(id))
+  let frame: number | undefined
+  let pending: { root: HTMLElement; cachedGap: number } | undefined
+
+  const cancel = () => {
+    if (frame !== undefined) {
+      cancelFrame(frame)
+      frame = undefined
+    }
+    pending = undefined
+  }
+
+  const flush = (root?: HTMLElement) => {
+    const current = pending
+    cancel()
+    if (!current || !options.canCheck()) return false
+    const target = root ?? current.root
+    if (target !== current.root) return false
+    if (!options.atBottom(target)) return false
+    options.onReturnBottom(target, current.cachedGap)
+    return true
+  }
+
+  const observe = (input: {
+    root: HTMLElement
+    direction: "up" | "down" | "other" | undefined
+    userDisplacement: number
+    geometry: { scrollTop: number; scrollHeight: number; clientHeight: number }
+    contentHeightStyle?: string
+  }) => {
+    if (input.direction !== "down" || input.userDisplacement <= 0) {
+      if (input.direction === "up" || input.userDisplacement < 0) cancel()
+      return false
+    }
+    const cachedGap = input.geometry.scrollHeight - input.geometry.clientHeight - input.geometry.scrollTop
+    if (
+      shouldCheckPhysicalBottomImmediately({
+        cachedGap,
+        geometry: input.geometry,
+        contentHeightStyle: input.contentHeightStyle,
+      })
+    ) {
+      cancel()
+      if (!options.atBottom(input.root)) return false
+      options.onReturnBottom(input.root, cachedGap)
+      return true
+    }
+    // Cached scrollHeight/clientHeight can briefly overestimate the real gap
+    // (e.g. after external viewport growth or virtual height shrinkage before
+    // ResizeObserver settles). Verify once after layout settles without forcing
+    // a synchronous reflow during mid-timeline scroll events.
+    pending = { root: input.root, cachedGap }
+    if (frame === undefined) {
+      frame = scheduleFrame(() => {
+        frame = undefined
+        flush()
+      })
+    }
+    return false
+  }
+
+  return { observe, flush, cancel }
+}
 const idle = { type: "idle" as const }
 const unknownRow = { _tag: "unknown" }
 const overscanExpansionDelayMs = 750
@@ -982,17 +1069,31 @@ export function MessageTimeline(props: {
       contentWidth: settings.appearance.contentWidth(),
     }),
   )
-  const textPartMetaIDs = createMemo(() => {
-    const result = new Set<string>()
-    for (const user of props.userMessages) {
-      const partID = assistantCopySummary(
-        assistantMessagesByParent().get(user.id) ?? emptyAssistantMessages,
-        getMessageParts,
-      ).partID
-      if (partID) result.add(partID)
-    }
-    return result
-  })
+  const textPartMetaIDs = createMemo(
+    (prev: Set<string> | undefined) => {
+      if (!canLayout() && prev) return prev
+      const result = new Set<string>()
+      for (const user of props.userMessages) {
+        const partID = assistantCopySummary(
+          assistantMessagesByParent().get(user.id) ?? emptyAssistantMessages,
+          getMessageParts,
+        ).partID
+        if (partID) result.add(partID)
+      }
+      return result
+    },
+    undefined,
+    {
+      equals: (a, b) => {
+        if (!a || !b) return a === b
+        if (a.size !== b.size) return false
+        for (const id of a) {
+          if (!b.has(id)) return false
+        }
+        return true
+      },
+    },
+  )
   const estimatorOptions = () => {
     const metrics = textMetrics()
     return {
@@ -1784,6 +1885,7 @@ export function MessageTimeline(props: {
       clearOffsetReset()
       viewport.reset()
       bottomElasticity.cancel()
+      bottomDetector.cancel()
       viewportAnchor = undefined
       readingAnchor = undefined
       navigationResetAt = 0
@@ -1858,6 +1960,22 @@ export function MessageTimeline(props: {
   let touchGesture: number | undefined
   let touchOrigin: number | undefined
   let inputProvenance: { kind: "wheel" | "touch" | "controlled"; direction: "up" | "down" | "other" } | undefined
+  const bottomDetector = createTimelineBottomDetector({
+    canCheck: () => {
+      const root = listRoot()
+      return !!root && root.isConnected && canLayout() && !activeNavigation()
+    },
+    atBottom: (root) => atPhysicalBottom(root),
+    onReturnBottom: (root, cachedGap) => {
+      if (lagging())
+        timelineLag(
+          "return-bottom",
+          `cachedGap=${Math.round(cachedGap)} physicalGap=${Math.round(physicalScrollGap(root))}`,
+        )
+      props.onUserMotion?.({ direction: "down", atBottom: true })
+    },
+  })
+  onCleanup(() => bottomDetector.cancel())
   const handleScroll = (
     geometry: { scrollTop: number; scrollHeight: number; clientHeight: number },
     event: Event & { currentTarget: HTMLDivElement },
@@ -1874,18 +1992,21 @@ export function MessageTimeline(props: {
     }
     props.onScheduleScrollState(root, geometry)
     if (!canLayout()) return
-    sessionFind.refreshHighlights()
-    if (activeNavigation() || !user || Math.abs(motion.userDisplacement) < 0.01) return
+    if (activeNavigation() || !user || Math.abs(motion.userDisplacement) < 0.01) {
+      if (activeNavigation()) bottomDetector.cancel()
+      sessionFind.refreshHighlights()
+      return
+    }
     refreshUserScrollAnchors(root, geometry.scrollTop)
     props.onUserScroll()
     if (!canLayout()) return
-    const cachedGap = geometry.scrollHeight - geometry.clientHeight - geometry.scrollTop
-    const physicalGap = physicalScrollGap(root)
-    if (inputProvenance?.direction === "down" && motion.userDisplacement > 0 && atPhysicalBottom(root)) {
-      if (lagging())
-        timelineLag("return-bottom", `cachedGap=${Math.round(cachedGap)} physicalGap=${Math.round(physicalGap)}`)
-      props.onUserMotion?.({ direction: "down", atBottom: true })
-    }
+    bottomDetector.observe({
+      root,
+      direction: inputProvenance?.direction,
+      userDisplacement: motion.userDisplacement,
+      geometry,
+      contentHeightStyle: virtualContent?.style.height,
+    })
     if (canLayout()) props.onHistoryScroll(geometry.scrollTop)
     // Refresh find highlights after scroll (mounted rows change)
     sessionFind.refreshHighlights()
@@ -2729,6 +2850,7 @@ export function MessageTimeline(props: {
         }}
         onScrollEnd={(event) => {
           if (event.target !== event.currentTarget) return
+          bottomDetector.flush(event.currentTarget)
           inputProvenance = undefined
         }}
         onScrollPosition={(root, top) => {

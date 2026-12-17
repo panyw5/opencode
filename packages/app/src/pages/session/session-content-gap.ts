@@ -47,11 +47,23 @@ export function createSessionContentGap(
 
   const rowObserver = new ResizeObserver(() => scheduleMeasure())
   const hostObserver = new ResizeObserver(() => scheduleMeasure())
+  const virtualContentSelector = "[data-timeline-virtual-content]"
   const mutations = new MutationObserver((records) => {
     // Streaming edits inside a column leave its position alone. ResizeObserver
     // still reports geometry changes, and replacing the column schedules a scan.
     if (frame !== undefined) return
-    if (row?.isConnected && records.every(({ target }) => target instanceof Element && target.closest(selector))) return
+    if (
+      row?.isConnected &&
+      records.every(({ target }) => {
+        if (!(target instanceof Element)) return false
+        if (target.closest(selector)) return true
+        // When tracking a stable non-virtual column (e.g. composer), virtualized
+        // row mounts/unmounts during scroll cannot move or remove the tracked column.
+        return !row?.closest(virtualContentSelector) && !!target.closest(virtualContentSelector)
+      })
+    ) {
+      return
+    }
     scheduleMeasure()
   })
 
@@ -61,16 +73,22 @@ export function createSessionContentGap(
     if (!el || !el.isConnected) return
     // Reading a descendant of a content-visibility:hidden timeline forces
     // layout of the whole background conversation, including large formulas.
-    const hidden = '[data-slot="timeline-keepalive-slot"][data-active="false"]'
+    const hidden = '[data-slot="timeline-keepalive-slot"][data-slot-active="false"]'
     if (row?.closest(hidden)) releaseRow()
     const box = el.getBoundingClientRect()
     if (box.width === 0) return
     let rect = row?.isConnected ? row.getBoundingClientRect() : undefined
     // Virtualized scrolling constantly swaps which row is first in the DOM, so
-    // re-pick the first *rendered* match whenever the tracked row goes away.
+    // prefer a stable non-virtualized column (such as the composer column) first,
+    // and only fall back to virtualized timeline rows if none exists.
     if (!rect?.width) {
       releaseRow()
-      for (const candidate of el.querySelectorAll<HTMLElement>(selector)) {
+      const candidates = Array.from(el.querySelectorAll<HTMLElement>(selector))
+      const ordered = [
+        ...candidates.filter((c) => !c.closest(virtualContentSelector)),
+        ...candidates.filter((c) => !!c.closest(virtualContentSelector)),
+      ]
+      for (const candidate of ordered) {
         if (candidate.closest(hidden)) continue
         rect = candidate.getBoundingClientRect()
         if (!rect.width) continue

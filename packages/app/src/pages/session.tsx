@@ -36,7 +36,8 @@ import { useLocation, useNavigate, useSearchParams } from "@solidjs/router"
 import { setCursorPosition } from "@/components/prompt-input/editor-dom"
 import { promptLength } from "@/components/prompt-input/history"
 import { appendSelectionToPrompt } from "@/utils/selection-prompt"
-import { NewSessionView, SessionHeader } from "@/components/session"
+import { NewSessionView } from "@/components/session"
+import { StatusPopover } from "@/components/status-popover"
 import { PendingSessionBanner } from "@/components/session/pending-session-view"
 import { pendingSessionSubmissions } from "@/components/prompt-input/pending-session"
 import { useComments } from "@/context/comments"
@@ -104,7 +105,6 @@ import { DraftWorkspaceReview } from "@/pages/session/draft-workspace-review"
 import { SessionSidePanel } from "@/pages/session/session-side-panel"
 import { SessionUserMessageRail, type SessionUserMessageEntry } from "@/pages/session/session-user-message-rail"
 import { userMessageRailPad, userMessageRailPreview } from "@/pages/session/session-user-message-rail-model"
-import { createSessionContentGap } from "@/pages/session/session-content-gap"
 import { working } from "@opencode-ai/ui/session-activity"
 import { TerminalPanel } from "@/pages/session/terminal-panel"
 import { useSessionCommands } from "@/pages/session/use-session-commands"
@@ -277,8 +277,7 @@ export default function Page() {
   // the rendered timeline rows. Drives the rail mark lengths, the content's
   // reserved side padding, and the status pill's compact fallback.
   const views = useSessionViews()
-  const contentGapHost = () => views.panel
-  const contentGap = createSessionContentGap(contentGapHost)
+  const contentGap = views.contentGap
   const [statusWidth, setStatusWidth] = createStore({ expanded: 172, compact: 56 })
   const [statusCompact, setStatusCompact] = createSignal(false)
   createEffect(() => {
@@ -3599,7 +3598,8 @@ export default function Page() {
       resizing={size.active()}
       left={railPadLeft()}
       right={statusPadRight()}
-      header={<SessionHeader />}
+      header={<StatusPopover />}
+      activeTerminal={terminal.active}
       mobile={
         <Show when={!isDesktop() && !!params.id}>
           <Tabs value={store.mobileTab} class="h-auto" data-slot="session-mobile-tabs">
@@ -3827,7 +3827,7 @@ export default function Page() {
       composer={
         <>
           <SessionComposerRegion
-            backgroundShellHost={contentGapHost()}
+            backgroundShellHost={views.panel}
             state={composer}
             ready={messagesReady()}
             centered={centered()}

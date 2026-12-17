@@ -2,6 +2,7 @@ import type { AssistantMessage, Message, Part, UserMessage } from "@opencode-ai/
 import { createMemo, mapArray, type Accessor } from "solid-js"
 import { compareMessages, resolveMessage, sortMessages } from "@/utils/message-order"
 import { questionHistory } from "@opencode-ai/ui/message-question"
+import { mergeAdjacentTextParts, orderTextReasoningSegments } from "@opencode-ai/ui/message-part-order"
 
 const toolRank = (part: Extract<Part, { type: "tool" }>) => {
   if (part.state.status === "completed") return 4
@@ -40,12 +41,19 @@ export function displayParts(parts: Part[]): Part[] {
   return result
 }
 
+// Streamed answers arrive as many text parts, and each renders as its own Markdown
+// block. Joining adjacent text keeps inline math that spans two parts intact. Rows,
+// copy and part lookup all read this index, so they agree on one id per block.
+const joinAnswerText = (parts: Part[]) =>
+  mergeAdjacentTextParts(orderTextReasoningSegments(parts, (part) => part))
+
 /** One reactive display projection per message; lookups never re-run deduplication. */
 export function createDisplayPartIndex(messages: Accessor<Message[]>, source: (id: string) => Part[]) {
   const indexes = createMemo(
     mapArray(messages, (message) => {
       const index = createMemo(() => {
-        const parts = questionHistory(displayParts(source(message.id)))
+        const display = displayParts(source(message.id))
+        const parts = questionHistory(message.role === "assistant" ? joinAnswerText(display) : display)
         return { parts, byID: new Map(parts.map((part) => [part.id, part])) }
       })
       return [message.id, index] as const

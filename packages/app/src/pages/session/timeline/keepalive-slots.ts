@@ -8,19 +8,6 @@ export type TimelineSlots = { entries: SlotEntry[]; revision: number; activeKey?
 
 export const emptyTimelineSlots: TimelineSlots = { entries: [], revision: 0 }
 
-// Presentation may lead navigation by one paint. A request alone never
-// creates a slot, owns input, or promotes a tab in the LRU.
-export function previewTimeline(
-  state: TimelineSlots,
-  target: { directory: string; id: string } | undefined,
-  mounted: TimelineSlot | undefined,
-) {
-  if (!target || !mounted || target.directory !== mounted.directory || target.id !== mounted.sessionID) return
-  const source = state.entries.find(({ slot }) => slot.key === state.activeKey)?.slot
-  if (!source || source.directory === target.directory || source.sessionID === target.id) return
-  if (state.entries.some(({ slot }) => slot === mounted)) return mounted
-}
-
 export function updateTimelineSlots(
   previous: TimelineSlots,
   input: {

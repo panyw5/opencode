@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { emptyTimelineSlots, previewTimeline, updateTimelineSlots, type TimelineSlots } from "./keepalive-slots"
+import { emptyTimelineSlots, updateTimelineSlots, type TimelineSlots } from "./keepalive-slots"
 
 function fixture(enabled = true) {
   const open = new Set(["1", "2", "3", "4", "5", "6"])
@@ -19,23 +19,18 @@ function fixture(enabled = true) {
 
 const ids = (state: TimelineSlots) => state.entries.map(({ slot }) => slot.sessionID)
 
-test("a pending cross-project tab can paint without changing ownership or recency", () => {
+test("only the routed target acquires ownership and recency across projects", () => {
   const { visit } = fixture()
-  const target = { directory: "other", id: "1" }
   const first = visit("other", "1").entries[0].slot
-  const same = visit("here", "2").entries[1].slot
+  visit("here", "2")
   const state = visit("here", "3")
-  expect(previewTimeline(state, target, first)).toBe(first)
-  expect(previewTimeline(state, undefined, first)).toBeUndefined()
-  expect(previewTimeline(state, { directory: "here", id: "2" }, same)).toBeUndefined()
-  expect(previewTimeline(state, target, { ...first })).toBeUndefined()
-  expect(previewTimeline(state, { ...target, directory: "moved" }, first)).toBeUndefined()
+  expect(state.entries[0].slot).toBe(first)
   expect(state.activeKey).toBe("here/3")
   visit("here", "4")
   visit("here", "5")
   const evicted = visit("here", "6")
   expect(ids(evicted)).toEqual(["2", "3", "4", "5", "6"])
-  expect(previewTimeline(evicted, target, first)).toBeUndefined()
+  expect(visit("other", "1").entries.at(-1)?.slot).not.toBe(first)
 })
 
 test("a moved tab releases the old project binding", () => {
