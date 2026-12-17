@@ -5,12 +5,11 @@ import type {
   Session,
 } from "@opencode-ai/sdk/v2/client"
 import { Icon } from "@opencode-ai/ui/icon"
-import { MarkdownPromoteActive } from "@opencode-ai/ui/markdown"
 import { showToast } from "@opencode-ai/ui/toast"
 import { Binary } from "@opencode-ai/core/util/binary"
 import { linkedSessionIDs, sessionContextRules } from "@opencode-ai/core/session-context-access"
 import { useParams } from "@solidjs/router"
-import { batch, createEffect, createMemo, For, onCleanup, Show, untrack, type JSX } from "solid-js"
+import { batch, createEffect, createMemo, createSignal, For, onCleanup, Show, untrack, type JSX } from "solid-js"
 import { createStore, reconcile, type SetStoreFunction } from "solid-js/store"
 import { useCommand } from "@/context/command"
 import { useGlobalSDK } from "@/context/global-sdk"
@@ -300,7 +299,7 @@ export function QuickAssistant() {
       if (settleSlideTimer) clearTimeout(settleSlideTimer)
       // Commit the off-screen transform in the first animation frame so the slide-in transition starts immediately without waiting an extra frame.
       const frame = requestAnimationFrame(() => {
-        const el = document.querySelector<HTMLElement>('[data-component="quick-assistant-panel"]')
+        const el = document.querySelector<HTMLElement>('[data-component="quick-assistant-panel"]:not([hidden])')
         if (el) void getComputedStyle(el).transform
         console.debug(
           `[quick-assistant] panel slide-in commit delayMs=${(performance.now() - slideStartAt).toFixed(1)} found=${el ? 1 : 0}`,
@@ -1569,16 +1568,21 @@ function QuickAssistantWindow(props: {
   }
 
   const expanded = createMemo(() => props.maximized)
+  const [mounted, setMounted] = createSignal(props.present && props.active)
+  createEffect(() => {
+    if (props.present && props.active) setMounted(true)
+  })
 
 
   return (
     <>
-      <Show when={props.present && props.active}>
+      <Show when={mounted()}>
         <div
           data-component="quick-assistant-panel"
           data-state={props.open ? "open" : "closed"}
           data-entering={props.entering}
-          inert={!props.open}
+          hidden={!props.present || !props.active}
+          inert={!props.open || !props.active}
           onTransitionEnd={(event) => {
             if (event.target !== event.currentTarget || event.propertyName !== "transform") return
             console.debug(`[quick-assistant] panel slide complete window=${saved.id} open=${props.open}`)
@@ -1638,17 +1642,14 @@ function QuickAssistantWindow(props: {
             <Icon name="close" size="small" class="text-icon-weak" />
           </button>
           <div class="flex h-full min-h-0 flex-col rounded-[inherit]">
-            <MarkdownPromoteActive.Provider value={() => !props.sliding}>
-              <QuickAssistantMessages
-                scroll={scroll}
-                fill
-                deferHistory={props.sliding}
-                list={list()}
-                parts={data()?.part}
-                busy={busy()}
-                waiting={waiting()}
-              />
-            </MarkdownPromoteActive.Provider>
+            <QuickAssistantMessages
+              scroll={scroll}
+              fill
+              list={list()}
+              parts={data()?.part}
+              busy={busy()}
+              waiting={waiting()}
+            />
             <QuickAssistantRequests
               directory={root()}
               permissions={permissions()}

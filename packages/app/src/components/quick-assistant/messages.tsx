@@ -6,7 +6,6 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack }
 import { createStore } from "solid-js/store"
 import { useLanguage } from "@/context/language"
 import {
-  quickAssistantInitialSlice,
   quickAssistantMessageContent,
   render,
   splitInjectedSessionContext,
@@ -22,7 +21,6 @@ type Props = {
   busy: boolean
   waiting: boolean
   fill?: boolean
-  deferHistory?: boolean
   scroll?: QuickAssistantScroll
 }
 
@@ -97,40 +95,7 @@ export function QuickAssistantMessages(props: Props) {
   const language = useLanguage()
   const scroll = props.scroll ?? createQuickAssistantScroll()
   const [view, setView] = createStore<{ viewport?: HTMLDivElement }>({})
-  const [expanded, setExpanded] = createSignal(!props.deferHistory)
-  let pendingExpandAnchor: { id: string; top: number } | undefined
   let touchY: number | undefined
-  const visibleList = createMemo(() => {
-    if (expanded()) return props.list
-    const anchor = untrack(() => (scroll.reading() ? scroll.anchorMessageID() : undefined))
-    return quickAssistantInitialSlice(props.list, props.parts, anchor)
-  })
-  const expand = () => {
-    if (untrack(expanded)) return
-    const viewport = view.viewport
-    const first = untrack(visibleList)[0]
-    if (viewport && first) {
-      const el = viewport.querySelector<HTMLElement>(`[data-message-id="${first.id}"]`)
-      if (el) pendingExpandAnchor = { id: first.id, top: el.offsetTop }
-    }
-    setExpanded(true)
-  }
-  createEffect(() => {
-    if (!props.deferHistory) expand()
-  })
-  createEffect(() => {
-    visibleList()
-    const anchor = pendingExpandAnchor
-    if (!anchor) return
-    pendingExpandAnchor = undefined
-    const viewport = view.viewport
-    if (!viewport) return
-    const el = viewport.querySelector<HTMLElement>(`[data-message-id="${anchor.id}"]`)
-    if (!el) return
-    const delta = el.offsetTop - anchor.top
-    if (delta !== 0) scroll.compensate(delta)
-    if (scroll.following()) scroll.layout()
-  })
   const beforeDomUpdate = (node: HTMLDivElement) => scroll.beforeUpdate(node)
   const selectionChanged = () => {
     const selection = window.getSelection()
@@ -187,7 +152,6 @@ export function QuickAssistantMessages(props: Props) {
             scroll.bind(node)
           }}
           onWheel={(event) => {
-            if (event.deltaY < 0 && !expanded()) expand()
             scroll.input(
               normalizeWheelDelta({
                 deltaY: event.deltaY,
@@ -204,7 +168,6 @@ export function QuickAssistantMessages(props: Props) {
             const next = event.touches.length === 1 ? event.touches[0].clientY : undefined
             if (next !== undefined && touchY !== undefined) {
               const delta = touchY - next
-              if (delta < 0 && !expanded()) expand()
               scroll.input(delta, event.target)
             }
             touchY = next
@@ -223,8 +186,8 @@ export function QuickAssistantMessages(props: Props) {
           onMouseUp={selectionChanged}
         >
           <div ref={(node) => scroll.content(node)} class="flex flex-col gap-3">
-            <For each={visibleList()}>
-              {(item) => {
+            <For each={props.list}>
+              {(item, index) => {
                 const text = createMemo(() => quickAssistantMessageText(item.role, props.parts?.[item.id]))
                 const content = createMemo(() => quickAssistantMessageContent(props.parts?.[item.id]))
                 const display = createMemo(() =>
@@ -296,7 +259,7 @@ export function QuickAssistantMessages(props: Props) {
                         <div class="quick-assistant-markdown break-words text-14-regular text-text-base select-text">
                           <Markdown
                             text={display().message || (item.role === "assistant" && props.busy ? "Thinking..." : "")}
-                            math={item.role === "user" ? "full" : "defer"}
+                            math={item.role === "user" || index() >= props.list.length - 4 ? "full" : "defer"}
                             viewport={view.viewport}
                             anchorBlocks
                             onBeforeDomUpdate={beforeDomUpdate}
