@@ -51,7 +51,7 @@ function createSurface() {
       autocorrect="off"
       spellcheck={false}
       aria-label={editor()?.["aria-label"]}
-      classList={editor()?.classList}
+      classList={editor()?.classList ?? {}}
       onPointerOver={(e) => editor()?.onPointerOver?.(e)}
       onPointerOut={(e) => editor()?.onPointerOut?.(e)}
       onPointerDown={(e) => editor()?.onPointerDown?.(e)}
