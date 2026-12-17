@@ -44,8 +44,7 @@ export function displayParts(parts: Part[]): Part[] {
 // Streamed answers arrive as many text parts, and each renders as its own Markdown
 // block. Joining adjacent text keeps inline math that spans two parts intact. Rows,
 // copy and part lookup all read this index, so they agree on one id per block.
-const joinAnswerText = (parts: Part[]) =>
-  mergeAdjacentTextParts(orderTextReasoningSegments(parts, (part) => part))
+const joinAnswerText = (parts: Part[]) => mergeAdjacentTextParts(orderTextReasoningSegments(parts, (part) => part))
 
 /** One reactive display projection per message; lookups never re-run deduplication. */
 export function createDisplayPartIndex(messages: Accessor<Message[]>, source: (id: string) => Part[]) {
