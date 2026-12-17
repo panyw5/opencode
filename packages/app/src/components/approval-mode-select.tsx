@@ -42,7 +42,10 @@ export function ApprovalModeSelect(props: {
         "aria-label": `${language.t("session.permission.mode.label")}: ${label(props.current)}`,
         title: description(props.current),
       }}
-      contentStyle={{ "max-width": "22rem" }}
+      contentStyle={{
+        "max-width": "22rem",
+        "--select-list-max-height": "min(60vh, 40rem)",
+      }}
     >
       {(choice) =>
         choice && (
