@@ -1077,24 +1077,54 @@ export function observeNearbyMath(
   }
 }
 
-function observeMarkdownMathVisibility(
+export function observeMarkdownMathVisibility(
   root: HTMLElement,
   htmlLength: number,
   active: () => boolean,
   onNearby?: (elements: HTMLElement[]) => void,
 ) {
-  if (typeof IntersectionObserver === "undefined" || typeof CSS === "undefined") return
+  if (
+    typeof ResizeObserver === "undefined" ||
+    typeof IntersectionObserver === "undefined" ||
+    typeof CSS === "undefined"
+  ) {
+    return
+  }
   if (!CSS.supports("content-visibility", "auto") || !CSS.supports("contain-intrinsic-block-size", "auto 0px")) {
     return undefined
   }
   const targets = markdownMathVisibilityTargets(root, htmlLength)
   if (!targets.length) return
+  const pending = new Set(targets)
 
   const releaseNearby = observeNearbyMath(root, targets, active, onNearby)
-  root.dataset.markdownMathVisibility = "auto"
+
+  // Measure every standalone formula once before enabling `content-visibility: auto`
+  // so Chromium records each block's exact last-remembered size. Skipping this
+  // leaves unvisited formulas at the 64px intrinsic fallback, which causes
+  // repeated height shifts and viewport jitter as formulas enter `data-math-nearby`.
+  root.dataset.markdownMathVisibility = "measure"
+  let frame: number | undefined
+  const observer = new ResizeObserver((entries) => {
+    for (const { target, contentRect } of entries) {
+      if (!(target instanceof HTMLElement) || contentRect.width <= 0 || contentRect.height <= 0) continue
+      observer.unobserve(target)
+      pending.delete(target)
+    }
+    if (pending.size || frame !== undefined) return
+    // Changing containment can resize the observed parent timeline row.
+    // Commit after this delivery cycle, before the next layout pass.
+    frame = requestAnimationFrame(() => {
+      frame = undefined
+      root.dataset.markdownMathVisibility = "auto"
+    })
+  })
+  for (const viewport of pending) observer.observe(viewport)
 
   return () => {
+    observer.disconnect()
     releaseNearby()
+    if (frame !== undefined) cancelAnimationFrame(frame)
     delete root.dataset.markdownMathVisibility
   }
 }

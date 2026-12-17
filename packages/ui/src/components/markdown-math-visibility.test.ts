@@ -5,6 +5,7 @@ import {
   isMathAutoVisibilitySkipped,
   markdownMathVisibilityTargets,
   mathCopyButtonPositions,
+  observeMarkdownMathVisibility,
   observeNearbyMath,
   prepareMarkdownDom,
 } from "./markdown"
@@ -195,6 +196,94 @@ describe("standalone Markdown math visibility", () => {
       release()
     } finally {
       globalThis.IntersectionObserver = original
+    }
+  })
+
+  test("stays in measure mode until ResizeObserver records every standalone formula before enabling auto visibility", () => {
+    const origIO = globalThis.IntersectionObserver
+    const origRO = globalThis.ResizeObserver
+    const origRAF = globalThis.requestAnimationFrame
+    const origCAF = globalThis.cancelAnimationFrame
+    const origSupports = globalThis.CSS.supports
+    let notifyResize!: ResizeObserverCallback
+    const resizeObserved = new Set<Element>()
+    const frames = new Map<number, FrameRequestCallback>()
+    let nextFrame = 1
+
+    globalThis.IntersectionObserver = class {
+      observe() {}
+      disconnect() {}
+    } as unknown as typeof IntersectionObserver
+    globalThis.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) {
+        notifyResize = cb
+      }
+      observe(el: Element) {
+        resizeObserved.add(el)
+      }
+      unobserve(el: Element) {
+        resizeObserved.delete(el)
+      }
+      disconnect() {
+        resizeObserved.clear()
+      }
+    } as unknown as typeof ResizeObserver
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      const id = nextFrame++
+      frames.set(id, cb)
+      return id
+    }) as typeof requestAnimationFrame
+    globalThis.cancelAnimationFrame = ((id: number) => {
+      frames.delete(id)
+    }) as typeof cancelAnimationFrame
+    globalThis.CSS.supports = () => true
+
+    try {
+      const root = document.createElement("div")
+      root.innerHTML = display.repeat(12)
+      prepareMarkdownDom(root)
+
+      const release = observeMarkdownMathVisibility(root, 80_000, () => true)
+      expect(release).toBeDefined()
+      expect(root.dataset.markdownMathVisibility).toBe("measure")
+      expect(resizeObserved.size).toBe(12)
+
+      const targets = [...resizeObserved]
+      // Zero-size or partial measurements must keep "measure" active.
+      notifyResize(
+        [
+          { target: targets[0], contentRect: { width: 0, height: 0 } } as unknown as ResizeObserverEntry,
+          ...targets
+            .slice(1, 11)
+            .map((target) => ({ target, contentRect: { width: 320, height: 48 } }) as unknown as ResizeObserverEntry),
+        ],
+        {} as ResizeObserver,
+      )
+      expect(root.dataset.markdownMathVisibility).toBe("measure")
+      expect(frames.size).toBe(0)
+
+      // Once the remaining formulas report positive dimensions, flip to "auto" on the next animation frame.
+      notifyResize(
+        [targets[0], targets[11]].map(
+          (target) => ({ target, contentRect: { width: 320, height: 48 } }) as unknown as ResizeObserverEntry,
+        ),
+        {} as ResizeObserver,
+      )
+      expect(root.dataset.markdownMathVisibility).toBe("measure")
+      expect(frames.size).toBe(1)
+
+      for (const cb of frames.values()) cb(16)
+      expect(root.dataset.markdownMathVisibility).toBe("auto")
+
+      release!()
+      expect(root.dataset.markdownMathVisibility).toBeUndefined()
+      expect(resizeObserved.size).toBe(0)
+    } finally {
+      globalThis.IntersectionObserver = origIO
+      globalThis.ResizeObserver = origRO
+      globalThis.requestAnimationFrame = origRAF
+      globalThis.cancelAnimationFrame = origCAF
+      globalThis.CSS.supports = origSupports
     }
   })
 })

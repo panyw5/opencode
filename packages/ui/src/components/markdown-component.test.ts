@@ -369,8 +369,11 @@ describe("Markdown component streaming, recovery, math, and 522KB regression", (
 
   test("deferred offscreen math upgrades copy buttons once IntersectionObserver marks it nearby", async () => {
     const origIO = globalThis.IntersectionObserver
+    const origRO = globalThis.ResizeObserver
     const origSupports = globalThis.CSS.supports
     let notify!: IntersectionObserverCallback
+    const resizeTargets = new Set<Element>()
+    let resizeScheduled = false
     globalThis.IntersectionObserver = class {
       constructor(cb: IntersectionObserverCallback) {
         notify = cb
@@ -378,6 +381,33 @@ describe("Markdown component streaming, recovery, math, and 522KB regression", (
       observe() {}
       disconnect() {}
     } as unknown as typeof IntersectionObserver
+    globalThis.ResizeObserver = class {
+      cb: ResizeObserverCallback
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb
+      }
+      observe(el: Element) {
+        resizeTargets.add(el)
+        if (!resizeScheduled) {
+          resizeScheduled = true
+          queueMicrotask(() => {
+            resizeScheduled = false
+            this.cb(
+              [...resizeTargets].map(
+                (target) => ({ target, contentRect: { width: 400, height: 80 } }) as unknown as ResizeObserverEntry,
+              ),
+              this as unknown as ResizeObserver,
+            )
+          })
+        }
+      }
+      unobserve(el: Element) {
+        resizeTargets.delete(el)
+      }
+      disconnect() {
+        resizeTargets.clear()
+      }
+    } as unknown as typeof ResizeObserver
     globalThis.CSS.supports = () => true
 
     const formulas = Array.from(
@@ -430,6 +460,7 @@ describe("Markdown component streaming, recovery, math, and 522KB regression", (
     } finally {
       mounted.cleanup()
       globalThis.IntersectionObserver = origIO
+      globalThis.ResizeObserver = origRO
       globalThis.CSS.supports = origSupports
     }
   })
