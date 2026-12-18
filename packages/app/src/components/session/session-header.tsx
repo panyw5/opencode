@@ -15,11 +15,8 @@ import { useSessionLayout } from "@/pages/session/session-layout"
 import { decode64 } from "@/utils/base64"
 import { useComponentMountProfile } from "@/utils/component-mount-profile"
 import { SessionPanelMenu } from "./session-panel-menu"
-import { useDialog } from "@opencode-ai/ui/context/dialog"
-import { DialogCurrentSessionGraph } from "@/components/session-graph/dialog"
 
 export function SessionHeader(props: { status: JSX.Element; activeTerminal: () => string | undefined }) {
-  const dialog = useDialog()
   const layout = useLayout()
   const command = useCommand()
   const server = useServer()
@@ -46,7 +43,6 @@ export function SessionHeader(props: { status: JSX.Element; activeTerminal: () =
     focusTerminalById(id)
   }
 
-  const projectDirectory = () => decode64(params.dir) ?? ""
   const rightMount = createMemo(() => document.getElementById("opencode-titlebar-right"))
 
   return (
@@ -58,27 +54,6 @@ export function SessionHeader(props: { status: JSX.Element; activeTerminal: () =
               {props.status}
             </Tooltip>
             <div class="flex items-center gap-1">
-              <Show when={params.id}>
-                <Tooltip value={language.t("sessionGraph.family")} placement="bottom">
-                  <Button
-                    variant="ghost"
-                    class="titlebar-icon w-8 h-8 p-0 box-border shrink-0"
-                    aria-label={language.t("sessionGraph.family")}
-                    data-action="session-graph-family"
-                    disabled={!params.id}
-                    onClick={() => {
-                      console.debug(
-                        `[session-graph] opening current entry source=${params.id} directory=${projectDirectory()}`,
-                      )
-                      dialog.show(() => (
-                        <DialogCurrentSessionGraph directory={projectDirectory()} sessionID={params.id!} />
-                      ))
-                    }}
-                  >
-                    <Icon name="fork" size="normal" />
-                  </Button>
-                </Tooltip>
-              </Show>
               <Show when={!platform.remoteMode}>
                 <TooltipKeybind
                   title={language.t("command.terminal.toggle")}
