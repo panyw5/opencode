@@ -464,4 +464,186 @@ describe("Markdown component streaming, recovery, math, and 522KB regression", (
       globalThis.CSS.supports = origSupports
     }
   })
+
+  test("unmounting a large Markdown inside Show/memo (e.g. session revert) does not re-enter cleanNode or break subsequent renders", async () => {
+    const host = document.createElement("div")
+    document.body.appendChild(host)
+    const [messages, setMessages] = solidJs.createSignal<Array<{ id: string; text: string }>>([
+      {
+        id: "msg-1",
+        text: `Long initial prompt paragraph. ${"Detailed story context sentence. ".repeat(160)}`,
+      },
+    ])
+    const [revertID, setRevertID] = solidJs.createSignal<string | undefined>(undefined)
+    const visible = solidJs.createMemo(() => {
+      const cut = revertID()
+      return cut ? messages().filter((item) => item.id < cut) : messages()
+    })
+    const stageEvents: Array<{ key: string; stage: string | undefined }> = []
+
+    const dispose = solidWeb.render(
+      () =>
+        solidJs.createComponent(i18nMod.I18nProvider, {
+          value: { locale: () => "en", t: (key: string) => key },
+          get children() {
+            return solidJs.createComponent(markedMod.MarkedProvider, {
+              get children() {
+                return solidJs.createComponent(markdownMod.MarkdownActive.Provider, {
+                  value: () => true,
+                  get children() {
+                    return solidJs.createComponent(solidJs.For, {
+                      get each() {
+                        return visible().map((item) => item.id)
+                      },
+                      children: (id: string) => {
+                        const message = solidJs.createMemo(() => visible().find((item) => item.id === id))
+                        return solidJs.createComponent(
+                          solidJs.Show as unknown as (props: {
+                            when: { id: string; text: string } | undefined
+                            children: (value: () => { id: string; text: string }) => import("solid-js").JSX.Element
+                          }) => import("solid-js").JSX.Element,
+                          {
+                            get when() {
+                              return message()
+                            },
+                            children: (value) => {
+                            const input = solidJs.createMemo(() => ({
+                              text: value().text,
+                              cacheKey: `user:${value().id}`,
+                            }))
+                            return solidJs.createComponent(markdownMod.Markdown, {
+                              get text() {
+                                return input().text
+                              },
+                              get cacheKey() {
+                                return input().cacheKey
+                              },
+                              instant: true,
+                              onStage: (key, stage) => {
+                                stageEvents.push({ key, stage })
+                              },
+                            })
+                          },
+                        })
+                      },
+                    })
+                  },
+                })
+              },
+            })
+          },
+        }),
+      host,
+    )
+
+    try {
+      await flush(() => (host.querySelector('[data-component="markdown"]')?.innerHTML.length ?? 0) > 4096, 120)
+      expect(host.querySelectorAll('[data-component="markdown"]').length).toBe(1)
+
+      // Simulate revert removing the only visible message (visible goes 1 -> 0).
+      // Verify Markdown's onCleanup never reads reactive props (which can re-enter SolidJS cleanNode).
+      expect(() => setRevertID("msg-1")).not.toThrow()
+      await flush(() => host.querySelectorAll('[data-component="markdown"]').length === 0, 50)
+      expect(host.querySelectorAll('[data-component="markdown"]').length).toBe(0)
+      expect(stageEvents.some((e) => e.key === "user:msg-1" && e.stage === undefined)).toBe(true)
+
+      // Simulate sending a follow-up message after revert: timeline must still render subsequent messages.
+      setRevertID(undefined)
+      setMessages([{ id: "msg-2", text: "Follow-up message after revert" }])
+      await flush(
+        () => host.querySelector('[data-component="markdown"]')?.textContent?.includes("Follow-up message after revert") ?? false,
+        120,
+      )
+      expect(host.querySelectorAll('[data-component="markdown"]').length).toBe(1)
+      expect(host.querySelector('[data-component="markdown"]')?.textContent).toContain("Follow-up message after revert")
+    } finally {
+      dispose()
+      host.remove()
+    }
+  })
+
+  test("Markdown onCleanup does not read reactive props during unmount (prevents cleanNode re-entry)", async () => {
+    const host = document.createElement("div")
+    document.body.appendChild(host)
+    const [mounted, setMounted] = solidJs.createSignal(true)
+    let unmounting = false
+    const propReadsDuringUnmount: string[] = []
+    const longText = `Heavy markdown content for DOM stash. ${"Detailed paragraph sentence. ".repeat(180)}`
+
+    const dispose = solidWeb.render(
+      () =>
+        solidJs.createComponent(i18nMod.I18nProvider, {
+          value: { locale: () => "en", t: (key: string) => key },
+          get children() {
+            return solidJs.createComponent(markedMod.MarkedProvider, {
+              get children() {
+                return solidJs.createComponent(markdownMod.MarkdownActive.Provider, {
+                  value: () => true,
+                  get children() {
+                    return solidJs.createComponent(
+                      solidJs.Show as unknown as (props: {
+                        when: boolean
+                        children: import("solid-js").JSX.Element
+                      }) => import("solid-js").JSX.Element,
+                      {
+                        get when() {
+                          return mounted()
+                        },
+                      get children() {
+                        return solidJs.createComponent(markdownMod.Markdown, {
+                          get text() {
+                            if (unmounting) propReadsDuringUnmount.push("text")
+                            return longText
+                          },
+                          get cacheKey() {
+                            if (unmounting) propReadsDuringUnmount.push("cacheKey")
+                            return "unmount-no-reactive-read"
+                          },
+                          get streaming() {
+                            if (unmounting) propReadsDuringUnmount.push("streaming")
+                            return false
+                          },
+                          get plain() {
+                            if (unmounting) propReadsDuringUnmount.push("plain")
+                            return false
+                          },
+                          get annotateLines() {
+                            if (unmounting) propReadsDuringUnmount.push("annotateLines")
+                            return false
+                          },
+                          get anchorBlocks() {
+                            if (unmounting) propReadsDuringUnmount.push("anchorBlocks")
+                            return false
+                          },
+                          get fileLinks() {
+                            if (unmounting) propReadsDuringUnmount.push("fileLinks")
+                            return true
+                          },
+                          get onStage() {
+                            if (unmounting) propReadsDuringUnmount.push("onStage")
+                            return () => {}
+                          },
+                          instant: true,
+                        })
+                      },
+                    })
+                  },
+                })
+              },
+            })
+          },
+        }),
+      host,
+    )
+
+    try {
+      await flush(() => (host.querySelector('[data-component="markdown"]')?.innerHTML.length ?? 0) > 4096, 120)
+      unmounting = true
+      setMounted(false)
+      expect(propReadsDuringUnmount).toEqual([])
+    } finally {
+      dispose()
+      host.remove()
+    }
+  })
 })

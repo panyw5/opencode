@@ -1310,6 +1310,7 @@ export function Markdown(
   let committedChunks: { htmls: string[]; nodeCounts: number[]; fileLinks: boolean } | undefined
   let committedHtml = ""
   let committedContainer: HTMLDivElement | undefined
+  let committedStash: { key: string; fileLinks: boolean } | undefined
   const [committedVersion, setCommittedVersion] = createSignal(0)
 
   const [html] = createResource(
@@ -1621,10 +1622,18 @@ export function Markdown(
     local.onStage?.(id, next)
   })
 
+  createEffect(
+    on(
+      () => [key(), local.onStage] as const,
+      ([id, onStage]) => {
+        onCleanup(() => onStage?.(id, undefined))
+      },
+    ),
+  )
+
   let fade: ReturnType<typeof createMarkdownFade> | undefined
   onCleanup(() => {
     fade?.clear()
-    local.onStage?.(key(), undefined)
   })
 
   createEffect(() => {
@@ -1651,6 +1660,7 @@ export function Markdown(
     if (committedContainer !== container) {
       committedContainer = container
       committedHtml = ""
+      committedStash = undefined
       committedChunks = undefined
     }
 
@@ -1675,6 +1685,7 @@ export function Markdown(
     if (!content) {
       committedChunks = undefined
       committedHtml = ""
+      committedStash = undefined
       enhancedHtml = undefined
       cancelCopySetup?.()
       copyCleanup?.()
@@ -1761,6 +1772,10 @@ export function Markdown(
     ) => {
       const took = performance.now() - time
       committedHtml = content
+      committedStash =
+        isStreaming || local.plain || local.annotateLines || local.anchorBlocks
+          ? undefined
+          : { key: local.cacheKey ?? key(), fileLinks }
       measuredNearbyMath = new WeakSet()
       if (mode === "append" && options?.tailHasEnhancement === false && copyCleanup && enhancedHtml === prevHtml) {
         enhancedHtml = content
@@ -2059,7 +2074,7 @@ export function Markdown(
         if (!isMathAutoVisibilitySkipped(wrapper)) measuredNearbyMath.add(wrapper)
       }
     }
-    if ("requestIdleCallback" in window) {
+    if (typeof window.requestIdleCallback === "function") {
       const id = window.requestIdleCallback(setup, { timeout: 1_000 })
       cancelCopySetup = () => window.cancelIdleCallback(id)
     } else {
@@ -2073,11 +2088,12 @@ export function Markdown(
     cancelCopySetup?.()
     if (copyCleanup) copyCleanup()
     if (isServer) return
-    if (untrack(() => local.streaming || local.plain || local.annotateLines || local.anchorBlocks)) return
-    const container = untrack(root)
-    const committed = committedContainer === container ? committedHtml : ""
+    const container = committedContainer
+    const stash = committedStash
+    const committed = container ? committedHtml : ""
     if (
       !container ||
+      !stash ||
       !committed ||
       committed.length < MARKDOWN_DOM_STASH_MIN_HTML ||
       committed.length > MARKDOWN_DOM_STASH_MAX_ENTRY_HTML ||
@@ -2092,9 +2108,10 @@ export function Markdown(
     }
     const fragment = document.createDocumentFragment()
     while (container.firstChild) fragment.appendChild(container.firstChild)
-    putMarkdownDomStash(untrack(() => local.cacheKey ?? key()), {
+    console.debug(`[markdown] dom-stash key=${stash.key} html=${committed.length} nodes=${nodes}`)
+    putMarkdownDomStash(stash.key, {
       html: committed,
-      fileLinks: untrack(() => local.fileLinks !== false),
+      fileLinks: stash.fileLinks,
       fragment,
       nodes,
     })
