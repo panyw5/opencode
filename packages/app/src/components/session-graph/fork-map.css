@@ -172,3 +172,56 @@
   cursor: default;
   color: var(--text-weak);
 }
+
+.fork-context-menu {
+  position: absolute;
+  z-index: 3;
+  min-width: 184px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-radius: 12px;
+  border: 1px solid var(--border-base);
+  background: var(--surface-raised-stronger-non-alpha, var(--background-stronger));
+  color: var(--text-strong);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 28%);
+}
+
+.fork-context-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+
+  &:enabled:hover,
+  &:enabled:focus-visible {
+    background: color-mix(in srgb, var(--text-strong) 12%, transparent);
+    outline: none;
+  }
+
+  &:enabled:active {
+    background: color-mix(in srgb, var(--text-strong) 20%, transparent);
+  }
+
+  &:disabled {
+    color: var(--text-weak);
+    opacity: 0.55;
+    cursor: default;
+  }
+}
+
+.fork-context-sep {
+  height: 1px;
+  margin: 3px 6px;
+  background: var(--border-weak-base);
+}

@@ -16,10 +16,13 @@ import { useNavigate } from "@solidjs/router"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { Button } from "@opencode-ai/ui/button"
+import { Icon } from "@opencode-ai/ui/icon"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { useForkData, type TimelineBranch } from "./fork-data"
+import { DialogForkBranch } from "./fork-dialog"
+import type { ForkAnchor } from "./fork-state"
 import { previewBlocks } from "./preview-blocks"
 import { forkTree, type Bubble } from "./fork-tree"
 import { fitViewport, graphSessionHref, zoomViewport, type Point } from "./model"
@@ -112,6 +115,7 @@ export function ForkMap(props: {
     return forkTree(branches, props.sessionID, props.activeId)
   })
   const open = (bubble: Bubble) => {
+    closeMenu()
     const { node } = bubble.branch
     const href = graphSessionHref(node, base64Encode, bubble.message?.id)
     if (!href || !node.directory) return
@@ -120,7 +124,57 @@ export function ForkMap(props: {
     console.debug(`[fork-map] jump session=${node.id} message=${bubble.message?.id ?? "end"}`)
     navigate(href, { scroll: false })
   }
+  const canFork = (bubble: Bubble) => Boolean(bubble.branch.node.directory && bubble.branch.node.access === "live")
+  const bubbleAnchor = (bubble: Bubble): ForkAnchor => {
+    const message = bubble.message
+    if (message) {
+      return {
+        kind: "message",
+        store: "legacy",
+        messageID: message.id,
+        side: message.role === "user" ? "before" : "after",
+      }
+    }
+    return { kind: "end", basis: "local-snapshot" }
+  }
+  const fork = (bubble: Bubble, automatic: boolean) => {
+    closeMenu()
+    dismiss()
+    const { node } = bubble.branch
+    if (!node.directory || node.access !== "live") return
+    const anchor = bubbleAnchor(bubble)
+    const messages = bubble.branch.messages
+      .filter((m) => m.text)
+      .map((m) => ({ id: m.id, text: m.text, role: m.role, store: "legacy" as const }))
+    console.debug(
+      `[fork-map] fork session=${node.id} automatic=${String(automatic)} anchor=${anchor.kind === "message" ? `${anchor.side}:${anchor.messageID}` : "end"}`,
+    )
+    dialog.show(() => (
+      <DialogForkBranch
+        directory={node.directory!}
+        workspace={node.workspaceID}
+        sessionID={node.id}
+        anchor={anchor}
+        automatic={automatic}
+        messages={messages}
+      />
+    ))
+  }
   let viewport!: HTMLDivElement
+  const [menu, setMenu] = createSignal<{ bubble: Bubble; left: number; top: number }>()
+  const closeMenu = () => setMenu(undefined)
+  const openMenu = (event: MouseEvent, bubble: Bubble) => {
+    event.preventDefault()
+    event.stopPropagation()
+    dismiss()
+    const canvas = viewport.getBoundingClientRect()
+    const menuWidth = 200
+    const menuHeight = 132
+    const left = Math.max(12, Math.min(event.clientX - canvas.left, canvas.width - menuWidth - 12))
+    const top = Math.max(12, Math.min(event.clientY - canvas.top, canvas.height - menuHeight - 12))
+    console.debug(`[fork-map] context-menu session=${bubble.branch.node.id} message=${bubble.message?.id ?? "end"}`)
+    setMenu({ bubble, left, top })
+  }
   const [preview, setPreview] = createSignal<{
     text: string
     left: number
@@ -141,7 +195,7 @@ export function ForkMap(props: {
   onCleanup(() => clearTimeout(timer))
   const showPreview = (button: HTMLElement, text?: string) => {
     dismiss()
-    if (!text) return
+    if (!text || menu()) return
     timer = setTimeout(() => {
       const rect = button.getBoundingClientRect()
       const canvas = viewport.getBoundingClientRect()
@@ -196,7 +250,13 @@ export function ForkMap(props: {
   const zoom = (factor: number, pivot: Point = { x: size.width / 2, y: size.height / 2 }) =>
     setView(zoomViewport(view, factor, pivot, Math.min(0.15, fitted().zoom)))
   const keyboard = (event: KeyboardEvent) => {
-    if ((event.target as Element).closest(".fork-preview")) return
+    if (event.key === "Escape" && menu()) {
+      closeMenu()
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
+    if ((event.target as Element).closest(".fork-preview, .fork-context-menu")) return
     if (event.altKey || event.metaKey || event.ctrlKey) return
     switch (event.key) {
       case "Home":
@@ -228,6 +288,7 @@ export function ForkMap(props: {
         return
     }
     dismiss()
+    closeMenu()
     event.preventDefault()
     event.stopPropagation()
   }
@@ -236,6 +297,7 @@ export function ForkMap(props: {
     createRenderEffect(
       on(tree, (next, previous) => {
         dismiss()
+        closeMenu()
         if (!next.active || !previous?.active) return
         setView({
           x: view.x + (x(previous.active) - x(next.active)) * view.zoom,
@@ -248,6 +310,7 @@ export function ForkMap(props: {
       center()
       const resize = new ResizeObserver(() => {
         dismiss()
+        closeMenu()
         const width = viewport.clientWidth
         const height = viewport.clientHeight
         setView({ x: view.x + (width - size.width) / 2, y: view.y + (height - size.height) / 2 })
@@ -255,8 +318,9 @@ export function ForkMap(props: {
       })
       resize.observe(viewport)
       const wheel = (event: WheelEvent) => {
-        if ((event.target as Element).closest(".fork-preview")) return
+        if ((event.target as Element).closest(".fork-preview, .fork-context-menu")) return
         dismiss()
+        closeMenu()
         event.preventDefault()
         event.stopPropagation()
         const rect = viewport.getBoundingClientRect()
@@ -288,8 +352,13 @@ export function ForkMap(props: {
           "background-size": `${grid()}px ${grid()}px`,
         }}
         onKeyDown={keyboard}
+        onContextMenu={(event) => {
+          if (!(event.target as Element).closest(".fork-bubble, .fork-context-menu")) closeMenu()
+        }}
         onPointerDown={(event) => {
-          if (!event.isPrimary || event.button !== 0 || (event.target as Element).closest("button, .fork-preview"))
+          const target = event.target as Element
+          if (!target.closest(".fork-context-menu")) closeMenu()
+          if (!event.isPrimary || event.button !== 0 || target.closest("button, .fork-preview, .fork-context-menu"))
             return
           dismiss()
           viewport.focus({ preventScroll: true })
@@ -332,6 +401,7 @@ export function ForkMap(props: {
                     onBlur={leave}
                     style={{ left: `${x(bubble)}px`, top: `${y(bubble)}px`, height: `${step - gap}px` }}
                     onClick={() => open(bubble)}
+                    onContextMenu={(event) => openMenu(event, bubble)}
                     onFocus={(event) => {
                       if (!event.currentTarget.matches(":focus-visible")) return
                       center(bubble, Math.max(0.8, view.zoom))
@@ -361,6 +431,52 @@ export function ForkMap(props: {
             }}
           </For>
         </div>
+        <Show when={menu()} keyed>
+          {(item) => (
+            <div
+              class="fork-context-menu"
+              data-testid="fork-context-menu"
+              role="menu"
+              style={{ left: `${item.left}px`, top: `${item.top}px` }}
+              onContextMenu={(event) => event.preventDefault()}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                class="fork-context-item"
+                data-action="fork-menu-quick"
+                disabled={!canFork(item.bubble)}
+                onClick={() => fork(item.bubble, true)}
+              >
+                <Icon name="fork" size="small" />
+                <span>{language.t("sessionGraph.automatic")}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                class="fork-context-item"
+                data-action="fork-menu-custom"
+                disabled={!canFork(item.bubble)}
+                onClick={() => fork(item.bubble, false)}
+              >
+                <Icon name="sliders" size="small" />
+                <span>{language.t("sessionGraph.create")}</span>
+              </button>
+              <div class="fork-context-sep" role="separator" />
+              <button
+                type="button"
+                role="menuitem"
+                class="fork-context-item"
+                data-action="fork-menu-open"
+                disabled={!graphSessionHref(item.bubble.branch.node, base64Encode)}
+                onClick={() => open(item.bubble)}
+              >
+                <Icon name="arrow-right" size="small" />
+                <span>{language.t("sessionGraph.open")}</span>
+              </button>
+            </div>
+          )}
+        </Show>
         <Show when={preview()} keyed>
           {(item) => (
             <aside
