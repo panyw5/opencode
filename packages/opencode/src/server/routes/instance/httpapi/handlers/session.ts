@@ -7,11 +7,19 @@ import { PermissionID } from "@/permission/schema"
 import { Plugin } from "@/plugin"
 import { SessionShare } from "@/share/session"
 import { Session } from "@/session/session"
+import { ForkError } from "@/session/fork-schema"
+import { SessionGraph } from "@/session/graph"
+import { SessionLineage } from "@/session/lineage"
+import { forkScope, sessionScope } from "@/session/graph-scope"
+import { SessionForkTable } from "@/session/lineage.sql"
+import type { ForkID, Request as ForkRequest } from "@/session/fork-schema"
+import { SessionForkError as ApiForkError, type ApiNotFoundError } from "../errors"
 import { SessionCompaction } from "@/session/compaction"
 import { MessageV2 } from "@/session/message-v2"
 import { SessionPrompt } from "@/session/prompt"
 import { SessionChannel } from "@/agent-backend/channel"
 import { AcpChannelError } from "@/agent-backend/channel-error"
+import { validateChannel } from "@/agent-backend/cli-identity"
 import { ChannelUpdateInput } from "@/session/channel-schema"
 import { setContextLocale } from "@/session/context-locale"
 import { parseUILocale, UI_LOCALE_HEADER } from "@opencode-ai/core/locale"
@@ -72,6 +80,7 @@ import {
   AdvisorInterventionPayload,
   DiffQuery,
   ForkPayload,
+  GraphQuery,
   HookControlPayload,
   InitPayload,
   ListQuery,
@@ -191,6 +200,56 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const pluginSvc = yield* Plugin.Service
     const bus = yield* Bus.Service
     const scope = yield* Scope.Scope
+
+    const mapFork = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(
+        Effect.catchDefect((error) =>
+          error instanceof ForkError
+            ? Effect.fail(
+                new ApiForkError({
+                  code: error.code,
+                  message: error.message,
+                  ...(error.forkID ? { forkID: error.forkID } : {}),
+                }),
+              )
+            : Effect.die(error),
+        ),
+      )
+    const graph = (ctx: { query: typeof GraphQuery.Type }) => mapFork(SessionGraph.read(ctx.query, statusSvc))
+    const forkCapabilities = (ctx: { params: { sessionID: SessionID } }) =>
+      mapFork(SessionGraph.nodeCapabilities(ctx.params.sessionID))
+    const forkPreview = (ctx: { params: { sessionID: SessionID }; payload: Omit<ForkRequest, "sourceSessionID"> }) =>
+      mapFork(
+        SessionError.mapStorageNotFound(session.previewFork({ ...ctx.payload, sourceSessionID: ctx.params.sessionID })),
+      )
+    const requireFork = (id: ForkID) =>
+      Effect.gen(function* () {
+        const scope = yield* SessionGraph.currentScope()
+        const row = Database.use((db) =>
+          db
+            .select()
+            .from(SessionForkTable)
+            .where(and(eq(SessionForkTable.id, id), forkScope(scope)))
+            .get(),
+        )
+        if (!row) throw new ForkError({ code: "FORK_NOT_FOUND", message: "Fork operation is outside this scope" })
+        return row.data
+      })
+    const forkOperation = (ctx: { params: { forkID: ForkID } }) =>
+      mapFork(requireFork(ctx.params.forkID).pipe(Effect.map(SessionLineage.publicInfo)))
+    const forkRetry = (ctx: { params: { forkID: ForkID } }) =>
+      mapFork(
+        requireFork(ctx.params.forkID).pipe(
+          Effect.andThen(() => SessionError.mapStorageNotFound(session.retryFork(ctx.params.forkID))),
+        ),
+      )
+    const forkCancel = (ctx: { params: { forkID: ForkID } }) =>
+      mapFork(
+        requireFork(ctx.params.forkID).pipe(
+          Effect.andThen(() => session.cancelFork(ctx.params.forkID)),
+          Effect.map(SessionLineage.publicInfo),
+        ),
+      )
 
     const list = Effect.fn("SessionHttpApi.list")(function* (ctx: { query: typeof ListQuery.Type }) {
       const result = yield* session.list({
@@ -330,8 +389,37 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       return current
     })
 
+    const requireInput = Effect.fn("SessionHttpApi.requireInput")(function* (sessionID: SessionID, message = false) {
+      const scope = yield* SessionGraph.currentScope()
+      const visible = Database.use((db) =>
+        db
+          .select({ id: SessionTable.id })
+          .from(SessionTable)
+          .where(and(eq(SessionTable.id, sessionID), sessionScope(scope)))
+          .get(),
+      )
+      if (!visible) return yield* notFound(`Session not found: ${sessionID}`)
+      yield* requireRegularSession(sessionID)
+      yield* mapFork(
+        Effect.sync(() => {
+          try {
+            SessionLineage.assertInput(sessionID, message)
+          } catch (error) {
+            log.info("input admission rejected", {
+              sessionID,
+              code: error instanceof ForkError ? error.code : "UNKNOWN",
+              forkID: error instanceof ForkError ? error.forkID : undefined,
+            })
+            throw error
+          }
+        }),
+      )
+    })
+
     const get = Effect.fn("SessionHttpApi.get")(function* (ctx: { params: { sessionID: SessionID } }) {
-      return yield* requireSession(ctx.params.sessionID)
+      const current = yield* requireSession(ctx.params.sessionID)
+      const fork = SessionLineage.byTarget(current.id)
+      return { ...current, ...(fork ? { fork: { id: fork.id, status: fork.status, phase: fork.phase } } : {}) }
     })
 
     const children = Effect.fn("SessionHttpApi.children")(function* (ctx: { params: { sessionID: SessionID } }) {
@@ -756,6 +844,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     }) {
       const parent = yield* requireSession(ctx.params.sessionID)
       const worker = yield* requireMathWorker({ parentID: parent.id, workerID: ctx.params.workerID })
+      yield* requireInput(parent.id)
       const record = readSwarm(worker.directory).workers[worker.id]
       if (
         !record ||
@@ -1058,6 +1147,14 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     })
 
     const create = Effect.fn("SessionHttpApi.create")(function* (ctx: { payload?: Session.CreateInput }) {
+      if (ctx.payload?.channel) {
+        try {
+          validateChannel(ctx.payload.channel, true)
+          if (ctx.payload.channel.kind === "cli" && ctx.payload.parentID) return yield* new HttpApiError.BadRequest({})
+        } catch {
+          return yield* new HttpApiError.BadRequest({})
+        }
+      }
       return yield* shareSvc.create(ctx.payload)
     })
 
@@ -1125,9 +1222,22 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload?: typeof ForkPayload.Type
     }) {
-      yield* requireRegularSession(ctx.params.sessionID)
+      yield* requireSession(ctx.params.sessionID)
       return yield* SessionError.mapStorageNotFound(
-        session.fork({ sessionID: ctx.params.sessionID, messageID: ctx.payload?.messageID }),
+        session.fork({ ...ctx.payload, sessionID: ctx.params.sessionID }),
+      ).pipe(
+        Effect.catchCause((cause): Effect.Effect<never, ApiForkError | ApiNotFoundError> => {
+          const error = Cause.squash(cause)
+          if (error instanceof ForkError)
+            return Effect.fail(
+              new ApiForkError({
+                code: error.code,
+                message: error.message,
+                ...(error.forkID ? { forkID: error.forkID } : {}),
+              }),
+            )
+          return Effect.failCause(cause)
+        }),
       )
     })
 
@@ -1219,7 +1329,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof InitPayload.Type
     }) {
-      yield* requireSession(ctx.params.sessionID)
+      yield* requireInput(ctx.params.sessionID)
       yield* promptSvc
         .command({
           sessionID: ctx.params.sessionID,
@@ -1255,7 +1365,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof SummarizePayload.Type
     }) {
-      yield* requireRegularSession(ctx.params.sessionID)
+      yield* requireInput(ctx.params.sessionID)
       yield* SessionError.mapBusy(runState.assertNotBusy(ctx.params.sessionID))
       yield* revertSvc.cleanup(yield* requireSession(ctx.params.sessionID))
       const messages = yield* SessionError.mapStorageNotFound(session.messages({ sessionID: ctx.params.sessionID }))
@@ -1287,7 +1397,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof PromptPayload.Type
     }) {
-      yield* requireRegularSession(ctx.params.sessionID)
+      yield* requireInput(ctx.params.sessionID, true)
       yield* captureContextLocale(ctx.params.sessionID)
       const message = yield* promptSvc
         .prompt({
@@ -1320,6 +1430,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         .pipe(
           Effect.mapError((error) => (error instanceof InvalidRequestError ? error : new HttpApiError.BadRequest({}))),
         )
+        .pipe(mapFork)
       return HttpServerResponse.stream(Stream.make(JSON.stringify(message)).pipe(Stream.encodeText), {
         contentType: "application/json",
       })
@@ -1357,7 +1468,11 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof PromptPayload.Type
     }) {
-      yield* requireRegularSession(ctx.params.sessionID)
+      yield* requireInput(ctx.params.sessionID, true)
+      // A ready fork's first channel activation can still be refused by an
+      // external writer. Resolve that no-input failure before acknowledging 204.
+      if (SessionLineage.byTarget(ctx.params.sessionID) && (yield* requireSession(ctx.params.sessionID)).channel)
+        yield* mapFork(channelSvc.options(ctx.params.sessionID))
       yield* captureContextLocale(ctx.params.sessionID)
       const input = yield* RunSubmission.admit({ ...ctx.payload, sessionID: ctx.params.sessionID })
       if (input) yield* deliver(input)
@@ -1389,7 +1504,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     })
 
     const flush = Effect.fn("SessionHttpApi.flush")(function* (ctx: { params: { sessionID: SessionID } }) {
-      yield* requireSession(ctx.params.sessionID)
+      yield* requireInput(ctx.params.sessionID)
       // Jump the queue: gracefully interrupt the in-flight step and restart the
       // run so pending user prompts are served immediately. Forked like
       // prompt_async so the HTTP call returns without awaiting the restarted run.
@@ -1473,20 +1588,21 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof CommandPayload.Type
     }) {
-      yield* requireRegularSession(ctx.params.sessionID)
+      yield* requireInput(ctx.params.sessionID)
       yield* captureContextLocale(ctx.params.sessionID)
       return yield* promptSvc
         .command({ ...ctx.payload, sessionID: ctx.params.sessionID })
         .pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
+        .pipe(mapFork)
     })
 
     const shell = Effect.fn("SessionHttpApi.shell")(function* (ctx: {
       params: { sessionID: SessionID }
       payload: typeof ShellPayload.Type
     }) {
-      yield* requireRegularSession(ctx.params.sessionID)
+      yield* requireInput(ctx.params.sessionID)
       yield* captureContextLocale(ctx.params.sessionID)
-      return yield* SessionError.mapBusy(promptSvc.shell({ ...ctx.payload, sessionID: ctx.params.sessionID }))
+      return yield* mapFork(SessionError.mapBusy(promptSvc.shell({ ...ctx.payload, sessionID: ctx.params.sessionID })))
     })
 
     const revert = Effect.fn("SessionHttpApi.revert")(function* (ctx: {
@@ -1570,6 +1686,12 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
 
     return handlers
       .handle("list", list)
+      .handle("graph", graph)
+      .handle("forkCapabilities", forkCapabilities)
+      .handle("forkPreview", forkPreview)
+      .handle("forkOperation", forkOperation)
+      .handle("forkRetry", forkRetry)
+      .handle("forkCancel", forkCancel)
       .handle("status", status)
       .handle("get", get)
       .handle("children", children)

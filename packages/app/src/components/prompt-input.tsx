@@ -1,4 +1,6 @@
 import { useFilteredList } from "@opencode-ai/ui/hooks"
+import { enabledCliAdvisors } from "@opencode-ai/util/cli-capabilities"
+import { CliModePicker } from "./cli-mode-picker"
 import { useSpring } from "@opencode-ai/ui/motion-spring"
 import { Popper } from "@kobalte/core/popper"
 import {
@@ -520,6 +522,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     fresh: boolean
   }>({ pending: false, fresh: false })
   const channelChoices = createMemo(() => readyChannels(channelState.config))
+  const cliChoices = createMemo(() => enabledCliAdvisors(channelState.config))
   let editorRef!: HTMLDivElement
   let fileInputRef: HTMLInputElement | undefined
   let scrollRef!: HTMLDivElement
@@ -649,6 +652,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const draftChannelModel = createMemo(() => local.channel.current()?.model)
   const draftChannelMode = createMemo(() => local.channel.current()?.mode)
   const currentChannel = createMemo(() => (params.id ? sessionChannel() : draftChannel()))
+  const channelKind = () => (params.id ? info()?.channel?.kind : local.channel.current()?.kind)
   const controls = createMemo(() =>
     composerControls({
       width: composerSize.width,
@@ -660,15 +664,15 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     }),
   )
   const isChannel = createMemo(() => !!currentChannel())
-  const setChannel = (advisor: string | undefined) => {
+  const setChannel = (advisor: string | undefined, kind: "acp" | "cli" = "acp") => {
     console.debug(`[channel] select draft advisor=${advisor ?? "opencode"} sessionImport=${!!advisor}`)
-    local.channel.set(advisor ? { advisor } : undefined)
+    local.channel.set(advisor ? { advisor, kind } : undefined)
   }
   const setChannelModel = (model: string) => {
     const advisor = draftChannel()
     if (advisor) local.channel.set({ ...local.channel.current(), advisor, model })
   }
-  const setChannelMode = (mode: string) => {
+  const setChannelMode = (mode: string | undefined) => {
     const advisor = draftChannel()
     if (advisor) local.channel.set({ ...local.channel.current(), advisor, mode })
   }
@@ -1224,11 +1228,16 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     })
   })
   createEffect(() => {
-    const config = channelState.config
     const current = local.channel.current()
-    if (!config || !channelState.fresh || !current || params.id) return
-    if (readyChannels(config).some((item) => item.id === current.advisor)) return
-    console.debug(`[channel] draft channel no longer ready, clearing advisor=${current.advisor}`)
+    if (!channelState.fresh || !current || params.id) return
+    const ready =
+      current.kind === "cli"
+        ? cliChoices().some((id) => id === current.advisor)
+        : channelChoices().some((item) => item.id === current.advisor)
+    if (ready) return
+    console.debug(
+      `[channel] draft channel no longer ready, clearing advisor=${current.advisor} kind=${current.kind ?? "acp"}`,
+    )
     local.channel.set(undefined)
   })
   const consultList = createMemo((): AtOption[] =>
@@ -1542,7 +1551,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const [channelCommands, setChannelCommands] = createSignal<ChannelOptions["commands"]>([])
   let channelCommandsKey = ""
   createEffect(() => {
-    const advisor = sessionChannel() ?? draftChannel()
+    const advisor = channelKind() === "cli" ? undefined : currentChannel()
     const sessionID = sessionChannel() ? params.id : undefined
     const key = advisor ? `${advisor}|${sessionID ?? "draft"}` : ""
     if (key === channelCommandsKey) return
@@ -2869,7 +2878,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       class="relative size-full _max-h-[320px] flex flex-col gap-0"
     >
       <Show when={!read()}>
-        <Show when={!hideChannelSelector() && !params.id && (channelState.pending || channelChoices().length > 0)}>
+        <Show
+          when={
+            !hideChannelSelector() &&
+            !params.id &&
+            (channelState.pending || channelChoices().length > 0 || cliChoices().length > 0)
+          }
+        >
           <div data-slot="prompt-channels-row" class="flex justify-center px-3 pb-1.5">
             <Show
               when={!channelState.pending}
@@ -2886,7 +2901,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 </div>
               }
             >
-              <ChannelToggles options={channelChoices()} current={currentChannel()} onSelect={setChannel} />
+              <ChannelToggles
+                options={channelChoices()}
+                cli={cliChoices()}
+                kind={channelKind()}
+                current={currentChannel()}
+                onSelect={setChannel}
+              />
             </Show>
           </div>
         </Show>
@@ -3404,7 +3425,20 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                           />
                         </TooltipKeybind>
                       </Show>
-                      <Show when={currentChannel()} keyed>
+                      <Show when={channelKind() === "cli" && currentChannel()} keyed>
+                        {(advisor) => (
+                          <CliModePicker
+                            advisor={advisor}
+                            sessionID={params.id}
+                            draftID={params.draftID}
+                            mode={params.id ? info()?.channel?.mode : draftChannelMode()}
+                            onSelectMode={setChannelMode}
+                            compact={compactComposer()}
+                            triggerStyle={control()}
+                          />
+                        )}
+                      </Show>
+                      <Show when={channelKind() !== "cli" && currentChannel()} keyed>
                         {(advisor) => (
                           <ChannelControls
                             sessionID={params.id}
@@ -3483,8 +3517,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
               </div>
             </div>
             <div data-slot="prompt-send-actions" class="flex items-center gap-2.5 shrink-0">
-              <Show when={controls().channelBadge && currentChannel()}>
-                {(channel) => <ChannelBadge id={channel()} working={working()} />}
+              <Show when={(controls().channelBadge || channelKind() === "cli") && currentChannel()}>
+                {(channel) => <ChannelBadge id={channel()} cli={channelKind() === "cli"} working={working()} />}
               </Show>
               <Show when={working() && prompt.dirty() && (props.canIntervene?.() ?? true)}>
                 <Tooltip {...hover} placement="top" value={language.t("prompt.action.intervene")}>

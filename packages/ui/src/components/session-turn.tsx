@@ -19,6 +19,7 @@ import { StickyAccordionHeader } from "./sticky-accordion-header"
 import { Collapsible } from "./collapsible"
 import { DiffChanges } from "./diff-changes"
 import { Icon } from "./icon"
+import { Button } from "./button"
 import { SessionRetry } from "./session-retry"
 import { TextReveal } from "./text-reveal"
 import { createAutoScroll, suppressAutoScrollResize } from "../hooks"
@@ -555,6 +556,21 @@ export function SessionTurn(
                       onMarkdownStage={props.onMarkdownStage}
                       onBackgroundShell={props.onBackgroundShell}
                     />
+                    <Show when={props.actions?.forkAfter && !working() && assistantList().at(-1)?.time.completed}>
+                      <Button
+                        variant="ghost"
+                        size="small"
+                        icon="fork"
+                        aria-label={i18n.t("ui.message.forkAfterResponse")}
+                        onClick={() => {
+                          const response = assistantList().at(-1)
+                          if (response)
+                            void props.actions?.forkAfter?.({ sessionID: props.sessionID, messageID: response.id })
+                        }}
+                      >
+                        {i18n.t("ui.message.forkAfterResponse")}
+                      </Button>
+                    </Show>
                   </div>
                 </Show>
                 <SessionRetry status={status() ?? idle} show={active()} />

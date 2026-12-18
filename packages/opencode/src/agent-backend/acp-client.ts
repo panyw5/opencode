@@ -24,6 +24,7 @@ import { relinkAntigravitySession } from "./antigravity-stores"
 import { AcpPermission } from "./acp-permission"
 import { modelOptions } from "./options"
 import type { AcpConfig } from "./schema"
+import { isRecord } from "@/util/record"
 
 const log = Log.create({ service: "agent-backend.acp" })
 
@@ -72,16 +73,27 @@ export class AcpSessionBusy extends Error {
   constructor(
     readonly sessionID: string,
     reason?: string,
+    readonly reasonCode = "session_busy",
   ) {
     super(reason ?? `Session already open in another process: ${sessionID}`)
     this.name = "AcpSessionBusy"
   }
 }
 
+export function sessionBusy(error: unknown) {
+  return (
+    error instanceof RequestError &&
+    ((isRecord(error.data) && error.data.reason === "thread_active_writer") ||
+      /already open in another process|session is in use by another (?:Codex )?client/i.test(error.message))
+  )
+}
+
 export class AcpAgentClient {
   private child?: ChildProcessWithoutNullStreams
   private connection?: ClientSideConnection
   private stopping?: Promise<void>
+  private releasing?: Promise<void>
+  private readonly ownedSessions = new Set<string>()
   private stderr = ""
   private failure?: Error
   private exited = false
@@ -99,13 +111,14 @@ export class AcpAgentClient {
   model?: string
   mode?: string
   capabilities?: AgentCapabilities
+  private adapter?: string
   authMethods: AuthMethod[] = []
   configOptions?: Array<SessionConfigOption>
   models?: SessionModelState
   modes?: SessionModeState
 
   get alive() {
-    return !!this.child && !this.exited && !this.failure && !this.retired
+    return !!this.child && !this.exited && !this.failure && !this.stopping && !this.retired
   }
 
   /** Permanently stops this client from serving turns and kills its process. */
@@ -222,7 +235,9 @@ export class AcpAgentClient {
                 this.retired ??= `timeout ${timeoutKind} ${timeout}ms`
                 void this.cancel().finally(() => this.stop())
                 reject(
-                  new Error(`ACP operation timed out after ${timeout}ms${timeoutKind === "idle" ? " without activity" : ""}`),
+                  new Error(
+                    `ACP operation timed out after ${timeout}ms${timeoutKind === "idle" ? " without activity" : ""}`,
+                  ),
                 )
               }, timeout)
             }
@@ -249,6 +264,7 @@ export class AcpAgentClient {
       /** Stop right after session/load — used by history previews that must not
          select models or fall back to session/new. */
       loadOnly?: boolean
+      strictResume?: boolean
     } = {},
   ) {
     if (signal.aborted) throw new Error("ACP startup aborted")
@@ -325,6 +341,7 @@ export class AcpAgentClient {
               if (!this.sessionID) pendingOptions.set(event.sessionId, event.update.configOptions)
               else if (event.sessionId === this.sessionID) {
                 this.configOptions = event.update.configOptions
+                this.mode = this.configuredMode() ?? this.mode
                 log.info(`config options updated session=${this.sessionID} models=${modelOptions(this).length}`)
                 for (const listener of this.optionListeners) listener()
               }
@@ -372,7 +389,8 @@ export class AcpAgentClient {
             throw new Error(`Unsupported ACP protocol version ${init.protocolVersion}`)
           this.capabilities = init.agentCapabilities
           this.authMethods = init.authMethods ?? []
-          log.info(`initialized protocol=${init.protocolVersion} agent=${init.agentInfo?.name ?? "unknown"}`)
+          this.adapter = init.agentInfo ? `${init.agentInfo.name}@${init.agentInfo.version}` : undefined
+          log.info(`initialized protocol=${init.protocolVersion} agent=${this.adapter ?? "unknown"}`)
           if (options.initializeOnly) return
           if (options.authMethod) {
             const method = this.authMethods.find((method) => method.id === options.authMethod)
@@ -391,7 +409,8 @@ export class AcpAgentClient {
               : (this.options.mcpServers ?? [])
           const resumable = Boolean(options.resumeSessionID && init.agentCapabilities?.loadSession)
           if (options.resumeSessionID && !resumable) {
-            if (options.loadOnly) throw new Error("The agent does not support loading existing sessions")
+            if (options.loadOnly || options.strictResume)
+              throw new Error("The agent does not support loading existing sessions")
             log.warn(`agent does not support loadSession; starting a new session requested=${options.resumeSessionID}`)
           }
           const loadSession = () =>
@@ -404,8 +423,12 @@ export class AcpAgentClient {
               .catch((error) => {
                 if (error instanceof RequestError && error.code === -32002)
                   throw new AcpSessionNotFound(options.resumeSessionID!, error.message)
-                if (error instanceof RequestError && /already open in another process/i.test(error.message))
-                  throw new AcpSessionBusy(options.resumeSessionID!, error.message)
+                if (sessionBusy(error))
+                  throw new AcpSessionBusy(
+                    options.resumeSessionID!,
+                    error.message,
+                    isRecord(error.data) && typeof error.data.reason === "string" ? error.data.reason : "session_busy",
+                  )
                 throw error
               })
           const session = resumable
@@ -420,6 +443,7 @@ export class AcpAgentClient {
               })
             : await connection.newSession({ cwd: this.options.cwd, mcpServers })
           this.sessionID = resumable ? options.resumeSessionID! : (session as { sessionId: string }).sessionId
+          this.ownedSessions.add(this.sessionID)
           this.configOptions = session.configOptions ?? undefined
           this.models = session.models ?? undefined
           this.modes = session.modes ?? undefined
@@ -435,13 +459,8 @@ export class AcpAgentClient {
           if (model) await this.applyModel(model, true)
           this.model = model ?? this.defaultModel()
           const mode = this.options.config.mode
-          if (mode && !(await this.selectConfigOption("mode", mode))) {
-            if (!this.modes?.availableModes.some((item) => item.id === mode))
-              throw new Error(`ACP agent does not advertise requested mode ${mode}`)
-            if (this.modes.currentModeId !== mode)
-              await connection.setSessionMode({ sessionId: this.sessionID, modeId: mode })
-          }
-          this.mode = mode ?? this.modes?.currentModeId ?? this.mode
+          if (mode) await this.setMode(mode)
+          else this.mode = this.configuredMode() ?? this.modes?.currentModeId
           log.info(`ready session=${this.sessionID} model=${this.model ?? "default"} mode=${this.mode ?? "default"}`)
         },
         signal,
@@ -461,6 +480,11 @@ export class AcpAgentClient {
     return this.models?.currentModelId ?? (typeof option?.currentValue === "string" ? option.currentValue : undefined)
   }
 
+  private configuredMode() {
+    const mode = this.configOptions?.find(item => item.category === "mode" || item.id === "mode")
+    return mode?.type === "select" ? mode.currentValue : undefined
+  }
+
   private async selectConfigOption(category: "model" | "mode", value: string) {
     const connection = this.connection
     if (!connection || !this.sessionID) throw new Error("ACP client is not ready")
@@ -470,8 +494,14 @@ export class AcpAgentClient {
     // A coarse select (e.g. model family) can coexist with a fine-grained
     // models/modes list; fall through so the caller can try that namespace.
     if (!values.some((item) => item.value === value)) return false
-    if (option.currentValue !== value)
-      await connection.setSessionConfigOption({ sessionId: this.sessionID, configId: option.id, value })
+    if (option.currentValue !== value) {
+      const result = await connection.setSessionConfigOption({ sessionId: this.sessionID, configId: option.id, value })
+      const confirmed = result.configOptions?.find(item => item.id === option.id)
+      if (confirmed?.type === "select" && confirmed.currentValue !== value)
+        throw new Error(`ACP agent did not accept requested ${category}`)
+      this.configOptions = confirmed ? result.configOptions : this.configOptions?.map(item =>
+        item.id === option.id ? { ...option, currentValue: value } : item)
+    }
     return true
   }
 
@@ -585,6 +615,85 @@ export class AcpAgentClient {
     return Boolean(this.capabilities?.sessionCapabilities?.list)
   }
 
+  get canForkSession() {
+    return (
+      this.capabilities?.sessionCapabilities?.fork != null &&
+      typeof this.connection?.unstable_forkSession === "function"
+    )
+  }
+
+  supportsCut(advisor: string) {
+    return (advisor === "codex" && this.adapter === "@agentclientprotocol/codex-acp@2.2.2") ||
+      (advisor === "claude" && this.adapter === "@agentclientprotocol/claude-agent-acp@0.94.0")
+  }
+
+  async forkSession(sourceSessionID: string, signal: AbortSignal, cut?: string) {
+    const connection = this.connection
+    if (!connection || !this.canForkSession) throw new Error("ACP agent does not advertise session/fork")
+    if (!this.capabilities?.loadSession) throw new Error("ACP fork requires restart-safe session/load")
+    const mcpServers =
+      typeof this.options.mcpServers === "function"
+        ? this.options.mcpServers(this.capabilities)
+        : (this.options.mcpServers ?? [])
+    const result = await this.bounded(
+      () => connection.unstable_forkSession({
+        sessionId: sourceSessionID, cwd: this.options.cwd, mcpServers,
+        ...(cut ? { _meta: { jetbrains: { air: { fork: { version: 1, messageId: cut } } } } } : {}),
+      }),
+      signal,
+      30000,
+    )
+    if (result.sessionId?.trim() && result.sessionId.trim() !== sourceSessionID.trim())
+      this.ownedSessions.add(result.sessionId)
+    return result
+  }
+
+  async createSession(signal: AbortSignal) {
+    const connection = this.connection
+    if (!connection) throw new Error("ACP client is not initialized")
+    if (!this.capabilities?.loadSession) throw new Error("ACP seed target requires restart-safe session/load")
+    const mcpServers =
+      typeof this.options.mcpServers === "function"
+        ? this.options.mcpServers(this.capabilities)
+        : (this.options.mcpServers ?? [])
+    const result = await this.bounded(() => connection.newSession({ cwd: this.options.cwd, mcpServers }), signal, 30000)
+    if (result.sessionId?.trim()) this.ownedSessions.add(result.sessionId)
+    return result
+  }
+
+  /** A rejected/reused identity is not ours to close. */
+  forgetSession(id: string) {
+    for (const owned of this.ownedSessions) if (owned.trim() === id.trim()) this.ownedSessions.delete(owned)
+  }
+
+  /** Wait for the negotiated protocol release, not merely adapter pipe closure. */
+  releaseSessions(): Promise<void> {
+    if (this.releasing) return this.releasing
+    if (this.capabilities?.sessionCapabilities?.close == null || !this.connection) return Promise.resolve()
+    const connection = this.connection
+    this.releasing = (async () => {
+      for (const id of this.ownedSessions) {
+        log.info(`release requested pid=${this.child?.pid} session=${id}`)
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([
+            connection.closeSession({ sessionId: id }),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error("ACP session release was not acknowledged")), 5000)
+            }),
+          ])
+          this.ownedSessions.delete(id)
+          log.info(`release acknowledged pid=${this.child?.pid} session=${id}`)
+        } finally {
+          clearTimeout(timer)
+        }
+      }
+    })().then(() => {
+      this.releasing = undefined
+    })
+    return this.releasing
+  }
+
   /** Lists the agent's own sessions. Call after start({ initializeOnly: true }); no session is required. */
   async listSessions(cwd: string, cursor?: string | null): Promise<ListSessionsResponse> {
     const connection = this.connection
@@ -617,23 +726,27 @@ export class AcpAgentClient {
     if (this.stopping) return this.stopping
     const child = this.child
     if (!child || this.exited) return Promise.resolve()
-    this.stopping = new Promise<void>((resolve) => {
-      log.info(`stop pid=${child.pid} session=${this.sessionID ?? "initializing"}`)
-      const kill = (signal: NodeJS.Signals) => {
-        try {
-          if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signal)
-          else child.kill(signal)
-        } catch {}
-      }
-      const timer = setTimeout(() => {
-        kill("SIGKILL")
-      }, 1000)
-      child.once("close", () => {
-        clearTimeout(timer)
-        resolve()
+    this.stopping = (async () => {
+      await this.releaseSessions().catch((error) => log.warn(`release failed pid=${child.pid} error=${String(error)}`))
+      if (this.exited) return
+      await new Promise<void>((resolve) => {
+        log.info(`stop pid=${child.pid} session=${this.sessionID ?? "initializing"}`)
+        const kill = (signal: NodeJS.Signals) => {
+          try {
+            if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signal)
+            else child.kill(signal)
+          } catch {}
+        }
+        const timer = setTimeout(() => {
+          kill("SIGKILL")
+        }, 1000)
+        child.once("close", () => {
+          clearTimeout(timer)
+          resolve()
+        })
+        kill("SIGTERM")
       })
-      kill("SIGTERM")
-    })
+    })()
     return this.stopping
   }
 }

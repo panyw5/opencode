@@ -18,7 +18,7 @@ const createdSessions: string[] = []
 type SessionCreateBody = {
   id?: string
   cwd?: string
-  channel?: { kind: "acp"; advisor: string; model?: string; mode?: string }
+  channel?: { kind: "acp" | "cli"; advisor: string; model?: string; mode?: string }
 }
 const sessionCreateOptions: Array<{ directory: string; body?: SessionCreateBody }> = []
 const enabledAutoAccept: Array<{ sessionID: string; directory: string }> = []
@@ -55,7 +55,7 @@ let root = "/repo/main"
 let selected = "/repo/worktree-a"
 let variant: string | undefined
 let integration: string | undefined
-let channel: { advisor: string; model?: string; mode?: string } | undefined
+let channel: { kind?: "acp" | "cli"; advisor: string; model?: string; mode?: string } | undefined
 let localModel: { id: string; provider: { id: string } } | undefined = { id: "model", provider: { id: "provider" } }
 let localAgent: { name: string } | undefined = { name: "agent" }
 let sessionInfo:
@@ -523,6 +523,13 @@ describe("prompt submit worktree selection", () => {
       },
     ])
     expect(sentPrompts).toEqual([{ directory: current, sessionID: sessionCreateOptions[0]!.body!.id! }])
+  })
+
+  test("keeps the CLI transport and omits the default restricted mode on early navigation", async () => {
+    channel = { kind: "cli", advisor: "claude", mode: "restricted" }
+    await newPromptSubmit().handleSubmit({ preventDefault() {} } as Event)
+    await Bun.sleep(0)
+    expect(sessionCreateOptions[0]?.body?.channel).toEqual({ kind: "cli", advisor: "claude" })
   })
 
   test("sends prompts on a loaded external channel session even when no local model is selected", async () => {

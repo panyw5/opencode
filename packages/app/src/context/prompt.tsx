@@ -1,7 +1,8 @@
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import { checksum } from "@opencode-ai/core/util/encode"
 import { useParams } from "@solidjs/router"
-import { batch, createMemo, createRoot, getOwner, onCleanup, untrack } from "solid-js"
+import { batch, createEffect, createMemo, createRoot, getOwner, onCleanup, untrack } from "solid-js"
+import { useSessionGraph } from "./session-graph"
 import { createStore, type SetStoreFunction } from "solid-js/store"
 import type { FileSelection } from "@/context/file"
 import { Persist, persisted } from "@/utils/persist"
@@ -328,6 +329,16 @@ export const { use: usePrompt, provider: PromptProvider } = createSimpleContext(
       return load(decodeRouteDirectory(dir), id)
     })
     const session = () => active() ?? load(decodeRouteDirectory(params.dir), undefined)
+    const graph = useSessionGraph()
+    createEffect(() => {
+      const directory = decodeRouteDirectory(params.dir)
+      const id = params.id
+      if (!id || !session().ready()) return
+      const draft = graph.pendingDraft(directory, id)
+      if (!draft) return
+      session().set(draft)
+      graph.draft(directory, id)
+    })
     const pick = (scope?: Scope) => (scope ? load(decodeRouteDirectory(scope.dir), scope.id) : session())
 
     return {

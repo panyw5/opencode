@@ -14,6 +14,7 @@ import { createStore, reconcile } from "solid-js/store"
 import { Portal } from "solid-js/web"
 import { DialogFavoriteSessions } from "@/components/dialog-favorite-sessions"
 import { DialogRecentSessions } from "@/components/dialog-recent-sessions"
+import { DialogSessionGraph } from "@/components/session-graph/dialog"
 import {
   latestUserMessageText,
   mergeRecentSessions,
@@ -534,10 +535,12 @@ export default function Home() {
   }
 
   function showRecentSessions() {
-    dialog.show(() => <DialogRecentSessions load={loadRecentSessions} onSelect={openSession} />, undefined, {
-      modal: false,
-      preventScroll: false,
-    })
+    dialog.show(
+      () => <DialogRecentSessions load={loadRecentSessions} onSelect={openSession}
+        onGraph={() => dialog.show(() => <DialogSessionGraph directory={layout.projects.list()[0]?.worktree || dashboard.sessions[0]?.directory || ""} global />)} />,
+      undefined,
+      { modal: false, preventScroll: false },
+    )
   }
 
   function openProjectTask(task: RecentProjectTask) {

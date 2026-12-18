@@ -16,6 +16,8 @@ export type Event =
   | EventLspClientDiagnostics
   | EventLspUpdated
   | EventMessagePartDelta1
+  | EventSessionStatus
+  | EventSessionIdle
   | EventTodoUpdated
   | EventSessionDiff
   | EventSessionError
@@ -23,6 +25,10 @@ export type Event =
   | EventMessageRemoved
   | EventMessagePartUpdated
   | EventMessagePartRemoved
+  | EventSessionForkPrepared
+  | EventSessionForkChanged
+  | EventSessionForkEndpointDeleted1
+  | EventSessionForkEndpointLocated1
   | EventSessionCreated
   | EventSessionUpdated
   | EventSessionDeleted
@@ -69,8 +75,6 @@ export type Event =
   | EventFileEdited
   | EventInstallationUpdated
   | EventInstallationUpdateAvailable
-  | EventSessionStatus
-  | EventSessionIdle
   | EventQuestionAsked
   | EventQuestionUpdated
   | EventQuestionReplied
@@ -87,6 +91,7 @@ export type Event =
   | EventVcsBranchUpdated
   | EventWorktreeReady
   | EventWorktreeFailed
+  | EventSessionRevoked
   | EventWorkspaceReady
   | EventWorkspaceFailed
   | EventWorkspaceStatus
@@ -494,6 +499,42 @@ export type Project = {
   }
   sandboxes: Array<string>
 }
+
+export type SessionExecution = {
+  revision: number
+  activeUserMessageID?: string
+  activeAssistantMessageID?: string
+  queuedUserMessageIDs: string[]
+}
+
+export type SessionStatus =
+  | {
+      type: "idle"
+      execution?: SessionExecution
+    }
+  | {
+      type: "retry"
+      execution?: SessionExecution
+      attempt: number
+      message: string
+      action?: {
+        reason: string
+        provider: string
+        title: string
+        message: string
+        label: string
+        link?: string
+      }
+      next: number
+      stopAfterStep?: boolean
+      stopping?: boolean
+    }
+  | {
+      type: "busy"
+      execution?: SessionExecution
+      stopAfterStep?: boolean
+      stopping?: boolean
+    }
 
 export type Todo = {
   /**
@@ -938,6 +979,98 @@ export type Part =
   | RetryPart
   | CompactionPart
 
+export type SessionFork = {
+  id: string
+  requestID: string
+  requestScope: string
+  requestHash: string
+  sourceSessionID: string
+  targetSessionID: string
+  source: {
+    timeCreated?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    projectID: string
+    locationID?: string
+    workspaceID?: string
+    directory: string
+  }
+  target: {
+    timeCreated?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    projectID: string
+    locationID?: string
+    workspaceID?: string
+    directory: string
+  }
+  sourceKind: "native" | "subagent" | "acp" | "cli" | "consultation" | "v2"
+  targetBackend: {
+    backend: "native" | "acp" | "cli"
+    advisor?:
+      | "codex"
+      | "claude"
+      | "grok"
+      | "dsh"
+      | "pi"
+      | "cline"
+      | "droid"
+      | "qoder"
+      | "antigravity"
+      | "devin"
+      | "kiro"
+    model?: string
+    mode?: string
+  }
+  strategy: "native-copy" | "acp-native" | "cli-native" | "context-seed"
+  origin: "fork" | "transfer-copy"
+  requestedAnchor:
+    | {
+        kind: "message"
+        store: "legacy" | "v2"
+        messageID: string
+        side: "before" | "after"
+      }
+    | {
+        kind: "end"
+        basis: "local-snapshot" | "agent-tail"
+      }
+  resolvedAnchor: {
+    store: "legacy" | "v2" | "remote"
+    cutoffID: string | null
+    count: number
+    digest: string
+    precision: "exact-local" | "agent-tail"
+    time: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+  status: "preparing" | "ready" | "failed"
+  phase: string
+  attempt: number
+  ownerPID?: number
+  ownerHost?: string
+  revision: number
+  timeCreated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  timeUpdated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  sourceDeleted?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  targetDeleted?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  remoteSessionID?: string
+  remoteOutcome?: "not-requested" | "unknown" | "known"
+  adapter?: string
+  sdk?: string
+  capabilities?: {
+    loadSession: boolean
+    fork: boolean
+  }
+  seed?: {
+    version: number
+    hash: string
+    omissions: Array<string>
+    delivery: "pending" | "admitted" | "unknown"
+    messageID?: string
+  }
+  error?: {
+    code: string
+    message: string
+    retryable: boolean
+  }
+}
+
 export type ExternalSession = {
   advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
   sourceMessageID: string
@@ -948,11 +1081,12 @@ export type ExternalSession = {
 }
 
 export type SessionChannel = {
-  kind: "acp"
+  kind: "acp" | "cli"
   advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
   model?: string
   mode?: string
   acpSessionID?: string
+  cliSessionID?: string
 }
 
 export type PermissionAction = "allow" | "deny" | "ask"
@@ -966,6 +1100,11 @@ export type PermissionRule = {
 export type PermissionRuleset = Array<PermissionRule>
 
 export type Session = {
+  fork?: {
+    id: string
+    status: "preparing" | "ready" | "failed"
+    phase: string
+  }
   id: string
   slug: string
   projectID: string
@@ -1068,50 +1207,6 @@ export type BackgroundShell = {
   endedAt?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
   outputTail?: string
 }
-
-export type SessionStatus =
-  | {
-      type: "idle"
-      execution?: {
-        revision: number
-        activeUserMessageID?: string
-        activeAssistantMessageID?: string
-        queuedUserMessageIDs: Array<string>
-      }
-    }
-  | {
-      type: "retry"
-      execution?: {
-        revision: number
-        activeUserMessageID?: string
-        activeAssistantMessageID?: string
-        queuedUserMessageIDs: Array<string>
-      }
-      attempt: number
-      message: string
-      action?: {
-        reason: string
-        provider: string
-        title: string
-        message: string
-        label: string
-        link?: string
-      }
-      next: number
-      stopAfterStep?: boolean
-      stopping?: boolean
-    }
-  | {
-      type: "busy"
-      execution?: {
-        revision: number
-        activeUserMessageID?: string
-        activeAssistantMessageID?: string
-        queuedUserMessageIDs: Array<string>
-      }
-      stopAfterStep?: boolean
-      stopping?: boolean
-    }
 
 export type QuestionOption = {
   /**
@@ -2160,6 +2255,8 @@ export type GlobalEvent = {
     | EventLspClientDiagnostics
     | EventLspUpdated
     | EventMessagePartDelta
+    | EventSessionStatus
+    | EventSessionIdle
     | EventTodoUpdated
     | EventSessionDiff
     | EventSessionError
@@ -2167,6 +2264,10 @@ export type GlobalEvent = {
     | EventMessageRemoved
     | EventMessagePartUpdated
     | EventMessagePartRemoved
+    | EventSessionForkPrepared
+    | EventSessionForkChanged
+    | EventSessionForkEndpointDeleted
+    | EventSessionForkEndpointLocated
     | EventSessionCreated
     | EventSessionUpdated
     | EventSessionDeleted
@@ -2213,8 +2314,6 @@ export type GlobalEvent = {
     | EventFileEdited
     | EventInstallationUpdated
     | EventInstallationUpdateAvailable
-    | EventSessionStatus
-    | EventSessionIdle
     | EventQuestionAsked
     | EventQuestionUpdated
     | EventQuestionReplied
@@ -2231,6 +2330,7 @@ export type GlobalEvent = {
     | EventVcsBranchUpdated
     | EventWorktreeReady
     | EventWorktreeFailed
+    | EventSessionRevoked
     | EventWorkspaceReady
     | EventWorkspaceFailed
     | EventWorkspaceStatus
@@ -2246,6 +2346,10 @@ export type GlobalEvent = {
     | SyncEventMessageRemoved
     | SyncEventMessagePartUpdated
     | SyncEventMessagePartRemoved
+    | SyncEventSessionForkPrepared
+    | SyncEventSessionForkChanged
+    | SyncEventSessionForkEndpointDeleted
+    | SyncEventSessionForkEndpointLocated
     | SyncEventSessionCreated
     | SyncEventSessionUpdated
     | SyncEventSessionDeleted
@@ -2531,6 +2635,11 @@ export type ProjectSummary = {
 }
 
 export type GlobalSession = {
+  fork?: {
+    id: string
+    status: "preparing" | "ready" | "failed"
+    phase: string
+  }
   id: string
   slug: string
   projectID: string
@@ -2874,7 +2983,103 @@ export type ProviderAuthError1 = {
   }
 }
 
+export type SessionForkCapabilities = {
+  strategies: Array<{
+    strategy: "native-copy" | "acp-native" | "cli-native" | "context-seed"
+    availability: "available" | "unavailable" | "check-required"
+    anchors: Array<"before" | "after" | "local-snapshot" | "agent-tail">
+    reason?: string
+    restart: "supported" | "check-required"
+  }>
+  warnings: Array<string>
+  revalidateOnCreate: true
+}
+
+export type SessionGraphNode = {
+  id: string
+  kind: "native" | "subagent" | "acp" | "cli" | "consultation" | "v2" | "unknown"
+  access: "live" | "deleted" | "missing" | "restricted"
+  title?: string
+  projectID?: string
+  locationID?: string
+  workspaceID?: string
+  directory?: string
+  archived?: boolean
+  runtime: "idle" | "busy" | "retry" | "unknown"
+  openable: boolean
+  fork?: {
+    id: string
+    status: "preparing" | "ready" | "failed"
+    phase: string
+  }
+  capabilities: SessionForkCapabilities
+  unexpanded: {
+    incoming: number
+    outgoing: number
+  }
+}
+
+export type SessionGraphEdge = {
+  id: string
+  source: string
+  target: string
+  type: "fork" | "subagent" | "consultation"
+  strategy?: "native-copy" | "acp-native" | "cli-native" | "context-seed"
+  anchor?:
+    | {
+        kind: "message"
+        store: "legacy" | "v2"
+        messageID: string
+        side: "before" | "after"
+      }
+    | {
+        kind: "end"
+        basis: "local-snapshot" | "agent-tail"
+      }
+  resolvedAnchor?: {
+    store: "legacy" | "v2" | "remote"
+    cutoffID: string | null
+    count: number
+    digest: string
+    precision: "exact-local" | "agent-tail"
+    time: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+  precision?: "exact-local" | "agent-tail"
+  status?: "preparing" | "ready" | "failed"
+  revision?: number
+}
+
+export type SessionGraphPage = {
+  nodes: Array<SessionGraphNode>
+  edges: Array<SessionGraphEdge>
+  ancestors: Array<string>
+  ancestorEdges: Array<SessionGraphEdge>
+  ancestorsTruncated: boolean
+  snapshotVersion: string
+  truncated: boolean
+  nextCursor?: string
+}
+
+export type SessionForkError = {
+  _tag: "SessionForkError"
+  code: string
+  message: string
+  forkID?: string
+}
+
+export type SessionForkPreview = {
+  snapshot: string
+  previewHash?: string
+  omissions: Array<string>
+  text?: string
+}
+
 export type SessionListItem = {
+  fork?: {
+    id: string
+    status: "preparing" | "ready" | "failed"
+    phase: string
+  }
   id: string
   slug: string
   projectID: string
@@ -3116,6 +3321,18 @@ export type ProjectTaskMountInput = {
   taskID: string
 }
 
+export type SyncReplayConflict = {
+  code: "SYNC_REPLAY_CONFLICT"
+  message: string
+  aggregateID: string
+  seq: number
+}
+
+export type SyncCheckpointRequired = {
+  code: "SYNC_CHECKPOINT_REQUIRED"
+  message: string
+}
+
 export type V2SessionsResponse = {
   items: Array<SessionInfo>
   cursor: {
@@ -3177,6 +3394,98 @@ export type UnknownError2 = {
   data: {
     message: string
     ref?: string
+  }
+}
+
+export type SessionFork1 = {
+  id: string
+  requestID: string
+  requestScope: string
+  requestHash: string
+  sourceSessionID: string
+  targetSessionID: string
+  source: {
+    timeCreated?: number | "NaN" | "Infinity" | "-Infinity"
+    projectID: string
+    locationID?: string
+    workspaceID?: string
+    directory: string
+  }
+  target: {
+    timeCreated?: number | "NaN" | "Infinity" | "-Infinity"
+    projectID: string
+    locationID?: string
+    workspaceID?: string
+    directory: string
+  }
+  sourceKind: "native" | "subagent" | "acp" | "cli" | "consultation" | "v2"
+  targetBackend: {
+    backend: "native" | "acp" | "cli"
+    advisor?:
+      | "codex"
+      | "claude"
+      | "grok"
+      | "dsh"
+      | "pi"
+      | "cline"
+      | "droid"
+      | "qoder"
+      | "antigravity"
+      | "devin"
+      | "kiro"
+    model?: string
+    mode?: string
+  }
+  strategy: "native-copy" | "acp-native" | "cli-native" | "context-seed"
+  origin: "fork" | "transfer-copy"
+  requestedAnchor:
+    | {
+        kind: "message"
+        store: "legacy" | "v2"
+        messageID: string
+        side: "before" | "after"
+      }
+    | {
+        kind: "end"
+        basis: "local-snapshot" | "agent-tail"
+      }
+  resolvedAnchor: {
+    store: "legacy" | "v2" | "remote"
+    cutoffID: string | null
+    count: number
+    digest: string
+    precision: "exact-local" | "agent-tail"
+    time: number | "NaN" | "Infinity" | "-Infinity"
+  }
+  status: "preparing" | "ready" | "failed"
+  phase: string
+  attempt: number
+  ownerPID?: number
+  ownerHost?: string
+  revision: number
+  timeCreated: number | "NaN" | "Infinity" | "-Infinity"
+  timeUpdated: number | "NaN" | "Infinity" | "-Infinity"
+  sourceDeleted?: number | "NaN" | "Infinity" | "-Infinity"
+  targetDeleted?: number | "NaN" | "Infinity" | "-Infinity"
+  remoteSessionID?: string
+  remoteOutcome?: "not-requested" | "unknown" | "known"
+  adapter?: string
+  sdk?: string
+  capabilities?: {
+    loadSession: boolean
+    fork: boolean
+  }
+  seed?: {
+    version: number
+    hash: string
+    omissions: Array<string>
+    delivery: "pending" | "admitted" | "unknown"
+    messageID?: string
+  }
+  error?: {
+    code: string
+    message: string
+    retryable: boolean
   }
 }
 
@@ -3691,6 +4000,39 @@ export type Config8 = {
   }
 }
 
+export type SyncEventSessionForkEndpointDeleted11 = {
+  type: "sync"
+  name: "session.fork.endpoint.deleted.1"
+  id: string
+  seq: number
+  aggregateID: "forkID"
+  data: {
+    forkID: string
+    sessionID: string
+    time: number | "NaN" | "Infinity" | "-Infinity"
+  }
+}
+
+export type SyncEventSessionForkEndpointLocated11 = {
+  type: "sync"
+  name: "session.fork.endpoint.located.1"
+  id: string
+  seq: number
+  aggregateID: "forkID"
+  data: {
+    forkID: string
+    sessionID: string
+    endpoint: {
+      timeCreated?: number | "NaN" | "Infinity" | "-Infinity"
+      projectID: string
+      locationID?: string
+      workspaceID?: string
+      directory: string
+    }
+    time: number | "NaN" | "Infinity" | "-Infinity"
+  }
+}
+
 export type SyncEventMessageUpdated = {
   type: "sync"
   name: "message.updated.1"
@@ -3741,6 +4083,65 @@ export type SyncEventMessagePartRemoved = {
   }
 }
 
+export type SyncEventSessionForkPrepared = {
+  type: "sync"
+  name: "session.fork.prepared.1"
+  id: string
+  seq: number
+  aggregateID: "forkID"
+  data: {
+    forkID: string
+    info: SessionFork
+    target: unknown
+  }
+}
+
+export type SyncEventSessionForkChanged = {
+  type: "sync"
+  name: "session.fork.changed.1"
+  id: string
+  seq: number
+  aggregateID: "forkID"
+  data: {
+    forkID: string
+    previousRevision: number
+    info: SessionFork
+  }
+}
+
+export type SyncEventSessionForkEndpointDeleted = {
+  type: "sync"
+  name: "session.fork.endpoint.deleted.1"
+  id: string
+  seq: number
+  aggregateID: "forkID"
+  data: {
+    forkID: string
+    sessionID: string
+    time: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+}
+
+export type SyncEventSessionForkEndpointLocated = {
+  type: "sync"
+  name: "session.fork.endpoint.located.1"
+  id: string
+  seq: number
+  aggregateID: "forkID"
+  data: {
+    forkID: string
+    sessionID: string
+    endpoint: {
+      timeCreated?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      projectID: string
+      locationID?: string
+      workspaceID?: string
+      directory: string
+    }
+    time: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+}
+
 export type SyncEventSessionCreated = {
   type: "sync"
   name: "session.created.1"
@@ -3765,6 +4166,7 @@ export type SyncEventSessionUpdated = {
       id?: string | null
       slug?: string | null
       projectID?: string | null
+      locationID?: string | null
       workspaceID?: string | null
       directory?: string | null
       path?: string | null
@@ -4344,6 +4746,23 @@ export type EventMessagePartDelta = {
   }
 }
 
+export type EventSessionStatus = {
+  id: string
+  type: "session.status"
+  properties: {
+    sessionID: string
+    status: SessionStatus
+  }
+}
+
+export type EventSessionIdle = {
+  id: string
+  type: "session.idle"
+  properties: {
+    sessionID: string
+  }
+}
+
 export type EventTodoUpdated = {
   id: string
   type: "todo.updated"
@@ -4414,6 +4833,53 @@ export type EventMessagePartRemoved = {
     sessionID: string
     messageID: string
     partID: string
+  }
+}
+
+export type EventSessionForkPrepared = {
+  id: string
+  type: "session.fork.prepared"
+  properties: {
+    forkID: string
+    info: SessionFork
+    target: unknown
+  }
+}
+
+export type EventSessionForkChanged = {
+  id: string
+  type: "session.fork.changed"
+  properties: {
+    forkID: string
+    previousRevision: number
+    info: SessionFork
+  }
+}
+
+export type EventSessionForkEndpointDeleted = {
+  id: string
+  type: "session.fork.endpoint.deleted"
+  properties: {
+    forkID: string
+    sessionID: string
+    time: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+}
+
+export type EventSessionForkEndpointLocated = {
+  id: string
+  type: "session.fork.endpoint.located"
+  properties: {
+    forkID: string
+    sessionID: string
+    endpoint: {
+      timeCreated?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      projectID: string
+      locationID?: string
+      workspaceID?: string
+      directory: string
+    }
+    time: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
   }
 }
 
@@ -5001,23 +5467,6 @@ export type EventInstallationUpdateAvailable = {
   }
 }
 
-export type EventSessionStatus = {
-  id: string
-  type: "session.status"
-  properties: {
-    sessionID: string
-    status: SessionStatus
-  }
-}
-
-export type EventSessionIdle = {
-  id: string
-  type: "session.idle"
-  properties: {
-    sessionID: string
-  }
-}
-
 export type EventQuestionAsked = {
   id: string
   type: "question.asked"
@@ -5133,6 +5582,14 @@ export type EventWorktreeFailed = {
   type: "worktree.failed"
   properties: {
     message: string
+  }
+}
+
+export type EventSessionRevoked = {
+  id: string
+  type: "session.revoked"
+  properties: {
+    sessionID: string
   }
 }
 
@@ -5659,6 +6116,33 @@ export type EventMessagePartDelta1 = {
     field: string
     delta: string
     offset?: number | "NaN" | "Infinity" | "-Infinity"
+  }
+}
+
+export type EventSessionForkEndpointDeleted1 = {
+  id: string
+  type: "session.fork.endpoint.deleted"
+  properties: {
+    forkID: string
+    sessionID: string
+    time: number | "NaN" | "Infinity" | "-Infinity"
+  }
+}
+
+export type EventSessionForkEndpointLocated1 = {
+  id: string
+  type: "session.fork.endpoint.located"
+  properties: {
+    forkID: string
+    sessionID: string
+    endpoint: {
+      timeCreated?: number | "NaN" | "Infinity" | "-Infinity"
+      projectID: string
+      locationID?: string
+      workspaceID?: string
+      directory: string
+    }
+    time: number | "NaN" | "Infinity" | "-Infinity"
   }
 }
 
@@ -10733,6 +11217,261 @@ export type ProviderOauthCallbackResponses = {
 
 export type ProviderOauthCallbackResponse = ProviderOauthCallbackResponses[keyof ProviderOauthCallbackResponses]
 
+export type SessionGraphData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+    focus?: string
+    scope?: "directory" | "location" | "project"
+    projectID?: string
+    locationID?: string
+    direction?: "ancestors" | "descendants" | "both"
+    relationTypes?: string
+    depth?: string
+    limit?: string
+    cursor?: string
+  }
+  url: "/session/graph"
+}
+
+export type SessionGraphErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * SessionForkError
+   */
+  409: SessionForkError
+}
+
+export type SessionGraphError = SessionGraphErrors[keyof SessionGraphErrors]
+
+export type SessionGraphResponses = {
+  /**
+   * SessionGraphPage
+   */
+  200: SessionGraphPage
+}
+
+export type SessionGraphResponse = SessionGraphResponses[keyof SessionGraphResponses]
+
+export type SessionForkCapabilitiesData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/fork-capabilities"
+}
+
+export type SessionForkCapabilitiesErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * SessionForkError
+   */
+  409: SessionForkError
+}
+
+export type SessionForkCapabilitiesError = SessionForkCapabilitiesErrors[keyof SessionForkCapabilitiesErrors]
+
+export type SessionForkCapabilitiesResponses = {
+  /**
+   * SessionForkCapabilities
+   */
+  200: SessionForkCapabilities
+}
+
+export type SessionForkCapabilitiesResponse = SessionForkCapabilitiesResponses[keyof SessionForkCapabilitiesResponses]
+
+export type SessionForkPreviewData = {
+  body?: {
+    requestID: string
+    anchor:
+      | {
+          kind: "message"
+          store: "legacy" | "v2"
+          messageID: string
+          side: "before" | "after"
+        }
+      | {
+          kind: "end"
+          basis: "local-snapshot" | "agent-tail"
+        }
+    strategy: "native-copy" | "acp-native" | "cli-native" | "context-seed"
+    target: {
+      backend: "native" | "acp" | "cli"
+      advisor?:
+        | "codex"
+        | "claude"
+        | "grok"
+        | "dsh"
+        | "pi"
+        | "cline"
+        | "droid"
+        | "qoder"
+        | "antigravity"
+        | "devin"
+        | "kiro"
+      model?: string
+      mode?: string
+    }
+    expectedSnapshot?: string
+    seedConsent?: {
+      previewHash: string
+      acceptOmissions: boolean
+    }
+  }
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/fork-preview"
+}
+
+export type SessionForkPreviewErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+  /**
+   * SessionForkError
+   */
+  409: SessionForkError
+}
+
+export type SessionForkPreviewError = SessionForkPreviewErrors[keyof SessionForkPreviewErrors]
+
+export type SessionForkPreviewResponses = {
+  /**
+   * SessionForkPreview
+   */
+  200: SessionForkPreview
+}
+
+export type SessionForkPreviewResponse = SessionForkPreviewResponses[keyof SessionForkPreviewResponses]
+
+export type SessionForkOperationData = {
+  body?: never
+  path: {
+    forkID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/fork/{forkID}"
+}
+
+export type SessionForkOperationErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * SessionForkError
+   */
+  409: SessionForkError
+}
+
+export type SessionForkOperationError = SessionForkOperationErrors[keyof SessionForkOperationErrors]
+
+export type SessionForkOperationResponses = {
+  /**
+   * SessionFork
+   */
+  200: SessionFork
+}
+
+export type SessionForkOperationResponse = SessionForkOperationResponses[keyof SessionForkOperationResponses]
+
+export type SessionForkRetryData = {
+  body?: never
+  path: {
+    forkID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/fork/{forkID}/retry"
+}
+
+export type SessionForkRetryErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+  /**
+   * SessionForkError
+   */
+  409: SessionForkError
+}
+
+export type SessionForkRetryError = SessionForkRetryErrors[keyof SessionForkRetryErrors]
+
+export type SessionForkRetryResponses = {
+  /**
+   * Session
+   */
+  200: Session
+}
+
+export type SessionForkRetryResponse = SessionForkRetryResponses[keyof SessionForkRetryResponses]
+
+export type SessionForkCancelData = {
+  body?: never
+  path: {
+    forkID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/fork/{forkID}/cancel"
+}
+
+export type SessionForkCancelErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * SessionForkError
+   */
+  409: SessionForkError
+}
+
+export type SessionForkCancelError = SessionForkCancelErrors[keyof SessionForkCancelErrors]
+
+export type SessionForkCancelResponses = {
+  /**
+   * SessionFork
+   */
+  200: SessionFork
+}
+
+export type SessionForkCancelResponse = SessionForkCancelResponses[keyof SessionForkCancelResponses]
+
 export type SessionListData = {
   body?: never
   path?: never
@@ -11371,6 +12110,10 @@ export type SessionMathWorkerEventErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * SessionForkError
+   */
+  409: SessionForkError
 }
 
 export type SessionMathWorkerEventError = SessionMathWorkerEventErrors[keyof SessionMathWorkerEventErrors]
@@ -11611,6 +12354,10 @@ export type SessionPromptErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * SessionForkError
+   */
+  409: SessionForkError
 }
 
 export type SessionPromptError = SessionPromptErrors[keyof SessionPromptErrors]
@@ -11786,6 +12533,41 @@ export type SessionMessageResponse = SessionMessageResponses[keyof SessionMessag
 export type SessionForkData = {
   body?: {
     messageID?: string
+    requestID?: string
+    anchor?:
+      | {
+          kind: "message"
+          store: "legacy" | "v2"
+          messageID: string
+          side: "before" | "after"
+        }
+      | {
+          kind: "end"
+          basis: "local-snapshot" | "agent-tail"
+        }
+    strategy?: "native-copy" | "acp-native" | "cli-native" | "context-seed"
+    target?: {
+      backend: "native" | "acp" | "cli"
+      advisor?:
+        | "codex"
+        | "claude"
+        | "grok"
+        | "dsh"
+        | "pi"
+        | "cline"
+        | "droid"
+        | "qoder"
+        | "antigravity"
+        | "devin"
+        | "kiro"
+      model?: string
+      mode?: string
+    }
+    expectedSnapshot?: string
+    seedConsent?: {
+      previewHash: string
+      acceptOmissions: boolean
+    }
   }
   path: {
     sessionID: string
@@ -11806,9 +12588,13 @@ export type SessionForkErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * SessionForkError
+   */
+  409: SessionForkError
 }
 
-export type SessionForkError = SessionForkErrors[keyof SessionForkErrors]
+export type SessionForkError2 = SessionForkErrors[keyof SessionForkErrors]
 
 export type SessionForkResponses = {
   /**
@@ -11985,6 +12771,10 @@ export type SessionFlushErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * SessionForkError
+   */
+  409: SessionForkError
 }
 
 export type SessionFlushError = SessionFlushErrors[keyof SessionFlushErrors]
@@ -12162,6 +12952,10 @@ export type SessionInitErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * SessionForkError
+   */
+  409: SessionForkError
 }
 
 export type SessionInitError = SessionInitErrors[keyof SessionInitErrors]
@@ -12277,9 +13071,9 @@ export type SessionSummarizeErrors = {
    */
   404: NotFoundError
   /**
-   * SessionBusyError
+   * SessionBusyError | SessionForkError
    */
-  409: SessionBusyError
+  409: SessionBusyError | SessionForkError
 }
 
 export type SessionSummarizeError = SessionSummarizeErrors[keyof SessionSummarizeErrors]
@@ -12363,6 +13157,10 @@ export type SessionPromptAsyncErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * SessionForkError
+   */
+  409: SessionForkError
 }
 
 export type SessionPromptAsyncError = SessionPromptAsyncErrors[keyof SessionPromptAsyncErrors]
@@ -12602,6 +13400,10 @@ export type SessionCommandErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * SessionForkError
+   */
+  409: SessionForkError
 }
 
 export type SessionCommandError = SessionCommandErrors[keyof SessionCommandErrors]
@@ -12648,9 +13450,9 @@ export type SessionShellErrors = {
    */
   404: NotFoundError
   /**
-   * SessionBusyError
+   * SessionBusyError | SessionForkError
    */
-  409: SessionBusyError
+  409: SessionBusyError | SessionForkError
 }
 
 export type SessionShellError = SessionShellErrors[keyof SessionShellErrors]
@@ -13311,6 +14113,113 @@ export type ProjectTaskMountResponses = {
 
 export type ProjectTaskMountResponse = ProjectTaskMountResponses[keyof ProjectTaskMountResponses]
 
+export type SyncCapabilitiesData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/sync/capabilities"
+}
+
+export type SyncCapabilitiesErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type SyncCapabilitiesError = SyncCapabilitiesErrors[keyof SyncCapabilitiesErrors]
+
+export type SyncCapabilitiesResponses = {
+  /**
+   * Success
+   */
+  200: {
+    version: 1
+    projectID: string
+    workspaceID?: string
+    workspaceImport: "verified-prefix-v1"
+    workspaceHandoff: "checked-head-v1"
+  }
+}
+
+export type SyncCapabilitiesResponse = SyncCapabilitiesResponses[keyof SyncCapabilitiesResponses]
+
+export type SyncCheckpointData = {
+  body?: {
+    [key: string]: string
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/sync/checkpoint"
+}
+
+export type SyncCheckpointErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type SyncCheckpointError = SyncCheckpointErrors[keyof SyncCheckpointErrors]
+
+export type SyncCheckpointResponses = {
+  /**
+   * Success
+   */
+  200: {
+    version: 1
+    projectID: string
+    workspaceID?: string
+    manifest: {
+      [key: string]: {
+        hash: string
+        seq: number
+      }
+    }
+    sessions: Array<{
+      info: Session
+      messages: Array<{
+        info: Message
+        parts: Array<Part>
+      }>
+      next: Array<{
+        id: string
+        type: string
+        seq: number
+        time_created: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        time_updated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        data: {
+          [key: string]: unknown
+        }
+      }>
+      events?: Array<{
+        id: string
+        aggregateID: string
+        seq: number
+        type: string
+        data: {
+          [key: string]: unknown
+        }
+      }>
+    }>
+    forks: Array<SessionFork>
+    boundaries: Array<{
+      id: string
+      source: string
+      target: string
+      type: "fork"
+    }>
+  }
+}
+
+export type SyncCheckpointResponse = SyncCheckpointResponses[keyof SyncCheckpointResponses]
+
 export type SyncStartData = {
   body?: never
   path?: never
@@ -13351,6 +14260,8 @@ export type SyncReplayData = {
         [key: string]: unknown
       }
     }>
+    workspaceImport?: boolean
+    expectedWorkspace?: string
   }
   path?: never
   query?: {
@@ -13365,6 +14276,10 @@ export type SyncReplayErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * SyncReplayConflict
+   */
+  409: SyncReplayConflict
 }
 
 export type SyncReplayError = SyncReplayErrors[keyof SyncReplayErrors]
@@ -13375,6 +14290,12 @@ export type SyncReplayResponses = {
    */
   200: {
     sessionID: string
+    verified?: true
+    workspaceID?: string
+    head?: {
+      seq: number
+      id: string
+    }
   }
 }
 
@@ -13383,6 +14304,11 @@ export type SyncReplayResponse = SyncReplayResponses[keyof SyncReplayResponses]
 export type SyncStealData = {
   body?: {
     sessionID: string
+    expectedWorkspace?: string
+    head?: {
+      seq: number
+      id: string
+    }
   }
   path?: never
   query?: {
@@ -13397,6 +14323,10 @@ export type SyncStealErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * SyncReplayConflict
+   */
+  409: SyncReplayConflict
 }
 
 export type SyncStealError = SyncStealErrors[keyof SyncStealErrors]
@@ -13407,6 +14337,7 @@ export type SyncStealResponses = {
    */
   200: {
     sessionID: string
+    workspaceID: string
   }
 }
 
@@ -13429,6 +14360,10 @@ export type SyncHistoryListErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * SyncCheckpointRequired
+   */
+  409: SyncCheckpointRequired
 }
 
 export type SyncHistoryListError = SyncHistoryListErrors[keyof SyncHistoryListErrors]

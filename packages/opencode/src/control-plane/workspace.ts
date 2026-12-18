@@ -1,16 +1,20 @@
-import { Context, Effect, FiberMap, Iterable, Layer, Schema, Stream } from "effect"
+import { Cause, Context, Effect, FiberMap, Iterable, Layer, Schema, Stream } from "effect"
 import { serviceUse } from "@/effect/service-use"
 import { FetchHttpClient, HttpBody, HttpClient, HttpClientError, HttpClientRequest } from "effect/unstable/http"
 import { Database } from "@/storage/db"
 import { asc } from "drizzle-orm"
 import { eq } from "drizzle-orm"
 import { inArray } from "drizzle-orm"
+import { or, sql } from "drizzle-orm"
 import { Project } from "@/project/project"
 import { BusEvent } from "@/bus/bus-event"
 import { GlobalBus } from "@/bus/global"
 import { Auth } from "@/auth"
 import { SyncEvent } from "@/sync"
-import { EventSequenceTable, EventTable } from "@/sync/event.sql"
+import { EventSequenceTable, EventTable, SyncReplicaTable } from "@/sync/event.sql"
+import { SyncScope } from "@/sync/scope"
+import { SyncCheckpoint } from "@/sync/checkpoint"
+import { SessionForkTable } from "@/session/lineage.sql"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import * as Log from "@opencode-ai/core/util/log"
 import { RuntimeFlags } from "@/effect/runtime-flags"
@@ -25,7 +29,7 @@ import { SessionPrompt } from "@/session/prompt"
 import { SessionTable } from "@/session/session.sql"
 import { SessionID } from "@/session/schema"
 import { NotFoundError } from "@/storage/storage"
-import { errorData } from "@/util/error"
+import { errorData, errorMessage } from "@/util/error"
 import { waitEvent } from "./util"
 import { WorkspaceRef } from "@/effect/instance-ref"
 import { Vcs } from "@/project/vcs"
@@ -186,6 +190,43 @@ export const layer = Layer.effect(
     const fs = yield* AppFileSystem.Service
     const instances = yield* InstanceStore.Service
     const connections = new Map<WorkspaceID, ConnectionStatus>()
+    let checkpointGeneration = 0
+    const checkpoints = new Map<WorkspaceID, { generation: number }>()
+    const checkpointState = (id: WorkspaceID) => {
+      const current = checkpoints.get(id)
+      if (current) return current
+      const state = { generation: 0 }
+      checkpoints.set(id, state)
+      return state
+    }
+    const revokeCheckpoint = (space: Info, state: { generation: number }) => {
+      const registered = Database.use((db) =>
+        db
+          .select({ projectID: WorkspaceTable.project_id })
+          .from(WorkspaceTable)
+          .where(eq(WorkspaceTable.id, space.id))
+          .get(),
+      )
+      if (checkpoints.get(space.id) !== state || registered?.projectID !== space.projectID) {
+        log.info("obsolete workspace denial discarded", { workspaceID: space.id })
+        return
+      }
+      // Denial fences every response that started under the previous grant.
+      state.generation = ++checkpointGeneration
+      SyncCheckpoint.apply(
+        { projectID: space.projectID, workspaceID: space.id },
+        {
+          version: 1,
+          projectID: space.projectID,
+          workspaceID: space.id,
+          manifest: {},
+          sessions: [],
+          forks: [],
+          boundaries: [],
+        },
+      )
+      log.info("workspace checkpoint grant withdrawn", { workspaceID: space.id })
+    }
     const syncFibers = yield* FiberMap.make<WorkspaceID, void, SyncLoopError>()
 
     const setStatus = (id: WorkspaceID, status: ConnectionStatus["status"]) => {
@@ -208,7 +249,7 @@ export const layer = Layer.effect(
       url: URL | string,
       headers: HeadersInit | undefined,
     ) {
-      const response = yield* http.execute(
+      const response = yield* HttpClient.withScope(http).execute(
         HttpClientRequest.get(route(url, "/global/event"), {
           headers: new Headers(headers),
           accept: "text/event-stream",
@@ -332,74 +373,80 @@ export const layer = Layer.effect(
         )
       })
 
-    const syncHistory = Effect.fn("Workspace.syncHistory")(function* (
-      space: Info,
-      url: URL | string,
-      headers: HeadersInit | undefined,
-    ) {
-      const sessionIDs = yield* db((db) =>
-        db
-          .select({ id: SessionTable.id })
-          .from(SessionTable)
-          .where(eq(SessionTable.workspace_id, space.id))
-          .all()
-          .map((row) => row.id),
-      )
-      const state = sessionIDs.length
-        ? Object.fromEntries(
-            (yield* db((db) =>
-              db.select().from(EventSequenceTable).where(inArray(EventSequenceTable.aggregate_id, sessionIDs)).all(),
-            )).map((row) => [row.aggregate_id, row.seq]),
-          )
-        : {}
+    const syncHistory = Effect.fn("Workspace.syncHistory")(
+      function* (space: Info, url: URL | string, headers: HeadersInit | undefined) {
+        const checkpoint = checkpointState(space.id)
+        const generation = (checkpoint.generation = ++checkpointGeneration)
+        const syncScope = { projectID: space.projectID, workspaceID: space.id }
+        const state = SyncCheckpoint.known(space.id)
 
-      log.info("syncing workspace history", {
-        workspaceID: space.id,
-        sessions: sessionIDs.length,
-        known: Object.keys(state).length,
-      })
-
-      const response = yield* http.execute(
-        HttpClientRequest.post(route(url, "/sync/history"), {
-          headers: new Headers(headers),
-          body: HttpBody.jsonUnsafe(state),
-        }),
-      )
-
-      if (response.status < 200 || response.status >= 300) {
-        const body = yield* response.text
-        return yield* new SyncHttpError({
-          message: `Workspace history HTTP failure: ${response.status} ${body}`,
-          status: response.status,
-          body,
+        log.info("syncing workspace history", {
+          workspaceID: space.id,
+          aggregates: Object.keys(state).length,
+          known: Object.keys(state).length,
         })
-      }
 
-      const events = (yield* response.json) as HistoryEvent[]
+        const endpoint = route(url, "/sync/checkpoint")
+        endpoint.searchParams.set("workspace", space.id)
+        const response = yield* HttpClient.withScope(http).execute(
+          HttpClientRequest.post(endpoint, {
+            headers: new Headers(headers),
+            body: HttpBody.jsonUnsafe(state),
+          }),
+        )
 
-      log.info("workspace history synced", {
-        workspaceID: space.id,
-        events: events.length,
-      })
+        if (response.status < 200 || response.status >= 300) {
+          if (response.status === 401 || response.status === 403) {
+            revokeCheckpoint(space, checkpoint)
+            return yield* new SyncHttpError({
+              message: `Workspace authorization denied: HTTP ${response.status}`,
+              status: response.status,
+              body: "Workspace authorization denied.",
+            })
+          }
+          const body = yield* response.text
+          return yield* new SyncHttpError({
+            message: `Workspace history HTTP failure: ${response.status} ${body}`,
+            status: response.status,
+            body,
+          })
+        }
 
-      yield* Effect.forEach(
-        events,
-        (event) =>
-          sync
-            .replay(
-              {
-                id: event.id,
-                aggregateID: event.aggregate_id,
-                seq: event.seq,
-                type: event.type,
-                data: event.data,
-              },
-              { publish: true },
-            )
-            .pipe(Effect.provideService(WorkspaceRef, space.id)),
-        { discard: true },
-      )
-    })
+        const packet = yield* response.json
+
+        const registered = yield* db((db) =>
+          db
+            .select({ projectID: WorkspaceTable.project_id })
+            .from(WorkspaceTable)
+            .where(eq(WorkspaceTable.id, space.id))
+            .get(),
+        )
+        if (
+          checkpoints.get(space.id) !== checkpoint ||
+          checkpoint.generation !== generation ||
+          registered?.projectID !== space.projectID
+        ) {
+          log.info("superseded workspace checkpoint discarded", { workspaceID: space.id, generation })
+          return yield* new SyncHttpError({
+            message: "Workspace checkpoint was superseded",
+            status: 409,
+            body: "Retry the current workspace grant.",
+          })
+        }
+
+        yield* Effect.try({
+          try: () => SyncCheckpoint.apply(syncScope, packet),
+          catch: () =>
+            new SyncHttpError({
+              message: "The workspace returned an invalid checkpoint",
+              status: 502,
+              body: "Checkpoint validation failed; no projection was changed.",
+            }),
+        })
+      },
+      Effect.scoped,
+      Effect.timeout("10 seconds"),
+    )
 
     const syncWorkspaceLoop = Effect.fn("Workspace.syncWorkspaceLoop")(function* (space: Info) {
       const target = yield* WorkspaceAdapterRuntime.target(space)
@@ -408,7 +455,8 @@ export const layer = Layer.effect(
 
       let attempt = 0
 
-      while (true) {
+      const connect = Effect.fnUntraced(function* () {
+        const checkpoint = checkpointState(space.id)
         log.info("connecting to global sync", { workspace: space.name })
         setStatus(space.id, "connecting")
 
@@ -416,6 +464,8 @@ export const layer = Layer.effect(
           Effect.tap(() => syncHistory(space, target.url, target.headers)),
           Effect.catch((err) =>
             Effect.sync(() => {
+              if (err instanceof SyncHttpError && (err.status === 401 || err.status === 403))
+                revokeCheckpoint(space, checkpoint)
               setStatus(space.id, "error")
               log.info("failed to connect to global sync", {
                 workspace: space.name,
@@ -432,26 +482,111 @@ export const layer = Layer.effect(
           log.info("global sync connected", { workspace: space.name })
           setStatus(space.id, "connected")
 
-          yield* parseSSE(stream, (evt) =>
+          // The peer emits a heartbeat every ten seconds. Half-open bodies must
+          // not keep a dead connection marked connected indefinitely.
+          const watched = stream.pipe(
+            Stream.timeoutOrElse({
+              duration: "25 seconds",
+              orElse: () =>
+                Stream.fail(new SyncHttpError({ message: "Workspace event heartbeat timed out.", status: 408 })),
+            }),
+          )
+          yield* parseSSE(watched, (evt) =>
             Effect.gen(function* () {
               if (!evt || typeof evt !== "object" || !("payload" in evt)) return
-              const payload = evt.payload as { type?: string; syncEvent?: SyncEvent.SerializedEvent }
-              if (payload.type === "server.heartbeat") return
+              const payload = evt.payload as {
+                type?: string
+                properties?: unknown
+                syncEvent?: SyncEvent.SerializedEvent
+              }
+              // Heartbeats reconcile even when a scope-exit event is filtered.
+              // The manifest also fences buffered old creations after revocation.
+              if (payload.type === "server.heartbeat") {
+                yield* syncHistory(space, target.url, target.headers).pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.sync(() =>
+                      log.warn("workspace checkpoint failed", {
+                        workspaceID: space.id,
+                        reason: errorMessage(Cause.squash(cause)).slice(0, 512),
+                      }),
+                    ),
+                  ),
+                )
+                return
+              }
+              if (!SyncScope.allowsEvent({ projectID: space.projectID, workspaceID: space.id }, evt)) {
+                log.debug("workspace event outside authorized scope", { workspaceID: space.id, type: payload.type })
+                return
+              }
+              if (payload.syncEvent && SyncCheckpoint.isExcluded(space.id, payload.syncEvent.aggregateID)) {
+                log.debug("old workspace delta excluded after handoff", {
+                  workspaceID: space.id,
+                  aggregateID: payload.syncEvent.aggregateID,
+                })
+                return
+              }
+
+              if (
+                payload.type === "sync" &&
+                payload.syncEvent &&
+                (!SyncCheckpoint.contains(space.id, payload.syncEvent.aggregateID) ||
+                  payload.syncEvent.aggregateID.startsWith("fork_"))
+              ) {
+                yield* syncHistory(space, target.url, target.headers).pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.sync(() =>
+                      log.warn("workspace checkpoint failed", {
+                        workspaceID: space.id,
+                        reason: errorMessage(Cause.squash(cause)).slice(0, 512),
+                      }),
+                    ),
+                  ),
+                )
+                return
+              }
 
               if (payload.type === "sync" && payload.syncEvent) {
-                const failed = yield* sync.replay(payload.syncEvent).pipe(
+                const remoteEvent = payload.syncEvent
+                const failed = yield* Effect.sync(() =>
+                  SyncScope.authorizeReplay({ projectID: space.projectID, workspaceID: space.id }, [remoteEvent]),
+                ).pipe(
+                  Effect.andThen(() => sync.replay(remoteEvent, { publish: false, ownerID: space.id })),
                   Effect.as(false),
                   Effect.catchCause((error) =>
                     Effect.sync(() => {
                       log.info("failed to replay global event", {
                         workspaceID: space.id,
-                        error,
+                        aggregateID: remoteEvent.aggregateID,
+                        type: remoteEvent.type,
+                        reason: errorMessage(Cause.squash(error)).slice(0, 512),
                       })
                       return true
                     }),
                   ),
                 )
-                if (failed) return
+                if (failed) {
+                  // A gap may be a missed or out-of-order event, not lost data.
+                  // Reconcile grouped durable logs before accepting more deltas.
+                  yield* syncHistory(space, target.url, target.headers).pipe(
+                    Effect.catchCause((error) =>
+                      Effect.sync(() => {
+                        log.warn("workspace gap reconciliation failed", {
+                          workspaceID: space.id,
+                          reason: errorMessage(Cause.squash(error)).slice(0, 512),
+                        })
+                      }),
+                    ),
+                  )
+                  return
+                }
+              }
+
+              if (payload.type !== "sync" && !SyncCheckpoint.admitsMetadata(space.id, payload)) {
+                log.debug("workspace metadata outside current manifest", {
+                  workspaceID: space.id,
+                  type: payload.type,
+                })
+                return
               }
 
               try {
@@ -474,7 +609,23 @@ export const layer = Layer.effect(
           log.info("disconnected from global sync: " + space.id)
           setStatus(space.id, "disconnected")
         }
+      })
 
+      while (true) {
+        yield* connect().pipe(
+          Effect.scoped,
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : Effect.sync(() => {
+                  setStatus(space.id, "error")
+                  log.warn("workspace event transport failed; reconnecting", {
+                    workspaceID: space.id,
+                    reason: errorMessage(Cause.squash(cause)).slice(0, 512),
+                  })
+                }),
+          ),
+        )
         // Back off reconnect attempts up to 2 minutes while the workspace
         // stays unavailable.
         yield* Effect.sleep(`${Math.min(120_000, 1_000 * 2 ** attempt)} millis`)
@@ -529,6 +680,7 @@ export const layer = Layer.effect(
     })
 
     const stopSync = Effect.fn("Workspace.stopSync")(function* (id: WorkspaceID) {
+      checkpoints.delete(id)
       yield* FiberMap.remove(syncFibers, id)
       connections.delete(id)
     })
@@ -634,6 +786,17 @@ export const layer = Layer.effect(
       return info
     })
 
+    const incidentLineage = (db: Database.TxOrDb, sessionID: SessionID, ownerID?: WorkspaceID) =>
+      db
+        .select({ id: SessionForkTable.id })
+        .from(SessionForkTable)
+        .where(or(eq(SessionForkTable.source_session_id, sessionID), eq(SessionForkTable.target_session_id, sessionID)))
+        .limit(1)
+        .get() ??
+      db.get<{ id: string }>(
+        sql`SELECT json_extract(b.value, '$.id') AS id FROM ${SyncReplicaTable}, json_each(${SyncReplicaTable.boundaries}) b WHERE ${ownerID ? sql`${SyncReplicaTable.owner_id} = ${ownerID}` : sql`1`} AND (json_extract(b.value, '$.source') = ${sessionID} OR json_extract(b.value, '$.target') = ${sessionID}) LIMIT 1`,
+      )
+
     const sessionWarp = Effect.fn("Workspace.sessionWarp")(function* (input: SessionWarpInput) {
       return yield* Effect.gen(function* () {
         log.info("session warp requested", {
@@ -643,7 +806,11 @@ export const layer = Layer.effect(
 
         const current = yield* db((db) =>
           db
-            .select({ workspaceID: SessionTable.workspace_id, metadata: SessionTable.metadata })
+            .select({
+              workspaceID: SessionTable.workspace_id,
+              metadata: SessionTable.metadata,
+              projectID: SessionTable.project_id,
+            })
             .from(SessionTable)
             .where(eq(SessionTable.id, input.sessionID))
             .get(),
@@ -660,30 +827,128 @@ export const layer = Layer.effect(
           })
         }
 
+        if (input.workspaceID) {
+          const destination = yield* get(input.workspaceID)
+          const peer = destination && (yield* WorkspaceAdapterRuntime.target(destination))
+          if (destination && peer?.type === "remote") {
+            const fork = yield* db((db) => incidentLineage(db, input.sessionID))
+            if (fork)
+              return yield* new SessionWarpHttpError({
+                message:
+                  "Cross-server warp of a session with fork lineage is not supported; local transfer remains available.",
+                sessionID: input.sessionID,
+                workspaceID: input.workspaceID,
+                status: 409,
+                body: "Cross-server lineage transfer is not supported.",
+              })
+            // Negotiate before claiming the source or applying any file changes.
+            const accepted = yield* Effect.gen(function* () {
+              if (current?.projectID !== destination.projectID) return false
+              const response = yield* HttpClient.withScope(http).execute(
+                HttpClientRequest.get(route(peer.url, "/sync/capabilities"), {
+                  headers: new Headers(peer.headers),
+                }),
+              )
+              if (response.status !== 200) return false
+              const body = yield* response.json
+              return Schema.is(
+                Schema.Struct({
+                  version: Schema.Literal(1),
+                  projectID: Schema.Literal(destination.projectID),
+                  workspaceID: Schema.Literal(destination.id),
+                  workspaceImport: Schema.Literal("verified-prefix-v1"),
+                  workspaceHandoff: Schema.Literal("checked-head-v1"),
+                }),
+              )(body)
+            }).pipe(
+              Effect.scoped,
+              Effect.timeout("10 seconds"),
+              Effect.catchCause(() => Effect.succeed(false)),
+            )
+            if (!accepted)
+              return yield* new SessionWarpHttpError({
+                message: "Destination does not confirm verified workspace import in the requested scope.",
+                sessionID: input.sessionID,
+                workspaceID: destination.id,
+                status: 409,
+                body: "Verified-prefix import capability and matching project/workspace are required.",
+              })
+          }
+        }
+
         if (current?.workspaceID) {
           const previous = yield* get(current.workspaceID)
           if (previous) {
             const target = yield* WorkspaceAdapterRuntime.target(previous)
 
             if (target.type === "remote") {
+              const lineage = yield* db((db) => incidentLineage(db, input.sessionID, previous.id))
+              if (lineage) {
+                log.info("remote lineage warp refused before claim", { sessionID: input.sessionID, forkID: lineage.id })
+                return yield* new SessionWarpHttpError({
+                  message:
+                    "Moving a remote session with fork lineage is not supported; its private execution material stays with its owner.",
+                  sessionID: input.sessionID,
+                  workspaceID: input.workspaceID ?? previous.id,
+                  status: 409,
+                  body: "Cross-server lineage transfer is not supported.",
+                })
+              }
               yield* syncHistory(previous, target.url, target.headers).pipe(
-                Effect.catch((error) =>
-                  Effect.sync(() => {
-                    log.warn("session warp final source sync failed", {
-                      workspaceID: previous.id,
+                Effect.catchCause(
+                  (cause) =>
+                    new SessionWarpHttpError({
+                      message: "Final authoritative checkpoint is required before handoff.",
+                      workspaceID: input.workspaceID ?? previous.id,
                       sessionID: input.sessionID,
-                      error: errorData(error),
-                    })
-                  }),
+                      status: 409,
+                      body: errorMessage(Cause.squash(cause)),
+                    }),
                 ),
               )
+              const fence = checkpointState(previous.id)
+              const generation = fence.generation
+              let reason = "Source ownership or checkpoint changed during handoff."
+              const claimed = yield* sync.claimChecked(
+                input.sessionID,
+                input.workspaceID ?? previous.projectID,
+                (tx) => {
+                  if (checkpointState(previous.id) !== fence || fence.generation !== generation) return false
+                  const row = tx.select().from(SessionTable).where(eq(SessionTable.id, input.sessionID)).get()
+                  const sequence = tx
+                    .select()
+                    .from(EventSequenceTable)
+                    .where(eq(EventSequenceTable.aggregate_id, input.sessionID))
+                    .get()
+                  const nextOwner = input.workspaceID ?? previous.projectID
+                  const resuming =
+                    SyncCheckpoint.isExcluded(previous.id, input.sessionID) && sequence?.owner_id === nextOwner
+                  if (row?.workspace_id !== previous.id || (sequence?.owner_id !== previous.id && !resuming))
+                    return false
+                  const found = incidentLineage(tx, input.sessionID, previous.id)
+                  if (found) {
+                    reason = "Cross-server lineage transfer is not supported."
+                    log.info("newly reconciled lineage refused before claim", {
+                      sessionID: input.sessionID,
+                      forkID: found.id,
+                    })
+                    return false
+                  }
+                  return SyncCheckpoint.handoff(tx, previous.id, input.sessionID)
+                },
+              )
+              if (!claimed)
+                return yield* new SessionWarpHttpError({
+                  message: reason,
+                  workspaceID: input.workspaceID ?? previous.id,
+                  sessionID: input.sessionID,
+                  status: 409,
+                  body: reason,
+                })
             } else {
               yield* prompt.cancel(input.sessionID)
+              yield* sync.claim(input.sessionID, input.workspaceID ?? previous.projectID)
             }
-
-            // "claim" this session so any future events coming from
-            // the old workspace are ignored
-            yield* sync.claim(input.sessionID, input.workspaceID ?? previous.projectID)
           }
         }
 
@@ -802,6 +1067,8 @@ export const layer = Layer.effect(
                   body: HttpBody.jsonUnsafe({
                     directory: space.directory ?? "",
                     events,
+                    workspaceImport: true,
+                    expectedWorkspace: space.id,
                   }),
                 }),
               )
@@ -825,6 +1092,28 @@ export const layer = Layer.effect(
                 })
               }
 
+              const acknowledgement = yield* response.json
+              if (
+                !Schema.is(
+                  Schema.Struct({
+                    sessionID: Schema.Literal(input.sessionID),
+                    verified: Schema.Literal(true),
+                    workspaceID: Schema.Literal(space.id),
+                    head: Schema.Struct({
+                      seq: Schema.Literal(events.at(-1)!.seq),
+                      id: Schema.Literal(events.at(-1)!.id!),
+                    }),
+                  }),
+                )(acknowledgement)
+              )
+                return yield* new SessionWarpHttpError({
+                  message: "Destination did not verify the imported history.",
+                  workspaceID,
+                  sessionID: input.sessionID,
+                  status: 409,
+                  body: "Missing scoped verified import acknowledgement.",
+                })
+
               log.info("session warp batch posted", {
                 workspaceID: input.workspaceID,
                 sessionID: input.sessionID,
@@ -839,7 +1128,11 @@ export const layer = Layer.effect(
         const response = yield* http.execute(
           HttpClientRequest.post(route(target.url, "/sync/steal"), {
             headers: new Headers(target.headers),
-            body: HttpBody.jsonUnsafe({ sessionID: input.sessionID }),
+            body: HttpBody.jsonUnsafe({
+              sessionID: input.sessionID,
+              expectedWorkspace: space.id,
+              head: { seq: rows.at(-1)!.seq, id: rows.at(-1)!.id },
+            }),
           }),
         )
         if (response.status < 200 || response.status >= 300) {
@@ -858,6 +1151,24 @@ export const layer = Layer.effect(
             body,
           })
         }
+
+        const acknowledgement = yield* response.json
+        if (
+          !Schema.is(
+            Schema.Struct({ sessionID: Schema.Literal(input.sessionID), workspaceID: Schema.Literal(space.id) }),
+          )(acknowledgement)
+        )
+          return yield* new SessionWarpHttpError({
+            message: "Destination did not confirm workspace ownership.",
+            workspaceID,
+            sessionID: input.sessionID,
+            status: 409,
+            body: "Missing scoped ownership acknowledgement.",
+          })
+
+        yield* sync.claim(input.sessionID, workspaceID)
+        yield* sync.run(Session.Event.Updated, { sessionID: input.sessionID, info: { workspaceID } })
+        SyncCheckpoint.resume(workspaceID, input.sessionID)
 
         log.info("session warp complete", {
           workspaceID: input.workspaceID,

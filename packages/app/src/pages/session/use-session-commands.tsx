@@ -705,7 +705,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         description: language.t("command.session.fork.description"),
         keywords: kw("command.session.fork", "command.session.fork.description"),
         slash: "fork",
-        disabled: !!info()?.external || !params.id || userMessages().length === 0,
+        disabled: !params.id || !info(),
         onSelect: () => dialog.showForOwner(() => <DialogFork />),
       }),
       ...share,

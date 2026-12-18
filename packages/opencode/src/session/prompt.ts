@@ -46,6 +46,7 @@ import { MAX_OUTPUT_LIMIT_CONTINUATIONS, OUTPUT_LIMIT_PROMPT, outputLimitStreak 
 import { Tool } from "@/tool/tool"
 import { Permission } from "@/permission"
 import { SessionStatus } from "./status"
+import { SessionLineage } from "./lineage"
 import { LLM } from "./llm"
 import { Shell } from "@/shell/shell"
 import { ShellID } from "@/tool/shell/id"
@@ -2105,9 +2106,23 @@ export const layer = Layer.effect(
     const prompt: (input: PromptInput) => Effect.Effect<MessageV2.WithParts, Image.Error> = Effect.fn(
       "SessionPrompt.prompt",
     )(function* (input: PromptInput) {
+      SessionLineage.assertReady(input.sessionID)
+      SessionLineage.seedText(input.sessionID)
       const existing = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
       if (existing.external) {
         throw new Error("External CLI sessions only accept external-control operations")
+      }
+      const admitted = SessionLineage.byTarget(input.sessionID)?.seed
+      if (input.messageID && admitted?.messageID === input.messageID && admitted.delivery === "admitted") {
+        yield* requireSessionOwner(input.sessionID, "fork-seed-replay")
+        const replay = yield* sessions
+          .findMessage(
+            input.sessionID,
+            (m) =>
+              m.info.id === input.messageID || (m.info.role === "assistant" && m.info.parentID === input.messageID),
+          )
+          .pipe(Effect.orDie)
+        if (Option.isSome(replay)) return replay.value
       }
       if (existing.channel) {
         yield* requireSessionOwner(input.sessionID, "channel-prompt")
@@ -2190,6 +2205,7 @@ export const layer = Layer.effect(
           // Keep cleanup and the new trigger in the same history mutation.
           yield* promoteInbox(input.sessionID)
           const message = yield* createUserMessage(input)
+          SessionLineage.admitSeed(input.sessionID, message.info.id)
           if (!input.noReply) yield* state.enqueue(input.sessionID, message.info.id)
           yield* sessions.touch(input.sessionID)
           yield* elog.info("prompt message written", { sessionID: input.sessionID, messageID: message.info.id })
@@ -2249,6 +2265,7 @@ export const layer = Layer.effect(
           return cancel(sessionID, { mode: request.action })
         })
         const { ctx, session: ownedSession } = yield* requireSessionOwner(sessionID, "run-loop")
+        if (ownedSession.channel) throw new Error("External sessions require the session channel runner")
         const slog = elog.with({ sessionID })
         let structured: unknown
         let step = 0
@@ -2912,6 +2929,7 @@ export const layer = Layer.effect(
     const shell: (input: ShellInput) => Effect.Effect<MessageV2.WithParts, Session.BusyError> = Effect.fn(
       "SessionPrompt.shell",
     )(function* (input: ShellInput) {
+      SessionLineage.assertNoPendingSeed(input.sessionID)
       const target = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
       if (target.external) throw new Error("Shell is unavailable in external CLI sessions")
       if (target.channel) throw new Error("Shell is unavailable in external channel sessions")
@@ -2921,6 +2939,7 @@ export const layer = Layer.effect(
     })
 
     const command = Effect.fn("SessionPrompt.command")(function* (input: CommandInput) {
+      SessionLineage.assertNoPendingSeed(input.sessionID)
       const target = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
       if (target.external) throw new Error("Commands are unavailable in external CLI sessions")
       if (target.channel) throw new Error("Commands are unavailable in external channel sessions")

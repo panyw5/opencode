@@ -1,108 +1,84 @@
-import { Component, createMemo } from "solid-js"
-import { useNavigate, useParams } from "@solidjs/router"
+import { createMemo, onCleanup, onMount, Show } from "solid-js"
+import { createStore } from "solid-js/store"
+import type { Session } from "@opencode-ai/sdk/v2/client"
+import { Dialog } from "@opencode-ai/ui/dialog"
+import { Button } from "@opencode-ai/ui/button"
+import { useParams } from "@solidjs/router"
 import { useSync } from "@/context/sync"
 import { useSDK } from "@/context/sdk"
-import { usePrompt } from "@/context/prompt"
-import { useDialog } from "@opencode-ai/ui/context/dialog"
-import { Dialog } from "@opencode-ai/ui/dialog"
-import { List } from "@opencode-ai/ui/list"
-import { showToast } from "@opencode-ai/ui/toast"
-import { extractPromptFromParts } from "@/utils/prompt"
-import type { TextPart as SDKTextPart } from "@opencode-ai/sdk/v2/client"
-import { base64Encode } from "@opencode-ai/core/util/encode"
 import { useLanguage } from "@/context/language"
+import { DialogForkBranch, type ForkMessage } from "./session-graph/fork-dialog"
+import { forkFailure, type ForkAnchor } from "./session-graph/fork-state"
 
-interface ForkableMessage {
-  id: string
-  text: string
-  time: string
-}
-
-function formatTime(date: Date): string {
-  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date)
-}
-
-export const DialogFork: Component = () => {
+export function DialogFork(props: { anchor?: ForkAnchor; automatic?: boolean } = {}) {
   const params = useParams()
-  const navigate = useNavigate()
   const sync = useSync()
   const sdk = useSDK()
-  const prompt = usePrompt()
-  const dialog = useDialog()
   const language = useLanguage()
-
-  const messages = createMemo((): ForkableMessage[] => {
-    const sessionID = params.id
-    if (!sessionID) return []
-
-    const msgs = sync.data.message[sessionID] ?? []
-    const result: ForkableMessage[] = []
-
-    for (const message of msgs) {
-      if (message.role !== "user") continue
-
-      const parts = sync.data.part[message.id] ?? []
-      const textPart = parts.find((x): x is SDKTextPart => x.type === "text" && !x.synthetic && !x.ignored)
-      if (!textPart) continue
-
-      result.push({
-        id: message.id,
-        text: textPart.text.replace(/\n/g, " ").slice(0, 200),
-        time: formatTime(new Date(message.time.created)),
-      })
-    }
-
-    return result.reverse()
+  const [source, setSource] = createStore({ session: undefined as Session | undefined, error: "", loading: false })
+  let disposed = false
+  onCleanup(() => {
+    disposed = true
   })
-
-  const handleSelect = (item: ForkableMessage | undefined) => {
-    if (!item) return
-
+  const loadSource = async () => {
+    if (source.loading || !params.id) return
     const sessionID = params.id
-    if (!sessionID) return
-
-    const parts = sync.data.part[item.id] ?? []
-    const restored = extractPromptFromParts(parts, {
-      directory: sdk.directory,
-      attachmentName: language.t("common.attachment"),
-    })
-    const dir = base64Encode(sdk.directory)
-
-    sdk.client.session
-      .fork({ sessionID, messageID: item.id })
-      .then((forked) => {
-        if (!forked.data) {
-          showToast({ title: language.t("common.requestFailed") })
-          return
-        }
-        dialog.close()
-        prompt.set(restored, undefined, { dir, id: forked.data.id })
-        navigate(`/${dir}/session/${forked.data.id}`)
-      })
-      .catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : String(err)
-        showToast({ title: language.t("common.requestFailed"), description: message })
-      })
+    setSource({ loading: true, error: "" })
+    try {
+      // Read the authorized session metadata before mounting the common form:
+      // route/list caches may still hold the session's previous workspace.
+      const result = await sdk.client.session.get({ sessionID })
+      if (!disposed && params.id === sessionID) {
+        console.debug(`[session-graph] fork entry source=${sessionID} workspace=${result.data?.workspaceID ?? "local"}`)
+        setSource("session", result.data)
+      }
+    } catch (error) {
+      if (!disposed) setSource("error", forkFailure(error).message)
+    } finally {
+      if (!disposed) setSource("loading", false)
+    }
   }
-
+  onMount(() => void loadSource())
+  const messages = createMemo((): ForkMessage[] =>
+    (sync.data.message[params.id ?? ""] ?? [])
+      .filter((message) => message.role === "user" || !!message.time.completed)
+      .map((message) => ({
+        id: message.id,
+        role: message.role,
+        store: "legacy" as const,
+        text: (sync.data.part[message.id] ?? [])
+          .filter((part) => part.type === "text" && !part.synthetic && !part.ignored)
+          .map((part) => (part.type === "text" ? part.text : ""))
+          .join(" ")
+          .replace(/\n/g, " ")
+          .slice(0, 160),
+      }))
+      .reverse(),
+  )
   return (
-    <Dialog title={language.t("command.session.fork")}>
-      <List
-        class="flex-1 min-h-0 [&_[data-slot=list-viewport]]:flex-1 [&_[data-slot=list-viewport]]:min-h-0"
-        search={{ placeholder: language.t("common.search.placeholder"), autofocus: true }}
-        emptyMessage={language.t("dialog.fork.empty")}
-        key={(x) => x.id}
-        items={messages}
-        filterKeys={["text"]}
-        onSelect={handleSelect}
-      >
-        {(item) => (
-          <div class="w-full flex items-center gap-2">
-            <span class="truncate flex-1 min-w-0 text-left font-normal">{item.text}</span>
-            <span class="text-text-weak shrink-0 font-normal">{item.time}</span>
+    <Show
+      when={source.session}
+      fallback={
+        <Dialog title={language.t("sessionGraph.create")}>
+          <div class="session-fork-form">
+            <p role={source.error ? "alert" : "status"}>{source.error || language.t("common.loading")}</p>
+            <Show when={source.error}>
+              <Button onClick={() => void loadSource()}>{language.t("prompt.session.retry")}</Button>
+            </Show>
           </div>
-        )}
-      </List>
-    </Dialog>
+        </Dialog>
+      }
+    >
+      {(session) => (
+        <DialogForkBranch
+          directory={session().directory}
+          workspace={session().workspaceID}
+          sessionID={session().id}
+          anchor={props.anchor}
+          automatic={props.automatic}
+          messages={messages()}
+        />
+      )}
+    </Show>
   )
 }

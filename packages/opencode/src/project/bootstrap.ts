@@ -14,6 +14,8 @@ import { Config } from "@/config/config"
 import { Service } from "./bootstrap-service"
 import { Reference } from "@/reference/reference"
 import * as RunMonitor from "@/session/run-monitor"
+import { SessionFork } from "@/session/fork"
+import { SessionLineage } from "@/session/lineage"
 
 export { Service } from "./bootstrap-service"
 export type { Interface } from "./bootstrap-service"
@@ -35,6 +37,7 @@ export const layer = Layer.effect(
     const shareNext = yield* ShareNext.Service
     const snapshot = yield* Snapshot.Service
     const vcs = yield* Vcs.Service
+    const lineage = yield* SessionLineage.Service
     const runs = yield* RunMonitor.Service
 
     const run = Effect.gen(function* () {
@@ -44,6 +47,7 @@ export const layer = Layer.effect(
       yield* config.get()
       // Plugin can mutate config so it has to be initialized before anything else.
       yield* plugin.init()
+      yield* SessionFork.recover.pipe(Effect.provideService(SessionLineage.Service, lineage))
       // Each service self-manages its own slow work via Effect.forkScoped against
       // its per-instance state scope. We just await materialization here.
       yield* Effect.forEach(
@@ -69,6 +73,7 @@ export const defaultLayer: Layer.Layer<Service> = layer.pipe(
     Project.defaultLayer,
     Reference.defaultLayer,
     RunMonitor.defaultLayer,
+    SessionLineage.defaultLayer,
     ShareNext.defaultLayer,
     Snapshot.defaultLayer,
     Vcs.defaultLayer,

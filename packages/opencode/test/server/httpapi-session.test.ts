@@ -17,9 +17,11 @@ import * as HttpSessionError from "../../src/server/routes/instance/httpapi/hand
 import { SessionPaths } from "../../src/server/routes/instance/httpapi/groups/session"
 import { Session } from "@/session/session"
 import { SessionStatus } from "@/session/status"
+import { SessionLineage } from "@/session/lineage"
 import * as RunOwner from "@/session/run-owner"
 import { RunOwnerTable } from "@/session/run-owner.sql"
 import * as RunScope from "@/session/run-scope"
+import { SessionForkTable } from "@/session/lineage.sql"
 import { MessageID, PartID, SessionID, type SessionID as SessionIDType } from "../../src/session/schema"
 import { MessageV2 } from "../../src/session/message-v2"
 import { Database } from "@/storage/db"
@@ -29,7 +31,7 @@ import { ModelV2 } from "@opencode-ai/core/model"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import * as DateTime from "effect/DateTime"
 import * as Log from "@opencode-ai/core/util/log"
-import { desc, eq } from "drizzle-orm"
+import { desc, eq, sql } from "drizzle-orm"
 import { resetDatabase } from "../fixture/db"
 import { disposeAllInstances, TestInstance, tmpdirScoped } from "../fixture/fixture"
 import { GlobalBus } from "@/bus/global"
@@ -266,6 +268,32 @@ afterEach(async () => {
 })
 
 describe("session HttpApi", () => {
+  it.instance("fork payload preserves stable request IDs and returns declared strategy conflicts", () =>
+    Effect.gen(function* () {
+      const { directory } = yield* TestInstance
+      const source = yield* createSession({ title: "HTTP fork" })
+      const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+      const url = pathFor(SessionPaths.fork, { sessionID: source.id })
+      const input = {
+        requestID: "http-idempotent-fork",
+        strategy: "native-copy",
+        anchor: { kind: "end", basis: "local-snapshot" },
+        target: { backend: "native" },
+      }
+      const first = yield* requestJson<Session.Info>(url, { headers, method: "POST", body: JSON.stringify(input) })
+      const again = yield* requestJson<Session.Info>(url, { headers, method: "POST", body: JSON.stringify(input) })
+      expect(again.id).toBe(first.id)
+      expect(first.parentID).toBeUndefined()
+      const conflict = yield* request(url, {
+        headers,
+        method: "POST",
+        body: JSON.stringify({ ...input, strategy: "context-seed" }),
+      })
+      expect(conflict.status).toBe(409)
+      expect(yield* responseJson(conflict)).toMatchObject({ _tag: "SessionForkError", code: "IDEMPOTENCY_CONFLICT" })
+    }),
+  )
+
   it.instance("copies conversation into a registered non-git project without transferring runtime settings", () =>
     Effect.gen(function* () {
       const { directory } = yield* TestInstance
@@ -273,12 +301,28 @@ describe("session HttpApi", () => {
       const { project, location } = yield* Project.use.fromDirectory(target, { visibility: "user" })
       const source = yield* createSession({ title: "Transfer copy", agent: "build" })
       const original = yield* createTextMessage(source.id, "Keep this conversation")
+      yield* Session.use.updateMessage({
+        id: MessageID.ascending(),
+        sessionID: source.id,
+        role: "assistant",
+        parentID: original.info.id,
+        agent: "build",
+        mode: "build",
+        modelID: ModelID.make("test"),
+        providerID: ProviderID.make("test"),
+        path: { cwd: directory, root: directory },
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        time: { created: original.info.time.created + 1, completed: original.info.time.created + 1 },
+        finish: "stop",
+      })
       yield* Session.use.setPermission({
         sessionID: source.id,
         permission: [{ permission: "edit", pattern: "*", action: "allow" }],
       })
       yield* insertLegacyAssistantMessage(source.id)
 
+      const fork = yield* Session.use.fork({ sessionID: source.id })
       const response = yield* transferSession(source.id, directory, target, "copy")
       const copy = yield* json<Session.Info>(response)
       expect(copy).toMatchObject({
@@ -291,8 +335,26 @@ describe("session HttpApi", () => {
       expect(copy.id).not.toBe(source.id)
       expect(copy.permission).toBeUndefined()
       expect(copy.agent).toBeUndefined()
+      expect(copy.injectTaskContext).toBe(false)
+      expect(copy.id).not.toBe(fork.id)
+      const forkInfo = SessionLineage.byTarget(fork.id)!
+      expect(forkInfo.origin).toBe("fork")
+      expect(SessionLineage.byTarget(copy.id)).toMatchObject({
+        sourceSessionID: source.id,
+        strategy: "native-copy",
+        origin: "transfer-copy",
+        requestedAnchor: forkInfo.requestedAnchor,
+        resolvedAnchor: {
+          digest: forkInfo.resolvedAnchor.digest,
+          count: 2,
+          cutoffID: forkInfo.resolvedAnchor.cutoffID,
+        },
+        status: "ready",
+      })
       expect((yield* Session.use.get(source.id)).directory).toBe(directory)
-      const [message] = yield* Session.use.messages({ sessionID: copy.id })
+      const [message, reply] = yield* Session.use.messages({ sessionID: copy.id })
+      expect(reply.info).toMatchObject({ role: "assistant", parentID: message.info.id, sessionID: copy.id })
+      expect(reply.info.id).not.toBe(forkInfo.resolvedAnchor.cutoffID)
       expect(message.info.id).not.toBe(original.info.id)
       expect(message.parts[0]).toMatchObject({
         type: "text",
@@ -304,7 +366,73 @@ describe("session HttpApi", () => {
       const copiedLegacy = Database.use((db) =>
         db.select().from(SessionMessageTable).where(eq(SessionMessageTable.session_id, copy.id)).all(),
       )
-      expect(copiedLegacy).toMatchObject([{ type: "assistant", seq: 0 }])
+      // The copied legacy prefix is authoritative. Do not guess a mapping to
+      // the unrelated v2 fixture assistant by its timestamp or text.
+      expect(copiedLegacy).toMatchObject([
+        { type: "user", seq: 0, data: { text: "Keep this conversation" } },
+        { type: "assistant", seq: 1 },
+      ])
+    }),
+  )
+
+  it.instance("copy rejects an unanswered tail and copies only the visible prefix after revert", () =>
+    Effect.gen(function* () {
+      const { directory } = yield* TestInstance
+      const target = yield* tmpdirScoped()
+      const { project } = yield* Project.use.fromDirectory(target, { visibility: "user" })
+      const source = yield* createSession()
+      const { info } = yield* createTextMessage(source.id, "unfinished")
+      const targets = () =>
+        Database.use((db) =>
+          db.select({ id: SessionTable.id }).from(SessionTable).where(eq(SessionTable.project_id, project.id)).all(),
+        )
+      const before = targets()
+      expect((yield* transferSession(source.id, directory, target, "copy")).status).toBe(409)
+      expect(targets()).toEqual(before)
+      yield* Session.use.setRevert({
+        sessionID: source.id,
+        revert: { messageID: info.id },
+        summary: { additions: 0, deletions: 0, files: 0 },
+      })
+      const copy = yield* json<Session.Info>(yield* transferSession(source.id, directory, target, "copy"))
+      expect(yield* Session.use.messages({ sessionID: copy.id })).toHaveLength(0)
+      expect(SessionLineage.byTarget(copy.id)?.resolvedAnchor.count).toBe(0)
+      expect(yield* Session.use.messages({ sessionID: source.id })).toHaveLength(1)
+    }),
+  )
+
+  it.instance("rolls back a transfer copy when the final lineage write fails", () =>
+    Effect.gen(function* () {
+      const { directory } = yield* TestInstance
+      const target = yield* tmpdirScoped()
+      const { project } = yield* Project.use.fromDirectory(target, { visibility: "user" })
+      const source = yield* createSession()
+      const snapshot = () =>
+        Database.use((db) => ({
+          targets: db
+            .select({ id: SessionTable.id })
+            .from(SessionTable)
+            .where(eq(SessionTable.project_id, project.id))
+            .all(),
+          edges: db
+            .select({ id: SessionForkTable.id })
+            .from(SessionForkTable)
+            .where(eq(SessionForkTable.source_session_id, source.id))
+            .all(),
+        }))
+      const before = snapshot()
+      Database.use((db) =>
+        db.run(sql`CREATE TEMP TRIGGER fail_transfer_ready BEFORE UPDATE ON session_fork
+        WHEN NEW.status = 'ready' BEGIN SELECT RAISE(ABORT, 'injected ready failure'); END`),
+      )
+      try {
+        expect((yield* transferSession(source.id, directory, target, "copy")).status).toBe(500)
+        expect(snapshot()).toEqual(before)
+      } finally {
+        Database.use((db) => db.run(sql`DROP TRIGGER fail_transfer_ready`))
+      }
+      const retry = yield* json<Session.Info>(yield* transferSession(source.id, directory, target, "copy"))
+      expect(SessionLineage.byTarget(retry.id)?.status).toBe("ready")
     }),
   )
 
@@ -315,6 +443,7 @@ describe("session HttpApi", () => {
       const { project, location } = yield* Project.use.fromDirectory(target, { visibility: "user" })
       const source = yield* createSession({ title: "Transfer move" })
       const { info, part } = yield* createTextMessage(source.id, "Do not cascade-delete me")
+      const branch = yield* Session.use.fork({ sessionID: source.id, messageID: info.id })
       const patch = yield* Session.use.updatePart({
         id: PartID.ascending(),
         messageID: info.id,
@@ -351,10 +480,15 @@ describe("session HttpApi", () => {
         path: "",
       })
       expect(moved.revert).toBeUndefined()
+      expect(SessionLineage.byTarget(branch.id)).toMatchObject({
+        source: { directory: target, locationID: location.id },
+      })
+      expect(SessionLineage.byTarget(branch.id)?.sourceDeleted).toBeUndefined()
       const [message] = yield* Session.use.messages({ sessionID: moved.id })
       expect(message.info.id).toBe(info.id)
       expect(message.parts).toEqual([part, { ...patch, historical: true }])
       expect(events).toEqual([
+        { directory: target, type: "session.fork.endpoint.located" },
         { directory, type: "session.deleted" },
         { directory: target, type: "session.created" },
       ])

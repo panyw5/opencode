@@ -3,6 +3,9 @@ import { Effect, Stream } from "effect"
 import { HttpBody, HttpClient, HttpClientRequest, HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import * as Socket from "effect/unstable/socket/Socket"
 import { WebSocketTracker } from "../websocket-tracker"
+import * as Log from "@opencode-ai/core/util/log"
+
+const log = Log.create({ service: "workspace.proxy" })
 
 function webSource(request: HttpServerRequest.HttpServerRequest): Request | undefined {
   return request.source instanceof Request ? request.source : undefined
@@ -11,10 +14,15 @@ function webSource(request: HttpServerRequest.HttpServerRequest): Request | unde
 function requestBody(request: HttpServerRequest.HttpServerRequest) {
   if (request.method === "GET" || request.method === "HEAD") return HttpBody.empty
   const len = request.headers["content-length"]
-  return HttpBody.raw(webSource(request)?.body ?? null, {
-    contentType: request.headers["content-type"],
-    contentLength: len ? Number(len) : undefined,
-  })
+  const web = webSource(request)
+  if (len === "0" || (web && !web.body))
+    return HttpBody.raw(null, {
+      contentType: request.headers["content-type"],
+      contentLength: len ? Number(len) : undefined,
+    })
+  // Real Node sidecars carry IncomingMessage, not a Web Request. Use the
+  // platform-neutral stream so JSON/binary payloads survive workspace routing.
+  return HttpBody.stream(request.stream, request.headers["content-type"], len ? Number(len) : undefined)
 }
 
 export function websocket(
@@ -93,6 +101,12 @@ export function http(
   request: HttpServerRequest.HttpServerRequest,
 ): Effect.Effect<HttpServerResponse.HttpServerResponse> {
   return Effect.gen(function* () {
+    log.debug("forward", {
+      method: request.method,
+      path: request.url.split("?")[0],
+      transport: webSource(request) ? "web" : "node",
+      contentLength: request.headers["content-length"] ?? "stream",
+    })
     const response = yield* client.execute(
       HttpClientRequest.make(request.method as never)(url, {
         headers: ProxyUtil.headers(request.headers as HeadersInit, extra),
@@ -108,7 +122,12 @@ export function http(
       statusText: statusText(response),
       headers,
     })
-  }).pipe(Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 500 }))))
+  }).pipe(
+    Effect.catch((error) => {
+      log.warn("forward failed", { method: request.method, path: request.url.split("?")[0], error: error._tag })
+      return Effect.succeed(HttpServerResponse.empty({ status: 500 }))
+    }),
+  )
 }
 
 export * as HttpApiProxy from "./proxy"

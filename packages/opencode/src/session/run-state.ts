@@ -10,6 +10,7 @@ import * as RunScope from "./run-scope"
 import * as RunOwner from "./run-owner"
 import { SessionStatus } from "./status"
 import { SessionHistory } from "./history"
+import { SessionLineage } from "./lineage"
 import * as EffectLogger from "@opencode-ai/core/effect/logger"
 
 const elog = EffectLogger.create({ service: "session.run-state" })
@@ -248,7 +249,11 @@ export const layer = Layer.effect(
         drainRequested: false,
       }
       const next = Runner.make<MessageV2.WithParts>(data.scope, {
-        admit: (work) => history.withLock(sessionID, work),
+        admit: (work) =>
+          history.withLock(
+            sessionID,
+            Effect.sync(() => SessionLineage.assertReady(sessionID)).pipe(Effect.andThen(work)),
+          ),
         onBusy: Effect.gen(function* () {
           entry.stopping = false
           entry.retry = undefined

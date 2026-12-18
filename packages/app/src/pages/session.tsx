@@ -1,5 +1,6 @@
 import type { Part, SnapshotFileDiff as FileDiff, Project, UserMessage } from "@opencode-ai/sdk/v2"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
+import { DialogFork } from "@/components/dialog-fork"
 import { useMutation } from "@tanstack/solid-query"
 import {
   batch,
@@ -104,6 +105,8 @@ import { createReviewDataService } from "@/pages/session/review-data-service"
 import { DraftWorkspaceReview } from "@/pages/session/draft-workspace-review"
 import { SessionSidePanel } from "@/pages/session/session-side-panel"
 import { SessionUserMessageRail, type SessionUserMessageEntry } from "@/pages/session/session-user-message-rail"
+import { ForkMap } from "@/components/session-graph/fork-map"
+import { timelineBranch } from "@/components/session-graph/fork-data"
 import { userMessageRailPad, userMessageRailPreview } from "@/pages/session/session-user-message-rail-model"
 import { working } from "@opencode-ai/ui/session-activity"
 import { TerminalPanel } from "@/pages/session/terminal-panel"
@@ -3451,24 +3454,11 @@ export default function Page() {
   const reverting = createMemo(() => !!params.id && sync.session.revert.pending(params.id))
   const restoring = createMemo(() => (restoreMutation.isPending ? restoreMutation.variables : undefined))
 
-  const fork = (input: { sessionID: string; messageID: string }) => {
-    const value = draft(input.messageID)
-    const dir = base64Encode(sdk.directory)
-    return sdk.client.session
-      .fork(input)
-      .then((result) => {
-        const next = result.data
-        if (!next) {
-          showToast({
-            variant: "error",
-            title: language.t("common.requestFailed"),
-          })
-          return
-        }
-        prompt.set(value, undefined, { dir, id: next.id })
-        navigate(`/${dir}/session/${next.id}`)
-      })
-      .catch(fail)
+  const forkMessage = async (input: { sessionID: string; messageID: string }, side: "before" | "after") => {
+    if (dialog.active || params.id !== input.sessionID) return
+    dialog.showForOwner(() => (
+      <DialogFork automatic anchor={{ kind: "message", store: "legacy", messageID: input.messageID, side }} />
+    ))
   }
 
   const revert = (input: { sessionID: string; messageID: string }) => {
@@ -3498,7 +3488,11 @@ export default function Page() {
       .map((item) => ({ id: item.id, text: line(item.id) }))
   })
 
-  const actions = { fork, revert }
+  const actions = {
+    fork: (input: { sessionID: string; messageID: string }) => forkMessage(input, "before"),
+    revert,
+    forkAfter: (input: { sessionID: string; messageID: string }) => forkMessage(input, "after"),
+  }
 
   createEffect(() => {
     const sessionID = params.id
@@ -3551,6 +3545,10 @@ export default function Page() {
     directory: () => sdk.directory,
     messagesReady,
     visibleUserMessages,
+    assistantParent: (id) => {
+      const message = messages().find((m) => m.id === id)
+      if (message?.role === "assistant") return message.parentID
+    },
     messagePartsReady: (id) => (sync.data.part[id]?.length ?? 0) > 0,
     historyMore,
     historyBusy: () => historyLoading() || historyInFlight(),
@@ -3717,6 +3715,22 @@ export default function Page() {
                           !!(params.id && sync.session.userMessageIndex.failed(params.id))
                         }
                         onOpen={openUserMessage}
+                        onFork={() => {
+                          const sessionID = params.id
+                          if (!sessionID) return
+                          const directory = sdk.directory
+                          const activeId = railActiveMessageId()
+                          const current = info()
+                          const cached = sync.data.message[sessionID]
+                          const initial = current?.id === sessionID && cached?.length
+                            ? timelineBranch(current, sortMessages(cached), (id) => sync.data.part[id],
+                                historyLoading() ? undefined : sync.data.session_history?.[sessionID])
+                            : undefined
+                          console.debug(`[fork-map] open session=${sessionID}`)
+                          dialog.show(() => (
+                            <ForkMap panel={views.panel} directory={directory} sessionID={sessionID} activeId={activeId} initial={initial} />
+                          ))
+                        }}
                       />
                     </Show>
                   </Show>

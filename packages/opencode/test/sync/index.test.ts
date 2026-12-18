@@ -63,6 +63,133 @@ describe("SyncEvent", () => {
     initProjectors()
   })
 
+  it.live(
+    "verified batch certification failure rolls back its entire journal and owner",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const { Created } = setup()
+        const sync = yield* SyncEvent.Service
+        yield* sync.run(Created, { id: "atomic-import", name: "before" })
+        const before = Database.use((db) => ({
+          sequence: db
+            .select()
+            .from(EventSequenceTable)
+            .where(eq(EventSequenceTable.aggregate_id, "atomic-import"))
+            .get(),
+          events: db.select().from(EventTable).where(eq(EventTable.aggregate_id, "atomic-import")).all(),
+        }))
+        const original = before.events[0]
+        const event = { ...original, id: original.id!, aggregateID: original.aggregate_id }
+        yield* expectDefect(
+          sync.replayAll(
+            [
+              event,
+              { ...event, id: "evt_atomic_suffix", seq: event.seq + 1, data: { id: "atomic-import", name: "after" } },
+            ],
+            {
+              publish: false,
+              ownerID: "workspace",
+              verifyPrefix: true,
+              verified: () => {
+                throw new Error("certification rejected")
+              },
+            },
+          ),
+          /certification rejected/,
+        )
+        expect(
+          Database.use((db) => ({
+            sequence: db
+              .select()
+              .from(EventSequenceTable)
+              .where(eq(EventSequenceTable.aggregate_id, "atomic-import"))
+              .get(),
+            events: db.select().from(EventTable).where(eq(EventTable.aggregate_id, "atomic-import")).all(),
+          })),
+        ).toEqual(before)
+      }),
+    ),
+  )
+
+  it.live(
+    "verified imports reject a divergent event at an acknowledged sequence without changing the journal",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const { Created } = setup()
+        const sync = yield* SyncEvent.Service
+        yield* sync.run(Created, { id: "strict-history", name: "authority" })
+        const stored = Database.use(
+          (db) => db.select().from(EventTable).where(eq(EventTable.aggregate_id, "strict-history")).get()!,
+        )
+        const original = { ...stored, id: stored.id!, aggregateID: stored.aggregate_id }
+        yield* sync.replayAll([original], { publish: false, verifyPrefix: true })
+        yield* sync.replayAll([{ ...original, data: { name: "authority", id: "strict-history" } }], {
+          publish: false,
+          verifyPrefix: true,
+        })
+        yield* expectDefect(
+          sync.replayAll([{ ...original, id: "evt_divergent", data: { ...original.data, name: "local version" } }], {
+            publish: false,
+            verifyPrefix: true,
+          }),
+          /conflict|diverg/i,
+        )
+        yield* expectDefect(
+          sync.replayAll([{ ...original, data: { ...original.data, name: "same ID changed body" } }], {
+            publish: false,
+            verifyPrefix: true,
+          }),
+          /conflict|diverg/i,
+        )
+        expect(
+          Database.use((db) => db.select().from(EventTable).where(eq(EventTable.id, stored.id!)).get()?.data.name),
+        ).toBe("authority")
+        yield* sync.claim("strict-history", "local-owner")
+        yield* expectDefect(
+          sync.replayAll([original], { publish: false, ownerID: "foreign-owner", verifyPrefix: true }),
+          /conflict/i,
+        )
+        Database.use((db) => db.delete(EventTable).where(eq(EventTable.id, stored.id!)).run())
+        yield* expectDefect(
+          sync.replayAll([original], { publish: false, ownerID: "local-owner", verifyPrefix: true }),
+          /conflict/i,
+        )
+        // Live checkpoint streams may legitimately cover history without a log;
+        // that old no-op behavior is not an ownership-import acknowledgement.
+        yield* sync.replayAll([original], { publish: false })
+      }),
+    ),
+  )
+
+  it.live(
+    "verified imports adopt an unclaimed destination before workspace metadata changes",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const { Created } = setup()
+        const sync = yield* SyncEvent.Service
+        yield* sync.run(Created, { id: "strict-adoption", name: "initial" })
+        const stored = Database.use(
+          (db) => db.select().from(EventTable).where(eq(EventTable.aggregate_id, "strict-adoption")).get()!,
+        )
+        const original = { ...stored, id: stored.id!, aggregateID: stored.aggregate_id }
+        yield* sync.replayAll(
+          [
+            original,
+            { ...original, id: "evt_new_owner", seq: stored.seq + 1, data: { ...original.data, name: "next" } },
+          ],
+          { publish: false, ownerID: "workspace-owner", verifyPrefix: true },
+        )
+        expect(
+          Database.use(
+            (db) =>
+              db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, "strict-adoption")).get()
+                ?.owner_id,
+          ),
+        ).toBe("workspace-owner")
+      }),
+    ),
+  )
+
   describe("run", () => {
     it.live(
       "inserts event row",
@@ -383,6 +510,37 @@ describe("SyncEvent", () => {
               .get(),
           )
           expect(row).toEqual({ seq: 0, ownerID: "owner-2" })
+        }),
+      ),
+    )
+    it.live(
+      "guarded claim drains pending events before checking the ownership watermark",
+      provideTmpdirInstance(() =>
+        Effect.gen(function* () {
+          const { Created } = setup()
+          const sync = yield* SyncEvent.Service
+          const id = "guarded"
+          yield* sync.run(Created, { id, name: "initial" }, { publish: false })
+          yield* sync.claim(id, "old-owner")
+          const result = yield* Effect.all(
+            [
+              sync.run(Created, { id, name: "queued change" }, { publish: false }),
+              sync.claimChecked(
+                id,
+                "new-owner",
+                (db) =>
+                  db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, id)).get()?.seq === 0,
+              ),
+            ],
+            { concurrency: "unbounded" },
+          )
+          expect(result[1]).toBe(false)
+          expect(
+            Database.use((db) =>
+              db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, id)).get(),
+            ),
+          ).toMatchObject({ seq: 1, owner_id: "old-owner" })
+          expect(yield* sync.claimChecked(id, "new-owner", () => true)).toBe(true)
         }),
       ),
     )

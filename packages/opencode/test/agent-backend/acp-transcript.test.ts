@@ -3,6 +3,20 @@ import { AcpTranscript } from "../../src/agent-backend/acp-transcript"
 import type { AgentEvent } from "../../src/agent-backend/backend"
 
 describe("ACP normalized transcript", () => {
+  test("a tool or new user invalidates the last assistant boundary until a new answer arrives", () => {
+    const replay = new AcpTranscript({ captureUser: true })
+    const answer = (messageId: string) => replay.apply({ sessionId: "fixture", update: {
+      sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text: "answer" },
+    } })
+    answer("intermediate")
+    replay.apply({ sessionId: "fixture", update: { sessionUpdate: "tool_call", title: "Read", toolCallId: "read" } })
+    expect(replay.nativeMessageID).toBeUndefined()
+    answer("final")
+    expect(replay.nativeMessageID).toBe("final")
+    replay.apply({ sessionId: "fixture", update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "next" } } })
+    expect(replay.nativeMessageID).toBeUndefined()
+  })
+
   test("persists full patches before clipping previews and keeps status-only updates lossless", () => {
     const live = new AcpTranscript()
     const captured = new Map<string, AgentEvent>()

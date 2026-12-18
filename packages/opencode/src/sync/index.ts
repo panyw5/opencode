@@ -18,6 +18,7 @@ import { serviceUse } from "@/effect/service-use"
 import { InstanceState } from "@/effect/instance-state"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { EffectBridge } from "@/effect/bridge"
+import * as DateTime from "effect/DateTime"
 import * as Log from "@opencode-ai/core/util/log"
 
 const log = Log.create({ service: "sync" })
@@ -34,6 +35,7 @@ export type Definition<
   type: Type
   version: number
   aggregate: string
+  durable?: boolean
   schema: Schema
   // Bus event payload schema. Defaults to `schema` unless `busSchema` was
   // passed at definition time (see `session.updated`, whose projector
@@ -52,7 +54,13 @@ export type Properties<Def extends Definition = Definition> = EffectSchema.Schem
 
 export type SerializedEvent<Def extends Definition = Definition> = Event<Def> & { type: string }
 
-type ProjectorFunc = (db: Database.TxOrDb, data: unknown, event: Event) => void
+export class ReplayConflict extends EffectSchema.TaggedErrorClass<ReplayConflict>()("ReplayConflict", {
+  aggregateID: EffectSchema.String,
+  seq: EffectSchema.Int,
+  message: EffectSchema.String,
+}) {}
+
+type ProjectorFunc = (db: Database.TxOrDb, data: unknown, event: Event, context: { replay: boolean }) => void
 type ConvertEvent = (type: string, data: Event["data"]) => unknown | Promise<unknown>
 
 // `run` queues same-tick events into one immediate transaction instead of
@@ -68,6 +76,7 @@ type PendingEvent = {
   publish?: boolean
   pending?: Promise<void>[]
   bridge?: EffectBridge.Shape
+  check?: (db: Database.TxOrDb) => void
   settled?: boolean
   resolve: () => void
   reject: (err: unknown) => void
@@ -77,15 +86,29 @@ export interface Interface {
   readonly run: <Def extends Definition>(
     def: Def,
     data: Event<Def>["data"],
-    options?: { publish?: boolean; awaitPublish?: boolean },
+    options?: { publish?: boolean; awaitPublish?: boolean; check?: (db: Database.TxOrDb) => void },
   ) => Effect.Effect<void>
-  readonly replay: (event: SerializedEvent, options?: { publish: boolean; ownerID?: string }) => Effect.Effect<void>
+  readonly replay: (
+    event: SerializedEvent,
+    options?: { publish: boolean; ownerID?: string; verifyPrefix?: boolean; check?: (db: Database.TxOrDb) => void },
+  ) => Effect.Effect<void>
   readonly replayAll: (
     events: SerializedEvent[],
-    options?: { publish: boolean; ownerID?: string },
+    options?: {
+      publish: boolean
+      ownerID?: string
+      verifyPrefix?: boolean
+      check?: (db: Database.TxOrDb) => void
+      verified?: (db: Database.TxOrDb) => void
+    },
   ) => Effect.Effect<string | undefined>
   readonly remove: (aggregateID: string) => Effect.Effect<void>
   readonly claim: (aggregateID: string, ownerID: string) => Effect.Effect<void>
+  readonly claimChecked: (
+    aggregateID: string,
+    ownerID: string,
+    guard: (db: Database.TxOrDb) => boolean,
+  ) => Effect.Effect<boolean>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SyncEvent") {}
@@ -107,7 +130,8 @@ export const layer = Layer.effect(Service)(
             for (const item of batch) {
               if (item.marker) continue
               try {
-                Database.savepoint(() => {
+                Database.savepoint((tx) => {
+                  item.check?.(tx)
                   const row = Database.use((db) =>
                     db
                       .select({ seq: EventSequenceTable.seq })
@@ -189,39 +213,87 @@ export const layer = Layer.effect(Service)(
     // removal, ownership claims) wait on this before touching the tables.
     const drain = () => (queue.length ? enqueue({ marker: true }) : Promise.resolve())
 
-    const replay: Interface["replay"] = Effect.fn("SyncEvent.replay")(function* (event, options) {
-      yield* Effect.promise(() => drain())
+    const replayOne = (
+      tx: Database.TxOrDb,
+      event: SerializedEvent,
+      options: Parameters<Interface["replay"]>[1],
+      bridge: EffectBridge.Shape,
+    ) => {
       const def = registry.get(event.type)
       if (!def) {
         throw new Error(`Unknown event type: ${event.type}`)
       }
+      event = { ...event, data: decodeData(event.type, event.data) }
+      if ((event.data as Record<string, unknown>)[def.aggregate] !== event.aggregateID)
+        throw new Error("Event aggregate identity does not match its payload")
 
+      options?.check?.(tx)
+
+      const row = tx
+        .select({ seq: EventSequenceTable.seq, ownerID: EventSequenceTable.owner_id })
+        .from(EventSequenceTable)
+        .where(eq(EventSequenceTable.aggregate_id, event.aggregateID))
+        .get()
+
+      const latest = row?.seq ?? -1
+      const conflict = () =>
+        new ReplayConflict({
+          aggregateID: event.aggregateID,
+          seq: event.seq,
+          message: "Replay history conflicts with the stored journal or its ownership.",
+        })
+      if (options?.verifyPrefix && row?.ownerID && row.ownerID !== options.ownerID) throw conflict()
+      if (event.seq <= latest) {
+        if (options?.verifyPrefix) {
+          const stored = tx.select().from(EventTable).where(eq(EventTable.id, event.id)).get()
+          if (
+            !stored ||
+            stored.aggregate_id !== event.aggregateID ||
+            stored.seq !== event.seq ||
+            stored.type !== event.type ||
+            comparableData(def, stored.data) !== comparableData(def, event.data)
+          ) {
+            log.warn("replay prefix conflict", { aggregateID: event.aggregateID, seq: event.seq })
+            throw conflict()
+          }
+        }
+        return
+      }
+
+      if (row?.ownerID && row.ownerID !== options?.ownerID) {
+        return
+      }
+
+      const expected = latest + 1
+      if (event.seq !== expected) {
+        throw new Error(
+          `Sequence mismatch for aggregate "${event.aggregateID}": expected ${expected}, got ${event.seq}`,
+        )
+      }
+
+      const publish = !!options?.publish
+      // Bridge captures handler-fiber refs (InstanceRef/WorkspaceRef) and the
+      // full Effect context, so the forked publish + GlobalBus emit run with
+      // the right state without a per-call attachWith.
+      process(def, event, {
+        bus,
+        bridge,
+        publish,
+        ownerID: options?.ownerID,
+        experimentalWorkspaces: flags.experimentalWorkspaces,
+        replay: true,
+      })
+    }
+
+    const replay: Interface["replay"] = Effect.fn("SyncEvent.replay")(function* (event, options) {
+      yield* Effect.promise(() => drain())
       const bridge = yield* EffectBridge.make()
       // Another process can advance the sequence between drain and replay.
-      Database.transaction(
-        (db) => {
-          const row = db
-            .select({ seq: EventSequenceTable.seq, ownerID: EventSequenceTable.owner_id })
-            .from(EventSequenceTable)
-            .where(eq(EventSequenceTable.aggregate_id, event.aggregateID))
-            .get()
-          const latest = row?.seq ?? -1
-          if (event.seq <= latest || (row?.ownerID && row.ownerID !== options?.ownerID)) return
-          const expected = latest + 1
-          if (event.seq !== expected) {
-            throw new Error(
-              `Sequence mismatch for aggregate "${event.aggregateID}": expected ${expected}, got ${event.seq}`,
-            )
-          }
-          process(def, event, {
-            bus,
-            bridge,
-            publish: !!options?.publish,
-            ownerID: options?.ownerID,
-            experimentalWorkspaces: flags.experimentalWorkspaces,
-          })
-        },
-        { behavior: "immediate", operation: "sync event replay" },
+      yield* Effect.sync(() =>
+        Database.transaction((tx) => replayOne(tx, event, options, bridge), {
+          behavior: "immediate",
+          operation: "checked sync replay",
+        }),
       )
     })
 
@@ -238,9 +310,19 @@ export const layer = Layer.effect(Service)(
           throw new Error(`Replay sequence mismatch at index ${i}: expected ${seq}, got ${item.seq}`)
         }
       }
-      for (const item of events) {
-        yield* replay(item, options)
-      }
+      yield* Effect.promise(() => drain())
+      const bridge = yield* EffectBridge.make()
+      // The verified watermark and the complete batch share the write lock:
+      // no checkpoint/claim may replace an earlier prefix before certification.
+      yield* Effect.sync(() =>
+        Database.transaction(
+          (tx) => {
+            for (const item of events) replayOne(tx, item, options, bridge)
+            options?.verified?.(tx)
+          },
+          { behavior: "immediate", operation: "verified sync import" },
+        ),
+      )
       return source
     })
 
@@ -264,7 +346,7 @@ export const layer = Layer.effect(Service)(
       // inside the shared immediate transaction (per-event SAVEPOINT keeps the
       // old failure semantics). See the flush() comment above.
       const writer = def.aggregate === "sessionID" ? (yield* Writer).tokens.get(agg) : undefined
-      yield* Effect.promise(() => enqueue({ def, agg, data, publish, pending, bridge, writer }))
+      yield* Effect.promise(() => enqueue({ def, agg, data, publish, pending, bridge, writer, check: options?.check }))
       if (pending?.length) {
         yield* Effect.promise(() =>
           Promise.allSettled(pending).then((results) => {
@@ -296,10 +378,27 @@ export const layer = Layer.effect(Service)(
             Database.use((db) =>
               db
                 .update(EventSequenceTable)
-                .set({ owner_id: ownerID })
+                .set({ owner_id: ownerID, verified_import: null })
                 .where(eq(EventSequenceTable.aggregate_id, aggregateID))
                 .run(),
             ),
+          ),
+        ),
+      ),
+    )
+
+    const claimChecked: Interface["claimChecked"] = Effect.fn("SyncEvent.claimChecked")((aggregateID, ownerID, guard) =>
+      Effect.promise(() => drain()).pipe(
+        Effect.andThen(() =>
+          Effect.sync(() =>
+            Database.transaction((db) => {
+              if (!guard(db)) return false
+              db.update(EventSequenceTable)
+                .set({ owner_id: ownerID, verified_import: null })
+                .where(eq(EventSequenceTable.aggregate_id, aggregateID))
+                .run()
+              return true
+            }),
           ),
         ),
       ),
@@ -311,6 +410,7 @@ export const layer = Layer.effect(Service)(
       replayAll,
       remove,
       claim,
+      claimChecked,
     })
   }),
 )
@@ -376,6 +476,7 @@ export function define<
   aggregate: Agg
   schema: Schema
   busSchema?: BusSchema
+  durable?: boolean
 }): Definition<Type, Schema, BusSchema> {
   if (frozen) {
     throw new Error("Error defining sync event: sync system has been frozen")
@@ -385,6 +486,7 @@ export function define<
     type: input.type,
     version: input.version,
     aggregate: input.aggregate,
+    durable: input.durable,
     schema: input.schema,
     properties: (input.busSchema ?? input.schema) as BusSchema,
   }
@@ -396,7 +498,7 @@ export function define<
 
 export function project<Def extends Definition>(
   def: Def,
-  func: (db: Database.TxOrDb, data: Event<Def>["data"], event: Event<Def>) => void,
+  func: (db: Database.TxOrDb, data: Event<Def>["data"], event: Event<Def>, context: { replay: boolean }) => void,
 ): [Definition, ProjectorFunc] {
   return [def, func as ProjectorFunc]
 }
@@ -404,6 +506,50 @@ export function project<Def extends Definition>(
 function register(def: Definition) {
   versions.set(def.type, Math.max(def.version, versions.get(def.type) || 0))
   registry.set(versionedType(def.type, def.version), def)
+}
+
+export function decodeData(type: string, data: unknown): Record<string, unknown> {
+  const def = registry.get(type)
+  if (!def) throw new Error(`Unknown event type: ${type}`)
+  const codec = def.schema as EffectSchema.Codec<unknown>
+  const isDecoded: (value: unknown) => boolean = EffectSchema.is(codec)
+  if (isDecoded(data)) return data as Record<string, unknown>
+  let input = data
+  // Prior V2 journal writes used DateTime.toJSON (canonical ISO), bypassing
+  // the declared milliseconds codec. Adapt only this known legacy field.
+  if (def.type.startsWith("session.next.") && data && typeof data === "object" && "timestamp" in data) {
+    if (DateTime.isDateTime(data.timestamp)) input = { ...data, timestamp: DateTime.toEpochMillis(data.timestamp) }
+    else if (typeof data.timestamp === "string") {
+      const time = Date.parse(data.timestamp)
+      if (Number.isFinite(time) && new Date(time).toISOString() === data.timestamp) input = { ...data, timestamp: time }
+    }
+  }
+  return EffectSchema.decodeUnknownSync(codec)(input) as Record<string, unknown>
+}
+
+export function encodeData(def: Definition, data: unknown): Record<string, unknown> {
+  // Preserve legacy journal representations (including fractional historical
+  // timestamps). Only bridged V2 payloads have the DateTime/Class codec mismatch.
+  if (!def.type.startsWith("session.next.")) return data as Record<string, unknown>
+  // The migration bridge also accepts structurally typed Prompt objects. Decode
+  // through the codec to materialize nested Schema.Class values before encoding.
+  const value = decodeData(versionedType(def.type, def.version), data)
+  return EffectSchema.encodeSync(def.schema as EffectSchema.Codec<unknown>)(value) as Record<string, unknown>
+}
+
+function comparableData(def: Definition, data: unknown): string {
+  const encoded = encodeData(def, decodeData(versionedType(def.type, def.version), data))
+  const canonical = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(canonical)
+    if (value && typeof value === "object")
+      return Object.fromEntries(
+        Object.entries(value)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([key, value]) => [key, canonical(value)]),
+      )
+    return value
+  }
+  return JSON.stringify(canonical(JSON.parse(JSON.stringify(encoded))))
 }
 
 function process<Def extends Definition>(
@@ -416,6 +562,7 @@ function process<Def extends Definition>(
     pending?: Promise<void>[]
     ownerID?: string
     experimentalWorkspaces: boolean
+    replay?: boolean
   },
 ) {
   if (projectors == null) {
@@ -429,9 +576,10 @@ function process<Def extends Definition>(
   }
 
   Database.transaction((tx) => {
-    projector(tx, event.data, event)
+    const encoded = encodeData(def, event.data)
+    projector(tx, event.data, event, { replay: !!options.replay })
 
-    if (options.experimentalWorkspaces) {
+    if (options.experimentalWorkspaces || def.durable) {
       tx.insert(EventSequenceTable)
         .values({
           aggregate_id: event.aggregateID,
@@ -440,7 +588,11 @@ function process<Def extends Definition>(
         })
         .onConflictDoUpdate({
           target: EventSequenceTable.aggregate_id,
-          set: { seq: event.seq },
+          set: {
+            seq: event.seq,
+            ...(!options.replay ? { verified_import: null } : {}),
+            ...(options.replay && options.ownerID !== undefined ? { owner_id: options.ownerID } : {}),
+          },
         })
         .run()
       tx.insert(EventTable)
@@ -449,7 +601,7 @@ function process<Def extends Definition>(
           seq: event.seq,
           aggregate_id: event.aggregateID,
           type: versionedType(def.type, def.version),
-          data: event.data as Record<string, unknown>,
+          data: encoded,
         })
         .run()
     }
@@ -462,7 +614,6 @@ function process<Def extends Definition>(
       // publish and the GlobalBus emit therefore share the same lookup state.
       const effect = (data: unknown) =>
         Effect.gen(function* () {
-          yield* options.bus.publish(def, data as Properties<Def>, { id: event.id })
           const instance = yield* InstanceState.context
           const workspace = yield* InstanceState.workspaceID
           GlobalBus.emit("event", {
@@ -474,8 +625,15 @@ function process<Def extends Definition>(
               syncEvent: {
                 type: versionedType(def.type, def.version),
                 ...event,
+                data: encoded,
               },
             },
+          })
+          // Workspace relays apply this durable delta before forwarding the
+          // metadata notification that prompts clients to read their projection.
+          yield* options.bus.publish(def, data as Properties<Def>, {
+            id: event.id,
+            ...(def.type.startsWith("session.next.") ? { globalProperties: encoded } : {}),
           })
         })
       const publish = (data: unknown) => {
@@ -496,6 +654,33 @@ function process<Def extends Definition>(
       }
     })
   })
+}
+
+// For projector-owned outbox events. Caller must already hold the transaction;
+// projection and its independent durable log are committed (or rolled back) together.
+export function appendDurable<Def extends Definition>(db: Database.TxOrDb, def: Def, data: Event<Def>["data"]) {
+  if (!def.durable) throw new Error("Transactional append requires a durable definition")
+  const aggregateID = (data as Record<string, string>)[def.aggregate]
+  const latest = db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, aggregateID)).get()
+  const event = { id: EventID.ascending(), seq: (latest?.seq ?? -1) + 1, aggregateID, data }
+  const encoded = encodeData(def, data)
+  const projector = projectors?.get(versionedType(def.type, def.version))
+  if (!projector) throw new Error(`Projector not found: ${def.type}`)
+  projector(db, data, event, { replay: false })
+  db.insert(EventSequenceTable)
+    .values({ aggregate_id: aggregateID, seq: event.seq })
+    .onConflictDoUpdate({ target: EventSequenceTable.aggregate_id, set: { seq: event.seq } })
+    .run()
+  db.insert(EventTable)
+    .values({
+      id: event.id,
+      aggregate_id: aggregateID,
+      seq: event.seq,
+      type: versionedType(def.type, def.version),
+      data: encoded,
+    })
+    .run()
+  return { ...event, data: encoded }
 }
 
 export function effectPayloads() {

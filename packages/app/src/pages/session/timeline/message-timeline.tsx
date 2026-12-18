@@ -2306,6 +2306,13 @@ export function MessageTimeline(props: {
             getMessageParts,
           )
         })
+        const forkResponse = createMemo(() => {
+          const response = message()
+          const value = part()
+          if (!response || response.role !== "assistant" || !response.time.completed) return
+          if (workingTurn(item().userMessageID) || value?.type !== "text" || assistantCopy().partID !== value.id) return
+          return response
+        })
         const contextPartRefs = createMemo(() => {
           const group = item().group
           return group.type === "context" ? group.refs : []
@@ -2351,21 +2358,41 @@ export function MessageTimeline(props: {
                     {(message) => (
                       <Show when={part()}>
                         {(part) => (
-                          <DeferredMessagePart
-                            active={canLayout()}
-                            sessionID={sessionID() ?? item().userMessageID}
-                            part={part()}
-                            message={message()}
-                            defaultOpen={defaultOpen(part())}
-                            onBackgroundShell={props.onBackgroundShell}
-                            onBackgroundTask={props.onBackgroundTask}
-                            showAssistantCopyPartID={assistantCopy().partID}
-                            assistantCopyText={assistantCopy().text}
-                            turnDurationMs={turnDurationMs(item().userMessageID)}
-                            markdownViewport={listRoot()}
-                            markdownHighlight="defer"
-                            markdownMath="full"
-                          />
+                          <>
+                            <DeferredMessagePart
+                              active={canLayout()}
+                              sessionID={sessionID() ?? item().userMessageID}
+                              part={part()}
+                              message={message()}
+                              defaultOpen={defaultOpen(part())}
+                              onBackgroundShell={props.onBackgroundShell}
+                              onBackgroundTask={props.onBackgroundTask}
+                              showAssistantCopyPartID={assistantCopy().partID}
+                              assistantCopyText={assistantCopy().text}
+                              turnDurationMs={turnDurationMs(item().userMessageID)}
+                              markdownViewport={listRoot()}
+                              markdownHighlight="defer"
+                              markdownMath="full"
+                            />
+                            <Show when={props.actions?.forkAfter && forkResponse()}>
+                              {(response) => (
+                                <Button
+                                  variant="ghost"
+                                  size="small"
+                                  icon="fork"
+                                  aria-label={language.t("ui.message.forkAfterResponse")}
+                                  onClick={() =>
+                                    void props.actions?.forkAfter?.({
+                                      sessionID: response().sessionID,
+                                      messageID: response().id,
+                                    })
+                                  }
+                                >
+                                  {language.t("ui.message.forkAfterResponse")}
+                                </Button>
+                              )}
+                            </Show>
+                          </>
                         )}
                       </Show>
                     )}

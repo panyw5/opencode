@@ -20,6 +20,7 @@ import { Project } from "../../src/project/project"
 import { InstancePaths } from "../../src/server/routes/instance/httpapi/groups/instance"
 import { WorkspaceRef } from "../../src/effect/instance-ref"
 import { testEffect } from "../lib/effect"
+import { emptyCheckpoint } from "../fixture/sync-checkpoint"
 
 void Log.init({ print: false })
 
@@ -344,7 +345,7 @@ describe("workspace HttpApi", () => {
         proxied.push(request)
         const url = new URL(request.url)
         if (url.pathname === "/base/global/event") return eventStreamResponse()
-        if (url.pathname === "/base/sync/history") return Response.json([])
+        if (url.pathname === "/base/sync/checkpoint") return Response.json(emptyCheckpoint(url))
         return new Response(
           JSON.stringify({
             proxied: true,
@@ -429,7 +430,7 @@ describe("workspace HttpApi", () => {
         proxied.push(request)
         const url = new URL(request.url)
         if (url.pathname === "/base/global/event") return eventStreamResponse()
-        if (url.pathname === "/base/sync/history") return Response.json([])
+        if (url.pathname === "/base/sync/checkpoint") return Response.json(emptyCheckpoint(url))
         return Response.json({ proxied: true, path: new URL(request.url).pathname })
       })
 

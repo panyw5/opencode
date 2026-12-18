@@ -74,8 +74,17 @@ describe("external child session HTTP API", () => {
           ["summarize", { providerID: "test", modelID: "test" }],
         ] as const) {
           const response = yield* request(`/session/${child.id}/${route}`, body)
-          expect(response.status).toBe(400)
+          expect(response.status).toBe(route === "fork" ? 409 : 400)
+          if (route === "fork")
+            expect(yield* Effect.promise(() => response.json())).toMatchObject({ code: "STRATEGY_REQUIRED" })
         }
+        const explicitSeed = yield* request(`/session/${child.id}/fork`, {
+          strategy: "context-seed",
+          target: { backend: "native" },
+          seedConsent: { previewHash: "unconfirmed", acceptOmissions: true },
+        })
+        expect(explicitSeed.status).toBe(409)
+        expect(yield* Effect.promise(() => explicitSeed.json())).toMatchObject({ code: "SEED_CONFIRMATION_REQUIRED" })
         expect(yield* sessions.messages({ sessionID: child.id })).toHaveLength(2)
         yield* sessions.remove(parent.id)
       }),

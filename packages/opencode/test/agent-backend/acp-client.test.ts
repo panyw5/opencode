@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { AcpAgentClient } from "../../src/agent-backend/acp-client"
+import { AcpAgentClient, AcpSessionBusy } from "../../src/agent-backend/acp-client"
 import { AcpTranscript } from "../../src/agent-backend/acp-transcript"
 import type { AcpConfig } from "../../src/agent-backend/schema"
 
@@ -17,6 +17,19 @@ const make = (config: Partial<AcpConfig> = {}) => {
 }
 
 describe("ACP subprocess backend", () => {
+  test("recognizes structured Codex active-writer refusal before any prompt", async () => {
+    const { client } = make({ env: { ACP_FIXTURE_LOAD_SESSION: "1", ACP_FIXTURE_BUSY: "structured" } })
+    try {
+      const error = await client
+        .start(signal(), { resumeSessionID: "existing-thread", strictResume: true })
+        .catch((error) => error)
+      expect(error).toBeInstanceOf(AcpSessionBusy)
+      expect(error).toMatchObject({ sessionID: "existing-thread", reasonCode: "thread_active_writer" })
+      expect(client.sessionID).toBeUndefined()
+    } finally {
+      await client.stop()
+    }
+  })
   test("supports grouped session config options without legacy model methods", async () => {
     const { client } = make({ model: "fixture/other", env: { ACP_FIXTURE_CONFIG_OPTIONS: "1" } })
     try {

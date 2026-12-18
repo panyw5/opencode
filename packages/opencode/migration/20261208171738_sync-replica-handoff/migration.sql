@@ -1,0 +1,1 @@
+ALTER TABLE `sync_replica` ADD `excluded` text DEFAULT '[]' NOT NULL;

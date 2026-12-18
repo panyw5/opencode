@@ -1,6 +1,7 @@
 import { gptProErrorEnglish } from "./gpt-pro-errors"
 
 export const dict: Record<string, string> = {
+  "ui.message.forkAfterResponse": "Branch after this response",
   ...gptProErrorEnglish,
   "ui.tool.gptPro.stopPending": "Stopping the webpage reply…",
   "ui.message.injection.gptProProgress": "GPT-Pro background progress (partial)",

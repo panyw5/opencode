@@ -119,6 +119,15 @@ export function applyDirectoryEvent(input: {
   const event = input.event
   if (applyInteractionEvent(event, [input.store, input.setStore], input.interactionScope)) return
   switch (event.type) {
+    case "session.revoked": {
+      const { sessionID } = event.properties as { sessionID: string }
+      const cached = input.store.session.find((session) => session.id === sessionID)
+      if (cached) publishSessionLifecycle({ type: "deleted", directory: input.directory, session: cached })
+      input.setStore("session", (sessions) => sessions.filter((session) => session.id !== sessionID))
+      if (cached && !cached.parentID) input.setStore("sessionTotal", (value) => Math.max(0, value - 1))
+      cleanupSessionCaches(input.setStore, sessionID, input.setSessionTodo)
+      break
+    }
     case "server.instance.disposed": {
       input.setStore(
         produce((draft) => {

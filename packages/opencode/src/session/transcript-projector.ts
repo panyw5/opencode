@@ -212,7 +212,7 @@ export function makeTranscriptProjector(input: {
                       input: {},
                       error: unconfirmed
                         ? "The turn ended before the agent confirmed this tool call"
-                        : item.text || "Tool call failed",
+                        : item.text || (session.channel?.kind === "cli" ? title : "Tool call failed"),
                       metadata: { ...metadata, ...(unconfirmed ? { unconfirmed: true } : {}), output: item.text ?? "" },
                       time: { start: ref.start, end },
                     }

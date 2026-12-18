@@ -85,7 +85,7 @@ const addUser = Effect.fn("Test.addUser")(function* (sessionID: SessionID, text?
 const addAssistant = Effect.fn("Test.addAssistant")(function* (
   sessionID: SessionID,
   parentID: MessageID,
-  opts?: { summary?: boolean; finish?: string; error?: MessageV2.Assistant["error"] },
+  opts?: { summary?: boolean; finish?: string; error?: MessageV2.Assistant["error"]; completed?: boolean },
 ) {
   const session = yield* SessionNs.Service
   const id = MessageID.ascending()
@@ -93,7 +93,7 @@ const addAssistant = Effect.fn("Test.addAssistant")(function* (
     id,
     sessionID,
     role: "assistant",
-    time: { created: Date.now() },
+    time: { created: Date.now(), ...(opts?.completed ? { completed: Date.now() } : {}) },
     parentID,
     modelID: ModelID.make("test"),
     providerID: ProviderID.make("test"),
@@ -1057,7 +1057,7 @@ describe("MessageV2.filterCompacted", () => {
       const created = yield* session.create({})
 
       const u1 = yield* addUser(created.id, "first")
-      const a1 = yield* addAssistant(created.id, u1, { finish: "end_turn" })
+      const a1 = yield* addAssistant(created.id, u1, { finish: "end_turn", completed: true })
       yield* session.updatePart({
         id: PartID.ascending(),
         sessionID: created.id,
@@ -1067,7 +1067,7 @@ describe("MessageV2.filterCompacted", () => {
       })
 
       const u2 = yield* addUser(created.id, "second")
-      const a2 = yield* addAssistant(created.id, u2, { finish: "end_turn" })
+      const a2 = yield* addAssistant(created.id, u2, { finish: "end_turn", completed: true })
       yield* session.updatePart({
         id: PartID.ascending(),
         sessionID: created.id,
@@ -1078,7 +1078,7 @@ describe("MessageV2.filterCompacted", () => {
 
       const c1 = yield* addUser(created.id)
       yield* addCompactionPart(created.id, c1, u2)
-      const s1 = yield* addAssistant(created.id, c1, { summary: true, finish: "end_turn" })
+      const s1 = yield* addAssistant(created.id, c1, { summary: true, finish: "end_turn", completed: true })
       yield* session.updatePart({
         id: PartID.ascending(),
         sessionID: created.id,
@@ -1088,7 +1088,7 @@ describe("MessageV2.filterCompacted", () => {
       })
 
       const u3 = yield* addUser(created.id, "third")
-      const a3 = yield* addAssistant(created.id, u3, { finish: "end_turn" })
+      const a3 = yield* addAssistant(created.id, u3, { finish: "end_turn", completed: true })
       yield* session.updatePart({
         id: PartID.ascending(),
         sessionID: created.id,

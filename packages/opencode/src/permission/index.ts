@@ -271,6 +271,7 @@ export const layer = Layer.effect(
       const imSource = yield* ScheduledTaskUnattended.IMContextRef
       log.info("permission execution context", { unattended, imSource, permission: input.permission })
       const { ruleset, requires = [], ...request } = input
+      const cliPrompt = request.permission === "external_agent_tool" && request.metadata.backend === "cli"
       let needsAsk = false
       const checks = [...requires, { permission: request.permission, patterns: request.patterns }]
       if (requires.length)
@@ -309,6 +310,11 @@ export const layer = Layer.effect(
               ? [{ permission: check.permission, pattern, action: "deny" }]
               : ruleset.filter((rule) => Wildcard.match(check.permission, rule.permission)),
           })
+        }
+        if (cliPrompt) {
+          if (unattended || imSource) return yield* new RejectedError()
+          needsAsk = true
+          continue
         }
         if (rule.action === "allow") continue
         if (unattended || imSource) {
@@ -418,6 +424,7 @@ export const layer = Layer.effect(
 
       for (const [id, item] of pending.entries()) {
         if (item.info.sessionID !== existing.info.sessionID) continue
+        if (item.info.permission === "external_agent_tool" && item.info.metadata.backend === "cli") continue
         const ok = [...item.requires, item.info].every((check) =>
           check.patterns.every((pattern) => evaluate(check.permission, pattern, approved).action === "allow"),
         )

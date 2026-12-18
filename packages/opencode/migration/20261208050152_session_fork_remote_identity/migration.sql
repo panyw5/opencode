@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX `session_fork_remote_identity_idx` ON `session_fork` (json_extract("data", '$.targetBackend.advisor'),json_extract("data", '$.remoteSessionID'));

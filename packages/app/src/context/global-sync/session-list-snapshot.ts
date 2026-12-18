@@ -31,6 +31,7 @@ export function mergeSessionListSnapshot(
 
 export function createSessionListRequests() {
   const requests = new Map<string, ListRequest>()
+  const revoked = new Map<string, Map<string, number>>()
   let sequence = 0
   return {
     begin(directory: string) {
@@ -44,15 +45,49 @@ export function createSessionListRequests() {
     },
     record(directory: string, event: { type: string; properties?: unknown }) {
       const request = requests.get(directory)
-      if (!request) return
+      const properties = event.properties as
+        | { sessionID?: string; info?: Session & { sessionID?: string }; part?: { sessionID?: string } }
+        | undefined
+      if (event.type === "session.revoked" && properties?.sessionID) {
+        const ids = revoked.get(directory) ?? new Map<string, number>()
+        ids.set(properties.sessionID, ++sequence)
+        revoked.set(directory, ids)
+        request?.changes.set(properties.sessionID, undefined)
+        console.debug(
+          `[session-list] revoked directory=${directory} sid=${properties.sessionID} token=${request?.token ?? "none"}`,
+        )
+        return true
+      }
+      const id =
+        properties?.sessionID ??
+        properties?.info?.sessionID ??
+        properties?.part?.sessionID ??
+        (event.type.startsWith("session.") ? properties?.info?.id : undefined)
+      if (id && revoked.get(directory)?.has(id)) {
+        console.debug(`[session-list] blocked revoked metadata directory=${directory} sid=${id} type=${event.type}`)
+        return false
+      }
+      if (!request) return true
       if (event.type !== "session.created" && event.type !== "session.updated" && event.type !== "session.deleted")
-        return
+        return true
       const info = (event.properties as { info?: Session } | undefined)?.info
-      if (!info?.id) return
+      if (!info?.id) return true
       request.changes.set(info.id, event.type === "session.deleted" ? undefined : structuredClone(info))
       console.debug(
         `[session-list] event directory=${directory} token=${request.token} type=${event.type} sid=${info.id}`,
       )
+      return true
+    },
+    reconcile(directory: string, request: ListRequest, snapshot: Session[], current: readonly Session[]) {
+      const ids = revoked.get(directory)
+      for (const [id, generation] of ids ?? []) {
+        // Only a list started after revocation can prove a renewed grant.
+        // Earlier responses and arbitrary later metadata cannot do so.
+        if (generation < request.token && !request.changes.has(id) && snapshot.some((session) => session?.id === id)) {
+          ids!.delete(id)
+        } else request.changes.set(id, undefined)
+      }
+      return mergeSessionListSnapshot(snapshot, current, request.changes)
     },
     finish(directory: string, request: ListRequest) {
       if (requests.get(directory) !== request) return
@@ -64,10 +99,12 @@ export function createSessionListRequests() {
     clear(directory: string, reason: string) {
       const request = requests.get(directory)
       requests.delete(directory)
+      revoked.delete(directory)
       console.debug(`[session-list] clear directory=${directory} token=${request?.token ?? "none"} reason=${reason}`)
     },
     clearAll() {
       requests.clear()
+      revoked.clear()
     },
     inspect() {
       return requests.size

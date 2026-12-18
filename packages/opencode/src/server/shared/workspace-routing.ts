@@ -23,7 +23,11 @@ export function isSessionTransferRoute(method: string, path: string) {
 }
 
 export function getWorkspaceRouteSessionID(url: URL) {
-  if (url.pathname === "/session/status") return null
+  if (["/session/status", "/session/graph"].includes(url.pathname) || url.pathname.startsWith("/session/fork/"))
+    return null
+  // These metadata/preview endpoints authorize against the caller's explicit
+  // directory; resolving context from the requested source would widen scope.
+  if (/^\/session\/[^/]+\/fork-(capabilities|preview)\/?$/.test(url.pathname)) return null
 
   const id = url.pathname.match(/^\/session\/([^/]+)(?:\/|$)/)?.[1]
   if (!id) return null

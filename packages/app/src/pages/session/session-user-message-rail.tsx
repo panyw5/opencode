@@ -1,5 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js"
 import { Portal } from "solid-js/web"
+import { IconButton } from "@opencode-ai/ui/icon-button"
+import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { useLanguage } from "@/context/language"
 import { userMessageRailHeight, userMessageRailMarkWidth } from "@/pages/session/session-user-message-rail-model"
 
@@ -27,6 +29,7 @@ export function SessionUserMessageRail(props: {
   // marks shorten as it shrinks so they never reach the text.
   space?: number
   onOpen: (entry: SessionUserMessageEntry) => void
+  onFork: () => void
 }) {
   const language = useLanguage()
   const [preview, setPreview] = createSignal<{
@@ -84,7 +87,7 @@ export function SessionUserMessageRail(props: {
         <nav
           data-testid="session-user-message-rail"
           aria-label={language.t("session.userMessages.menuLabel")}
-          class="pointer-events-none absolute inset-y-0 left-0 z-[55] hidden w-16 items-center justify-center md:flex"
+          class="pointer-events-none absolute inset-y-0 left-0 z-[55] hidden w-16 flex-col items-start justify-center md:flex"
         >
           <div
             class="pointer-events-auto flex max-h-[min(64vh,520px)] w-full flex-col py-1"
@@ -133,6 +136,17 @@ export function SessionUserMessageRail(props: {
                 )
               }}
             </For>
+          </div>
+          <div class="pointer-events-auto ml-1.5 mt-1">
+            <Tooltip value={language.t("sessionGraph.tree")} placement="right">
+              <IconButton
+                icon="fork"
+                variant="ghost"
+                aria-label={`Fork · ${language.t("sessionGraph.tree")}`}
+                data-action="fork-map"
+                onClick={props.onFork}
+              />
+            </Tooltip>
           </div>
         </nav>
         <Show when={preview()}>

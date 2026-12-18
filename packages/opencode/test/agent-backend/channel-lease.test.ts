@@ -144,10 +144,13 @@ describe("SessionChannel location lease", () => {
           })
           .pipe(Effect.forkChild)
 
+        // Busy also covers initialization. Wait for the turn's input to be recorded
+        // so this exercises cancelling a running turn, not aborting startup.
         yield* pollWithTimeout(
-          status.get(session.id).pipe(Effect.map((item) => (item.type === "busy" ? true : undefined))),
-          "ACP channel turn did not enter busy state",
+          sessions.messages({ sessionID: session.id }).pipe(Effect.map((rows) => rows.some((row) => row.info.role === "user") ? true : undefined)),
+          "ACP channel did not admit the user message",
         )
+        expect((yield* status.get(session.id)).type).toBe("busy")
         yield* expectLeases(lifecycle, ctx.location.id, 1)
         yield* channel.recover(session.id)
         expect((yield* status.get(session.id)).type).toBe("busy")

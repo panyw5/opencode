@@ -1,0 +1,2 @@
+CREATE INDEX `session_fork_source_scope_idx` ON `session_fork` (json_extract("data", '$.source.projectID'),json_extract("data", '$.source.workspaceID'));--> statement-breakpoint
+CREATE INDEX `session_fork_target_scope_idx` ON `session_fork` (json_extract("data", '$.target.projectID'),json_extract("data", '$.target.workspaceID'));

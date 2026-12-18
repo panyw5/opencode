@@ -10,8 +10,8 @@ import { ApprovalModeSelect, type ApprovalChoice } from "@/components/approval-m
 import {
   consultPermissionNotice,
   consultWriteOnceOnly,
-  formatAcpPermissionHint,
-  parseAcpPermission,
+  formatExternalPermissionHint,
+  parseExternalPermission,
 } from "./session-permission-dock-helpers"
 
 export function SessionPermissionDock(props: {
@@ -44,7 +44,7 @@ export function SessionPermissionDock(props: {
     else permission.setMode(modeSession(), directory, choice)
   }
   const manualOnly = () => isInteractiveBrowserPermission(props.request)
-  const acp = createMemo(() => parseAcpPermission(props.request))
+  const external = createMemo(() => parseExternalPermission(props.request))
   const consultNotice = () => consultPermissionNotice(props.request)
   const writeOnceOnly = () => consultWriteOnceOnly(props.request)
 
@@ -65,8 +65,8 @@ export function SessionPermissionDock(props: {
   }
 
   const details = createMemo(() => {
-    const agent = acp()
-    if (agent) return formatAcpPermissionHint(agent)
+    const agent = external()
+    if (agent) return formatExternalPermissionHint(agent)
     return [toolDescription(), browserAction()].filter(Boolean).join(" · ")
   })
 
@@ -114,7 +114,7 @@ export function SessionPermissionDock(props: {
             >
               {language.t("ui.permission.deny")}
             </Button>
-            <Show when={!acp()}>
+            <Show when={!external()}>
               <Button
                 variant="secondary"
                 size="large"
@@ -148,7 +148,7 @@ export function SessionPermissionDock(props: {
         <p class="ml-7 mr-1 mt-2 text-12-regular text-text-weak">{language.t("session.permission.consult.onceOnly")}</p>
       </Show>
       <Show
-        when={acp()}
+        when={external()}
         fallback={
           <Show when={props.request.patterns.length > 0}>
             <div data-slot="permission-patterns">
@@ -160,6 +160,7 @@ export function SessionPermissionDock(props: {
         }
       >
         {(agent) => {
+          const cliTitle = () => (agent().backend === "cli" ? agent().description : undefined)
           const patterns = () => {
             const current = agent()
             return [...(current.command ? [current.command] : []), ...current.locations]
@@ -170,6 +171,11 @@ export function SessionPermissionDock(props: {
 
           return (
             <>
+              <Show when={cliTitle()}>
+                <div class="ml-7 mr-1 mt-1 text-13-regular text-text-base [overflow-wrap:anywhere]" dir="auto">
+                  {cliTitle()}
+                </div>
+              </Show>
               <Show when={patterns().length > 0}>
                 <div data-slot="permission-patterns" data-wrap="true">
                   <For each={patterns()}>

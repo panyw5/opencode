@@ -1,8 +1,10 @@
 import { dict as en } from "./en"
+import { zh as sessionGraph } from "./session-graph"
 
 type Keys = keyof typeof en
 
 export const dict = {
+  ...sessionGraph,
   "agentSettings.dsh.summary": "启动参数与权限设置，详细说明按需展开。",
   "agentSettings.dsh.common": "常用启动设置",
   "agentSettings.dsh.permissions": "权限与审批",
@@ -303,6 +305,22 @@ export const dict = {
   "prompt.channel.quota.refreshing": "刷新中…",
   "prompt.channel.model": "模型",
   "prompt.channel.mode": "模式",
+  "prompt.cliMode.label": "CLI 权限",
+  "prompt.cliMode.claudeWrite": "Claude 可在当前工作目录内读取、搜索和修改文件。此模式禁用命令执行和 MCP。需要执行命令时可选择请求批准。",
+  "prompt.cliMode.restricted": "受限模式",
+  "prompt.cliMode.workspace-write": "工作区写入",
+  "prompt.cliMode.vendor-default": "厂商默认",
+  "prompt.cliMode.full-access": "完全访问",
+  "prompt.cliMode.ask": "请求批准",
+  "prompt.cliMode.restrictedHint": "根据厂商实现，CLI 只提供只读工具，或禁用工具。",
+  "prompt.cliMode.confirmTitle": "是否为此 CLI 会话启用「{{mode}}」？",
+  "prompt.cliMode.confirm": "启用权限",
+  "prompt.cliMode.updateFailed": "无法更新 CLI 权限",
+  "prompt.cliMode.refreshFailed": "已保存 CLI 权限，但无法刷新当前模式",
+  "prompt.cliMode.risk.workspace-write": "CLI 可以按厂商沙箱规则执行命令和修改文件，写入范围由厂商对工作区的定义决定。",
+  "prompt.cliMode.risk.vendor-default": "CLI 使用本机用户的厂商配置，该配置可能允许在工作区之外写入文件或执行命令。此模式不会额外启用目录沙箱。",
+  "prompt.cliMode.risk.full-access": "CLI 可以使用你的用户账户权限执行任意本地命令，并修改工作区之外的文件。",
+  "prompt.cliMode.risk.ask": "CLI 可以请求你批准操作。批准后，CLI 可按厂商的权限规则执行命令或修改文件。",
   "prompt.channel.loading": "正在加载模型",
   "prompt.channel.empty": "暂无可用模型",
   "prompt.channel.sessions": "导入会话",

@@ -640,12 +640,21 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     }
 
     const activeChannel = input.info()?.channel ?? (!params.id ? local.channel.current() : undefined)
+    if (
+      activeChannel?.kind === "cli" &&
+      (mode !== "normal" || currentContext.length || currentPrompt.some((p) => p.type !== "text") || images.length || input.commentCount())
+    ) {
+      showToast({ title: language.t("sessionGraph.cliTextOnly") })
+      return
+    }
     // Early navigation can clear the draft scope before the create request runs.
     const createChannel = activeChannel && {
-      kind: "acp" as const,
+      kind: activeChannel.kind ?? ("acp" as const),
       advisor: activeChannel.advisor,
       ...(activeChannel.model ? { model: activeChannel.model } : {}),
-      ...(activeChannel.mode ? { mode: activeChannel.mode } : {}),
+      ...(activeChannel.mode && (activeChannel.kind !== "cli" || activeChannel.mode !== "restricted")
+        ? { mode: activeChannel.mode }
+        : {}),
     }
     if (activeChannel) {
       diagnose("channel-resolved", {
@@ -1047,7 +1056,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
                 id?: string
                 cwd?: string
                 title?: string
-                channel?: { kind: "acp"; advisor: string; model?: string; mode?: string; acpSessionID?: string }
+                channel?: { kind: "acp" | "cli"; advisor: string; model?: string; mode?: string; acpSessionID?: string }
               }
             },
           ) => Promise<{ data?: Session }>

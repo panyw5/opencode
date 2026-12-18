@@ -128,7 +128,17 @@ export function createTimelineProjection(input: {
     ),
   )
   const rowByKey = createMemo(() => new Map(rows().map((row) => [TimelineRow.key(row), row] as const)))
-  const messageRowIndex = createMemo(() => messageAnchorRowIndices(rows()))
+  const messageRowIndex = createMemo(() => {
+    const indices = messageAnchorRowIndices(rows())
+    rows().forEach((row, index) => {
+      if (row._tag !== "AssistantPart" || row.group.type !== "part") return
+      const { messageID, partID } = row.group.ref
+      if (indices.has(messageID)) return
+      const part = input.parts(messageID).find((p) => p.id === partID)
+      if (part?.type === "text" || part?.type === "file") indices.set(messageID, index)
+    })
+    return indices
+  })
   const messageLastRowIndex = createMemo(() => {
     const result = new Map<string, number>()
     rows().forEach((row, index) => {

@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline"
-import { appendFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
+import path from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 
 let sessionId = `acp-fixture-${process.pid}`
@@ -12,12 +13,23 @@ let hanging
 let authenticated = false
 let mcpNames = []
 let model = "fixture/default"
+let prompted = false
+let loaded = false
+const lease = (id) => path.join(process.env.ACP_FIXTURE_LEASE_DIR, encodeURIComponent(id))
+const own = (id) => {
+  if (!process.env.ACP_FIXTURE_LEASE_DIR) return true
+  mkdirSync(process.env.ACP_FIXTURE_LEASE_DIR, { recursive: true })
+  if (existsSync(lease(id))) return readFileSync(lease(id), "utf8") === String(process.pid)
+  writeFileSync(lease(id), String(process.pid), { flag: "wx" })
+  return true
+}
 const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n")
 const reply = (id, result) => send({ id, result })
 const update = (value, id = sessionId) => send({ method: "session/update", params: { sessionId: id, update: value } })
 const text = (value) => update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: value } })
 const record = (value) => {
-  if (process.env.ACP_FIXTURE_LOG) appendFileSync(process.env.ACP_FIXTURE_LOG, JSON.stringify(value) + "\n")
+  if (process.env.ACP_FIXTURE_LOG)
+    appendFileSync(process.env.ACP_FIXTURE_LOG, JSON.stringify({ ...value, pid: process.pid }) + "\n")
 }
 
 for await (const line of createInterface({ input: process.stdin })) {
@@ -36,7 +48,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       protocolVersion: process.env.ACP_FIXTURE_VERSION ? 999 : 1,
       agentCapabilities: {
         loadSession: process.env.ACP_FIXTURE_LOAD_SESSION === "1",
-        ...(process.env.ACP_FIXTURE_LIST_SESSIONS === "1" ? { sessionCapabilities: { list: {} } } : {}),
+        sessionCapabilities: {
+          ...(process.env.ACP_FIXTURE_CLOSE === "1" ? { close: {} } : {}),
+          ...(process.env.ACP_FIXTURE_LIST_SESSIONS === "1" ? { list: {} } : {}),
+          ...(process.env.ACP_FIXTURE_FORK ? { fork: process.env.ACP_FIXTURE_FORK === "null" ? null : {} } : {}),
+        },
       },
       agentInfo: { name: "fixture", version: "1" },
       ...(process.env.ACP_FIXTURE_AUTH
@@ -54,6 +70,20 @@ for await (const line of createInterface({ input: process.stdin })) {
           }
         : {}),
     })
+  } else if (method === "session/fork") {
+    if (process.env.ACP_FIXTURE_FORK === "disconnect") process.exit(4)
+    if (process.env.ACP_FIXTURE_FORK === "method-missing") {
+      send({ id, error: { code: -32601, message: "Method not found" } })
+      continue
+    }
+    const next =
+      process.env.ACP_FIXTURE_FORK === "same"
+        ? params.sessionId
+        : process.env.ACP_FIXTURE_FORK === "empty"
+          ? ""
+          : `forked-${params.sessionId}`
+    if (next && next !== params.sessionId) own(next)
+    reply(id, { sessionId: next })
   } else if (method === "session/list") {
     reply(id, {
       nextCursor: null,
@@ -73,6 +103,21 @@ for await (const line of createInterface({ input: process.stdin })) {
       ],
     })
   } else if (method === "session/load") {
+    if (process.env.ACP_FIXTURE_BUSY === "structured" || !own(params.sessionId)) {
+      send({
+        id,
+        error: {
+          code: -32600,
+          message: "Writer lease refused",
+          data: { reason: "thread_active_writer", threadId: params.sessionId },
+        },
+      })
+      continue
+    }
+    if (process.env.ACP_FIXTURE_EMPTY_UNRESTORABLE === "1" && params.sessionId.startsWith("acp-fixture-")) {
+      send({ id, error: { code: -32002, message: "Empty session not persisted" } })
+      continue
+    }
     if (process.env.ACP_FIXTURE_BUSY === "1") {
       send({
         id,
@@ -83,6 +128,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       })
       continue
     }
+    loaded = true
     sessionId = params.sessionId
     mcpNames = (params.mcpServers ?? []).map((server) => server.name)
     if (process.env.ACP_FIXTURE_REPLAY === "1") {
@@ -113,6 +159,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       send({ id, error: { code: -32000, message: "Authentication required" } })
       continue
     }
+    own(sessionId)
     mcpNames = (params.mcpServers ?? []).map((server) => server.name)
     if (process.env.ACP_FIXTURE_CONFIG_OPTIONS) {
       const configOptions = [
@@ -173,8 +220,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === "session/set_config_option") {
     if (params.configId === "model") model = params.value
     reply(id, { configOptions: [] })
-  }
-  else if (method === "session/cancel") {
+  } else if (method === "session/cancel") {
     record({ cancelled: true })
     if (hanging !== undefined) {
       reply(hanging, { stopReason: "cancelled" })
@@ -188,8 +234,33 @@ for await (const line of createInterface({ input: process.stdin })) {
         reply(pending.id, { stopReason: "cancelled" })
       }, 150)
     }
-  }
-  else if (method === "session/prompt") {
+  } else if (method === "session/close") {
+    if (process.env.ACP_FIXTURE_CLOSE_FAIL === "1") {
+      send({ id, error: { code: -32603, message: "Release refused" } })
+      continue
+    }
+    // Unsubscribe ACK need not mean the underlying writer has retired yet.
+    // A disposable restore probe would strand this lease before first prompt.
+    if (loaded && !prompted && process.env.ACP_FIXTURE_DEFER_RESTORE_RELEASE === "1") {
+      record({ method: "fixture/deferred-release", sessionID: params.sessionId })
+      reply(id, {})
+      continue
+    }
+    if (process.env.ACP_FIXTURE_CLOSE_GATE && !prompted) {
+      record({ method: "fixture/close-wait", sessionID: params.sessionId, pid: process.pid })
+      while (!existsSync(path.join(process.env.ACP_FIXTURE_CLOSE_GATE, String(process.pid)))) await delay(5)
+    }
+    if (
+      process.env.ACP_FIXTURE_LEASE_DIR &&
+      existsSync(lease(params.sessionId)) &&
+      readFileSync(lease(params.sessionId), "utf8") === String(process.pid)
+    )
+      unlinkSync(lease(params.sessionId))
+    record({ method: "fixture/released", sessionID: params.sessionId, pid: process.pid })
+    reply(id, {})
+  } else if (method === "session/prompt") {
+    prompted = true
+    if (process.env.ACP_FIXTURE_PROMPT_EXIT === "1") process.exit(7)
     const prompt = params.prompt[0].text
     turn++
     if (stalled) {
@@ -258,7 +329,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (prompt === "permission" || prompt.endsWith("\n\npermission")) {
       pendingPermission = id
       if (process.env.ACP_FIXTURE_SPARSE_PERMISSION) {
-        update({ sessionUpdate: "tool_call", toolCallId: "read-1", title: "Read fixture", kind: "read", status: "pending" })
+        update({
+          sessionUpdate: "tool_call",
+          toolCallId: "read-1",
+          title: "Read fixture",
+          kind: "read",
+          status: "pending",
+        })
         update({
           sessionUpdate: "tool_call_update",
           toolCallId: "read-1",
@@ -271,12 +348,16 @@ for await (const line of createInterface({ input: process.stdin })) {
         method: "session/request_permission",
         params: {
           sessionId,
-          toolCall: process.env.ACP_FIXTURE_SPARSE_PERMISSION ? { toolCallId: "read-1" } : {
-            toolCallId: "read-1",
-            title: "Read fixture",
-            kind: process.env.ACP_FIXTURE_PERMISSION_KIND || "read",
-            locations: process.env.ACP_FIXTURE_EMPTY_LOCATIONS ? [] : [{ path: process.env.ACP_FIXTURE_TARGET || process.cwd() }],
-          },
+          toolCall: process.env.ACP_FIXTURE_SPARSE_PERMISSION
+            ? { toolCallId: "read-1" }
+            : {
+                toolCallId: "read-1",
+                title: "Read fixture",
+                kind: process.env.ACP_FIXTURE_PERMISSION_KIND || "read",
+                locations: process.env.ACP_FIXTURE_EMPTY_LOCATIONS
+                  ? []
+                  : [{ path: process.env.ACP_FIXTURE_TARGET || process.cwd() }],
+              },
           options: [
             { optionId: "allow", name: "Allow", kind: "allow_once" },
             { optionId: "reject", name: "Reject", kind: "reject_once" },

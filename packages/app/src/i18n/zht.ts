@@ -1,8 +1,10 @@
 import { dict as en } from "./en"
+import { zht as sessionGraph } from "./session-graph"
 
 type Keys = keyof typeof en
 
 export const dict = {
+  ...sessionGraph,
   "gptPro.verifyLogin": "驗證候選登入",
   "gptPro.recoverStorage": "恢復執行儲存",
   "share.open": "分享…",

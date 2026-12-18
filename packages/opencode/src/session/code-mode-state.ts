@@ -157,9 +157,10 @@ export const prepare = Effect.fn("CodeModeState.prepare")(function* (input: {
   }
 })
 
-export function copy(source: SessionID, target: SessionID, ids: ReadonlyMap<string, MessageID>) {
+export function copy(source: SessionID, target: SessionID, ids: ReadonlyMap<string, MessageID>, frozen?: Snapshot[]) {
   Database.transaction((db) => {
-    const rows = db.select().from(CodeModeInstructionTable).where(eq(CodeModeInstructionTable.session_id, source)).all()
+    const rows =
+      frozen ?? db.select().from(CodeModeInstructionTable).where(eq(CodeModeInstructionTable.session_id, source)).all()
     let copied = 0
     for (const row of rows) {
       const messageID = ids.get(row.message_id)

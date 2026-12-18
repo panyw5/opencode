@@ -185,9 +185,10 @@ export const prepare = Effect.fn("InstructionState.prepare")(function* (input: {
   return { system, messages }
 })
 
-export function copy(source: SessionID, target: SessionID, ids: ReadonlyMap<string, MessageID>) {
+export function copy(source: SessionID, target: SessionID, ids: ReadonlyMap<string, MessageID>, frozen?: Snapshot[]) {
   Database.transaction((db) => {
-    const rows = db.select().from(InstructionSnapshotTable).where(eq(InstructionSnapshotTable.session_id, source)).all()
+    const rows =
+      frozen ?? db.select().from(InstructionSnapshotTable).where(eq(InstructionSnapshotTable.session_id, source)).all()
     let copied = 0
     for (const row of rows) {
       const id = ids.get(row.message_id)

@@ -10,10 +10,29 @@ import { SessionTable, MessageTable, PartTable } from "./session.sql"
 import { WorkspaceTable } from "@/control-plane/workspace.sql"
 import { Log } from "@opencode-ai/core/util/log"
 import nextProjectors from "./projectors-next"
+import lineageProjectors from "./lineage-projectors"
+import { SessionLineage } from "./lineage"
+import { SessionForkTable } from "./lineage.sql"
+import { or } from "drizzle-orm"
 import { SessionContentSearch } from "./content-search"
 import { clearStreamingText } from "./streaming-text"
 
 const log = Log.create({ service: "session.projector" })
+
+// Check inside the same write transaction as the channel mutation. A native
+// transcript can be shared across transports, but it must have one CLI writer.
+function checkBinding(db: TxOrDb, id: Session.Info["id"], channel: Session.Info["channel"] | null) {
+  if (!channel) return
+  const native = channel.cliSessionID ?? channel.acpSessionID
+  if (!native) return
+  const owner = db.select({ id: SessionTable.id }).from(SessionTable).where(and(
+    sql`${SessionTable.id} <> ${id}`,
+    sql`json_extract(${SessionTable.metadata}, '$.channel.advisor') = ${channel.advisor}`,
+    or(sql`json_extract(${SessionTable.metadata}, '$.channel.cliSessionID') = ${native}`,
+      channel.kind === "cli" ? sql`json_extract(${SessionTable.metadata}, '$.channel.acpSessionID') = ${native}` : undefined),
+  )).get()
+  if (owner) throw new Error("Native session is already bound to another conversation")
+}
 
 function foreign(err: unknown) {
   if (typeof err !== "object" || err === null) return false
@@ -69,6 +88,7 @@ export function toPartialRow(info: DeepPartial<Session.Info>) {
   const obj = {
     id: grab(info, "id"),
     project_id: grab(info, "projectID"),
+    location_id: grab(info, "locationID"),
     workspace_id: grab(info, "workspaceID"),
     parent_id: grab(info, "parentID"),
     slug: grab(info, "slug"),
@@ -110,18 +130,29 @@ export function toPartialRow(info: DeepPartial<Session.Info>) {
 }
 
 export default [
-  SyncEvent.project(Session.Event.Created, (db, data) => {
-    db.insert(SessionTable)
-      .values(Session.toRow(data.info as Session.Info))
-      .run()
+  SyncEvent.project(Session.Event.Created, (db, data, _, context) => {
+    if (SessionLineage.isDeleted(db, data.sessionID)) return
+    checkBinding(db, data.sessionID, data.info.channel)
+    // Fork reservation materializes its target before publishing Created.
+    // Ordinary createNext needs the unique constraint to return the winning row.
+    const insert = db.insert(SessionTable).values(Session.toRow(data.info as Session.Info))
+    const reserved = context.replay || db
+      .select({ id: SessionForkTable.id })
+      .from(SessionForkTable)
+      .where(eq(SessionForkTable.target_session_id, data.sessionID))
+      .get()
+    if (reserved) insert.onConflictDoNothing().run()
+    else insert.run()
 
     if (data.info.workspaceID) {
       db.update(WorkspaceTable).set({ time_used: Date.now() }).where(eq(WorkspaceTable.id, data.info.workspaceID)).run()
     }
   }),
 
-  SyncEvent.project(Session.Event.Updated, (db, data) => {
+  SyncEvent.project(Session.Event.Updated, (db, data, _, context) => {
+    if (SessionLineage.isDeleted(db, data.sessionID)) return
     const info = data.info
+    checkBinding(db, data.sessionID, info.channel)
     const patch = toPartialRow(info as Session.Patch)
     const metadata = patch.metadata
     const row = db
@@ -139,9 +170,37 @@ export default [
       .returning()
       .get()
     if (!row) throw new NotFoundError({ message: `Session not found: ${data.sessionID}` })
+    if (!context.replay && ["project_id", "location_id", "directory", "workspace_id"].some((key) => key in patch)) {
+      SessionLineage.relocate(db, data.sessionID, {
+        projectID: row.project_id,
+        locationID: row.location_id ?? undefined,
+        workspaceID: row.workspace_id ?? undefined,
+        directory: row.directory,
+      })
+    }
   }),
 
-  SyncEvent.project(Session.Event.Deleted, (db, data) => {
+  SyncEvent.project(Session.Event.Deleted, (db, data, _, context) => {
+    // Replicas replay the independently sequenced fork tombstones themselves;
+    // replaying session deletion must not mint competing fork aggregate events.
+    if (!context.replay)
+      for (const fork of db
+        .select()
+        .from(SessionForkTable)
+        .where(
+          or(
+            eq(SessionForkTable.source_session_id, data.sessionID),
+            eq(SessionForkTable.target_session_id, data.sessionID),
+          ),
+        )
+        .all()) {
+        if (!SessionLineage.ownsAggregate(db, fork.id)) continue
+        SessionLineage.append(db, SessionLineage.Event.EndpointDeleted, {
+          forkID: fork.id,
+          sessionID: data.sessionID,
+          time: Date.now(),
+        })
+      }
     SessionContentSearch.clearSession(db, data.sessionID)
     db.delete(SessionTable).where(eq(SessionTable.id, data.sessionID)).run()
     clearStreamingText(data)
@@ -232,4 +291,5 @@ export default [
   }),
 
   ...nextProjectors,
+  ...lineageProjectors,
 ]

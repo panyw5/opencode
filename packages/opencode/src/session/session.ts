@@ -32,8 +32,14 @@ import { ProjectTable } from "../project/project.sql"
 import { Storage } from "@/storage/storage"
 import * as Log from "@opencode-ai/core/util/log"
 import { MessageV2 } from "./message-v2"
-import { CodeModeState } from "./code-mode-state"
-import { SessionInstructionState } from "./instruction-state"
+import { SessionFork } from "./fork"
+import { nativeCutKey } from "@/agent-backend/native-cuts"
+import type { ForkID, Request as ForkRequest } from "./fork-schema"
+import type { Preview as ForkPreview } from "./graph-schema"
+import { SessionHistory } from "./history"
+import { SessionStatus } from "./status"
+import { SessionLineage } from "./lineage"
+import { LegacyInput } from "./fork-schema"
 import { appendStreamingText, hasStreamingText, withStreamingText } from "./streaming-text"
 import type { InstanceContext } from "../project/instance-context"
 import { InstanceState } from "@/effect/instance-state"
@@ -54,6 +60,7 @@ import { NonNegativeInt, optionalOmitUndefined } from "@opencode-ai/core/schema"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { ExternalSession } from "./external-schema"
 import { SessionChannel } from "./channel-schema"
+import { setCliGrant, validateChannel } from "@/agent-backend/cli-identity"
 
 const log = Log.create({ service: "session" })
 
@@ -205,16 +212,6 @@ export function toRow(info: Info) {
   }
 }
 
-function getForkedTitle(title: string): string {
-  const match = title.match(/^(.+) \(fork #(\d+)\)$/)
-  if (match) {
-    const base = match[1]
-    const num = parseInt(match[2], 10)
-    return `${base} (fork #${num + 1})`
-  }
-  return `${title} (fork #1)`
-}
-
 function sessionPath(worktree: string, cwd: string) {
   return path.relative(path.resolve(worktree), cwd).replaceAll("\\", "/")
 }
@@ -273,6 +270,13 @@ const Model = Schema.Struct({
 })
 
 export const Info = Schema.Struct({
+  fork: Schema.optional(
+    Schema.Struct({
+      id: Schema.String,
+      status: Schema.Literals(["preparing", "ready", "failed"]),
+      phase: Schema.String,
+    }),
+  ),
   id: SessionID,
   slug: Schema.String,
   projectID: ProjectID,
@@ -334,10 +338,8 @@ export const CreateInput = Schema.optional(
 )
 export type CreateInput = Types.DeepMutable<Schema.Schema.Type<typeof CreateInput>>
 
-export const ForkInput = Schema.Struct({
-  sessionID: SessionID,
-  messageID: Schema.optional(MessageID),
-})
+export const ForkInput = LegacyInput
+export type ForkInput = typeof ForkInput.Type
 export const GetInput = SessionID
 export const ChildrenInput = SessionID
 export const RemoveInput = SessionID
@@ -399,6 +401,7 @@ const UpdatedInfo = Schema.Struct({
   id: Schema.optional(Schema.NullOr(SessionID)),
   slug: Schema.optional(Schema.NullOr(Schema.String)),
   projectID: Schema.optional(Schema.NullOr(ProjectID)),
+  locationID: Schema.optional(Schema.NullOr(LocationID)),
   workspaceID: Schema.optional(Schema.NullOr(WorkspaceID)),
   directory: Schema.optional(Schema.NullOr(Schema.String)),
   path: Schema.optional(Schema.NullOr(Schema.String)),
@@ -610,7 +613,10 @@ export interface Interface {
     workspaceID?: WorkspaceID | null
     archived?: boolean
   }) => Effect.Effect<Info>
-  readonly fork: (input: { sessionID: SessionID; messageID?: MessageID }) => Effect.Effect<Info, NotFound>
+  readonly fork: (input: ForkInput) => Effect.Effect<Info, NotFound>
+  readonly previewFork: (input: ForkRequest) => Effect.Effect<typeof ForkPreview.Type, NotFound>
+  readonly retryFork: (id: ForkID) => Effect.Effect<Info, NotFound>
+  readonly cancelFork: (id: ForkID) => Effect.Effect<import("./fork-schema").Info>
   /** Rebind an existing session to the currently provided Instance context. */
   readonly relocate: (sessionID: SessionID, options?: { preserveProject?: boolean }) => Effect.Effect<Info, NotFound>
   readonly touch: (sessionID: SessionID) => Effect.Effect<void>
@@ -677,7 +683,14 @@ const db = <T>(fn: (d: Parameters<typeof Database.use>[0] extends (trx: infer D)
 export const layer: Layer.Layer<
   Service,
   never,
-  BackgroundJob.Service | Bus.Service | Storage.Service | SyncEvent.Service | RuntimeFlags.Service
+  | BackgroundJob.Service
+  | Bus.Service
+  | Storage.Service
+  | SyncEvent.Service
+  | RuntimeFlags.Service
+  | SessionHistory.Service
+  | SessionStatus.Service
+  | SessionLineage.Service
 > = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -686,6 +699,21 @@ export const layer: Layer.Layer<
     const storage = yield* Storage.Service
     const sync = yield* SyncEvent.Service
     const flags = yield* RuntimeFlags.Service
+    const history = yield* SessionHistory.Service
+    const status = yield* SessionStatus.Service
+    const lineage = yield* SessionLineage.Service
+
+    function verifyReplay(current: Info, directory: string, projectID: Info["projectID"], channel?: SessionChannel) {
+      if (current.channel?.kind !== "cli" && channel?.kind !== "cli") return current
+      if (
+        current.directory !== directory ||
+        current.projectID !== projectID ||
+        current.channel?.kind !== channel?.kind ||
+        current.channel?.advisor !== channel?.advisor ||
+        (current.channel?.mode ?? "restricted") !== (channel?.mode ?? "restricted")
+      ) throw new Error("Session ID belongs to a different channel or project")
+      return current
+    }
 
     const createNext = Effect.fn("Session.createNext")(function* (input: {
       id?: SessionID
@@ -701,6 +729,8 @@ export const layer: Layer.Layer<
       permission?: Permission.Ruleset
       archived?: boolean
     }) {
+      if (input.channel) validateChannel(input.channel, true)
+      if (input.channel?.kind === "cli" && (input.parentID || input.external)) throw new Error("CLI channels require an independent session")
       const ctx = yield* InstanceState.context
       const now = Date.now()
       const result: Info = {
@@ -729,6 +759,7 @@ export const layer: Layer.Layer<
           archived: input.archived ? now : undefined,
         },
       }
+      const grant = result.channel?.kind === "cli" && result.channel.mode ? setCliGrant(result, storage) : undefined
       log.info("created", result)
 
       const created = yield* Effect.exit(sync.run(Event.Created, { sessionID: result.id, info: result }))
@@ -742,11 +773,17 @@ export const layer: Layer.Layer<
           const existing = yield* db((d) => d.select().from(SessionTable).where(eq(SessionTable.id, result.id)).get())
           if (existing) {
             log.info("create.idempotent-race", { sessionID: result.id })
-            return fromRow({ ...existing, location_id: existing.location_id ?? ctx.location.id })
+            return verifyReplay(
+              fromRow({ ...existing, location_id: existing.location_id ?? ctx.location.id }),
+              input.directory,
+              ctx.project.id,
+              input.channel,
+            )
           }
         }
         return yield* Effect.failCause(created.cause)
       }
+      if (grant) yield* grant
       yield* db((database) =>
         database
           .update(SessionTable)
@@ -821,7 +858,7 @@ export const layer: Layer.Layer<
       return rows.map(fromRow)
     })
 
-    const remove: Interface["remove"] = Effect.fnUntraced(function* (sessionID: SessionID) {
+    const removeUnlocked: Interface["remove"] = Effect.fnUntraced(function* (sessionID: SessionID) {
       const session = yield* get(sessionID)
       try {
         // `remove` needs to work in all cases, such as broken sessions that
@@ -839,11 +876,21 @@ export const layer: Layer.Layer<
 
         yield* sync.run(Event.Deleted, { sessionID, info: session }, { publish: hasInstance })
         yield* sync.remove(sessionID)
+        if (session.channel?.kind === "cli") yield* storage.remove(["cli-binding", sessionID]).pipe(Effect.ignore)
+        if (session.channel?.kind === "cli") {
+          yield* storage.remove(["cli-tail", sessionID]).pipe(Effect.ignore)
+          yield* storage.remove(["cli-grant", sessionID]).pipe(Effect.ignore)
+          yield* storage.remove(["cli-fork", sessionID]).pipe(Effect.ignore)
+        }
+        if (session.channel?.cliSessionID || session.channel?.acpSessionID)
+          yield* storage.remove(nativeCutKey(session)).pipe(Effect.ignore)
         yield* Effect.promise(() => removeSessionArtifacts(sessionID)).pipe(Effect.ignore)
       } catch (e) {
         log.error(e)
       }
     })
+
+    const remove: Interface["remove"] = (sessionID) => history.withLock(sessionID, removeUnlocked(sessionID))
 
     const updateMessage = <T extends MessageV2.Info>(msg: T): Effect.Effect<T> =>
       Effect.gen(function* () {
@@ -977,8 +1024,9 @@ export const layer: Layer.Layer<
         // the session it already made instead of failing on the unique key.
         const existing = yield* db((d) => d.select().from(SessionTable).where(eq(SessionTable.id, id)).get())
         if (existing) {
+          const current = verifyReplay(fromRow(existing), ctx.directory, ctx.project.id, input.channel)
           log.info("create.idempotent-replay", { sessionID: id })
-          return fromRow(existing)
+          return current
         }
       }
       return yield* createNext({
@@ -997,72 +1045,31 @@ export const layer: Layer.Layer<
       })
     })
 
-    const fork = Effect.fn("Session.fork")(function* (input: { sessionID: SessionID; messageID?: MessageID }) {
-      const startedAt = Date.now()
-      const ctx = yield* InstanceState.context
-      log.info("fork started", {
-        sourceSessionID: input.sessionID,
-        messageID: input.messageID,
-      })
-      const original = yield* get(input.sessionID)
-      const title = getForkedTitle(original.title)
-      const session = yield* createNext({
-        directory: ctx.directory,
-        path: sessionPath(ctx.worktree, ctx.directory),
-        workspaceID: original.workspaceID,
-        title,
-      })
-      const msgs = yield* messages({ sessionID: input.sessionID })
-      log.info("fork history loaded", {
-        sourceSessionID: input.sessionID,
-        targetSessionID: session.id,
-        messages: msgs.length,
-        parts: msgs.reduce((total, msg) => total + msg.parts.length, 0),
-        duration: Date.now() - startedAt,
-      })
-      const idMap = new Map<string, MessageID>()
-      let messageCount = 0
-      let partCount = 0
+    const fork: Interface["fork"] = (input) =>
+      SessionFork.execute(forkPorts(), input).pipe(
+        Effect.provideService(SessionHistory.Service, history),
+        Effect.provideService(SessionStatus.Service, status),
+        Effect.provideService(SessionLineage.Service, lineage),
+        Effect.provideService(SyncEvent.Service, sync),
+      )
 
-      for (const msg of msgs) {
-        if (input.messageID && msg.info.id >= input.messageID) break
-        const newID = MessageID.ascending()
-        idMap.set(msg.info.id, newID)
-
-        const parentID = msg.info.role === "assistant" && msg.info.parentID ? idMap.get(msg.info.parentID) : undefined
-        const cloned = yield* updateMessage({
-          ...msg.info,
-          sessionID: session.id,
-          id: newID,
-          ...(parentID && { parentID }),
-        })
-        messageCount++
-
-        for (const part of msg.parts) {
-          const p: MessageV2.Part = {
-            ...part,
-            id: PartID.ascending(),
-            messageID: cloned.id,
-            sessionID: session.id,
-          }
-          if (p.type === "compaction" && p.tail_start_id) {
-            p.tail_start_id = idMap.get(p.tail_start_id)
-          }
-          yield* updatePart(p)
-          partCount++
-        }
-      }
-      CodeModeState.copy(input.sessionID, session.id, idMap)
-      SessionInstructionState.copy(input.sessionID, session.id, idMap)
-      log.info("fork completed", {
-        sourceSessionID: input.sessionID,
-        targetSessionID: session.id,
-        messages: messageCount,
-        parts: partCount,
-        duration: Date.now() - startedAt,
-      })
-      return session
-    })
+    const forkPorts = () => ({ get, messages, updateMessage, updatePart, setTitle, setChannel, storage })
+    const forkContext = <A, E>(
+      effect: Effect.Effect<
+        A,
+        E,
+        SessionHistory.Service | SessionStatus.Service | SessionLineage.Service | SyncEvent.Service
+      >,
+    ) =>
+      effect.pipe(
+        Effect.provideService(SessionHistory.Service, history),
+        Effect.provideService(SessionStatus.Service, status),
+        Effect.provideService(SessionLineage.Service, lineage),
+        Effect.provideService(SyncEvent.Service, sync),
+      )
+    const previewFork: Interface["previewFork"] = (input) => forkContext(SessionFork.preview(forkPorts(), input))
+    const retryFork: Interface["retryFork"] = (id) => forkContext(SessionFork.retry(forkPorts(), id))
+    const cancelFork: Interface["cancelFork"] = (id) => forkContext(SessionFork.cancel(id))
 
     const patch = (sessionID: SessionID, info: Patch, options?: { awaitPublish?: boolean }) =>
       sync.run(Event.Updated, { sessionID, info }, options)
@@ -1085,19 +1092,10 @@ export const layer: Layer.Layer<
         preserveProject,
       })
       yield* patch(sessionID, {
-        ...(preserveProject ? {} : { projectID: ctx.project.id }),
+        ...(preserveProject ? {} : { projectID: ctx.project.id, locationID: ctx.location.id }),
         directory: ctx.directory,
         ...(preserveProject ? {} : { path: sessionPath(ctx.worktree, ctx.directory), workspaceID: workspace ?? null }),
       })
-      if (!preserveProject) {
-        yield* db((database) =>
-          database
-            .update(SessionTable)
-            .set({ location_id: ctx.location.id, time_updated: SessionTable.time_updated })
-            .where(eq(SessionTable.id, sessionID))
-            .run(),
-        )
-      }
       log.info("session relocate complete", {
         sessionID,
         directory: ctx.directory,
@@ -1420,6 +1418,9 @@ export const layer: Layer.Layer<
       list,
       create,
       fork,
+      previewFork,
+      retryFork,
+      cancelFork,
       relocate,
       touch,
       get,
@@ -1451,6 +1452,9 @@ export const layer: Layer.Layer<
 )
 
 export const defaultLayer = layer.pipe(
+  Layer.provide(SessionHistory.defaultLayer),
+  Layer.provide(SessionStatus.defaultLayer),
+  Layer.provide(SessionLineage.defaultLayer),
   Layer.provide(BackgroundJob.defaultLayer),
   Layer.provide(Bus.layer),
   Layer.provide(Storage.defaultLayer),
