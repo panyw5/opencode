@@ -48,6 +48,10 @@ export function forkTree(branches: Branch[], sessionID: string, activeId?: strin
     const path = source && paths.get(source.node.id)
     const end = source && edge ? boundary(source, edge) : 0
     let parent = path?.[end]
+    if (node.access === "deleted") {
+      paths.set(node.id, [parent])
+      continue
+    }
     let first = true
     const add = (message?: Preview) => {
       const bubble: Bubble = {

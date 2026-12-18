@@ -69,3 +69,15 @@ test("empty copy remains reachable, and a context seed keeps its own messages", 
   expect(tree.active?.message).toBeUndefined()
   expect(tree.nodes.at(-1)?.message?.id).toBe("c0")
 })
+
+test("omits deleted branches while keeping surviving descendants connected", () => {
+  const root = branch("a", ["one", "two"])
+  const deletedLeaf = branch("b", [], "a")
+  deletedLeaf.node.access = "deleted"
+  const deletedMid = branch("c", [], "a")
+  deletedMid.node.access = "deleted"
+  const child = branch("d", ["after-deleted"], "c")
+  const tree = forkTree([root, deletedLeaf, deletedMid, child], "a")
+  expect(tree.nodes.map((n) => n.branch.node.id)).toEqual(["a", "a", "d"])
+  expect(tree.nodes[2].parent?.message?.text).toBe("two")
+})
