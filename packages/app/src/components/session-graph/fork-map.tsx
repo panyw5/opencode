@@ -20,9 +20,11 @@ import { Icon } from "@opencode-ai/ui/icon"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
-import { useForkData, type TimelineBranch } from "./fork-data"
+import { useGlobalSDK } from "@/context/global-sdk"
+import { domainFromDirectory } from "@/pages/layout/extra-agents"
+import { useForkData, type Branch, type TimelineBranch } from "./fork-data"
 import { DialogForkBranch } from "./fork-dialog"
-import type { ForkAnchor } from "./fork-state"
+import { forkFailure, nativeFork, type ForkAnchor } from "./fork-state"
 import { previewBlocks } from "./preview-blocks"
 import { forkTree, type Bubble } from "./fork-tree"
 import { fitViewport, graphSessionHref, zoomViewport, type Point } from "./model"
@@ -102,11 +104,12 @@ export function ForkMap(props: {
   const language = useLanguage()
   const dialog = useDialog()
   const layout = useLayout()
+  const sdk = useGlobalSDK()
   const navigate = useNavigate()
   const load = useForkData()
   const controller = new AbortController()
   onCleanup(() => controller.abort())
-  const [data, { refetch }] = createResource(() =>
+  const [data, { refetch, mutate }] = createResource(() =>
     load(props.directory, props.sessionID, controller.signal, props.initial),
   )
   const initial = props.initial ? [props.initial.branch] : []
@@ -114,8 +117,138 @@ export function ForkMap(props: {
     const branches = data.error ? [] : data.loading ? initial : (data() ?? [])
     return forkTree(branches, props.sessionID, props.activeId)
   })
+  const [composer, setComposer] = createStore({
+    bubble: undefined as Bubble | undefined,
+    left: 0,
+    top: 0,
+    text: "",
+    busy: false,
+    error: "",
+  })
+  let composerInput: HTMLTextAreaElement | undefined
+  const closeComposer = () => {
+    if (composer.busy) return
+    setComposer({ bubble: undefined, text: "", error: "" })
+  }
+  const openComposer = (bubble: Bubble, origin: { left: number; top: number }) => {
+    closeMenu()
+    dismiss()
+    const canvas = viewport.getBoundingClientRect()
+    const width = Math.min(340, canvas.width - 24)
+    const height = 176
+    const left = Math.max(12, Math.min(origin.left, canvas.width - width - 12))
+    const top = Math.max(12, Math.min(origin.top, canvas.height - height - 12))
+    console.debug(`[fork-map] inline-composer session=${bubble.branch.node.id} message=${bubble.message?.id ?? "end"}`)
+    setComposer({ bubble, left, top, text: "", busy: false, error: "" })
+    queueMicrotask(() => composerInput?.focus())
+  }
+  const submitInlineFork = async () => {
+    const bubble = composer.bubble
+    const prompt = composer.text.trim()
+    if (!bubble || !prompt || composer.busy) return
+    const { node } = bubble.branch
+    if (!node.directory || node.access !== "live") return
+    const anchor = bubbleAnchor(bubble)
+    const scope = { directory: node.directory, workspace: node.workspaceID }
+    const client = sdk.forDomain(domainFromDirectory(node.directory)).createClient({
+      directory: node.directory,
+      throwOnError: true,
+    })
+    setComposer({ busy: true, error: "" })
+    console.debug(
+      `[fork-map] inline-fork start session=${node.id} anchor=${anchor.kind === "message" ? `${anchor.side}:${anchor.messageID}` : "end"}`,
+    )
+    try {
+      const source = (await client.session.get({ ...scope, sessionID: node.id })).data
+      if (!source) throw new Error(language.t("sessionGraph.fork.failed"))
+      const { strategy, target } = nativeFork(source.channel)
+      const requestID = crypto.randomUUID()
+      const previewResult = await client.session.forkPreview({
+        ...scope,
+        sessionID: node.id,
+        requestID,
+        strategy,
+        anchor,
+        target,
+      })
+      if (!previewResult.data?.snapshot) throw new Error(language.t("sessionGraph.fork.failed"))
+      const forkResult = await client.session.fork({
+        ...scope,
+        sessionID: node.id,
+        requestID,
+        strategy,
+        anchor,
+        target,
+        expectedSnapshot: previewResult.data.snapshot,
+      })
+      const created = forkResult.data
+      if (!created?.id || !created.directory) throw new Error(language.t("sessionGraph.fork.failed"))
+
+      // Immediately insert the new branch and user message bubble into the graph.
+      const sourceMessages = bubble.branch.messages
+      const cutoff =
+        anchor.kind === "message"
+          ? (() => {
+              const i = sourceMessages.findIndex((m) => m.id === anchor.messageID)
+              return i >= 0 ? i + Number(anchor.side === "after") : sourceMessages.length
+            })()
+          : sourceMessages.length
+      const tempMessageID = `pending_${requestID}`
+      const prefix = strategy === "native-copy" ? sourceMessages.slice(0, cutoff) : []
+      const optimistic: Branch = {
+        node: {
+          id: created.id,
+          directory: created.directory,
+          workspaceID: created.workspaceID,
+          title: created.title || prompt.slice(0, 60),
+          access: "live",
+          openable: true,
+          runtime: "busy",
+        },
+        edge: {
+          id: `fork:${node.id}:${created.id}`,
+          type: "fork",
+          source: node.id,
+          target: created.id,
+          strategy,
+          anchor,
+        },
+        messages: [...prefix, { id: tempMessageID, role: "user", userID: tempMessageID, text: prompt }],
+      }
+      mutate((current) => {
+        const list = current ?? initial
+        if (list.some((item) => item.node.id === created.id)) return list
+        return [...list, optimistic]
+      })
+      setComposer({ bubble: undefined, text: "", busy: false, error: "" })
+      console.debug(`[fork-map] inline-fork created session=${created.id} strategy=${strategy}`)
+
+      const targetClient = sdk.forDomain(domainFromDirectory(created.directory)).createClient({
+        directory: created.directory,
+        throwOnError: true,
+      })
+      void targetClient.session
+        .promptAsync({
+          directory: created.directory,
+          workspace: created.workspaceID,
+          sessionID: created.id,
+          parts: [{ type: "text", text: prompt }],
+        })
+        .then(() => {
+          console.debug(`[fork-map] inline-fork prompt sent session=${created.id}`)
+        })
+        .catch((error) => {
+          console.warn(`[fork-map] inline-fork prompt failed session=${created.id} error=${String(error)}`)
+        })
+    } catch (error) {
+      const detail = forkFailure(error)
+      console.warn(`[fork-map] inline-fork failed session=${node.id} code=${detail.code ?? "unknown"}`, error)
+      setComposer({ busy: false, error: detail.code ? `${detail.code}: ${detail.message}` : detail.message })
+    }
+  }
   const open = (bubble: Bubble) => {
     closeMenu()
+    closeComposer()
     const { node } = bubble.branch
     const href = graphSessionHref(node, base64Encode, bubble.message?.id)
     if (!href || !node.directory) return
@@ -139,6 +272,7 @@ export function ForkMap(props: {
   }
   const fork = (bubble: Bubble) => {
     closeMenu()
+    closeComposer()
     dismiss()
     const { node } = bubble.branch
     if (!node.directory || node.access !== "live") return
@@ -169,7 +303,7 @@ export function ForkMap(props: {
     dismiss()
     const canvas = viewport.getBoundingClientRect()
     const menuWidth = 184
-    const menuHeight = 96
+    const menuHeight = 132
     const left = Math.max(12, Math.min(event.clientX - canvas.left, canvas.width - menuWidth - 12))
     const top = Math.max(12, Math.min(event.clientY - canvas.top, canvas.height - menuHeight - 12))
     console.debug(`[fork-map] context-menu session=${bubble.branch.node.id} message=${bubble.message?.id ?? "end"}`)
@@ -195,7 +329,7 @@ export function ForkMap(props: {
   onCleanup(() => clearTimeout(timer))
   const showPreview = (button: HTMLElement, text?: string) => {
     dismiss()
-    if (!text || menu()) return
+    if (!text || menu() || composer.bubble) return
     timer = setTimeout(() => {
       const rect = button.getBoundingClientRect()
       const canvas = viewport.getBoundingClientRect()
@@ -250,13 +384,14 @@ export function ForkMap(props: {
   const zoom = (factor: number, pivot: Point = { x: size.width / 2, y: size.height / 2 }) =>
     setView(zoomViewport(view, factor, pivot, Math.min(0.15, fitted().zoom)))
   const keyboard = (event: KeyboardEvent) => {
-    if (event.key === "Escape" && menu()) {
-      closeMenu()
+    if (event.key === "Escape" && (menu() || composer.bubble)) {
+      if (menu()) closeMenu()
+      else closeComposer()
       event.preventDefault()
       event.stopPropagation()
       return
     }
-    if ((event.target as Element).closest(".fork-preview, .fork-context-menu")) return
+    if ((event.target as Element).closest(".fork-preview, .fork-context-menu, .fork-composer")) return
     if (event.altKey || event.metaKey || event.ctrlKey) return
     switch (event.key) {
       case "Home":
@@ -318,7 +453,7 @@ export function ForkMap(props: {
       })
       resize.observe(viewport)
       const wheel = (event: WheelEvent) => {
-        if ((event.target as Element).closest(".fork-preview, .fork-context-menu")) return
+        if ((event.target as Element).closest(".fork-preview, .fork-context-menu, .fork-composer")) return
         dismiss()
         closeMenu()
         event.preventDefault()
@@ -358,7 +493,11 @@ export function ForkMap(props: {
         onPointerDown={(event) => {
           const target = event.target as Element
           if (!target.closest(".fork-context-menu")) closeMenu()
-          if (!event.isPrimary || event.button !== 0 || target.closest("button, .fork-preview, .fork-context-menu"))
+          if (
+            !event.isPrimary ||
+            event.button !== 0 ||
+            target.closest("button, .fork-preview, .fork-context-menu, .fork-composer")
+          )
             return
           dismiss()
           viewport.focus({ preventScroll: true })
@@ -444,12 +583,23 @@ export function ForkMap(props: {
                 type="button"
                 role="menuitem"
                 class="fork-context-item"
-                data-action="fork-menu-quick"
+                data-action="fork-menu-jump"
                 disabled={!canFork(item.bubble)}
                 onClick={() => fork(item.bubble)}
               >
                 <Icon name="fork" size="small" />
-                <span>{language.t("sessionGraph.relation.fork")}</span>
+                <span>{language.t("sessionGraph.forkAndOpen")}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                class="fork-context-item"
+                data-action="fork-menu-inline"
+                disabled={!canFork(item.bubble)}
+                onClick={() => openComposer(item.bubble, { left: item.left, top: item.top })}
+              >
+                <Icon name="speech-bubble" size="small" />
+                <span>{language.t("sessionGraph.forkNow")}</span>
               </button>
               <div class="fork-context-sep" role="separator" />
               <button
@@ -464,6 +614,83 @@ export function ForkMap(props: {
                 <span>{language.t("sessionGraph.open")}</span>
               </button>
             </div>
+          )}
+        </Show>
+        <Show when={composer.bubble}>
+          {(bubble) => (
+            <form
+              class="fork-composer"
+              data-testid="fork-inline-composer"
+              style={{ left: `${composer.left}px`, top: `${composer.top}px` }}
+              onSubmit={(event) => {
+                event.preventDefault()
+                void submitInlineFork()
+              }}
+              onContextMenu={(event) => event.stopPropagation()}
+            >
+              <div class="fork-composer-head">
+                <span class="fork-composer-title">
+                  <Icon name="fork" size="small" />
+                  <span>{language.t("sessionGraph.forkNow")}</span>
+                </span>
+                <IconButton
+                  type="button"
+                  variant="ghost"
+                  size="small"
+                  icon="close"
+                  aria-label={language.t("common.close")}
+                  disabled={composer.busy}
+                  onClick={closeComposer}
+                />
+              </div>
+              <Show when={bubble().message?.text}>
+                {(text) => <p class="fork-composer-source">{text().slice(0, 80)}</p>}
+              </Show>
+              <textarea
+                ref={(el) => {
+                  composerInput = el
+                }}
+                class="fork-composer-input"
+                data-testid="fork-inline-input"
+                rows={3}
+                placeholder={language.t("sessionGraph.forkPromptPlaceholder")}
+                value={composer.text}
+                disabled={composer.busy}
+                onInput={(event) => setComposer("text", event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    closeComposer()
+                    return
+                  }
+                  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    void submitInlineFork()
+                  }
+                }}
+              />
+              <Show when={composer.error}>
+                <p class="fork-composer-error" role="alert">
+                  {composer.error}
+                </p>
+              </Show>
+              <div class="fork-composer-foot">
+                <Button type="button" variant="ghost" size="small" disabled={composer.busy} onClick={closeComposer}>
+                  {language.t("common.cancel")}
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="small"
+                  data-action="fork-inline-submit"
+                  disabled={composer.busy || !composer.text.trim()}
+                >
+                  {language.t(composer.busy ? "sessionGraph.forkSending" : "sessionGraph.forkSend")}
+                </Button>
+              </div>
+            </form>
           )}
         </Show>
         <Show when={preview()} keyed>
