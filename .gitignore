@@ -89,3 +89,6 @@ sidecar.js
 
 # Local code-signing certificates and requests
 /certificates/
+
+# Local dev:desktop run log
+.dev-desktop-run.log
