@@ -328,12 +328,134 @@ describe("persisted() write gate", () => {
     })
   })
 
+  test("encodes only the latest state before and during a desktop write", async () => {
+    const firstStarted = deferred<void>()
+    const firstWrite = deferred<void>()
+    const secondStarted = deferred<void>()
+    const writes: string[] = []
+    const encode = mock(async (state: { count: number }) => ({ count: state.count }))
+    activePlatform = {
+      platform: "desktop",
+      storage: () => ({
+        getItem: async () => null,
+        setItem: async (_key, value) => {
+          writes.push(value)
+          if (writes.length === 1) {
+            firstStarted.resolve()
+            await firstWrite.promise
+          } else {
+            secondStarted.resolve()
+          }
+        },
+        removeItem: async () => {},
+      }),
+    }
+
+    await createRoot(async (dispose) => {
+      const [, setState, init] = persisted(Persist.global("gate.coalesce"), createStore({ count: 0 }), {
+        encode,
+        decode: async (state) => state,
+      })
+      await init
+      setState("count", 1)
+      setState("count", 2)
+      expect(encode).toHaveBeenCalledTimes(0)
+      await firstStarted.promise
+
+      setState("count", 3)
+      setState("count", 4)
+      await Bun.sleep(0)
+      expect(encode).toHaveBeenCalledTimes(1)
+      expect(writes).toEqual(['{"count":2}'])
+      firstWrite.resolve()
+      await secondStarted.promise
+      expect(encode).toHaveBeenCalledTimes(2)
+      expect(writes).toEqual(['{"count":2}', '{"count":4}'])
+      dispose()
+    })
+  })
+
+  test("decodes desktop state before replaying updates and encodes the replayed result", async () => {
+    const decodeStarted = deferred<void>()
+    const decoded = deferred<{ image: string; count: number }>()
+    const writes: string[] = []
+    const disk = '{"image":"ref","count":2}'
+    activePlatform = {
+      platform: "desktop",
+      storage: () => ({
+        getItem: async () => disk,
+        setItem: async (_key, value) => {
+          writes.push(value)
+        },
+        removeItem: async () => {},
+      }),
+    }
+
+    await createRoot(async (dispose) => {
+      const [state, setState, init, ready] = persisted(
+        Persist.global("gate.codec"),
+        createStore({ image: "", count: 0 }),
+        {
+          encode: async ({ image, count }) => ({ image: image === "decoded" ? "ref" : image, count }),
+          decode: async (value) => {
+            expect(value).toEqual(JSON.parse(disk))
+            decodeStarted.resolve()
+            return decoded.promise
+          },
+        },
+      )
+      await decodeStarted.promise
+      setState("count", (count) => count + 1)
+      expect(ready()).toBe(false)
+      expect(state).toEqual({ image: "", count: 1 })
+      expect(writes).toEqual([])
+
+      decoded.resolve({ image: "decoded", count: 2 })
+      expect(await init).toBe(disk)
+      expect(ready()).toBe(true)
+      expect(state).toEqual({ image: "decoded", count: 3 })
+      expect(writes).toEqual(['{"image":"ref","count":3}'])
+      dispose()
+    })
+  })
+
+  test("discards coalesced writes and locks disk after a desktop write fails", async () => {
+    const started = deferred<void>()
+    const write = deferred<void>()
+    const setItem = mock(() => {
+      started.resolve()
+      return write.promise
+    })
+    activePlatform = {
+      platform: "desktop",
+      storage: () => ({ getItem: async () => null, setItem, removeItem: async () => {} }),
+    }
+
+    await createRoot(async (dispose) => {
+      const [state, setState, init] = persisted(Persist.global("gate.write-fail"), createStore({ count: 0 }))
+      await init
+      setState("count", 1)
+      await started.promise
+      setState("count", 2)
+      write.reject(new Error("write failed"))
+      await Bun.sleep(0)
+      setState("count", 3)
+      await Bun.sleep(0)
+      expect(state.count).toBe(3)
+      expect(setItem).toHaveBeenCalledTimes(1)
+      dispose()
+    })
+  })
+
   test("synchronous web storage hydrates and flushes immediately", () => {
     storage.setItem("opencode.global.dat:gate.sync", JSON.stringify({ theme: "dark" }))
+    const encode = mock(async () => ({}))
+    const decode = mock(async () => ({ theme: "invalid", count: -1 }))
     createRoot((dispose) => {
       const [state, setState, init, ready] = persisted(
         Persist.global("gate.sync"),
         createStore({ theme: "light", count: 0 }),
+        { encode, decode },
       )
       expect(ready()).toBe(true)
       expect(typeof init).toBe("string")
@@ -341,6 +463,8 @@ describe("persisted() write gate", () => {
 
       setState("count", 3)
       expect(JSON.parse(storage.getItem("opencode.global.dat:gate.sync")!)).toEqual({ theme: "dark", count: 3 })
+      expect(encode).toHaveBeenCalledTimes(0)
+      expect(decode).toHaveBeenCalledTimes(0)
       dispose()
     })
   })

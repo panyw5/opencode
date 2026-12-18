@@ -207,6 +207,8 @@ const api: ElectronAPI = {
   storeLength: (name) => ipcRenderer.invoke("store-length", name),
   getResourceUsage: () => ipcRenderer.invoke("get-resource-usage"),
   cleanResourceTarget: (id: ResourceUsageTargetId) => ipcRenderer.invoke("clean-resource-target", id),
+  saveDraftImage: (scope, dataUrl) => ipcRenderer.invoke("save-draft-image", scope, dataUrl),
+  readDraftImage: (scope, hash) => ipcRenderer.invoke("read-draft-image", scope, hash),
   promptHistoryAppend: (kind, entry) => ipcRenderer.invoke("prompt-history-append", kind, entry),
   promptHistoryPage: (kind, offset, limit) => ipcRenderer.invoke("prompt-history-page", kind, offset, limit),
 

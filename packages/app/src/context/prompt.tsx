@@ -1,10 +1,11 @@
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import { checksum } from "@opencode-ai/core/util/encode"
 import { useParams } from "@solidjs/router"
-import { batch, createEffect, createMemo, createRoot, getOwner, onCleanup, untrack } from "solid-js"
+import { createEffect, createMemo, createRoot, getOwner, onCleanup, untrack } from "solid-js"
 import { useSessionGraph } from "./session-graph"
 import { createStore, type SetStoreFunction } from "solid-js/store"
 import type { FileSelection } from "@/context/file"
+import { draftImageCodec } from "./prompt-draft-images"
 import { Persist, persisted } from "@/utils/persist"
 import { decode64 } from "@/utils/base64"
 import { Path } from "@opencode-ai/core/util/path"
@@ -196,8 +197,10 @@ type PromptCacheEntry = {
 function createPromptSession(dir: string, id: string | undefined, context: ReturnType<typeof workspacePathContext>) {
   const legacy = `${dir}/prompt${id ? "/" + id : ""}.v2`
 
+  const target = Persist.scoped(dir, id, "prompt", [legacy], context)
+  const images = usePlatform().draftImages
   const [store, setStore, _, ready] = persisted(
-    Persist.scoped(dir, id, "prompt", [legacy], context),
+    target,
     createStore<{
       prompt: Prompt
       cursor?: number
@@ -211,6 +214,7 @@ function createPromptSession(dir: string, id: string | undefined, context: Retur
         items: [],
       },
     }),
+    images && draftImageCodec(images, JSON.stringify([target.storage, target.key])),
   )
   return {
     ready,
@@ -250,16 +254,11 @@ function createPromptSession(dir: string, id: string | undefined, context: Retur
     },
     set(prompt: Prompt, cursorPosition?: number) {
       const next = clonePrompt(prompt)
-      batch(() => {
-        setStore("prompt", next)
-        if (cursorPosition !== undefined) setStore("cursor", cursorPosition)
-      })
+      if (cursorPosition === undefined) return setStore("prompt", next)
+      setStore({ prompt: next, cursor: cursorPosition })
     },
     reset() {
-      batch(() => {
-        setStore("prompt", createEmptyPrompt())
-        setStore("cursor", 0)
-      })
+      setStore({ prompt: createEmptyPrompt(), cursor: 0 })
     },
   }
 }

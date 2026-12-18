@@ -364,6 +364,10 @@ export type Platform = {
 
   /** File-backed, paged prompt history (desktop only). */
   promptHistory?: PromptHistoryPlatform
+  draftImages?: {
+    save(scope: string, dataUrl: string): Promise<string>
+    read(scope: string, hash: string): Promise<string>
+  }
 
   /** Check for updates only; does not download. */
   checkUpdate?(): Promise<UpdateInfo>
