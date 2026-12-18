@@ -1,17 +1,12 @@
 import { expect, test } from "bun:test"
-import { forkJournalKey, graphNodeScope, graphViewKey, unscopedPendingRequest } from "./scope"
+import { forkJournalKey, graphNodeScope, unscopedPendingRequest } from "./scope"
 
-test("workspace is part of graph view and pending fork identities without changing old local journal keys", () => {
+test("workspace is part of pending fork identities without changing old local journal keys", () => {
   const base = {
     server: "http://controller",
     domain: "opencode",
-    directory: "/project",
-    scope: "project" as const,
     focus: "ses_same",
-    relations: "fork",
   }
-  expect(graphViewKey(base)).not.toBe(graphViewKey({ ...base, workspace: "wrk_a" }))
-  expect(graphViewKey({ ...base, workspace: "wrk_a" })).not.toBe(graphViewKey({ ...base, workspace: "wrk_b" }))
   expect(forkJournalKey(base.server, base.domain, base.focus)).toBe(
     JSON.stringify([base.server, base.domain, base.focus]),
   )

@@ -457,11 +457,6 @@ export async function waitDir(page: Page, directory: string) {
   return { directory: target, slug: base64Encode(target) }
 }
 
-export async function waitSessionGraphEntry(page: Page, sessionID: string) {
-  await expect.poll(() => sessionIDFromUrl(page.url())).toBe(sessionID)
-  await expect(page.locator('[data-action="session-graph-family"]')).toBeEnabled()
-}
-
 export async function waitSession(page: Page, input: { directory: string; sessionID?: string }) {
   const target = await resolveDirectory(input.directory)
   await expect

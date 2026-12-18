@@ -9,26 +9,6 @@ export function graphNodeScope(
   return { directory: node.directory ?? scope.directory, workspace: node.workspaceID ?? scope.workspace }
 }
 
-export function graphViewKey(
-  input: SessionGraphScope & {
-    server: string
-    domain: string
-    scope: "project" | "directory"
-    focus?: string
-    relations: string
-  },
-) {
-  return JSON.stringify([
-    input.server,
-    input.domain,
-    input.directory,
-    input.workspace ?? null,
-    input.scope,
-    input.focus ?? null,
-    input.relations,
-  ])
-}
-
 export function forkJournalKey(server: string, domain: string, sessionID: string, workspace?: string) {
   // Keep existing local pending requests recoverable; remote scopes must never
   // borrow a local or another workspace's frozen request.
