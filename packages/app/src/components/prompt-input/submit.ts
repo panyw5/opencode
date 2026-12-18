@@ -37,6 +37,7 @@ import { pendingProjectTaskMount, setPendingProjectTaskMount, takePendingProject
 import { setSessionStatusPending } from "@/context/global-sync/session-status-refresh"
 import { pendingSessionKey, pendingSessionSubmissions } from "./pending-session"
 import { handoffCreatedSession } from "@/context/session-draft-handoff"
+import { LocalBackendUnavailableError } from "@/services/transport"
 
 type PendingPrompt = {
   abort: AbortController
@@ -109,9 +110,15 @@ async function delivered(
   const found = (items: { id: string }[] | undefined) => items?.some((item) => item.id === messageID) ?? false
   for (const ms of [0, 150, 400]) {
     if (ms) await new Promise((resolve) => setTimeout(resolve, ms))
-    const page = await globalSync.session.messages.page({ directory, sessionID, limit: 20 }).catch(() => undefined)
-    if (found(page?.session)) return true
+    const page = await globalSync.session.messages.page({ directory, sessionID, limit: 20 }).catch((error) => {
+      console.debug(`[prompt-submit] delivery lookup failed session=${sessionID} message=${messageID} error=${String(error)}`)
+    })
+    if (page && found(page.session)) {
+      console.info(`[prompt-submit] delivery confirmed session=${sessionID} message=${messageID}`)
+      return true
+    }
   }
+  console.info(`[prompt-submit] delivery unconfirmed session=${sessionID} message=${messageID}`)
   return false
 }
 
@@ -208,9 +215,14 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
     input.globalSync.session.status.set(input.draft.sessionDirectory, input.draft.sessionID, { type: "idle" })
   }
 
-  const setAccepted = () => {
+  const setAccepted = (error?: unknown) => {
     if (!input.optimisticBusy) return
     setSessionStatusPending(input.draft.sessionDirectory, input.draft.sessionID, false, pendingToken)
+    if (error instanceof LocalBackendUnavailableError) {
+      // The reconnect snapshot may have kept our optimistic busy status while
+      // the delivery check still owned its pending token.
+      void input.globalSync.session.status.refresh(input.draft.sessionDirectory, "server-connected")
+    }
   }
 
   const wait = async () => {
@@ -285,7 +297,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
           sessionID: input.draft.sessionID,
           messageID,
         })
-        setAccepted()
+        setAccepted(err)
         return true
       }
       setIdle()
@@ -384,7 +396,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
     return true
   } catch (err) {
     if (await delivered(input.globalSync, input.draft.sessionDirectory, input.draft.sessionID, messageID)) {
-      setAccepted()
+      setAccepted(err)
       return true
     }
     setIdle()
@@ -412,7 +424,7 @@ type PromptSubmitInput = {
   newSessionWorktree?: Accessor<string | undefined>
   onNewSessionWorktreeReset?: () => void
   shouldQueue?: Accessor<boolean>
-  onQueue?: (draft: FollowupDraft) => void
+  onQueue?: (draft: FollowupDraft, options?: { paused?: boolean }) => void
   onAbort?: () => void | Promise<void>
   transformPromptText?: (text: string) => string
   onUserMessageCreated?: (messageID: string) => void
@@ -1232,6 +1244,13 @@ export function createPromptSubmit(input: PromptSubmitInput) {
               return
             }
             const scope = early ? { dir: base64Encode(sessionDirectory), id: session.id } : submittedScope
+            if (route !== "shell" && input.onQueue && prompt.dirty(scope)) {
+              // A newer draft owns this composer. Keep the interrupted send
+              // separately so both texts can be recovered without replaying.
+              input.onQueue(draft, { paused: true })
+              console.info(`[prompt-submit] interrupted draft preserved in paused queue session=${session.id}`)
+              return
+            }
             attachments.restore(captured, { scope, cursor: input.promptLength(currentPrompt), reason: "send-failed" })
             input.resetInputUndo(currentPrompt, input.promptLength(currentPrompt))
             input.setMode(mode)

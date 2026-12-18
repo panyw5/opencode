@@ -1,7 +1,7 @@
 import path from "path"
 import { serviceUse } from "@/effect/service-use"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
-import { Cause, Context, Effect, Fiber, Layer, Queue, Schema, Stream } from "effect"
+import { Context, Effect, Fiber, Layer, Schema, Stream } from "effect"
 import type { PlatformError } from "effect/PlatformError"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/unstable/http"
 import { ChildProcess } from "effect/unstable/process"
@@ -15,6 +15,8 @@ import { which } from "@/util/which"
 import { NonNegativeInt } from "@opencode-ai/core/schema"
 
 const log = Log.create({ service: "ripgrep" })
+const MAX_SEARCH_BYTES = 8 * 1024 * 1024
+const MAX_SEARCH_MATCHES = 10_000
 const VERSION = "15.1.0"
 const PLATFORM = {
   "arm64-darwin": { platform: "aarch64-apple-darwin", extension: "tar.gz" },
@@ -106,6 +108,7 @@ export type Row = Match["data"]
 export interface SearchResult {
   items: Item[]
   partial: boolean
+  stopped?: "bytes" | "matches"
 }
 
 export interface FilesInput {
@@ -122,6 +125,8 @@ export interface SearchInput {
   pattern: string
   glob?: string[]
   limit?: number
+  maxMatches?: number
+  newestFirst?: boolean
   follow?: boolean
   file?: string[]
   signal?: AbortSignal
@@ -196,10 +201,6 @@ function parse(line: string) {
   })
 }
 
-function fail(queue: Queue.Queue<string, PlatformError | Error | Cause.Done>, err: PlatformError | Error) {
-  Queue.failCauseUnsafe(queue, Cause.fail(err))
-}
-
 function filesArgs(input: FilesInput) {
   const args = ["--no-config", "--files", "--glob=!.git/*"]
   if (input.follow) args.push("--follow")
@@ -220,6 +221,7 @@ function searchArgs(input: SearchInput) {
     for (const glob of input.glob) args.push(`--glob=${glob}`)
   }
   if (input.limit) args.push(`--max-count=${input.limit}`)
+  if (input.newestFirst) args.push("--sortr=modified")
   args.push("--", input.pattern, ...(input.file ?? ["."]))
   return args
 }
@@ -350,35 +352,29 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | ChildPro
         })
       })
 
+      // Pull directly from stdout. A producer writing into an unbounded queue
+      // can outrun glob's per-file stat calls even with take(101) downstream.
       const files: Interface["files"] = (input) =>
-        Stream.callback<string, PlatformError | Error>((queue) =>
+        Stream.unwrap(
           Effect.gen(function* () {
-            yield* Effect.forkScoped(
-              Effect.gen(function* () {
-                yield* check(input.cwd)
-                const handle = yield* spawner.spawn(yield* command(input.cwd, filesArgs(input)))
-                const stderr = yield* Stream.mkString(Stream.decodeText(handle.stderr)).pipe(Effect.forkScoped)
-                const stdout = yield* Stream.decodeText(handle.stdout).pipe(
-                  Stream.splitLines,
-                  Stream.filter((line) => line.length > 0),
-                  Stream.runForEach((line) => Effect.sync(() => Queue.offerUnsafe(queue, clean(line)))),
-                  Effect.forkScoped,
-                )
-                const code = yield* raceAbort(handle.exitCode, input.signal)
-                yield* Fiber.join(stdout)
-                if (code === 0 || code === 1) {
-                  Queue.endUnsafe(queue)
-                  return
-                }
-                fail(queue, error(yield* Fiber.join(stderr), code))
-              }).pipe(
-                Effect.catch((err) =>
-                  Effect.sync(() => {
-                    fail(queue, err)
-                  }),
-                ),
-              ),
+            if (input.signal?.aborted) return yield* Effect.fail(aborted(input.signal))
+            yield* check(input.cwd)
+            log.debug("file enumeration started", { cwd: input.cwd })
+            const handle = yield* spawner.spawn(yield* command(input.cwd, filesArgs(input)))
+            const stderr = yield* Stream.mkString(Stream.decodeText(handle.stderr)).pipe(Effect.forkScoped)
+            const finish = Effect.gen(function* () {
+              const code = yield* handle.exitCode
+              const detail = yield* Fiber.join(stderr)
+              log.debug("file enumeration finished", { code })
+              if (code !== 0 && code !== 1) return yield* Effect.fail(error(detail, code))
+            })
+            const stream = Stream.decodeText(handle.stdout).pipe(
+              Stream.splitLines,
+              Stream.filter((line) => line.length > 0),
+              Stream.map(clean),
+              Stream.concat(Stream.fromEffectDrain(finish)),
             )
+            return input.signal ? stream.pipe(Stream.interruptWhen(waitForAbort(input.signal))) : stream
           }),
         )
 
@@ -387,27 +383,43 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | ChildPro
 
         const program = Effect.scoped(
           Effect.gen(function* () {
+            const max = Math.min(input.maxMatches ?? MAX_SEARCH_MATCHES, MAX_SEARCH_MATCHES)
+            log.info("search starting", { cwd: input.cwd, max, maxBytes: MAX_SEARCH_BYTES })
             const handle = yield* spawner.spawn(yield* command(input.cwd, searchArgs(input)))
-
-            const [items, stderr, code] = yield* Effect.all(
-              [
-                Stream.decodeText(handle.stdout).pipe(
-                  Stream.splitLines,
-                  Stream.filter((line) => line.length > 0),
-                  Stream.mapEffect(parse),
-                  Stream.filter((item): item is Match => item.type === "match"),
-                  Stream.map((item) => row(item.data)),
-                  Stream.runCollect,
-                  Effect.map((chunk) => [...chunk]),
-                ),
-                Stream.mkString(Stream.decodeText(handle.stderr)),
-                handle.exitCode,
-              ],
-              { concurrency: "unbounded" },
+            const stderr = yield* Stream.mkString(Stream.decodeText(handle.stderr)).pipe(Effect.forkScoped)
+            const items: Item[] = []
+            let bytes = 0
+            const overflow = new Error("ripgrep output exceeded byte budget")
+            // Bound bytes before splitLines buffers a potentially enormous JSON record.
+            // Fail the stream on overflow so a partial final record is never parsed.
+            const exceeded = yield* handle.stdout.pipe(
+              Stream.mapEffect((chunk) => {
+                bytes += chunk.byteLength
+                return bytes > MAX_SEARCH_BYTES ? Effect.fail(overflow) : Effect.succeed(chunk)
+              }),
+              Stream.decodeText(),
+              Stream.splitLines,
+              Stream.filter((line) => line.length > 0),
+              Stream.mapEffect(parse),
+              Stream.filter((item): item is Match => item.type === "match"),
+              Stream.take(max),
+              Stream.runForEach((item) => Effect.sync(() => items.push(row(item.data)))),
+              Effect.as(false),
+              Effect.catch((err) => (err === overflow ? Effect.succeed(true) : Effect.fail(err))),
             )
+            // --max-count applies per file. Leave the scope to stop rg instead of
+            // waiting for a child blocked on a full stdout pipe.
+            if (exceeded || items.length >= max) {
+              const stopped = exceeded ? "bytes" : "matches"
+              log.info("search stopped at limit", { stopped, bytes, matches: items.length })
+              return { items, partial: true, stopped } as const
+            }
+            const code = yield* handle.exitCode
+            const detail = yield* Fiber.join(stderr)
+            log.info("search finished", { code, bytes, matches: items.length })
 
             if (code !== 0 && code !== 1 && code !== 2) {
-              return yield* Effect.fail(error(stderr, code))
+              return yield* Effect.fail(error(detail, code))
             }
 
             return {
@@ -422,7 +434,6 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | ChildPro
 
       const tree: Interface["tree"] = Effect.fn("Ripgrep.tree")(function* (input: TreeInput) {
         log.info("tree", input)
-        const list = Array.from(yield* files({ cwd: input.cwd, signal: input.signal }).pipe(Stream.runCollect))
 
         interface Node {
           name: string
@@ -442,15 +453,23 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | ChildPro
         }
 
         const root: Node = { name: "", children: new Map() }
-        for (const file of list) {
-          if (file.includes(".opencode")) continue
-          const parts = file.split(path.sep)
-          if (parts.length < 2) continue
-          let node = root
-          for (const part of parts.slice(0, -1)) {
-            node = child(node, part)
-          }
-        }
+        let visited = 0
+        let entries = 0
+        yield* files({ cwd: input.cwd, signal: input.signal }).pipe(
+          Stream.takeWhile(() => ++visited <= 100_000 && entries < 50_000),
+          Stream.runForEach((file) =>
+            Effect.sync(() => {
+              if (file.includes(".opencode")) return
+              const parts = file.split(path.sep)
+              if (parts.length < 2) return
+              let node = root
+              for (const part of parts.slice(0, -1)) {
+                if (!node.children.has(part)) entries++
+                node = child(node, part)
+              }
+            }),
+          ),
+        )
 
         const total = count(root)
         const limit = input.limit ?? total
@@ -472,6 +491,7 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | ChildPro
         }
 
         if (total > used) lines.push(`[${total - used} truncated]`)
+        if (visited > 100_000 || entries >= 50_000) lines.push("[Directory scan truncated]")
         return lines.join("\n")
       })
 

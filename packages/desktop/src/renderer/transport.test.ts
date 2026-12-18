@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { createRemoteFetch } from "../../../app/src/remote/bootstrap"
 import { createRequestFetch, type FetchLike } from "@opencode-ai/app/services/transport"
 import { deferredPort } from "../../../app/src/services/test-utils/runtime-fixtures"
+import { createLocalBackendTransport } from "./local-backend-transport"
 
 // Use the native Fetch implementation: Happy DOM does not implement Request body overrides.
 
@@ -99,6 +100,58 @@ test("transport diagnostics never include URL credentials, headers or content", 
     "[client-transport] request overrides applied method=POST",
     "[client-transport] dispatch normalized request",
   ])
+})
+
+test("local restart cancels old traffic, holds confirmation reads, and sends each write once", async () => {
+  const origin = "http://127.0.0.1:3188"
+  const calls: Request[] = []
+  const transport = createLocalBackendTransport(async (input) => {
+    const request = input as Request
+    calls.push(request)
+    if (new URL(request.url).pathname === "/in-flight") {
+      return new Promise((_, reject) => {
+        request.signal.addEventListener("abort", () => reject(request.signal.reason), { once: true })
+      })
+    }
+    return new Response("ok")
+  })
+  transport.setOrigin(origin)
+  const old = transport.fetch(`${origin}/in-flight`, { method: "POST", body: "draft" })
+  const rejected = old.catch((error: unknown) => error)
+  await transport.fetch("http://127.0.0.1:3199/global/event")
+
+  transport.setState("restarting")
+  expect(await rejected).toBeInstanceOf(Error)
+  const confirmation = transport.fetch(`${origin}/session/s1/message/m1`)
+  await expect(transport.fetch(`${origin}/session/s1/prompt_async`, { method: "POST" })).rejects.toThrow("unavailable")
+  expect(calls.map((request) => request.method)).toEqual(["POST", "GET"])
+  expect(calls[1].signal.aborted).toBe(false)
+
+  transport.setState("ready")
+  expect((await confirmation).ok).toBe(true)
+  await transport.fetch(`${origin}/session/s1/prompt_async`, { method: "POST", body: "new draft" })
+  expect(calls.map((request) => request.method)).toEqual(["POST", "GET", "GET", "POST"])
+  expect(await calls[3].text()).toBe("new draft")
+})
+
+test("held reads settle on caller cancellation or failed restart without dispatching", async () => {
+  const origin = "http://127.0.0.1:3188"
+  let calls = 0
+  const transport = createLocalBackendTransport(async () => {
+    calls++
+    return new Response("ok")
+  })
+  transport.setOrigin(origin)
+  transport.setState("restarting")
+  const caller = new AbortController()
+  const canceled = transport.fetch(`${origin}/global/health`, { signal: caller.signal })
+  caller.abort(new Error("read canceled"))
+  await expect(canceled).rejects.toThrow("read canceled")
+
+  const waiting = transport.fetch(`${origin}/global/health`)
+  transport.setState("failed")
+  await expect(waiting).rejects.toThrow("unavailable")
+  expect(calls).toBe(0)
 })
 
 test("canceling one legacy lookup consumer cannot dispatch its request or cancel another consumer", async () => {

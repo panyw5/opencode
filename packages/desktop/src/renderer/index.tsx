@@ -16,7 +16,6 @@ import {
   useCommand,
 } from "@opencode-ai/app"
 import type { SshServersState } from "@opencode-ai/app/ssh/types"
-import { createRequestFetch } from "@opencode-ai/app/services/transport"
 import * as Sentry from "@sentry/solid"
 import type { AsyncStorage } from "@solid-primitives/storage"
 import { createMemoryHistory, MemoryRouter, type BaseRouterProps } from "@solidjs/router"
@@ -26,12 +25,13 @@ import pkg from "../../package.json"
 import { findInPage } from "../find-in-page"
 import { desktopApi } from "./api"
 import { initI18n, t } from "./i18n"
+import { createLocalBackendTransport } from "./local-backend-transport"
 import { convertWslPath } from "./wsl/path"
 import { readySshConnections } from "./ssh/connections"
 import { resetZoom, setPinchZoomEnabled, webviewZoom, zoomIn, zoomOut } from "./webview-zoom"
 import "./styles.css"
 import { useTheme } from "@opencode-ai/ui/theme"
-import type { ExtraAgentServer } from "../preload/types"
+import type { ExtraAgentServer, LocalBackendState } from "../preload/types"
 
 const root = document.getElementById("root")
 if (import.meta.env.DEV && !(root instanceof HTMLElement)) {
@@ -117,7 +117,10 @@ function DesktopMemoryRouter(props: BaseRouterProps) {
   return <MemoryRouter {...props} history={history} />
 }
 
-const createPlatform = (refreshExtraAgents?: () => Promise<unknown> | unknown): Platform => {
+const createPlatform = (
+  refreshExtraAgents: () => Promise<unknown> | unknown,
+  backend: { fetch: typeof fetch; state: () => LocalBackendState },
+): Platform => {
   const os = (() => {
     const ua = navigator.userAgent
     if (ua.includes("Mac")) return "macos"
@@ -352,9 +355,10 @@ const createPlatform = (refreshExtraAgents?: () => Promise<unknown> | unknown): 
 
     reloadBackend: async () => {
       await desktopApi.reloadBackend()
-      console.info("[desktop] backend reload completed, notifying renderer")
-      window.dispatchEvent(new Event("opencode:backend-reloaded"))
+      // The native state notification also covers unexpected exits.
+      if (!desktopApi.onLocalBackendState) window.dispatchEvent(new Event("opencode:backend-reloaded"))
     },
+    localBackendState: backend.state,
     onSystemWake: (listener) => desktopApi.onSystemWake?.(listener) ?? (() => {}),
 
     back() {
@@ -420,10 +424,7 @@ const createPlatform = (refreshExtraAgents?: () => Promise<unknown> | unknown): 
     claimNotification:
       typeof desktopApi.claimNotification === "function" ? (key) => desktopApi.claimNotification(key) : undefined,
 
-    fetch: createRequestFetch(
-      (request) => fetch(request),
-      (line) => console.debug(line),
-    ),
+    fetch: backend.fetch,
 
     fetchExternal: async (input, init) => {
       const url = input instanceof Request ? input.url : typeof input === "string" ? input : input.toString()
@@ -688,13 +689,28 @@ render(() => {
   })
   const [extraAgentVersion, setExtraAgentVersion] = createSignal(0)
   let refreshExtraAgents: (() => Promise<ExtraAgentServer[] | undefined>) | undefined
+  const [backendState, setBackendState] = createSignal<LocalBackendState>("ready")
+  const backendTransport = createLocalBackendTransport((request) => fetch(request), (line) => console.debug(line))
+  const updateBackendState = (state: LocalBackendState) => {
+    backendTransport.setState(state)
+    setBackendState(state)
+  }
+  let receivedBackendState = false
+  const unsubscribeBackend = desktopApi.onLocalBackendState?.((state) => {
+    receivedBackendState = true
+    updateBackendState(state)
+  })
+  if (unsubscribeBackend) onCleanup(unsubscribeBackend)
+  void desktopApi.getLocalBackendState?.().then((state) => {
+    if (!receivedBackendState) updateBackendState(state)
+  }).catch((error) => console.warn(`[local-backend] initial state unavailable error=${String(error)}`))
   const platform = createPlatform(async () => {
     if (refreshExtraAgents) {
       await refreshExtraAgents()
       return
     }
     setExtraAgentVersion((value) => value + 1)
-  })
+  }, { fetch: backendTransport.fetch, state: backendState })
   const [windowConfig] = createResource(() => desktopApi.getWindowConfig().catch(() => ({ updaterEnabled: false })))
   const loadLocale = async () => {
     const current = await platform.storage?.("opencode.global.dat").getItem("language")
@@ -711,7 +727,11 @@ render(() => {
   const [windowCount] = createResource(() => desktopApi.getWindowCount())
 
   // Fetch sidecar credentials (available immediately, before health check)
-  const [sidecar] = createResource(() => desktopApi.awaitInitialization(() => undefined))
+  const [sidecar] = createResource(async () => {
+    const data = await desktopApi.awaitInitialization(() => undefined)
+    backendTransport.setOrigin(data.url)
+    return data
+  })
 
   // Mirror the main-process SSH servers state so ready hosts become connections.
   const [sshServersState, setSshServersState] = createSignal<SshServersState | undefined>(undefined)

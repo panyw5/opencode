@@ -1,5 +1,5 @@
 import { afterEach, describe, expect } from "bun:test"
-import { Effect, Layer } from "effect"
+import { Cause, Effect, Exit, Layer } from "effect"
 import path from "path"
 import fs from "fs/promises"
 import { WriteTool } from "../../src/tool/write"
@@ -14,6 +14,7 @@ import { SessionID, MessageID } from "../../src/session/schema"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { disposeAllInstances, TestInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
+import { MAX_MUTATION_BYTES } from "@/util/file-bounds"
 
 const ctx = {
   sessionID: SessionID.make("ses_test-write-session"),
@@ -56,6 +57,19 @@ const run = Effect.fn("WriteToolTest.run")(function* (
 })
 
 describe("tool.write", () => {
+  it.instance("rejects a large overwrite while preserving the original bytes", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const filepath = path.join(test.directory, "large.txt")
+      const original = "x".repeat(MAX_MUTATION_BYTES + 1)
+      yield* Effect.promise(() => fs.writeFile(filepath, original))
+      const exit = yield* run({ filePath: filepath, content: "replacement" }).pipe(Effect.exit)
+      expect(Exit.isFailure(exit)).toBe(true)
+      if (Exit.isFailure(exit)) expect(Cause.pretty(exit.cause)).toContain("exceeds 2 MB limit")
+      expect(yield* Effect.promise(() => fs.readFile(filepath, "utf8"))).toBe(original)
+    }),
+  )
+
   describe("new file creation", () => {
     it.instance("writes content to new file", () =>
       Effect.gen(function* () {

@@ -14,6 +14,10 @@ import { InstructionGuidance } from "./instruction-guidance"
 import { Global } from "@opencode-ai/core/global"
 import type { MessageV2 } from "./message-v2"
 import type { MessageID } from "./schema"
+import { readBytes } from "@/util/file-bounds"
+
+const MAX_INSTRUCTION_BYTES = 256 * 1024
+const MAX_READ_INSTRUCTIONS_BYTES = 512 * 1024
 
 const files = (disableClaudeCodePrompt: boolean) => [
   "AGENTS.md",
@@ -116,7 +120,10 @@ export const layer: Layer.Layer<
     })
 
     const read = Effect.fnUntraced(function* (filepath: string) {
-      return yield* fs.readFileString(filepath).pipe(Effect.catch(() => Effect.succeed("")))
+      return yield* readBytes(fs, filepath, { limit: MAX_INSTRUCTION_BYTES, kind: "Instruction file" }).pipe(
+        Effect.map((bytes) => bytes.toString("utf8")),
+        Effect.catch(() => Effect.succeed("")),
+      )
     })
 
     const fetch = Effect.fnUntraced(function* (url: string) {
@@ -306,6 +313,7 @@ export const layer: Layer.Layer<
       const sys = yield* systemPaths()
       const already = extract(messages)
       const results: { filepath: string; content: string }[] = []
+      let totalBytes = 0
       const s = yield* InstanceState.get(state)
       const root = path.resolve(yield* InstanceState.directory)
 
@@ -333,6 +341,11 @@ export const layer: Layer.Layer<
         set.add(found)
         const content = yield* read(found)
         if (content) {
+          totalBytes += Buffer.byteLength(content)
+          if (totalBytes > MAX_READ_INSTRUCTIONS_BYTES) {
+            log.warn("read instruction attachment limit exceeded", { filepath, limit: MAX_READ_INSTRUCTIONS_BYTES })
+            break
+          }
           results.push({ filepath: found, content: `Instructions from: ${found}\n${content}` })
         }
 

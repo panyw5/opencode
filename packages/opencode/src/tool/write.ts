@@ -3,7 +3,8 @@ import * as path from "path"
 import { Effect } from "effect"
 import * as Tool from "./tool"
 import { LSP } from "@/lsp/lsp"
-import { createTwoFilesPatch } from "diff"
+import { toolDiff } from "@/file/safe-diff"
+import { trimDiff } from "./edit"
 import DESCRIPTION from "./write.txt"
 import { Bus } from "../bus"
 import { File } from "../file"
@@ -11,12 +12,14 @@ import { FileWatcher } from "../file/watcher"
 import { Format } from "../format"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { InstanceState } from "@/effect/instance-state"
-import { trimDiff } from "./edit"
 import { assertCurrent, lock } from "./file-mutation"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import * as Bom from "@/util/bom"
+import { assertMutationText } from "@/util/file-bounds"
+import * as Log from "@opencode-ai/core/util/log"
 
 const MAX_PROJECT_DIAGNOSTICS_FILES = 5
+const log = Log.create({ service: "tool.write" })
 
 export const Parameters = Schema.Struct({
   content: Schema.String.annotate({ description: "The content to write to the file" }),
@@ -43,16 +46,19 @@ export const WriteTool = Tool.define(
             ? params.filePath
             : path.join(instance.directory, params.filePath)
           yield* assertExternalDirectoryEffect(ctx, filepath)
+          assertMutationText(params.content, "Write content")
           return yield* lock(filepath).withPermits(1)(
             Effect.gen(function* () {
+              ctx.abort.throwIfAborted()
+              log.debug("write preparing", { filepath })
               const exists = yield* fs.existsSafe(filepath)
-              const source = exists ? yield* Bom.readFile(fs, filepath) : { bom: false, text: "" }
+              const source = exists ? yield* Bom.readFile(fs, filepath, ctx.abort) : { bom: false, text: "" }
               const next = Bom.split(params.content)
               const desiredBom = source.bom || next.bom
               const contentOld = source.text
               const contentNew = next.text
 
-              const diff = trimDiff(createTwoFilesPatch(filepath, filepath, contentOld, contentNew))
+              const diff = trimDiff((yield* toolDiff(filepath, contentOld, contentNew, ctx.abort)).patch)
               yield* ctx.ask({
                 permission: "edit",
                 patterns: [path.relative(instance.worktree, filepath)],
@@ -63,8 +69,10 @@ export const WriteTool = Tool.define(
                 },
               })
 
-              yield* assertCurrent(fs, filepath, exists ? contentOld : null)
+              yield* assertCurrent(fs, filepath, exists ? contentOld : null, ctx.abort)
+              ctx.abort.throwIfAborted()
               yield* fs.writeWithDirs(filepath, Bom.join(contentNew, desiredBom))
+              log.debug("write completed", { filepath, exists })
               yield* ctx.recordFileChange?.({
                 tool: "write",
                 file: filepath,

@@ -17,6 +17,8 @@ import { Filesystem } from "@/util/filesystem"
 import { disposeAllInstances, provideInstance, TestInstance, tmpdirScoped } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 import { Reference } from "@/reference/reference"
+import { MAX_ATTACHMENT_BYTES } from "@/util/file-bounds"
+import { truncate } from "node:fs/promises"
 import { RepositoryCache } from "@/reference/repository-cache"
 import { parseRemoteRepositoryReference, repositoryCachePath } from "@/util/repository"
 
@@ -517,6 +519,77 @@ describe("tool.read truncation", () => {
       const result = yield* exec(dir, { filePath: path.join(dir, "long-line.txt") })
       expect(result.output).toContain("(line truncated to 2000 chars)")
       expect(result.output.length).toBeLessThan(3000)
+    }),
+  )
+
+  it.instance("reads the next line after a multi-megabyte line without retaining its contents", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const filepath = path.join(test.directory, "long.txt")
+      yield* put(filepath, `${"x".repeat(4 * 1024 * 1024 - 1)}\r\nsecond\rthird`)
+      const first = yield* run({ filePath: filepath, limit: 1 })
+      expect(first.output).toContain("(line truncated to 2000 chars)")
+      expect(first.data).toMatchObject({ totalLines: 3, nextOffset: 2 })
+      const rest = yield* run({ filePath: filepath, offset: 2 })
+      expect(rest.data).toMatchObject({
+        totalLines: 3,
+        lines: [
+          { line: 2, text: "second" },
+          { line: 3, text: "third" },
+        ],
+      })
+    }),
+  )
+
+  it.instance("stops the input scan on an unlimited unterminated line", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const filepath = path.join(test.directory, "unterminated.txt")
+      yield* put(filepath, "x")
+      const fs = yield* AppFileSystem.Service
+      const bytes = new Uint8Array(64 * 1024).fill(120)
+      let pulled = 0
+      const result = yield* run({ filePath: filepath }).pipe(
+        Effect.provideService(
+          AppFileSystem.Service,
+          AppFileSystem.Service.of({
+            ...fs,
+            stream: () =>
+              Stream.fromEffectRepeat(
+                Effect.sync(() => {
+                  pulled++
+                  return bytes
+                }),
+              ),
+          }),
+        ),
+      )
+      expect(pulled).toBe(513)
+      expect(result.output).toContain("32 MB read scan limit")
+      expect(result.output).toContain("(line truncated to 2000 chars)")
+      expect(result.data).toMatchObject({ truncated: true, nextOffset: undefined, totalLines: undefined })
+    }),
+  )
+
+  it.instance("rejects an oversized attachment before reading its body", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const filepath = path.join(test.directory, "oversized.png")
+      yield* put(filepath, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+      yield* Effect.promise(() => truncate(filepath, MAX_ATTACHMENT_BYTES + 1))
+      const fs = yield* AppFileSystem.Service
+      const error = yield* fail(test.directory, { filePath: filepath }).pipe(
+        Effect.provideService(
+          AppFileSystem.Service,
+          AppFileSystem.Service.of({
+            ...fs,
+            stream: () => {
+              throw new Error("attachment body was opened")
+            },
+          }),
+        ),
+      )
+      expect(error.message).toContain("exceeds 20 MB limit")
     }),
   )
 

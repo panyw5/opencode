@@ -55,7 +55,7 @@ try {
 
   await Bun.build({
     target: "node",
-    entrypoints: ["./src/node.ts", "./src/photon-worker.ts"],
+    entrypoints: ["./src/node.ts", "./src/photon-worker.ts", "./src/diff-worker.ts"],
     outdir: staging,
     format: "esm",
     sourcemap: "linked",

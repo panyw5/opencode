@@ -11,6 +11,7 @@ const log = Log.create({ service: "vcs" })
 const PATCH_CONTEXT_LINES = 2_147_483_647
 const MAX_PATCH_BYTES = 10_000_000
 const MAX_TOTAL_PATCH_BYTES = 10_000_000
+export const MAX_RAW_DIFF_BYTES = MAX_TOTAL_PATCH_BYTES
 type DiffOptions = {
   readonly context?: number
 }
@@ -116,7 +117,7 @@ const batchPatches = Effect.fnUntraced(function* (
       acc.set(file, (acc.get(file) ?? "") + patch)
       return acc
     }, new Map<string, string>()),
-    capped: result.truncated,
+    capped: result.truncated || result.failed === true,
   }
 })
 
@@ -143,12 +144,6 @@ const nativePatch = Effect.fnUntraced(function* (
   return emptyPatch(item.file)
 })
 
-const totalPatch = (file: string, patch: string, total: number) => {
-  if (total + Buffer.byteLength(patch) <= MAX_TOTAL_PATCH_BYTES) return { patch, capped: false }
-  log.warn("total patch budget exceeded", { file, max: MAX_TOTAL_PATCH_BYTES })
-  return { patch: emptyPatch(file), capped: true }
-}
-
 const patchForItem = Effect.fnUntraced(function* (
   git: Git.Interface,
   cwd: string,
@@ -158,7 +153,7 @@ const patchForItem = Effect.fnUntraced(function* (
   capped: boolean,
   options?: DiffOptions,
 ) {
-  if (capped) return emptyPatch(item.file)
+  if (capped) return
 
   const batched = batch.patches.get(item.file)
   if (batched !== undefined) return batched
@@ -181,18 +176,21 @@ const files = Effect.fnUntraced(function* (
 
   for (const item of list.toSorted((a, b) => a.file.localeCompare(b.file))) {
     const stat = map.get(item.file) ?? (item.status === "added" ? yield* git.statUntracked(cwd, item.file) : undefined)
-    const patch = yield* patchForItem(git, cwd, ref, item, batch, capped, options)
-    const result: { patch: string; capped: boolean } = capped
-      ? { patch, capped: true }
-      : totalPatch(item.file, patch, total)
-    capped = capped || result.capped
-    if (!capped) {
-      total += Buffer.byteLength(result.patch)
-      capped = total >= MAX_TOTAL_PATCH_BYTES
+    let patch = yield* patchForItem(git, cwd, ref, item, batch, capped, options)
+    if (patch !== undefined) {
+      const bytes = Buffer.byteLength(patch)
+      if (total + bytes > MAX_TOTAL_PATCH_BYTES) {
+        log.warn("total patch budget exceeded", { max: MAX_TOTAL_PATCH_BYTES })
+        const empty = emptyPatch(item.file)
+        patch = total + Buffer.byteLength(empty) <= MAX_TOTAL_PATCH_BYTES ? empty : undefined
+        capped = true
+      }
+      total += Buffer.byteLength(patch ?? "")
+      capped ||= total >= MAX_TOTAL_PATCH_BYTES
     }
     next.push({
       file: item.file,
-      patch: result.patch,
+      patch,
       additions: stat?.additions ?? 0,
       deletions: stat?.deletions ?? 0,
       status: item.status,
@@ -233,6 +231,33 @@ const track = Effect.fnUntraced(function* (
 ) {
   if (!ref) return yield* files(git, cwd, ref, yield* git.status(cwd), new Map(), emptyBatch(), options)
   return yield* diffAgainstRef(git, cwd, ref, options)
+})
+
+const rawDiff = Effect.fnUntraced(function* (git: Git.Interface, cwd: string) {
+  const [hasHead, status] = yield* Effect.all([git.hasHead(cwd), git.status(cwd)], { concurrency: 2 })
+  const parts: string[] = []
+  let remaining = MAX_RAW_DIFF_BYTES
+
+  const append = Effect.fnUntraced(function* (patch: Git.Patch) {
+    const bytes = Buffer.byteLength(patch.text) + (parts.length && patch.text ? 1 : 0)
+    if (patch.truncated || bytes > remaining) {
+      log.warn("raw diff exceeded byte limit", { maxBytes: MAX_RAW_DIFF_BYTES })
+      return yield* Effect.die(new Error(`Raw Git diff exceeds ${MAX_RAW_DIFF_BYTES} bytes`))
+    }
+    if (patch.failed) {
+      log.warn("raw diff git command failed", { collectedBytes: MAX_RAW_DIFF_BYTES - remaining })
+      return yield* Effect.die(new Error("Git could not generate a complete raw diff"))
+    }
+    if (patch.text) parts.push(patch.text)
+    remaining -= bytes
+  })
+
+  if (hasHead) yield* append(yield* git.patchAll(cwd, "HEAD", { maxOutputBytes: remaining, onOutputLimit: "fail" }))
+  for (const item of status) {
+    if (item.code !== "??") continue
+    yield* append(yield* git.patchUntracked(cwd, item.file, { maxOutputBytes: remaining, onOutputLimit: "fail" }))
+  }
+  return parts.join("\n")
 })
 
 export const Mode = Schema.Literals(["git", "branch"])
@@ -503,15 +528,14 @@ export const layer: Layer.Layer<Service, never, Git.Service | Bus.Service> = Lay
       diffRaw: Effect.fn("Vcs.diffRaw")(function* () {
         const ctx = yield* InstanceState.context
         if (ctx.project.vcs !== "git") return ""
-        const [hasHead, status] = yield* Effect.all([git.hasHead(ctx.directory), git.status(ctx.directory)], {
-          concurrency: 2,
+        return yield* Effect.timeoutOrElse(rawDiff(git, ctx.directory), {
+          duration: "45 seconds",
+          orElse: () =>
+            Effect.suspend(() => {
+              log.warn("raw diff timed out")
+              return Effect.die(new Error("Raw Git diff timed out"))
+            }),
         })
-        const tracked = hasHead ? (yield* git.patchAll(ctx.directory, "HEAD")).text : ""
-        const untracked = yield* Effect.forEach(
-          status.filter((item) => item.code === "??"),
-          (item) => git.patchUntracked(ctx.directory, item.file).pipe(Effect.map((patch) => patch.text)),
-        )
-        return [tracked, ...untracked].filter(Boolean).join("\n")
       }),
       apply: Effect.fn("Vcs.apply")(function* (input: ApplyInput) {
         const ctx = yield* InstanceState.context

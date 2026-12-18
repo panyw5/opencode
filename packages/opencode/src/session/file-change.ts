@@ -9,6 +9,8 @@ import * as Log from "@opencode-ai/core/util/log"
 const log = Log.create({ service: "session.file-change" })
 export const version = 1
 const contentLimit = 512 * 1024
+// Synchronous history projections must never repeat an unbounded tool diff.
+const summaryLimits = { timeout: 40, maxEditLength: 2048 }
 let lastTime = 0
 
 export type Input = {
@@ -31,6 +33,7 @@ export const Record = Schema.Struct({
   afterHash: Schema.String,
   before: Schema.optional(Schema.NullOr(Schema.String)),
   after: Schema.optional(Schema.NullOr(Schema.String)),
+  incomplete: Schema.optional(Schema.Boolean),
   additions: Schema.Number,
   deletions: Schema.Number,
   size: Schema.Number,
@@ -44,9 +47,23 @@ const hash = (content: string | null) =>
   content === null ? "absent" : createHash("sha256").update(content).digest("hex")
 
 export function counts(before: string | null, after: string | null) {
+  if (!before || !after) {
+    const lines = (text: string | null) => {
+      if (!text) return 0
+      let count = text.endsWith("\n") ? 0 : 1
+      for (const ch of text) if (ch === "\n") count++
+      return count
+    }
+    return { additions: lines(after), deletions: lines(before) }
+  }
   let additions = 0
   let deletions = 0
-  for (const change of diffLines(before ?? "", after ?? "")) {
+  const changes = diffLines(before ?? "", after ?? "", summaryLimits)
+  if (!changes) {
+    log.warn("omitting expensive history diff counts")
+    return { additions: 0, deletions: 0, incomplete: true }
+  }
+  for (const change of changes) {
     if (change.added) additions += change.count ?? 0
     if (change.removed) deletions += change.count ?? 0
   }
@@ -96,6 +113,9 @@ function relative(file: string, root: string) {
 function toDiff(record: Change, root: string): Snapshot.FileDiff {
   const file = relative(record.file, root)
   const complete = record.before !== undefined && record.after !== undefined
+  const patch = record.legacyPatch ?? (complete
+    ? createTwoFilesPatch(file, file, record.before ?? "", record.after ?? "", undefined, undefined, summaryLimits)
+    : undefined)
   return {
     file,
     additions: record.additions,
@@ -103,12 +123,8 @@ function toDiff(record: Change, root: string): Snapshot.FileDiff {
     status: record.status,
     ...(record.legacy ? {} : { size: record.size }),
     attribution: record.legacy ? "legacy" : "verified",
-    incomplete: !complete,
-    ...(record.legacyPatch !== undefined
-      ? { patch: record.legacyPatch }
-      : complete
-        ? { patch: createTwoFilesPatch(file, file, record.before ?? "", record.after ?? "") }
-        : {}),
+    incomplete: !complete || patch === undefined || record.incomplete === true,
+    ...(patch === undefined ? {} : { patch }),
   }
 }
 
@@ -164,14 +180,10 @@ export function summarize(messages: MessageV2.WithParts[], legacy = false): Snap
   return [...files.values()].flatMap(({ root, segments }) => {
     const active = segments.filter((record) => record.beforeHash !== record.afterHash)
     if (!active.length) return []
-    const diffs = active.map((record) => ({
-      ...toDiff(record, root),
-      incomplete:
-        observed.has(record.file) ||
-        record.legacy === true ||
-        record.before === undefined ||
-        record.after === undefined,
-    }))
+    const diffs = active.map((record) => {
+      const diff = toDiff(record, root)
+      return { ...diff, incomplete: diff.incomplete || observed.has(record.file) || record.legacy === true }
+    })
     if (diffs.length === 1) return diffs
     return [
       {

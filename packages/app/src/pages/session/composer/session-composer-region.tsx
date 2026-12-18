@@ -699,7 +699,7 @@ export function SessionComposerRegion(props: {
     items: { id: string; text: string }[]
     sending?: string
     edit?: { id: string; prompt: FollowupDraft["prompt"]; context: FollowupDraft["context"] }
-    onQueue: (draft: FollowupDraft) => void
+    onQueue: (draft: FollowupDraft, options?: { paused?: boolean }) => void
     onAbort: () => void
     onSend: (id: string) => void
     onEdit: (id: string) => void

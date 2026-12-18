@@ -81,6 +81,14 @@ describe("file.ripgrep", () => {
     }),
   )
 
+  it.live("file enumeration respects cancellation before spawning", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdir()
+      const result = yield* Effect.exit(collectFiles({ cwd: dir, signal: AbortSignal.abort() }))
+      expect(result._tag).toBe("Failure")
+    }),
+  )
+
   it.live("search returns empty when nothing matches", () =>
     Effect.gen(function* () {
       const dir = yield* tmpdir((dir) => write(path.join(dir, "match.ts"), "const value = 'other'\n"))
@@ -106,6 +114,37 @@ describe("file.ripgrep", () => {
       expect(result.items[0]?.path.text).toBe(path.join("src", "match.ts"))
       expect(result.items[0]?.line_number).toBe(1)
       expect(result.items[0]?.lines.text).toContain("needle")
+    }),
+  )
+
+  it.live("stops across files without waiting for a blocked writer", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdir()
+      yield* write(path.join(dir, "first.log"), "needle\n")
+      yield* write(path.join(dir, "second.log"), "needle\n".repeat(100_000))
+      const result = yield* Ripgrep.use.search({
+        cwd: dir,
+        pattern: "needle",
+        file: ["first.log", "second.log"],
+        maxMatches: 3,
+      })
+      expect(result.items).toHaveLength(3)
+      expect(result.partial).toBe(true)
+      expect(result.stopped).toBe("matches")
+      const next = yield* Ripgrep.use.search({ cwd: dir, pattern: "needle", file: ["first.log"] })
+      expect(next.items).toHaveLength(1)
+      expect(next.partial).toBe(false)
+    }),
+  )
+
+  it.live("bounds a single oversized JSON line before parsing it", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdir()
+      yield* write(path.join(dir, "huge.log"), "needle\nneedle" + "x".repeat(9 * 1024 * 1024))
+      const result = yield* Ripgrep.use.search({ cwd: dir, pattern: "needle" })
+      expect(result.stopped).toBe("bytes")
+      expect(result.partial).toBe(true)
+      expect(result.items.map((item) => item.line_number)).toEqual([1])
     }),
   )
 

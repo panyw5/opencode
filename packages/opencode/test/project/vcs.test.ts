@@ -1,7 +1,7 @@
 import { afterEach, describe, expect } from "bun:test"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { parsePatch } from "diff"
-import { Deferred, Effect, Layer } from "effect"
+import { Cause, Deferred, Effect, Exit, Layer } from "effect"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import fs from "fs/promises"
 import path from "path"
@@ -78,6 +78,26 @@ describe("Vcs", () => {
   afterEach(async () => {
     await disposeAllInstances()
   })
+
+  it.instance(
+    "rejects a raw diff when separately valid patches exceed the aggregate byte limit",
+    () =>
+      Effect.gen(function* () {
+        const { directory } = yield* TestInstance
+        const vcs = yield* init()
+        const first = path.join(directory, "first-large.txt")
+        const second = path.join(directory, "second-large.txt")
+        yield* write(first, "a".repeat(5_100_000) + "\n")
+        expect(yield* vcs.diffRaw()).toContain("first-large.txt")
+        yield* write(second, "b".repeat(5_100_000) + "\n")
+        const failure = yield* Effect.exit(vcs.diffRaw())
+        expect(Exit.isFailure(failure)).toBe(true)
+        if (Exit.isFailure(failure)) {
+          expect(Cause.pretty(failure.cause)).toContain("Raw Git diff exceeds 10000000 bytes")
+        }
+      }),
+    { git: true },
+  )
 
   it.instance(
     "branch() returns current branch name",
@@ -219,8 +239,9 @@ describe("Vcs diff", () => {
         return yield* vcs.info()
       }).pipe(provideInstance(tmp))
 
-      expect(info.worktrees).toContainEqual(expect.objectContaining({ path: tmp, branch: "main" }))
-      expect(info.worktrees).toContainEqual(expect.objectContaining({ path: dir, branch: "feature/worktree" }))
+      const worktrees = info.worktrees?.map((entry) => ({ ...entry, path: path.normalize(entry.path) }))
+      expect(worktrees).toContainEqual(expect.objectContaining({ path: tmp, branch: "main" }))
+      expect(worktrees).toContainEqual(expect.objectContaining({ path: dir, branch: "feature/worktree" }))
     }),
   )
 

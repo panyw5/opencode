@@ -963,6 +963,63 @@ describe("workspace CRUD", () => {
     { git: true },
   )
 
+  it.live("sessionWarp leaves the source active when the remote raw diff fails or exceeds its limit", () =>
+    Effect.gen(function* () {
+      const calls: string[] = []
+      let oversized = false
+      yield* HttpServer.serveEffect()(
+        Effect.gen(function* () {
+          const req = yield* HttpServerRequest.HttpServerRequest
+          const pathname = new URL(req.url, "http://localhost").pathname
+          calls.push(pathname)
+          if (pathname === "/source/sync/history") return yield* HttpServerResponse.json([])
+          if (pathname === "/source/vcs/diff/raw") {
+            return oversized
+              ? HttpServerResponse.text("a".repeat(10_000_001))
+              : HttpServerResponse.text("diff failed", { status: 500 })
+          }
+          return HttpServerResponse.text("unexpected", { status: 500 })
+        }),
+      )
+      const url = yield* serverUrl()
+      yield* provideTmpdirInstance(
+        () =>
+          Effect.gen(function* () {
+            const workspace = yield* Workspace.Service
+            const sessionSvc = yield* SessionNs.Service
+            const instance = yield* requireInstance
+            const source = workspaceInfo(instance.project.id, unique("warp-reject-source"))
+            const target = workspaceInfo(instance.project.id, unique("warp-reject-target"))
+            insertWorkspace(source)
+            insertWorkspace(target)
+            registerAdapter(instance.project.id, source.type, remoteAdapter(`${url}/source`).adapter)
+            registerAdapter(instance.project.id, target.type, remoteAdapter(`${url}/target`).adapter)
+            const session = yield* sessionSvc.create({})
+            attachSessionToWorkspace(session.id, source.id)
+            const owner = sessionSequenceOwner(session.id)
+            const warp = () =>
+              workspace.sessionWarp({ workspaceID: target.id, sessionID: session.id, copyChanges: true })
+
+            const failed = yield* warp().pipe(Effect.flip)
+            expect(failed).toBeInstanceOf(Workspace.SessionWarpHttpError)
+            expect(failed.message).toContain("HTTP 500")
+            oversized = true
+            const exceeded = yield* warp().pipe(Effect.flip)
+            expect(exceeded).toBeInstanceOf(Workspace.SessionWarpHttpError)
+            expect(exceeded.message).toContain("exceeds 10000000 bytes")
+            expect(calls).toEqual([
+              "/source/sync/history",
+              "/source/vcs/diff/raw",
+              "/source/sync/history",
+              "/source/vcs/diff/raw",
+            ])
+            expect(sessionSequenceOwner(session.id)).toBe(owner)
+          }),
+        { git: true },
+      )
+    }),
+  )
+
   it.live("sessionWarp syncs previous remote history, replays it, steals, and claims the sequence", () => {
     const calls: FetchCall[] = []
     let historySessionID: SessionID | undefined

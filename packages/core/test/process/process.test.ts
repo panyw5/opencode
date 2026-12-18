@@ -110,6 +110,46 @@ describe("AppProcess", () => {
       }),
     )
 
+    it.live(
+      "fails at the default stdout limit even when the child keeps running",
+      Effect.gen(function* () {
+        const svc = yield* AppProcess.Service
+        const error = yield* svc
+          .run(cmd("-e", "process.stdout.write(Buffer.alloc(17 * 1024 * 1024)); setInterval(() => {}, 1000)"), {
+            timeout: "5 seconds",
+          })
+          .pipe(Effect.flip)
+        expect(error.outputLimit).toBe(16 * 1024 * 1024)
+        expect(error.timedOut).toBeUndefined()
+      }),
+      10_000,
+    )
+
+    it.live(
+      "bounds stderr by default and reports a flagged diagnostic prefix",
+      Effect.gen(function* () {
+        const svc = yield* AppProcess.Service
+        const result = yield* svc.run(cmd("-e", "process.stderr.write(Buffer.alloc(512 * 1024, 65))"))
+        expect(result.stderr.length).toBe(256 * 1024)
+        expect(result.stderrTruncated).toBe(true)
+        expect(result.exitCode).toBe(0)
+      }),
+    )
+
+    it.live(
+      "returns a timeout even when the child refuses graceful shutdown",
+      Effect.gen(function* () {
+        const svc = yield* AppProcess.Service
+        const error = yield* svc
+          .run(cmd("-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"), {
+            timeout: "500 millis",
+          })
+          .pipe(Effect.flip)
+        expect(error.timedOut).toBe(true)
+      }),
+      10_000,
+    )
+
     it.effect(
       "result includes command description",
       Effect.gen(function* () {
@@ -217,6 +257,17 @@ describe("AppProcess", () => {
   })
 
   describe("runStream", () => {
+    it.live(
+      "rejects an unterminated line past its byte limit",
+      Effect.gen(function* () {
+        const svc = yield* AppProcess.Service
+        const error = yield* svc
+          .runStream(cmd("-e", "process.stdout.write('0123456789')"), { maxLineBytes: 5 })
+          .pipe(Stream.runCollect, Effect.flip)
+        expect(error.outputLimit).toBe(5)
+      }),
+    )
+
     it.live(
       "emits lines incrementally and ends cleanly on exit 0",
       Effect.gen(function* () {

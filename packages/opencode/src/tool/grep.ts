@@ -10,6 +10,7 @@ import * as Tool from "./tool"
 import { Reference } from "@/reference/reference"
 
 const MAX_LINE_LENGTH = 2000
+const limit = 100
 
 export const Parameters = Schema.Struct({
   pattern: Schema.String.annotate({ description: "The regex pattern to search for in file contents" }),
@@ -72,12 +73,14 @@ export const GrepTool = Tool.define(
 
           const result = yield* rg.search({
             cwd,
+            newestFirst: true,
+            maxMatches: limit + 1,
             pattern: params.pattern,
             glob: params.include ? [params.include] : undefined,
             file,
             signal: ctx.abort,
           })
-          if (result.items.length === 0) return empty
+          if (result.items.length === 0 && !result.stopped) return empty
 
           const rows = result.items.map((item) => ({
             path: AppFileSystem.resolve(
@@ -111,13 +114,16 @@ export const GrepTool = Tool.define(
 
           matches.sort((a, b) => b.mtime - a.mtime)
 
-          const limit = 100
-          const truncated = matches.length > limit
+          const truncated = !!result.stopped || matches.length > limit
           const final = truncated ? matches.slice(0, limit) : matches
-          if (final.length === 0) return empty
+          if (final.length === 0 && !result.stopped) return empty
 
           const total = matches.length
-          const output = [`Found ${total} matches${truncated ? ` (showing first ${limit})` : ""}`]
+          const output = [
+            result.stopped
+              ? `Found at least ${total} matches (showing ${final.length}, total unknown)`
+              : `Found ${total} matches${truncated ? ` (showing first ${limit})` : ""}`,
+          ]
 
           let current = ""
           for (const match of final) {
@@ -131,14 +137,16 @@ export const GrepTool = Tool.define(
             output.push(`  Line ${match.line}: ${text}`)
           }
 
-          if (truncated) {
+          if (result.stopped) {
+            output.push("", "(Results truncated. Consider using a more specific path or pattern.)")
+          } else if (truncated) {
             output.push("")
             output.push(
               `(Results truncated: showing ${limit} of ${total} matches (${total - limit} hidden). Consider using a more specific path or pattern.)`,
             )
           }
 
-          if (result.partial) {
+          if (result.partial && !result.stopped) {
             output.push("")
             output.push("(Some paths were inaccessible and skipped)")
           }

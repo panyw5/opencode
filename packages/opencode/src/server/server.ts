@@ -232,8 +232,26 @@ function forceClose(state: ListenerState) {
   return Effect.all([state.http.closeAll, state.websockets.closeAll], { concurrency: "unbounded", discard: true })
 }
 
-function serverLayer(opts: { port: number; hostname: string }) {
+// NodeHttpServer binds the port before its serve layer attaches a handler.
+// A reconnect already queued in the OS can otherwise consume a browser
+// connection indefinitely, even after the new sidecar reports ready.
+export function createListenerServer() {
   const server = createServer()
+  let warned = false
+  server.on("request", (_request, response) => {
+    if (server.listenerCount("request") > 1) return
+    if (!warned) {
+      warned = true
+      log.warn("closing early HTTP request while routes are unavailable")
+    }
+    response.writeHead(503, { Connection: "close", "Retry-After": "1" })
+    response.end()
+  })
+  return server
+}
+
+function serverLayer(opts: { port: number; hostname: string }) {
+  const server = createListenerServer()
   const serverRef = { closeStarted: false, forceStop: false }
   const close = server.close.bind(server)
   // Keep shutdown owned by NodeHttpServer, but honor listener.stop(true) by

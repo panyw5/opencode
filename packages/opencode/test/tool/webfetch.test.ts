@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Effect, Layer } from "effect"
+import { Cause, Effect, Exit, Layer } from "effect"
 import { FetchHttpClient } from "effect/unstable/http"
 import { Agent } from "../../src/agent/agent"
 import { Truncate } from "@/tool/truncate"
@@ -38,6 +38,48 @@ const exec = Effect.fn("WebFetchToolTest.exec")(function* (args: Tool.InferParam
 })
 
 describe("tool.webfetch", () => {
+  it.instance("rejects an oversized streaming body without content-length", () =>
+    withFetch(
+      () => {
+        let sent = 0
+        const chunk = new Uint8Array(64 * 1024).fill(120)
+        return new Response(
+          new ReadableStream({
+            pull(controller) {
+              if (sent++ === 100) controller.close()
+              else controller.enqueue(chunk)
+            },
+          }),
+        )
+      },
+      (url) =>
+        Effect.gen(function* () {
+          const exit = yield* exec({ url: url.toString(), format: "text" }).pipe(Effect.exit)
+          expect(Exit.isFailure(exit)).toBe(true)
+          if (Exit.isFailure(exit)) expect(Cause.pretty(exit.cause)).toContain("exceeds 5 MB limit")
+        }),
+    ),
+  )
+
+  it.instance("extends the timeout through the response body", () =>
+    withFetch(
+      () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new Uint8Array([120]))
+            },
+          }),
+        ),
+      (url) =>
+        Effect.gen(function* () {
+          const exit = yield* exec({ url: url.toString(), format: "text", timeout: 0.25 }).pipe(Effect.exit)
+          expect(Exit.isFailure(exit)).toBe(true)
+          if (Exit.isFailure(exit)) expect(Cause.pretty(exit.cause)).toContain("Request timed out")
+        }),
+    ),
+  )
+
   it.instance("exposes valid JSON as structured data without changing textual output", () =>
     withFetch(
       () => Response.json({ rows: [{ id: 1, status: "failed" }] }),

@@ -1,6 +1,13 @@
 import { Context, Effect, FiberMap, Iterable, Layer, Schema, Stream } from "effect"
 import { serviceUse } from "@/effect/service-use"
-import { FetchHttpClient, HttpBody, HttpClient, HttpClientError, HttpClientRequest } from "effect/unstable/http"
+import {
+  FetchHttpClient,
+  HttpBody,
+  HttpClient,
+  HttpClientError,
+  HttpClientRequest,
+  HttpClientResponse,
+} from "effect/unstable/http"
 import { Database } from "@/storage/db"
 import { asc } from "drizzle-orm"
 import { eq } from "drizzle-orm"
@@ -81,6 +88,31 @@ const db = <T>(fn: (d: Parameters<typeof Database.use>[0] extends (trx: infer D)
   Effect.sync(() => Database.use(fn))
 
 const log = Log.create({ service: "workspace-sync" })
+
+const readTransferResponse = Effect.fnUntraced(function* (
+  response: HttpClientResponse.HttpClientResponse,
+  maxBytes: number,
+) {
+  let bytes = 0
+  let buffer = Buffer.alloc(0)
+  yield* response.stream.pipe(
+    Stream.runForEach((chunk) =>
+      Effect.suspend(() => {
+        const end = bytes + chunk.length
+        if (end > maxBytes) return Effect.fail(new RangeError(`Workspace response exceeds ${maxBytes} bytes`))
+        if (end > buffer.length) {
+          const next = Buffer.allocUnsafe(Math.min(maxBytes, Math.max(end, buffer.length * 2, 4096)))
+          buffer.copy(next, 0, 0, bytes)
+          buffer = next
+        }
+        buffer.set(chunk, bytes)
+        bytes = end
+        return Effect.void
+      }),
+    ),
+  )
+  return buffer.toString("utf8", 0, bytes)
+})
 
 export const CreateInput = Schema.Struct({
   id: Schema.optional(WorkspaceID),
@@ -273,21 +305,26 @@ export const layer = Layer.effect(
       )
     })
 
-    const runInWorkspace = <A, E, R>(input: {
+    const runInWorkspace = <A, E, R, DecodeError>(input: {
       workspaceID?: WorkspaceID
+      sessionID: SessionID
       local: () => Effect.Effect<A, E, R>
       remote: (input: {
         workspace: Info
         target: Extract<Target, { type: "remote" }>
       }) => HttpClientRequest.HttpClientRequest
-      fallback: A
-      response?: "json" | "text"
+      decode: (response: HttpClientResponse.HttpClientResponse) => Effect.Effect<A, DecodeError>
     }) =>
       Effect.gen(function* () {
         if (!input.workspaceID) return yield* input.local()
 
         const workspace = yield* get(input.workspaceID)
-        if (!workspace) return input.fallback
+        if (!workspace) {
+          return yield* new WorkspaceNotFoundError({
+            message: `Workspace not found: ${input.workspaceID}`,
+            workspaceID: input.workspaceID,
+          })
+        }
 
         const target = yield* WorkspaceAdapterRuntime.target(workspace)
 
@@ -296,39 +333,37 @@ export const layer = Layer.effect(
           return yield* store.provide({ directory: target.directory }, input.local())
         }
 
-        const response = yield* http.execute(input.remote({ workspace, target })).pipe(
-          Effect.catch((error) =>
-            Effect.sync(() => {
-              log.warn("workspace target request failed", {
-                workspaceID: workspace.id,
-                error: errorData(error),
-              })
-            }),
-          ),
-        )
-        if (!response) return input.fallback
-        if (response.status < 200 || response.status >= 300) {
-          const body = yield* response.text.pipe(Effect.catch(() => Effect.succeed("")))
-          log.warn("workspace target request failed", {
+        const transferError = (message: string, status: number) => {
+          log.warn("workspace patch transfer failed", { workspaceID: workspace.id, status, message })
+          return new SessionWarpHttpError({
+            message,
             workspaceID: workspace.id,
-            status: response.status,
-            body,
+            sessionID: input.sessionID,
+            status,
+            body: "",
           })
-          return input.fallback
         }
-
-        const body = input.response === "text" ? response.text : response.json
-        return yield* body.pipe(
-          Effect.map((result) => result as A),
-          Effect.catch((error) =>
-            Effect.sync(() => {
-              log.warn("workspace target response decode failed", {
-                workspaceID: workspace.id,
-                error: errorData(error),
-              })
-              return input.fallback
-            }),
-          ),
+        return yield* Effect.gen(function* () {
+          const response = yield* HttpClient.withScope(http).execute(input.remote({ workspace, target }))
+          if (response.status < 200 || response.status >= 300) {
+            return yield* transferError(`Workspace patch request failed with HTTP ${response.status}`, response.status)
+          }
+          return yield* input
+            .decode(response)
+            .pipe(
+              Effect.mapError((error) =>
+                transferError(
+                  error instanceof RangeError ? error.message : "Could not read workspace patch response",
+                  502,
+                ),
+              ),
+            )
+        }).pipe(
+          Effect.scoped,
+          Effect.timeoutOrElse({
+            duration: "60 seconds",
+            orElse: () => Effect.fail(transferError("Workspace patch request timed out", 504)),
+          }),
         )
       })
 
@@ -660,44 +695,51 @@ export const layer = Layer.effect(
           })
         }
 
-        if (current?.workspaceID) {
-          const previous = yield* get(current.workspaceID)
-          if (previous) {
-            const target = yield* WorkspaceAdapterRuntime.target(previous)
-
-            if (target.type === "remote") {
-              yield* syncHistory(previous, target.url, target.headers).pipe(
-                Effect.catch((error) =>
-                  Effect.sync(() => {
-                    log.warn("session warp final source sync failed", {
-                      workspaceID: previous.id,
-                      sessionID: input.sessionID,
-                      error: errorData(error),
-                    })
-                  }),
-                ),
-              )
-            } else {
-              yield* prompt.cancel(input.sessionID)
-            }
-
-            // "claim" this session so any future events coming from
-            // the old workspace are ignored
-            yield* sync.claim(input.sessionID, input.workspaceID ?? previous.projectID)
+        const previous = current?.workspaceID ? yield* get(current.workspaceID) : undefined
+        if (previous) {
+          const target = yield* WorkspaceAdapterRuntime.target(previous)
+          if (target.type === "remote") {
+            yield* syncHistory(previous, target.url, target.headers).pipe(
+              Effect.catch((error) =>
+                Effect.sync(() => {
+                  log.warn("session warp final source sync failed", {
+                    workspaceID: previous.id,
+                    sessionID: input.sessionID,
+                    error: errorData(error),
+                  })
+                }),
+              ),
+            )
+          } else {
+            yield* prompt.cancel(input.sessionID)
           }
         }
 
+        const sourceID = current?.workspaceID
         const sourcePatch =
-          input.copyChanges && current?.workspaceID
+          input.copyChanges && sourceID
             ? yield* runInWorkspace({
-                workspaceID: current?.workspaceID ?? undefined,
-                local: () => vcs.diffRaw(),
+                workspaceID: sourceID,
+                sessionID: input.sessionID,
+                local: () =>
+                  vcs.diffRaw().pipe(
+                    Effect.catchDefect((cause) =>
+                      Effect.fail(
+                        new SessionWarpHttpError({
+                          message: cause instanceof Error ? cause.message : "Could not generate workspace patch",
+                          workspaceID: sourceID,
+                          sessionID: input.sessionID,
+                          status: 500,
+                          body: "",
+                        }),
+                      ),
+                    ),
+                  ),
                 remote: ({ target }) =>
                   HttpClientRequest.get(route(target.url, "/vcs/diff/raw"), {
                     headers: new Headers(target.headers),
                   }),
-                fallback: "",
-                response: "text",
+                decode: (response) => readTransferResponse(response, Vcs.MAX_RAW_DIFF_BYTES),
               }).pipe(Effect.provide(InstanceStore.defaultLayer.pipe(Layer.provide(InstanceBootstrap.defaultLayer))))
             : ""
 
@@ -707,14 +749,27 @@ export const layer = Layer.effect(
           // the session.
           yield* runInWorkspace({
             workspaceID: input.workspaceID ?? undefined,
+            sessionID: input.sessionID,
             local: () => vcs.apply({ patch: sourcePatch }),
             remote: ({ target }) =>
               HttpClientRequest.post(route(target.url, "/vcs/apply"), {
                 headers: new Headers(target.headers),
                 body: HttpBody.jsonUnsafe({ patch: sourcePatch }),
               }),
-            fallback: { applied: false },
+            decode: (response) =>
+              readTransferResponse(response, 64 * 1024).pipe(
+                Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Vcs.ApplyResult))),
+                Effect.filterOrFail(
+                  (result) => result.applied,
+                  () => new Error("Destination workspace rejected the patch"),
+                ),
+              ),
           }).pipe(Effect.provide(InstanceStore.defaultLayer.pipe(Layer.provide(InstanceBootstrap.defaultLayer))))
+        }
+
+        if (previous) {
+          // Claim after the patch transfer succeeds so a failed copy leaves the source active.
+          yield* sync.claim(input.sessionID, input.workspaceID ?? previous.projectID)
         }
 
         if (input.workspaceID === null) {

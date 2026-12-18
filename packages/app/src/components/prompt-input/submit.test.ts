@@ -4,6 +4,7 @@ import { pendingProjectTaskMount, setPendingProjectTaskMount } from "@/component
 import type { ContextItem, Prompt } from "@/context/prompt"
 import { pendingSessionKey, pendingSessionSubmissions } from "./pending-session"
 import { working } from "@opencode-ai/ui/session-activity"
+import { LocalBackendUnavailableError } from "@/services/transport"
 
 let createPromptSubmit: typeof import("./submit").createPromptSubmit
 let sendFollowupDraft: typeof import("./submit").sendFollowupDraft
@@ -81,6 +82,8 @@ let abortGate: Promise<void> | undefined
 let onPrompt: (() => void) | undefined
 let onAbort: (() => void) | undefined
 let onNavigate: (() => void) | undefined
+let promptDirty = false
+let statusRefreshed: ((directory: string, reason: string) => void) | undefined
 let discardProvisional: (id: string, directory: string) => boolean = () => false
 
 const promptValue: Prompt = [{ type: "text", content: "ls", start: 0, end: 2 }]
@@ -215,6 +218,7 @@ beforeAll(async () => {
   mock.module("@/context/prompt", () => ({
     usePrompt: () => ({
       current: () => promptValue,
+      dirty: () => promptDirty,
       reset: (scope?: { dir: string; id?: string }) => promptResetScopes.push(scope),
       set: (prompt: Prompt, cursor?: number, scope?: { dir: string; id?: string }) =>
         promptSets.push({ prompt, cursor, scope }),
@@ -330,6 +334,7 @@ beforeAll(async () => {
         history,
         status: {
           set: () => undefined,
+          refresh: async (directory: string, reason: string) => statusRefreshed?.(directory, reason),
         },
         todo: {
           set: () => undefined,
@@ -425,6 +430,8 @@ beforeEach(() => {
   worktreeCreations.length = 0
   taskMounts.length = 0
   onNavigate = undefined
+  promptDirty = false
+  statusRefreshed = undefined
   discardProvisional = () => false
   localModel = { id: "model", provider: { id: "provider" } }
   localAgent = { name: "agent" }
@@ -1218,6 +1225,49 @@ describe("prompt submit intervene", () => {
     onQueue: () => undefined,
     onSubmit: () => undefined,
     ...overrides,
+  })
+
+  test("keeps an interrupted send paused when a newer draft owns the composer", async () => {
+    params = { dir: current, id: "session-9" }
+    const request = Promise.withResolvers<void>()
+    const sent = Promise.withResolvers<void>()
+    const queued = Promise.withResolvers<unknown>()
+    promptGate = request.promise
+    onPrompt = sent.resolve
+    const submit = createPromptSubmit(baseInput({
+      shouldQueue: () => false,
+      onQueue: (draft, options) => queued.resolve({ draft, options }),
+    }))
+    await submit.handleSubmit({ preventDefault() {} } as Event)
+    await sent.promise
+    promptDirty = true
+    request.reject(new LocalBackendUnavailableError("Restarting"))
+
+    expect(await queued.promise).toMatchObject({
+      draft: { sessionID: "session-9", prompt: [{ type: "text", content: "ls" }] },
+      options: { paused: true },
+    })
+    expect(promptSets).toHaveLength(0)
+    expect(sentPrompts).toHaveLength(1)
+  })
+
+  test("confirms a persisted interrupted send and refreshes status after releasing pending state", async () => {
+    params = { dir: current, id: "session-9" }
+    const request = Promise.withResolvers<void>()
+    const sent = Promise.withResolvers<void>()
+    const refreshed = Promise.withResolvers<[string, string]>()
+    promptGate = request.promise
+    onPrompt = sent.resolve
+    statusRefreshed = (...args) => refreshed.resolve(args)
+    const submit = createPromptSubmit(baseInput({ shouldQueue: () => false }))
+    await submit.handleSubmit({ preventDefault() {} } as Event)
+    await sent.promise
+    messagePages[current] = [{ info: { id: sentMessageIDs[0] } }]
+    request.reject(new LocalBackendUnavailableError("Restarting"))
+
+    expect(await refreshed.promise).toEqual([current, "server-connected"])
+    expect(promptSets).toHaveLength(0)
+    expect(sentPrompts).toHaveLength(1)
   })
 
   const reference = {

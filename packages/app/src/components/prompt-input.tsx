@@ -154,7 +154,7 @@ interface PromptInputProps {
   edit?: { id: string; prompt: Prompt; context: FollowupDraft["context"] }
   onEditLoaded?: () => void
   shouldQueue?: () => boolean
-  onQueue?: (draft: FollowupDraft) => void
+  onQueue?: (draft: FollowupDraft, options?: { paused?: boolean }) => void
   onAbort?: () => void | Promise<void>
   transformPromptText?: (text: string) => string
   onUserMessageCreated?: (messageID: string) => void

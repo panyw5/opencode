@@ -2,6 +2,7 @@ import type { DesktopMenuAction } from "@opencode-ai/app/desktop-menu"
 import type { RemoteAccessApi } from "@opencode-ai/app/remote/types"
 
 export type InitStep = { phase: "server_waiting" } | { phase: "sqlite_waiting" } | { phase: "done" }
+export type LocalBackendState = "restarting" | "ready" | "failed"
 
 export type ServerReadyData = {
   url: string
@@ -339,6 +340,8 @@ export type ElectronAPI = {
   browser: BrowserAPI
   installCli: () => Promise<string>
   reloadBackend: () => Promise<void>
+  getLocalBackendState: () => Promise<LocalBackendState>
+  onLocalBackendState: (listener: (state: LocalBackendState) => void) => () => void
   onSystemWake: (listener: () => void) => () => void
   awaitInitialization: (onStep: (step: InitStep) => void) => Promise<ServerReadyData>
   getWindowConfig: () => Promise<WindowConfig>
