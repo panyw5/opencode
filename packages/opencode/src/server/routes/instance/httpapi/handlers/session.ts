@@ -363,11 +363,12 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         if (!status.execution) continue
         view.set(sessionID, { ...status, execution: undefined })
       }
-      for (const { sessionID, ownerID, kind, status } of RunOwner.runningStatusIn(
+      for (const owner of RunOwner.runningStatusIn(
         yield* InstanceState.context,
         yield* InstanceState.workspaceID,
       )) {
-        if (kind === "recovery") continue
+        const { sessionID, ownerID, kind, status } = owner
+        if (kind === "recovery" || RunOwner.confirmedDead(owner)) continue
         const local = view.get(sessionID)
         if (status) {
           view.set(

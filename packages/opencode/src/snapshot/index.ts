@@ -51,6 +51,10 @@ const log = Log.create({ service: "snapshot" })
 const patchGeneration = Semaphore.makeUnsafe(1)
 const prune = "7.days"
 const limit = 2 * 1024 * 1024
+const maxGitOutputBytes = 8 * 1024 * 1024
+const maxPatchBytes = 10_000_000
+const maxTreeOutputBytes = 512 * 1024
+const gitTimeout = Duration.seconds(30)
 const core = ["-c", "core.longpaths=true", "-c", "core.symlinks=true"]
 const cfg = ["-c", "core.autocrlf=false", ...core]
 const quote = [...cfg, "-c", "core.quotepath=false"]
@@ -110,6 +114,7 @@ interface GitResult {
   readonly code: ChildProcessSpawner.ExitCode
   readonly text: string
   readonly stderr: string
+  readonly outputLimited?: boolean
 }
 
 class CaptureError extends Schema.TaggedErrorClass<CaptureError>()("SnapshotCaptureError", {
@@ -168,7 +173,7 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
           const patchCacheMaxEntries = 128
           const patchCacheMaxBytes = 4 * 1024 * 1024
           const patchKey = (file: string, status: string, before: string, after: string) =>
-            `${file}\0${status}\0${Hash.fast(before)}\0${Hash.fast(after)}\0git-full-v1`
+            `${file}\0${status}\0${before}\0${after}\0git-full-v2`
           const rememberPatch = (key: string, patch: string) => {
             const bytes = Buffer.byteLength(patch)
             if (bytes > patchCacheMaxBytes) return
@@ -210,10 +215,16 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
           const git = Effect.fnUntraced(
             function* (
               cmd: string[],
-              opts?: { cwd?: string; env?: Record<string, string>; stdin?: string; timeout?: Duration.Input },
-            ) {
+              opts?: {
+                cwd?: string
+                env?: Record<string, string>
+                stdin?: string
+                timeout?: Duration.Input
+                maxOutputBytes?: number
+              },
+            ): Effect.fn.Return<GitResult, AppProcess.AppProcessError> {
               const result = yield* appProcess.run(
-                ChildProcess.make("git", cmd, {
+                ChildProcess.make("git", ["--no-pager", ...cmd], {
                   cwd: opts?.cwd,
                   env: {
                     ...opts?.env,
@@ -223,7 +234,12 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
                   },
                   extendEnv: true,
                 }),
-                { stdin: opts?.stdin, timeout: opts?.timeout },
+                {
+                  stdin: opts?.stdin,
+                  timeout: opts?.timeout ?? gitTimeout,
+                  maxOutputBytes: opts?.maxOutputBytes ?? maxGitOutputBytes,
+                  onOutputLimit: "fail",
+                },
               )
               return {
                 code: ChildProcessSpawner.ExitCode(result.exitCode),
@@ -232,10 +248,22 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
               } satisfies GitResult
             },
             Effect.catch((err) =>
-              Effect.succeed({
-                code: ChildProcessSpawner.ExitCode(1),
-                text: "",
-                stderr: err instanceof Error ? err.message : String(err),
+              Effect.sync(() => {
+                log.warn("snapshot git subprocess failed", {
+                  timeout: err.timedOut,
+                  maxOutputBytes: err.outputLimit,
+                })
+                return {
+                  code: ChildProcessSpawner.ExitCode(1),
+                  text: "",
+                  stderr:
+                    err.outputLimit !== undefined
+                      ? `Git output exceeded ${err.outputLimit} bytes`
+                      : err.timedOut
+                        ? "Git command timed out"
+                        : "Git could not start or finish",
+                  outputLimited: err.outputLimit !== undefined,
+                } satisfies GitResult
               }),
             ),
           )
@@ -463,7 +491,10 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
             return yield* locked(
               Effect.gen(function* () {
                 if (!(yield* exists(state.gitdir))) return
-                const result = yield* git(args(["gc", `--prune=${prune}`]), { cwd: state.directory })
+                const result = yield* git(args(["gc", `--prune=${prune}`]), {
+                  cwd: state.directory,
+                  timeout: Duration.minutes(2),
+                })
                 if (result.code !== 0) {
                   log.warn("cleanup failed", {
                     exitCode: result.code,
@@ -696,9 +727,10 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
             return yield* locked(
               Effect.gen(function* () {
                 yield* add()
-                const result = yield* git([...quote, ...args(["diff", "--cached", "--no-ext-diff", hash, "--", "."])], {
-                  cwd: state.worktree,
-                })
+                const result = yield* git(
+                  [...quote, ...args(["diff", "--cached", "--no-ext-diff", "--no-textconv", hash, "--", "."])],
+                  { cwd: state.worktree, maxOutputBytes: maxPatchBytes },
+                )
                 if (result.code !== 0) {
                   log.warn("failed to get diff", {
                     hash,
@@ -726,162 +758,86 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
                   deletions: number
                 }
 
-                type Ref = {
-                  file: string
-                  side: "before" | "after"
-                  ref: string
-                }
+                type Blob = { identity: string; size?: number }
 
-                const show = Effect.fnUntraced(function* (row: Row) {
-                  if (row.binary) return ["", ""]
-                  if (row.status === "added") {
-                    const result = yield* git([...cfg, ...args(["show", `${to}:${row.file}`])], {
-                      timeout: Duration.seconds(30),
-                    })
-                    return ["", yield* requiredText("show", result)]
-                  }
-                  if (row.status === "deleted") {
-                    const result = yield* git([...cfg, ...args(["show", `${from}:${row.file}`])], {
-                      timeout: Duration.seconds(30),
-                    })
-                    return [yield* requiredText("show", result), ""]
-                  }
-                  const results = yield* Effect.all(
+                const load = Effect.fnUntraced(function* (tree: string, paths: string[]) {
+                  const blobs = new Map<string, Blob>()
+                  if (!paths.length) return blobs
+                  // Keep blob contents inside Git. The patch cache and size check
+                  // only need the object ID, mode and byte count.
+                  const entries = yield* git(
                     [
-                      git([...cfg, ...args(["show", `${from}:${row.file}`])], { timeout: Duration.seconds(30) }),
-                      git([...cfg, ...args(["show", `${to}:${row.file}`])], { timeout: Duration.seconds(30) }),
+                      ...cfg,
+                      ...args(["--literal-pathspecs", "ls-tree", "-l", "-z", "--full-tree", tree, "--", ...paths]),
                     ],
-                    { concurrency: 2 },
+                    { cwd: state.directory, maxOutputBytes: maxTreeOutputBytes },
                   )
-                  return [yield* requiredText("show", results[0]), yield* requiredText("show", results[1])]
+                  const output = yield* requiredText("ls-tree", entries)
+                  const requested = new Set(paths)
+                  for (const entry of output.split("\0")) {
+                    const header = /^([0-7]+) (blob|commit) ([0-9a-f]+) +(\d+|-)\t/.exec(entry)
+                    if (!header) continue
+                    const file = entry.slice(header[0].length)
+                    if (!requested.has(file)) continue
+                    const size = header[4] === "-" ? undefined : Number(header[4])
+                    blobs.set(file, { identity: header[1] + ":" + header[3], size })
+                  }
+                  if (blobs.size !== requested.size) {
+                    log.warn("snapshot diff is missing tree entries", { requested: requested.size, found: blobs.size })
+                    return yield* Effect.die(new Error("snapshot diff is missing tree entries"))
+                  }
+                  return blobs
                 })
 
-                const load = Effect.fnUntraced(
-                  function* (rows: Row[]) {
-                    const refs = rows.flatMap((row) => {
-                      if (row.binary) return []
-                      if (row.status === "added")
-                        return [{ file: row.file, side: "after", ref: `${to}:${row.file}` } satisfies Ref]
-                      if (row.status === "deleted") {
-                        return [{ file: row.file, side: "before", ref: `${from}:${row.file}` } satisfies Ref]
-                      }
-                      return [
-                        { file: row.file, side: "before", ref: `${from}:${row.file}` } satisfies Ref,
-                        { file: row.file, side: "after", ref: `${to}:${row.file}` } satisfies Ref,
-                      ]
-                    })
-                    if (!refs.length) return new Map<string, { before: string; after: string }>()
-
-                    const batch = yield* appProcess.run(
-                      ChildProcess.make("git", [...cfg, ...args(["cat-file", "--batch"])], {
-                        cwd: state.directory,
-                        extendEnv: true,
-                      }),
-                      { stdin: refs.map((item) => item.ref).join("\n") + "\n", timeout: Duration.seconds(30) },
-                    )
-                    if (batch.exitCode !== 0) {
-                      log.info("git cat-file --batch failed during snapshot diff, falling back to per-file git show", {
-                        stderr: batch.stderr.toString("utf8"),
-                        refs: refs.length,
-                      })
-                      return
-                    }
-                    const out = batch.stdout
-
-                    const fail = (msg: string, extra?: Record<string, string>) => {
-                      log.info(msg, { ...extra, refs: refs.length })
-                      return undefined
-                    }
-
-                    const map = new Map<string, { before: string; after: string }>()
-                    const dec = new TextDecoder()
-                    let i = 0
-                    for (const ref of refs) {
-                      let end = i
-                      while (end < out.length && out[end] !== 10) end += 1
-                      if (end >= out.length) {
-                        return fail(
-                          "git cat-file --batch returned a truncated header during snapshot diff, falling back to per-file git show",
-                        )
-                      }
-
-                      const head = dec.decode(out.slice(i, end))
-                      i = end + 1
-                      const hit = map.get(ref.file) ?? { before: "", after: "" }
-                      if (head.endsWith(" missing")) {
-                        return fail("git cat-file --batch returned a missing snapshot blob during snapshot diff")
-                      }
-
-                      const match = head.match(/^[0-9a-f]+ blob (\d+)$/)
-                      if (!match) {
-                        return fail(
-                          "git cat-file --batch returned an unexpected header during snapshot diff, falling back to per-file git show",
-                          { head },
-                        )
-                      }
-
-                      const size = Number(match[1])
-                      if (!Number.isInteger(size) || size < 0 || i + size >= out.length || out[i + size] !== 10) {
-                        return fail(
-                          "git cat-file --batch returned truncated content during snapshot diff, falling back to per-file git show",
-                          { head },
-                        )
-                      }
-
-                      const text = dec.decode(out.slice(i, i + size))
-                      if (ref.side === "before") hit.before = text
-                      if (ref.side === "after") hit.after = text
-                      map.set(ref.file, hit)
-                      i += size + 1
-                    }
-
-                    if (i !== out.length) {
-                      return fail(
-                        "git cat-file --batch returned trailing data during snapshot diff, falling back to per-file git show",
-                      )
-                    }
-
-                    return map
-                  },
-                  Effect.scoped,
-                  Effect.catch(() =>
-                    Effect.succeed<Map<string, { before: string; after: string }> | undefined>(undefined),
-                  ),
-                )
-
                 const result: FileDiff[] = []
+                let patchBytes = 0
+                let patchBudgetExhausted = false
                 const status = new Map<string, "added" | "deleted" | "modified">()
 
                 const statuses = yield* git(
-                  [...quote, ...args(["diff", "--no-ext-diff", "--name-status", "--no-renames", from, to, "--", "."])],
-                  { cwd: state.directory, timeout: Duration.seconds(30) },
+                  [
+                    ...quote,
+                    ...args(["diff", "--no-ext-diff", "--name-status", "--no-renames", "-z", from, to, "--", "."]),
+                  ],
+                  { cwd: state.directory },
                 )
-                yield* requiredText("name-status", statuses)
+                const statusFields = (yield* requiredText("name-status", statuses)).split("\0")
 
-                for (const line of statuses.text.trim().split("\n")) {
-                  if (!line) continue
-                  const [code, rawFile] = line.split("\t")
-                  const file = rawFile ? unquotePath(rawFile) : undefined
+                for (let i = 0; i + 1 < statusFields.length; i += 2) {
+                  const [code, file] = [statusFields[i], statusFields[i + 1]]
                   if (!code || !file) continue
                   status.set(file, code.startsWith("A") ? "added" : code.startsWith("D") ? "deleted" : "modified")
                 }
 
                 const numstat = yield* git(
-                  [...quote, ...args(["diff", "--no-ext-diff", "--no-renames", "--numstat", from, to, "--", "."])],
-                  {
-                    cwd: state.directory,
-                    timeout: Duration.seconds(30),
-                  },
+                  [
+                    ...quote,
+                    ...args([
+                      "diff",
+                      "--no-ext-diff",
+                      "--no-textconv",
+                      "--no-renames",
+                      "--numstat",
+                      "-z",
+                      from,
+                      to,
+                      "--",
+                      ".",
+                    ]),
+                  ],
+                  { cwd: state.directory },
                 )
-                yield* requiredText("numstat", numstat)
 
-                const rows = numstat.text
-                  .trim()
-                  .split("\n")
+                let rows = (yield* requiredText("numstat", numstat))
+                  .split("\0")
                   .filter(Boolean)
                   .flatMap((line) => {
-                    const [adds, dels, rawFile] = line.split("\t")
-                    const file = rawFile ? unquotePath(rawFile) : undefined
+                    const addEnd = line.indexOf("\t")
+                    const delEnd = line.indexOf("\t", addEnd + 1)
+                    if (addEnd === -1 || delEnd === -1) return []
+                    const adds = line.slice(0, addEnd)
+                    const dels = line.slice(addEnd + 1, delEnd)
+                    const file = line.slice(delEnd + 1)
                     if (!file) return []
                     const binary = adds === "-" && dels === "-"
                     const additions = binary ? 0 : parseInt(adds)
@@ -899,16 +855,10 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
 
                 // Hide ignored-file removals from the user-facing diff output.
                 const ignored = yield* ignore(rows.map((r) => r.file))
-                if (ignored.size > 0) {
-                  const filtered = rows.filter((r) => !ignored.has(r.file))
-                  rows.length = 0
-                  rows.push(...filtered)
-                }
+                if (ignored.size > 0) rows = rows.filter((r) => !ignored.has(r.file))
                 if (files) {
                   const owned = new Set([...files].map((file) => path.resolve(file)))
-                  for (let i = rows.length - 1; i >= 0; i--) {
-                    if (!owned.has(path.resolve(state.worktree, rows[i]!.file))) rows.splice(i, 1)
-                  }
+                  rows = rows.filter((row) => owned.has(path.resolve(state.worktree, row.file)))
                 }
 
                 const step = 100
@@ -940,26 +890,28 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
                     })
                     return false
                   })
-                  const text = work.length ? yield* load(work) : new Map<string, { before: string; after: string }>()
-                  const contents = new Map(text ?? [])
-                  if (!text && work.length) {
-                    for (const row of work) {
-                      if (row.binary) continue
-                      const [before, after] = yield* show(row)
-                      contents.set(row.file, { before, after })
-                    }
-                    log.info("snapshot diff content batch fallback", { from, to, files: work.length })
-                  }
+                  const [before, after] = yield* Effect.all(
+                    [
+                      load(
+                        from,
+                        work.filter((row) => !row.binary && row.status !== "added").map((row) => row.file),
+                      ),
+                      load(
+                        to,
+                        work.filter((row) => !row.binary && row.status !== "deleted").map((row) => row.file),
+                      ),
+                    ],
+                    { concurrency: 2 },
+                  )
                   const patches = new Map<string, string>()
                   const cacheKeys = new Map<string, string>()
                   let cacheHits = 0
                   const patchRows = work.filter((row) => {
                     if (row.binary) return false
-                    const hit = contents.get(row.file)
-                    if (!hit) return false
-                    if (Buffer.byteLength(hit.before) > limit || Buffer.byteLength(hit.after) > limit) return false
-                    if (row.status === "modified" && hit.before === hit.after) return true
-                    const key = patchKey(row.file, row.status, hit.before, hit.after)
+                    const previous = before.get(row.file)
+                    const current = after.get(row.file)
+                    if ((previous?.size ?? 0) > limit || (current?.size ?? 0) > limit) return false
+                    const key = patchKey(row.file, row.status, previous?.identity ?? "", current?.identity ?? "")
                     cacheKeys.set(row.file, key)
                     const cached = patchCache.get(key)
                     if (cached) {
@@ -972,7 +924,7 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
                     return true
                   })
 
-                  if (patchRows.length) {
+                  if (patchRows.length && !patchBudgetExhausted) {
                     const started = performance.now()
                     const patchResult = yield* patchGeneration.withPermits(1)(
                       git(
@@ -992,10 +944,13 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
                             ...patchRows.map((row) => row.file),
                           ]),
                         ],
-                        { cwd: state.directory, timeout: Duration.seconds(30) },
+                        { cwd: state.directory, maxOutputBytes: maxPatchBytes - patchBytes },
                       ),
                     )
-                    if (patchResult.code !== 0) {
+                    if (patchResult.outputLimited) {
+                      log.warn("snapshot diff exceeded patch byte budget", { maxPatchBytes, patchBytes })
+                      patchBudgetExhausted = true
+                    } else if (patchResult.code !== 0) {
                       log.warn("snapshot diff patch generation failed", {
                         from,
                         to,
@@ -1004,45 +959,43 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
                         stderr: patchResult.stderr,
                       })
                       return yield* Effect.die(new Error("snapshot diff patch generation failed"))
-                    }
-                    const parsed = patchResult.text.split(/(?=^diff --git )/m).filter(Boolean)
-                    const byFile = new Map(
-                      parsed.flatMap((patch) => {
-                        const file = gitPatchPath(patch)
-                        return file ? [[file, patch] as const] : []
-                      }),
-                    )
-                    for (const row of patchRows) {
-                      const hit = contents.get(row.file)!
-                      const patch = byFile.get(row.file)
-                      if (patch !== undefined) {
-                        patches.set(row.file, patch)
-                        const key = cacheKeys.get(row.file)
-                        if (key) rememberPatch(key, patch)
-                        continue
+                    } else {
+                      const parsed = patchResult.text.split(/(?=^diff --git )/m).filter(Boolean)
+                      const byFile = new Map(
+                        parsed.flatMap((patch) => {
+                          const file = gitPatchPath(patch)
+                          return file ? [[file, patch] as const] : []
+                        }),
+                      )
+                      for (const row of patchRows) {
+                        const patch = byFile.get(row.file)
+                        if (patch !== undefined) {
+                          patches.set(row.file, patch)
+                          const key = cacheKeys.get(row.file)
+                          if (key) rememberPatch(key, patch)
+                          continue
+                        }
+                        if ((before.get(row.file)?.size ?? 0) === 0 && (after.get(row.file)?.size ?? 0) === 0) {
+                          patches.set(row.file, "")
+                          rememberPatch(cacheKeys.get(row.file)!, "")
+                          continue
+                        }
+                        log.warn("snapshot diff patch missing for changed file", { from, to })
+                        return yield* Effect.die(new Error("snapshot diff patch missing for changed file"))
                       }
-                      if (hit.before === "" && hit.after === "") {
-                        patches.set(row.file, "")
-                        rememberPatch(cacheKeys.get(row.file)!, "")
-                        continue
-                      }
-                      log.warn("snapshot diff patch missing for changed file", { from, to })
-                      return yield* Effect.die(new Error("snapshot diff patch missing for changed file"))
+                      log.info("snapshot diff patches generated", {
+                        from,
+                        to,
+                        files: patchRows.length,
+                        cacheHits,
+                        bytes: Buffer.byteLength(patchResult.text),
+                        elapsedMs: Math.round(performance.now() - started),
+                      })
                     }
-                    log.info("snapshot diff patches generated", {
-                      from,
-                      to,
-                      files: patchRows.length,
-                      cacheHits,
-                      bytes: Buffer.byteLength(patchResult.text),
-                      elapsedMs: Math.round(performance.now() - started),
-                    })
                   }
 
                   for (const row of work) {
-                    const hit = contents.get(row.file) ?? { before: "", after: "" }
-                    const [before, after] = row.binary ? ["", ""] : [hit.before, hit.after]
-                    const size = row.binary ? undefined : Buffer.byteLength(row.status === "deleted" ? before : after)
+                    const size = (row.status === "deleted" ? before : after).get(row.file)?.size
                     const diff = {
                       file: row.file,
                       patch: row.binary ? "" : patches.get(row.file),
@@ -1052,9 +1005,24 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
                       ...(size === undefined ? {} : { size }),
                     } satisfies FileDiff
                     ready.set(row.file, diff)
-                    rememberSnapshotDiff(snapshotDiffKey(row.file), { ...diff, binary: row.binary })
+                    if (diff.patch !== undefined || !cacheKeys.has(row.file)) {
+                      rememberSnapshotDiff(snapshotDiffKey(row.file), { ...diff, binary: row.binary })
+                    }
                   }
-                  for (const row of run) result.push(ready.get(row.file)!)
+                  for (const row of run) {
+                    const item = ready.get(row.file)!
+                    const bytes = Buffer.byteLength(item.patch ?? "")
+                    if (patchBytes + bytes > maxPatchBytes) {
+                      if (!patchBudgetExhausted) {
+                        log.warn("snapshot diff exceeded patch byte budget", { maxPatchBytes, patchBytes })
+                      }
+                      patchBudgetExhausted = true
+                      result.push({ ...item, patch: undefined })
+                      continue
+                    }
+                    patchBytes += bytes
+                    result.push(item)
+                  }
                 }
 
                 log.info("snapshot diff completed", {

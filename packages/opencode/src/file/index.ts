@@ -7,7 +7,10 @@ import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { Git } from "@/git"
 import { Effect, Layer, Context, Schema, Scope, Semaphore } from "effect"
 import * as Stream from "effect/Stream"
-import { formatPatch, structuredPatch } from "diff"
+import { opendir } from "node:fs/promises"
+import { MAX_ATTACHMENT_BYTES, readBytes } from "@/util/file-bounds"
+import { previewDiff } from "./safe-diff"
+import { guardMemory } from "@/tool/memory"
 import fuzzysort from "fuzzysort"
 import ignore from "ignore"
 import path from "path"
@@ -316,8 +319,41 @@ const sortHiddenLast = (items: string[], prefer: boolean) => {
 // changes (tool writes, watcher events) reset `scannedAt` so the next search
 // always reflects them.
 const SCAN_TTL_MS = 2_000
+const MAX_PREVIEW_BYTES = 8 * 1024 * 1024
+const MAX_DIFF_BYTES = 2 * 1024 * 1024
+const previewSlots = Semaphore.makeUnsafe(3)
+const scanSlots = Semaphore.makeUnsafe(2)
+
+// Directory listings, including Home and the sidebar, must be bounded before
+// constructing an array. Opening a path directly remains possible after a cut.
+const directoryEntries = (directory: string) =>
+  Effect.tryPromise(async (signal) => {
+    const dir = await opendir(directory)
+    const entries = []
+    for await (const item of dir) {
+      signal.throwIfAborted()
+      if (entries.length >= 25_000) {
+        log.warn("directory list truncated", { directory, count: entries.length })
+        break
+      }
+      entries.push({ name: item.name, type: item.isDirectory() ? "directory" : "file" })
+    }
+    return entries
+  }).pipe(Effect.orElseSucceed(() => []))
+
+export function indexBudget(maxEntries = 150_000, maxBytes = 16 * 1024 * 1024) {
+  let count = 0
+  let bytes = 0
+  return (name: string) => {
+    bytes += Buffer.byteLength(name)
+    if (++count <= maxEntries && bytes <= maxBytes) return true
+    log.warn("workspace index truncated", { count, bytes })
+    return false
+  }
+}
 
 interface State {
+  scope: Scope.Scope
   cache: Entry
   scannedAt: number
   inflight: Effect.Effect<void> | undefined
@@ -355,6 +391,7 @@ export const layer = Layer.effect(
       Effect.fn("File.state")(() =>
         Effect.gen(function* () {
           const s: State = {
+            scope: yield* Scope.Scope,
             cache: { files: [], dirs: [] },
             scannedAt: 0,
             inflight: undefined,
@@ -386,6 +423,7 @@ export const layer = Layer.effect(
       if (ctx.directory === path.parse(ctx.directory).root) return
       const isGlobalHome = ctx.directory === Global.Path.home && ctx.project.id === "global"
       const next: Entry = { files: [], dirs: [] }
+      const accept = indexBudget()
 
       if (isGlobalHome) {
         const dirs = new Set<string>()
@@ -393,42 +431,47 @@ export const layer = Layer.effect(
         const ignoreNested = new Set(["node_modules", "dist", "build", "target", "vendor"])
         const shouldIgnoreName = (name: string) => name.startsWith(".") || protectedNames.has(name)
         const shouldIgnoreNested = (name: string) => name.startsWith(".") || ignoreNested.has(name)
-        const top = yield* appFs.readDirectoryEntries(ctx.directory).pipe(Effect.orElseSucceed(() => []))
+        const top = yield* directoryEntries(ctx.directory)
 
-        for (const entry of top) {
+        home: for (const entry of top) {
           if (entry.type !== "directory") continue
           if (shouldIgnoreName(entry.name)) continue
+          if (!accept(entry.name)) break
           dirs.add(entry.name + "/")
 
           const base = path.join(ctx.directory, entry.name)
-          const children = yield* appFs.readDirectoryEntries(base).pipe(Effect.orElseSucceed(() => []))
+          const children = yield* directoryEntries(base)
           for (const child of children) {
             if (child.type !== "directory") continue
             if (shouldIgnoreNested(child.name)) continue
-            dirs.add(entry.name + "/" + child.name + "/")
+            const nested = entry.name + "/" + child.name + "/"
+            if (!accept(nested)) break home
+            dirs.add(nested)
           }
         }
 
         next.dirs = Array.from(dirs).toSorted()
       } else {
-        const files = yield* rg.files({ cwd: ctx.directory }).pipe(
-          Stream.runCollect,
-          Effect.map((chunk) => [...chunk]),
-        )
         const seen = new Set<string>()
-        for (const file of files) {
-          next.files.push(file)
-          let current = file
-          while (true) {
-            const dir = path.dirname(current)
-            if (dir === ".") break
-            if (dir === current) break
-            current = dir
-            if (seen.has(dir)) continue
-            seen.add(dir)
-            next.dirs.push(dir + "/")
-          }
-        }
+        yield* rg.files({ cwd: ctx.directory }).pipe(
+          Stream.takeWhile((file) => {
+            if (!accept(file)) return false
+            next.files.push(file)
+            let current = file
+            while (true) {
+              const dir = path.dirname(current)
+              if (dir === ".") break
+              if (dir === current) break
+              current = dir
+              if (seen.has(dir)) break
+              if (!accept(dir)) return false
+              seen.add(dir)
+              next.dirs.push(dir + "/")
+            }
+            return true
+          }),
+          Stream.runDrain,
+        )
       }
 
       s.cache = next
@@ -453,11 +496,18 @@ export const layer = Layer.effect(
           if (!s.inflight) {
             s.inflight = yield* Effect.cached(
               scan(s).pipe(
-                Effect.catchCause(() => Effect.void),
+                Effect.timeout("30 seconds"),
+                scanSlots.withPermits(1),
+                Effect.catchCause(() =>
+                  Effect.sync(() => {
+                    log.warn("workspace scan failed or interrupted", { disposed: s.disposed })
+                    s.scannedAt = Date.now()
+                  }),
+                ),
                 Effect.ensuring(Effect.sync(() => (s.inflight = undefined))),
               ),
             )
-            yield* s.inflight.pipe(Effect.forkIn(scope))
+            yield* s.inflight.pipe(Effect.forkIn(s.scope))
           }
           return s.inflight
         }),
@@ -573,81 +623,91 @@ export const layer = Layer.effect(
       })
     })
 
-    const read: Interface["read"] = Effect.fn("File.read")(function* (file: string) {
-      using _ = log.time("read", { file })
-      const ctx = yield* InstanceState.context
-      const full = path.join(ctx.directory, file)
+    const read: Interface["read"] = Effect.fn("File.read")(
+      function* (file: string) {
+        using _ = log.time("read", { file })
+        const ctx = yield* InstanceState.context
+        const full = path.join(ctx.directory, file)
 
-      if (!containsPath(full, ctx)) {
-        throw new Error("Access denied: path escapes project directory")
-      }
+        if (!containsPath(full, ctx)) {
+          throw new Error("Access denied: path escapes project directory")
+        }
 
-      if (isImageByExtension(file)) {
+        if (isImageByExtension(file)) {
+          const exists = yield* appFs.existsSafe(full)
+          if (exists) {
+            const bytes = yield* readBytes(appFs, full, { limit: MAX_ATTACHMENT_BYTES, kind: "Image preview" }).pipe(
+              Effect.orDie,
+            )
+            return {
+              type: "text" as const,
+              content: bytes.toString("base64"),
+              mimeType: getImageMimeType(file),
+              encoding: "base64" as const,
+            }
+          }
+          return { type: "text" as const, content: "" }
+        }
+
+        const knownText = isTextByExtension(file) || isTextByName(file)
+
+        if (isBinaryByExtension(file) && !knownText) return { type: "binary" as const, content: "" }
+
         const exists = yield* appFs.existsSafe(full)
-        if (exists) {
-          const bytes = yield* appFs.readFile(full).pipe(Effect.catch(() => Effect.succeed(new Uint8Array())))
+        if (!exists) return { type: "text" as const, content: "" }
+
+        const mimeType = AppFileSystem.mimeType(full)
+        const encode = knownText ? false : shouldEncode(mimeType)
+
+        if (encode && !isImage(mimeType)) return { type: "binary" as const, content: "", mimeType }
+
+        if (encode) {
+          const bytes = yield* readBytes(appFs, full, { limit: MAX_ATTACHMENT_BYTES, kind: "Image preview" }).pipe(
+            Effect.orDie,
+          )
           return {
             type: "text" as const,
-            content: Buffer.from(bytes).toString("base64"),
-            mimeType: getImageMimeType(file),
+            content: bytes.toString("base64"),
+            mimeType,
             encoding: "base64" as const,
           }
         }
-        return { type: "text" as const, content: "" }
-      }
 
-      const knownText = isTextByExtension(file) || isTextByName(file)
+        // Preview selections use source line numbers, including leading blank lines.
+        const bytes = yield* readBytes(appFs, full, { limit: MAX_PREVIEW_BYTES, kind: "Text preview" }).pipe(
+          Effect.orDie,
+        )
+        const content = new TextDecoder().decode(bytes)
 
-      if (isBinaryByExtension(file) && !knownText) return { type: "binary" as const, content: "" }
-
-      const exists = yield* appFs.existsSafe(full)
-      if (!exists) return { type: "text" as const, content: "" }
-
-      const mimeType = AppFileSystem.mimeType(full)
-      const encode = knownText ? false : shouldEncode(mimeType)
-
-      if (encode && !isImage(mimeType)) return { type: "binary" as const, content: "", mimeType }
-
-      if (encode) {
-        const bytes = yield* appFs.readFile(full).pipe(Effect.catch(() => Effect.succeed(new Uint8Array())))
-        return {
-          type: "text" as const,
-          content: Buffer.from(bytes).toString("base64"),
-          mimeType,
-          encoding: "base64" as const,
-        }
-      }
-
-      // Preview selections use source line numbers, including leading blank lines.
-      const content = yield* appFs.readFileString(full).pipe(Effect.catch(() => Effect.succeed("")))
-
-      if (ctx.project.vcs === "git") {
-        // One `git diff HEAD` covers both unstaged (worktree vs index) and
-        // staged (index vs HEAD) changes, saving a subprocess per read.
-        const result = yield* git.run(["-c", "core.fsmonitor=false", "diff", "HEAD", "--", file], {
-          cwd: ctx.directory,
-        })
-        let diff = result.text()
-        if (result.exitCode !== 0) {
-          // e.g. a repository without commits yet, where HEAD is unborn.
-          diff = yield* gitText(["-c", "core.fsmonitor=false", "diff", "--", file])
-          if (!diff.trim()) {
-            diff = yield* gitText(["-c", "core.fsmonitor=false", "diff", "--staged", "--", file])
+        if (ctx.project.vcs === "git" && bytes.length <= MAX_DIFF_BYTES) {
+          // Do not materialize a full git diff just to check for changes.
+          const changed = (...args: string[]) =>
+            git
+              .run(["-c", "core.fsmonitor=false", "diff", "--quiet", "--no-ext-diff", ...args, "--", file], {
+                cwd: ctx.directory,
+                maxOutputBytes: 4096,
+              })
+              .pipe(Effect.map((result) => result.exitCode))
+          const code = yield* changed("HEAD")
+          if (code === 1 || (code > 1 && ((yield* changed()) === 1 || (yield* changed("--staged")) === 1))) {
+            const ref = path.relative(ctx.worktree, full).replaceAll("\\", "/")
+            const original = yield* git.run(["show", `HEAD:${ref}`], {
+              cwd: ctx.directory,
+              maxOutputBytes: MAX_DIFF_BYTES,
+            })
+            if (!original.failure && !original.truncated && !original.stdout.includes(0)) {
+              const diff = yield* previewDiff(file, original.text(), content).pipe(Effect.option)
+              if (diff._tag === "Some")
+                return { type: "text" as const, content, patch: diff.value.detail, diff: diff.value.patch }
+            }
+            log.warn("preview omitted unsafe diff", { file, truncated: original.truncated })
           }
         }
-        if (diff.trim()) {
-          const original = yield* git.show(ctx.directory, "HEAD", file)
-          const patch = structuredPatch(file, file, original, content, "old", "new", {
-            context: Infinity,
-            ignoreWhitespace: true,
-          })
-          return { type: "text" as const, content, patch, diff: formatPatch(patch) }
-        }
-        return { type: "text" as const, content }
-      }
 
-      return { type: "text" as const, content }
-    })
+        return { type: "text" as const, content }
+      },
+      (work) => previewSlots.withPermits(1)(guardMemory("read", work)),
+    )
 
     const list = Effect.fn("File.list")(function* (dir?: string) {
       const ctx = yield* InstanceState.context
@@ -656,10 +716,15 @@ export const layer = Layer.effect(
       if (ctx.project.vcs === "git") {
         const ig = ignore()
         const gitignore = path.join(ctx.worktree, ".gitignore")
-        const gitignoreText = yield* appFs.readFileString(gitignore).pipe(Effect.catch(() => Effect.succeed("")))
+        const readIgnore = (file: string) =>
+          readBytes(appFs, file, { limit: 1024 * 1024, kind: "Ignore file" }).pipe(
+            Effect.map((bytes) => bytes.toString()),
+            Effect.orElseSucceed(() => ""),
+          )
+        const gitignoreText = yield* readIgnore(gitignore)
         if (gitignoreText) ig.add(gitignoreText)
         const ignoreFile = path.join(ctx.worktree, ".ignore")
-        const ignoreText = yield* appFs.readFileString(ignoreFile).pipe(Effect.catch(() => Effect.succeed("")))
+        const ignoreText = yield* readIgnore(ignoreFile)
         if (ignoreText) ig.add(ignoreText)
         ignored = ig.ignores.bind(ig)
       }
@@ -669,7 +734,7 @@ export const layer = Layer.effect(
         throw new Error("Access denied: path escapes project directory")
       }
 
-      const entries = yield* appFs.readDirectoryEntries(resolved).pipe(Effect.orElseSucceed(() => []))
+      const entries = yield* directoryEntries(resolved)
 
       const nodes: Node[] = []
       for (const entry of entries) {

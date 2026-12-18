@@ -11,7 +11,7 @@ import { app, BrowserWindow, ipcMain, net, powerMonitor } from "electron"
 
 import contextMenu from "electron-context-menu"
 
-import type { InitStep, ServerReadyData, SqliteMigrationProgress, WslConfig } from "../preload/types"
+import type { InitStep, LocalBackendState, ServerReadyData, SqliteMigrationProgress, WslConfig } from "../preload/types"
 import { browserController, USER_PARTITION, warmupBrowserSession } from "./browser"
 import { prepareGptProQuit } from "./gpt-pro-runtime"
 import { BridgeClient } from "./browser-bridge-client"
@@ -83,6 +83,7 @@ let server: SidecarListener | null = null
 let extensionArchiveChannel: LocalSidecarServer["extensionArchive"] | null = null
 let isQuitting = false
 let sidecarGeneration = 0
+let localBackendState: LocalBackendState = "ready"
 let remoteUpstream: { url: string; username: string; password: string } | undefined
 let remoteAccessController: ReturnType<typeof createRemoteAccessController> | undefined
 let quitCleanupComplete = false
@@ -118,6 +119,14 @@ function setInitStep(step: InitStep) {
   initStep = step
   logger.log("init step", { step })
   initEmitter.emit("step", step)
+}
+
+function setLocalBackendState(state: LocalBackendState) {
+  if (localBackendState === state) return
+  localBackendState = state
+  writeLog("utility", `renderer sidecar state=${state} generation=${sidecarGeneration}`)
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
+  mainWindow.webContents.send("local-backend-state", state)
 }
 
 async function killSidecar() {
@@ -180,7 +189,11 @@ const main = Effect.gen(function* () {
     ;["data", "config", "cache", "state", "desktop", "session"].forEach((dir) =>
       mkdirSync(join(root, dir), { recursive: true }),
     )
-    process.env.OPENCODE_DB = ":memory:"
+    // Restart tests need a database that survives the utility process, but
+    // must never touch the normal desktop or CLI database.
+    process.env.OPENCODE_DB = !app.isPackaged && process.env.OPENCODE_TEST_PERSIST_DB === "1"
+      ? join(root, "data", "restart-test.db")
+      : ":memory:"
     process.env.XDG_DATA_HOME = join(root, "data")
     process.env.XDG_CONFIG_HOME = join(root, "config")
     process.env.XDG_CACHE_HOME = join(root, "cache")
@@ -319,6 +332,7 @@ const main = Effect.gen(function* () {
   // when app is ready" if that happens before readiness, so await it first.
   yield* Effect.promise(() => app.whenReady())
 
+  ipcMain.handle("get-local-backend-state", () => localBackendState)
   registerIpcHandlers({
     killSidecar: () => killBackends(),
     reloadBackend: () => reloadBackend(),
@@ -519,6 +533,7 @@ const main = Effect.gen(function* () {
       onUnexpectedExit: (code) => {
         if (isQuitting || generation !== sidecarGeneration) return
         writeLog("utility", "sidecar unexpected exit", { code }, "error")
+        setLocalBackendState("restarting")
         void queueBackendReload(`sidecar exited with code ${code}`).catch((error) => {
           logger.error("sidecar restart failed", error)
         })
@@ -550,11 +565,20 @@ const main = Effect.gen(function* () {
     const restart = reloading
       .catch(() => {})
       .then(async () => {
+        if (isQuitting) return
         logger.warn("restarting sidecar", { reason })
+        setLocalBackendState("restarting")
         setInitStep({ phase: "server_waiting" })
-        await startSidecar("reload", false)
-        setInitStep({ phase: "done" })
-        logger.log("sidecar reload finished", { reason })
+        try {
+          await startSidecar("reload", false)
+          if (isQuitting) return
+          setInitStep({ phase: "done" })
+          setLocalBackendState("ready")
+          logger.log("sidecar reload finished", { reason })
+        } catch (error) {
+          setLocalBackendState("failed")
+          throw error
+        }
       })
     reloading = restart.catch(() => {})
     return restart

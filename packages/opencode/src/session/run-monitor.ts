@@ -96,6 +96,7 @@ export const layer = Layer.effect(
             if (owner.ownerID === RunOwner.localID()) continue
             const sessionID = owner.sessionID
             if (RunOwner.confirmedDead(owner)) {
+              yield* Effect.logInfo("recovering exited session owner", { sessionID, pid: owner.pid, epoch: owner.epoch })
               yield* RunScope.recoverExited(
                 owner,
                 sessions.finalizeOrphanedAssistant(sessionID, {
@@ -103,6 +104,13 @@ export const layer = Layer.effect(
                   abortReason: "Session owner process exited",
                 }),
               )
+              // A freshly restarted backend has no previous observation. Use
+              // the normal completion path to recheck ownership, mirror the
+              // finalized message and emit idle beyond the last busy revision.
+              if (!previous.has(sessionID)) {
+                previous.set(sessionID, new Map())
+                observed.set(sessionID, { runID: owner.runID, revision: owner.status?.execution?.revision })
+              }
               continue
             }
             if (owner.kind === "recovery") continue

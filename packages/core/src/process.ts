@@ -3,17 +3,34 @@ import type { PlatformError } from "effect/PlatformError"
 import { ChildProcess } from "effect/unstable/process"
 import { ChildProcessSpawner } from "effect/unstable/process/ChildProcessSpawner"
 import { CrossSpawnSpawner } from "./cross-spawn-spawner"
+import { Log } from "./util/log"
+
+const log = Log.create({ service: "process" })
+const DEFAULT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024
+const DEFAULT_MAX_ERROR_BYTES = 256 * 1024
 
 export class AppProcessError extends Schema.TaggedErrorClass<AppProcessError>()("AppProcessError", {
   command: Schema.String,
   exitCode: Schema.optional(Schema.Number),
   stderr: Schema.optional(Schema.String),
+  outputLimit: Schema.optional(Schema.Number),
+  timedOut: Schema.optional(Schema.Boolean),
   cause: Schema.optional(Schema.Defect),
-}) {}
+}) {
+  override get message() {
+    if (this.outputLimit !== undefined) return `Subprocess output exceeded ${this.outputLimit} bytes`
+    if (this.timedOut) return "Subprocess timed out"
+    if (this.exitCode !== undefined) return `Subprocess exited with code ${this.exitCode}`
+    return "Subprocess failed"
+  }
+}
 
 export interface RunOptions {
   readonly maxOutputBytes?: number
   readonly maxErrorBytes?: number
+  // Explicit limits historically returned a flagged prefix. Callers parsing
+  // whole records can request failure as soon as the bound is crossed.
+  readonly onOutputLimit?: "fail" | "truncate"
   readonly signal?: AbortSignal
   readonly timeout?: Duration.Input
   readonly stdin?: string | Uint8Array | Stream.Stream<Uint8Array, PlatformError>
@@ -24,6 +41,7 @@ export interface RunStreamOptions {
   readonly includeStderr?: boolean
   readonly okExitCodes?: ReadonlyArray<number>
   readonly maxErrorBytes?: number
+  readonly maxLineBytes?: number
 }
 
 export interface RunResult {
@@ -107,23 +125,63 @@ const normalizeStdin = (
       ? Stream.make(input)
       : input
 
-const collectStream = (stream: Stream.Stream<Uint8Array, PlatformError>, maxOutputBytes: number | undefined) =>
-  Stream.runFold(
-    stream,
-    () => ({ chunks: [] as Uint8Array[], bytes: 0, truncated: false }),
-    (acc, chunk) => {
-      if (maxOutputBytes === undefined) {
-        acc.chunks.push(chunk)
-        acc.bytes += chunk.length
-        return acc
-      }
-      const remaining = maxOutputBytes - acc.bytes
-      if (remaining > 0) acc.chunks.push(remaining >= chunk.length ? chunk : chunk.slice(0, remaining))
-      acc.bytes += chunk.length
-      acc.truncated = acc.truncated || acc.bytes > maxOutputBytes
-      return acc
-    },
-  ).pipe(Effect.map((x) => ({ buffer: Buffer.concat(x.chunks), truncated: x.truncated })))
+const byteLimit = (requested: number | undefined, fallback: number) =>
+  requested !== undefined && Number.isSafeInteger(requested) && requested >= 0 ? requested : fallback
+
+const collectStream = (
+  stream: Stream.Stream<Uint8Array, PlatformError>,
+  maxBytes: number,
+  overflow?: () => AppProcessError,
+) =>
+  Effect.gen(function* () {
+    let buffer = Buffer.alloc(0)
+    let bytes = 0
+    let truncated = false
+    yield* Stream.runForEach(stream, (chunk) =>
+      Effect.suspend(() => {
+        const remaining = maxBytes - bytes
+        if (chunk.length > remaining) {
+          if (overflow) return Effect.fail(overflow())
+          truncated = true
+        }
+        const size = Math.min(remaining, chunk.length)
+        if (size > 0) {
+          if (bytes + size > buffer.length) {
+            const capacity = Math.min(maxBytes, Math.max(4096, buffer.length * 2, bytes + size))
+            const next = Buffer.alloc(capacity)
+            buffer.copy(next, 0, 0, bytes)
+            buffer = next
+          }
+          buffer.set(chunk.subarray(0, size), bytes)
+          bytes += size
+        }
+        return Effect.void
+      }),
+    )
+    return { buffer: buffer.subarray(0, bytes), truncated }
+  })
+
+const limitLines = (source: Stream.Stream<Uint8Array, PlatformError>, limit: number, description: string) =>
+  Stream.suspend(() => {
+    let pending = 0
+    return source.pipe(
+      Stream.mapEffect((chunk) => {
+        let start = 0
+        while (start < chunk.length) {
+          const end = chunk.indexOf(10, start)
+          pending += (end === -1 ? chunk.length : end) - start
+          if (pending > limit) {
+            log.warn("subprocess line exceeded byte limit", { maxBytes: limit })
+            return Effect.fail(new AppProcessError({ command: description, outputLimit: limit }))
+          }
+          if (end === -1) break
+          pending = 0
+          start = end + 1
+        }
+        return Effect.succeed(chunk)
+      }),
+    )
+  })
 
 export const layer = Layer.effect(
   Service,
@@ -132,17 +190,32 @@ export const layer = Layer.effect(
 
     const runCommand = (command: ChildProcess.Command, options?: RunOptions) => {
       const description = describeCommand(command)
+      const maxOutputBytes = byteLimit(options?.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES)
+      const maxErrorBytes = byteLimit(options?.maxErrorBytes, DEFAULT_MAX_ERROR_BYTES)
+      const strict =
+        (options?.onOutputLimit ?? (options?.maxOutputBytes === undefined ? "fail" : "truncate")) === "fail"
       const collect = Effect.scoped(
         Effect.gen(function* () {
           const handle = yield* spawner.spawn(command)
           const [stdout, stderr, exitCode] = yield* Effect.all(
             [
-              collectStream(handle.stdout, options?.maxOutputBytes),
-              collectStream(handle.stderr, options?.maxErrorBytes),
+              collectStream(
+                handle.stdout,
+                maxOutputBytes,
+                strict
+                  ? () => {
+                      log.warn("subprocess stdout exceeded byte limit", { maxBytes: maxOutputBytes })
+                      return new AppProcessError({ command: description, outputLimit: maxOutputBytes })
+                    }
+                  : undefined,
+              ),
+              collectStream(handle.stderr, maxErrorBytes),
               handle.exitCode,
             ],
             { concurrency: "unbounded" },
           )
+          if (stdout.truncated) log.debug("subprocess stdout truncated", { maxBytes: maxOutputBytes })
+          if (stderr.truncated) log.debug("subprocess stderr truncated", { maxBytes: maxErrorBytes })
           return {
             command: description,
             exitCode,
@@ -153,12 +226,21 @@ export const layer = Layer.effect(
           } satisfies RunResult
         }),
       )
-      const timed = options?.timeout
-        ? Effect.timeoutOrElse(collect, {
-            duration: options.timeout,
-            orElse: () => Effect.fail(new AppProcessError({ command: description, cause: new Error("Timed out") })),
-          })
-        : collect
+      const timed =
+        options?.timeout !== undefined
+          ? Effect.timeoutOrElse(collect, {
+              duration: options.timeout,
+              orElse: () =>
+                Effect.suspend(() => {
+                  log.warn("subprocess timed out", {
+                    timeoutMs: Duration.toMillis(Duration.fromInputUnsafe(options.timeout!)),
+                  })
+                  return Effect.fail(
+                    new AppProcessError({ command: description, timedOut: true, cause: new Error("Timed out") }),
+                  )
+                }),
+            })
+          : collect
       const aborted = options?.signal
         ? timed.pipe(
             Effect.raceFirst(
@@ -194,10 +276,16 @@ export const layer = Layer.effect(
         Effect.gen(function* () {
           const handle = yield* spawner.spawn(command)
           const stderrFiber = yield* Effect.forkScoped(
-            collectStream(handle.stderr, options?.maxErrorBytes).pipe(Effect.map((x) => x.buffer.toString("utf8"))),
+            collectStream(handle.stderr, byteLimit(options?.maxErrorBytes, DEFAULT_MAX_ERROR_BYTES)).pipe(
+              Effect.map((x) => x.buffer.toString("utf8")),
+            ),
           )
           const source = options?.includeStderr === true ? handle.all : handle.stdout
-          const lines = source.pipe(
+          const lines = limitLines(
+            source,
+            byteLimit(options?.maxLineBytes, DEFAULT_MAX_OUTPUT_BYTES),
+            description,
+          ).pipe(
             Stream.decodeText,
             Stream.splitLines,
             Stream.filter((line) => line.length > 0),

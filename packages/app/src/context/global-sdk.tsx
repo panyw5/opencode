@@ -6,6 +6,7 @@ import {
   createSignal,
   getOwner,
   onCleanup,
+  untrack,
   useContext,
   type ParentProps,
 } from "solid-js"
@@ -154,12 +155,23 @@ export function GlobalSDKProvider(props: ParentProps) {
     for (const [domain, conn] of conns) {
       const url = conn.http.url
       const existing = streams.get(domain)
+      const localSidecar = conn.type === "sidecar" && conn.variant === "base"
+      const backendState = localSidecar ? platform.localBackendState?.() : undefined
+      if (backendState && backendState !== "ready") {
+        if (existing) {
+          console.info(`[global-sdk] event stream paused domain=${domain} backend=${backendState}`)
+          streams.delete(domain)
+          existing.stop()
+        }
+        continue
+      }
       if (existing?.url === url) continue
       existing?.stop()
 
       const abort = new AbortController()
       const eventFetch = (() => {
         if (!platform.fetch) return
+        if (localSidecar) return platform.fetch
         try {
           const parsed = new URL(url)
           const loopback =
@@ -170,8 +182,13 @@ export function GlobalSDKProvider(props: ParentProps) {
         }
       })()
       const eventSdk = createSdkForServer({ signal: abort.signal, fetch: eventFetch, server: conn.http })
-      const next = (state()[domain]?.version ?? 0) + 1
-      setState((prev) => ({ ...prev, [domain]: createRuntime(conn, next, domain) }))
+      const previous = untrack(state)[domain]
+      if (!previous || previous.url !== url) {
+        const next = (previous?.version ?? 0) + 1
+        setState((prev) => ({ ...prev, [domain]: createRuntime(conn, next, domain) }))
+      } else if (localSidecar && !existing) {
+        console.info(`[global-sdk] opening local sidecar event stream domain=${domain}`)
+      }
       const domainEmitter = ensureEmitter(domain)
 
       const FLUSH_FRAME_MS = 16
@@ -314,6 +331,7 @@ export function GlobalSDKProvider(props: ParentProps) {
           try {
             const events = await eventSdk.global.event({
               signal: attempt.signal,
+              sseMaxRetryAttempts: localSidecar ? 1 : undefined,
               onSseError: (error) => {
                 if (aborted(error) || streamErrorLogged) return
                 streamErrorLogged = true
@@ -325,6 +343,7 @@ export function GlobalSDKProvider(props: ParentProps) {
             let yielded = Date.now()
             resetHeartbeat()
             for await (const event of events.stream) {
+              if (abort.signal.aborted || attempt.signal.aborted) break
               resetHeartbeat()
               streamErrorLogged = false
               everConnected = true
@@ -371,7 +390,7 @@ export function GlobalSDKProvider(props: ParentProps) {
             )
           }
           if (abort.signal.aborted) return
-          await wait(RECONNECT_DELAY_MS)
+          await wait(localSidecar ? RECONNECT_DELAY_MS * 2 ** Math.min(failedAttempts - 1, 4) : RECONNECT_DELAY_MS)
         }
       })().finally(() => flush(true))
 

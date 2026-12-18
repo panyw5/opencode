@@ -1140,6 +1140,27 @@ it.instance(
 )
 
 it.instance(
+  "keeps snapshot metadata when patch output exceeds the combined budget",
+  () =>
+    Effect.gen(function* () {
+      const { directory } = yield* TestInstance
+      const snapshot = yield* Snapshot.Service
+      const before = yield* snapshot.track()
+      const content = "new line\n".repeat(180_000)
+      for (let i = 0; i < 6; i++) yield* write(path.join(directory, `large-${i}.txt`), content)
+      const after = yield* snapshot.track()
+      const files = yield* snapshot.diffFull(before!, after!)
+      expect(files).toHaveLength(6)
+      expect(files.every((file) => file.size === Buffer.byteLength(content) && file.additions === 180_000)).toBe(true)
+      expect(files.some((file) => file.patch === undefined)).toBe(true)
+      expect(files.reduce((sum, file) => sum + Buffer.byteLength(file.patch ?? ""), 0)).toBeLessThanOrEqual(10_000_000)
+      const scoped = yield* snapshot.diffFull(before!, after!, new Set([path.join(directory, "large-0.txt")]))
+      expect(scoped[0]?.patch).toContain("+new line\n")
+    }),
+  { git: true },
+)
+
+it.instance(
   "diffFull filters workspace-owned absolute paths before reading file blobs",
   withTrackedSnapshot(({ tmp, snapshot, before }) =>
     Effect.gen(function* () {

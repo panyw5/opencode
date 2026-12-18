@@ -344,7 +344,7 @@ export const { use: usePrompt, provider: PromptProvider } = createSimpleContext(
       ready: () => session().ready(),
       current: () => session().current(),
       cursor: () => session().cursor(),
-      dirty: () => session().dirty(),
+      dirty: (scope?: Scope) => pick(scope).dirty(),
       context: {
         items: (scope?: Scope) => pick(scope).context.items(),
         add: (item: ContextItem, scope?: Scope) => pick(scope).context.add(item),

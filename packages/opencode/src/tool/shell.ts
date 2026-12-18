@@ -837,8 +837,9 @@ export const ShellTool = Tool.define(
         sessionID: ctx.sessionID,
         callID: ctx.callID,
         pluginEntryCount: Object.keys(extra.env).length,
+        gitPagerDisabled: true,
       })
-      return PtyEnv.prepare({ plugin: extra.env })
+      return PtyEnv.prepare({ plugin: { ...extra.env, GIT_PAGER: "cat" } })
     })
 
     function backgroundOutput(info: BackgroundShell.Info) {

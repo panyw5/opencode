@@ -5,9 +5,9 @@ import { Bus } from "../bus"
 import { FileWatcher } from "../file/watcher"
 import { InstanceState } from "@/effect/instance-state"
 import { Patch } from "../patch"
-import { createTwoFilesPatch, diffLines } from "diff"
-import { assertExternalDirectoryEffect } from "./external-directory"
+import { toolDiff } from "@/file/safe-diff"
 import { trimDiff } from "./edit"
+import { assertExternalDirectoryEffect } from "./external-directory"
 import { LSP } from "@/lsp/lsp"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import DESCRIPTION from "./apply_patch.txt"
@@ -15,6 +15,12 @@ import { File } from "../file"
 import { Format } from "../format"
 import * as Bom from "@/util/bom"
 import { assertCurrent, withLocks } from "./file-mutation"
+import { assertMutationText, assertSize } from "@/util/file-bounds"
+import * as Log from "@opencode-ai/core/util/log"
+
+const MAX_PATCH_FILES = 128
+const MAX_PATCH_WORK_BYTES = 8 * 1024 * 1024
+const log = Log.create({ service: "tool.apply_patch" })
 
 export const Parameters = Schema.Struct({
   patchText: Schema.String.annotate({ description: "The full patch text that describes all changes to be made" }),
@@ -35,6 +41,8 @@ export const ApplyPatchTool = Tool.define(
       if (!params.patchText) {
         return yield* Effect.fail(new Error("patchText is required"))
       }
+      ctx.abort.throwIfAborted()
+      assertMutationText(params.patchText, "Patch text")
 
       // Parse the patch to get hunks
       let hunks: Patch.Hunk[]
@@ -52,12 +60,25 @@ export const ApplyPatchTool = Tool.define(
         }
         return yield* Effect.fail(new Error("apply_patch verification failed: no hunks found"))
       }
+      if (hunks.length > MAX_PATCH_FILES) {
+        log.warn("patch file limit exceeded", { files: hunks.length, limit: MAX_PATCH_FILES })
+        return yield* Effect.fail(
+          new Error(`Patch exceeds the ${MAX_PATCH_FILES} file limit. Split it into smaller patches.`),
+        )
+      }
+      log.debug("patch parsed", { files: hunks.length, bytes: Buffer.byteLength(params.patchText) })
 
       const instance = yield* InstanceState.context
       const paths = hunks.flatMap((hunk) => [
         path.resolve(instance.directory, hunk.path),
         ...(hunk.type === "update" && hunk.move_path ? [path.resolve(instance.directory, hunk.move_path)] : []),
       ])
+      const keys = paths.map((file) => (process.platform === "win32" ? file.toLowerCase() : file))
+      if (new Set(keys).size !== paths.length) {
+        return yield* Effect.fail(
+          new Error("Patch refers to a file more than once. Combine its updates under a single file header."),
+        )
+      }
       return yield* withLocks(
         paths,
         Effect.gen(function* () {
@@ -76,29 +97,32 @@ export const ApplyPatchTool = Tool.define(
             destinationContent?: string | null
           }> = []
 
-          let totalDiff = ""
+          const diffs: string[] = []
+          let totalBytes = 0
+          const charge = (...items: (string | null)[]) => {
+            for (const item of items) if (item !== null) totalBytes += Buffer.byteLength(item)
+            assertSize(totalBytes, { kind: "Combined patch file and diff content", limit: MAX_PATCH_WORK_BYTES })
+          }
 
           for (const hunk of hunks) {
+            ctx.abort.throwIfAborted()
             const filePath = path.resolve(instance.directory, hunk.path)
             yield* assertExternalDirectoryEffect(ctx, filePath)
 
             switch (hunk.type) {
               case "add": {
                 const beforeContent = (yield* afs.existsSafe(filePath))
-                  ? (yield* Bom.readFile(afs, filePath)).text
+                  ? (yield* Bom.readFile(afs, filePath, ctx.abort)).text
                   : null
                 const oldContent = beforeContent ?? ""
                 const newContent =
                   hunk.contents.length === 0 || hunk.contents.endsWith("\n") ? hunk.contents : `${hunk.contents}\n`
                 const next = Bom.split(newContent)
-                const diff = trimDiff(createTwoFilesPatch(filePath, filePath, oldContent, next.text))
-
-                let additions = 0
-                let deletions = 0
-                for (const change of diffLines(oldContent, next.text)) {
-                  if (change.added) additions += change.count || 0
-                  if (change.removed) deletions += change.count || 0
-                }
+                assertMutationText(next.text, "Patched file")
+                charge(oldContent, next.text)
+                const { patch, additions, deletions } = yield* toolDiff(filePath, oldContent, next.text, ctx.abort)
+                const diff = trimDiff(patch)
+                charge(diff)
 
                 fileChanges.push({
                   filePath,
@@ -112,7 +136,7 @@ export const ApplyPatchTool = Tool.define(
                   beforeContent,
                 })
 
-                totalDiff += diff + "\n"
+                diffs.push(diff)
                 break
               }
 
@@ -125,8 +149,9 @@ export const ApplyPatchTool = Tool.define(
                   )
                 }
 
-                const source = yield* Bom.readFile(afs, filePath)
+                const source = yield* Bom.readFile(afs, filePath, ctx.abort)
                 const oldContent = source.text
+                charge(oldContent)
                 let newContent = oldContent
                 let bom = source.bom
 
@@ -136,6 +161,7 @@ export const ApplyPatchTool = Tool.define(
                     filePath,
                     hunk.chunks,
                     Bom.join(source.text, source.bom),
+                    false,
                   )
                   newContent = fileUpdate.content
                   bom = fileUpdate.bom
@@ -143,19 +169,17 @@ export const ApplyPatchTool = Tool.define(
                   return yield* Effect.fail(new Error(`apply_patch verification failed: ${error}`))
                 }
 
-                const diff = trimDiff(createTwoFilesPatch(filePath, filePath, oldContent, newContent))
-
-                let additions = 0
-                let deletions = 0
-                for (const change of diffLines(oldContent, newContent)) {
-                  if (change.added) additions += change.count || 0
-                  if (change.removed) deletions += change.count || 0
-                }
-
+                assertMutationText(newContent, "Patched file")
                 const movePath = hunk.move_path ? path.resolve(instance.directory, hunk.move_path) : undefined
                 yield* assertExternalDirectoryEffect(ctx, movePath)
                 const destinationContent =
-                  movePath && (yield* afs.existsSafe(movePath)) ? (yield* Bom.readFile(afs, movePath)).text : null
+                  movePath && (yield* afs.existsSafe(movePath))
+                    ? (yield* Bom.readFile(afs, movePath, ctx.abort)).text
+                    : null
+                charge(newContent, destinationContent)
+                const { patch, additions, deletions } = yield* toolDiff(filePath, oldContent, newContent, ctx.abort)
+                const diff = trimDiff(patch)
+                charge(diff)
 
                 fileChanges.push({
                   filePath,
@@ -171,12 +195,12 @@ export const ApplyPatchTool = Tool.define(
                   destinationContent,
                 })
 
-                totalDiff += diff + "\n"
+                diffs.push(diff)
                 break
               }
 
               case "delete": {
-                const source = yield* Bom.readFile(afs, filePath).pipe(
+                const source = yield* Bom.readFile(afs, filePath, ctx.abort).pipe(
                   Effect.catch((error) =>
                     Effect.fail(
                       new Error(
@@ -186,9 +210,10 @@ export const ApplyPatchTool = Tool.define(
                   ),
                 )
                 const contentToDelete = source.text
-                const deleteDiff = trimDiff(createTwoFilesPatch(filePath, filePath, contentToDelete, ""))
-
-                const deletions = contentToDelete.split("\n").length
+                charge(contentToDelete)
+                const { patch, deletions } = yield* toolDiff(filePath, contentToDelete, "", ctx.abort)
+                const deleteDiff = trimDiff(patch)
+                charge(deleteDiff)
 
                 fileChanges.push({
                   filePath,
@@ -202,11 +227,13 @@ export const ApplyPatchTool = Tool.define(
                   beforeContent: contentToDelete,
                 })
 
-                totalDiff += deleteDiff + "\n"
+                diffs.push(deleteDiff)
                 break
               }
             }
           }
+          const totalDiff = diffs.join("\n") + "\n"
+          log.debug("patch verification completed", { files: fileChanges.length, bytes: totalBytes })
 
           // Build per-file metadata for UI rendering (used for both permission and result)
           const files = fileChanges.map((change) => ({
@@ -238,8 +265,16 @@ export const ApplyPatchTool = Tool.define(
           const updates: Array<{ file: string; event: "add" | "change" | "unlink" }> = []
 
           for (const change of fileChanges) {
-            yield* assertCurrent(afs, change.filePath, change.beforeContent)
-            if (change.movePath) yield* assertCurrent(afs, change.movePath, change.destinationContent ?? null)
+            yield* assertCurrent(afs, change.filePath, change.beforeContent, ctx.abort)
+            if (change.movePath)
+              yield* assertCurrent(afs, change.movePath, change.destinationContent ?? null, ctx.abort)
+          }
+          ctx.abort.throwIfAborted()
+          for (const change of fileChanges) {
+            yield* assertCurrent(afs, change.filePath, change.beforeContent, ctx.abort)
+            if (change.movePath)
+              yield* assertCurrent(afs, change.movePath, change.destinationContent ?? null, ctx.abort)
+            log.debug("applying patch change", { filepath: change.filePath, type: change.type })
             const edited = change.type === "delete" ? undefined : (change.movePath ?? change.filePath)
             switch (change.type) {
               case "add":

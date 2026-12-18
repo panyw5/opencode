@@ -12,6 +12,29 @@ import { disposeAllInstances, tmpdir } from "../fixture/fixture"
 
 void Log.init({ print: false })
 
+test("reconnecting before routes are installed does not strand the HTTP connection", async () => {
+  const server = Server.createListenerServer()
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject)
+      server.listen(0, "127.0.0.1", resolve)
+    })
+    const address = server.address()
+    if (!address || typeof address === "string") throw new Error("Expected TCP address")
+    const url = `http://127.0.0.1:${address.port}/global/health`
+    const early = await fetch(url, { signal: AbortSignal.timeout(2000) })
+    expect(early.status).toBe(503)
+    expect(early.headers.get("connection")).toBe("close")
+    await early.text()
+    server.on("request", (_, response) => response.end("ready"))
+    const ready = await fetch(url, { signal: AbortSignal.timeout(2000) })
+    expect(await ready.text()).toBe("ready")
+  } finally {
+    server.close()
+    server.closeAllConnections()
+  }
+})
+
 const original = {
   OPENCODE_SERVER_PASSWORD: Flag.OPENCODE_SERVER_PASSWORD,
   OPENCODE_SERVER_USERNAME: Flag.OPENCODE_SERVER_USERNAME,

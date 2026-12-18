@@ -69,6 +69,19 @@ const setupSearchableRepo = Effect.fn("FileTest.setupSearchableRepo")(function* 
 
 describe("file/index Filesystem patterns", () => {
   describe("read() - text content", () => {
+    it.instance("rejects large previews before loading or encoding the file", () =>
+      Effect.gen(function* () {
+        const { directory } = yield* TestInstance
+        for (const name of ["large.txt", "large.png"]) {
+          const file = path.join(directory, name)
+          yield* Effect.promise(async () => {
+            await fs.writeFile(file, "")
+            await fs.truncate(file, 21 * 1024 * 1024)
+          })
+          expect(yield* failureMessage(read(name))).toContain("too large")
+        }
+      }),
+    )
     it.instance("reads text file via Filesystem.readText()", () =>
       Effect.gen(function* () {
         const test = yield* TestInstance

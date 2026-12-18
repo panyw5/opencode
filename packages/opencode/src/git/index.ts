@@ -5,8 +5,14 @@ import path from "path"
 import { Effect, Layer, Context, Stream, Option } from "effect"
 import { ChildProcess } from "effect/unstable/process"
 
+const log = Log.create({ service: "git" })
+const LOCAL_TIMEOUT_MS = 30_000
+const MAX_LIST_BYTES = 8 * 1024 * 1024
+const MAX_SHOW_BYTES = 4 * 1024 * 1024
+const MAX_PATCH_BYTES = 10_000_000
 const cfg = [
   "--literal-pathspecs",
+  "--no-pager",
   "--no-optional-locks",
   "-c",
   "core.autocrlf=false",
@@ -20,7 +26,6 @@ const cfg = [
   "core.quotepath=false",
 ] as const
 
-const log = Log.create({ service: "git" })
 const MAX_DIFF_FILE_BYTES = 5_000_000
 const DIFF_COMMAND_TIMEOUT = "10 seconds"
 const BINARY_EXTENSIONS =
@@ -28,14 +33,26 @@ const BINARY_EXTENSIONS =
 
 const out = (result: { text(): string }) => result.text().trim()
 const nuls = (text: string) => text.split("\0").filter(Boolean)
-const fail = (err: unknown) =>
-  ({
+const fail = (err: AppProcess.AppProcessError): Result => {
+  const failure = err.outputLimit !== undefined ? "output-limit" : err.timedOut ? "timeout" : "spawn"
+  const message =
+    failure === "output-limit"
+      ? `Git output exceeded ${err.outputLimit} bytes`
+      : failure === "timeout"
+        ? "Git command timed out"
+        : err.message
+  return {
     exitCode: 1,
     text: () => "",
     stdout: Buffer.alloc(0),
-    stderr: Buffer.from(err instanceof Error ? err.message : String(err)),
-    truncated: false,
-  }) satisfies Result
+    stderr: Buffer.from(message),
+    truncated: failure === "output-limit",
+    failure,
+  }
+}
+
+const requireComplete = (operation: string, result: Result) =>
+  result.failure ? Effect.die(new Error(`git ${operation}: ${result.stderr.toString("utf8")}`)) : Effect.void
 
 export type Kind = "added" | "deleted" | "modified"
 
@@ -59,11 +76,13 @@ export type Stat = {
 export type Patch = {
   readonly text: string
   readonly truncated: boolean
+  readonly failed?: boolean
 }
 
 export interface PatchOptions {
   readonly context?: number
   readonly maxOutputBytes?: number
+  readonly onOutputLimit?: AppProcess.RunOptions["onOutputLimit"]
 }
 
 export interface Result {
@@ -72,14 +91,16 @@ export interface Result {
   readonly stdout: Buffer
   readonly stderr: Buffer
   readonly truncated: boolean
+  readonly failure?: "output-limit" | "timeout" | "spawn"
 }
 
 export interface Options {
   readonly cwd: string
   readonly env?: Record<string, string>
   readonly maxOutputBytes?: number
+  readonly onOutputLimit?: AppProcess.RunOptions["onOutputLimit"]
+  readonly timeout?: AppProcess.RunOptions["timeout"]
   readonly stdin?: ChildProcess.CommandInput
-  readonly timeout?: import("effect").Duration.Input
 }
 
 export interface Interface {
@@ -119,7 +140,7 @@ export const layer = Layer.effect(
     const stdin = (text: string) => Stream.make(encoder.encode(text))
 
     const run = Effect.fn("Git.run")(
-      function* (args: string[], opts: Options) {
+      function* (args: string[], opts: Options): Effect.fn.Return<Result, AppProcess.AppProcessError> {
         const result = yield* appProcess.run(
           ChildProcess.make("git", [...cfg, ...args], {
             cwd: opts.cwd,
@@ -129,20 +150,34 @@ export const layer = Layer.effect(
             stdout: "pipe",
             stderr: "pipe",
           }),
-          { maxOutputBytes: opts.maxOutputBytes, timeout: opts.timeout },
+          {
+            maxOutputBytes: opts.maxOutputBytes,
+            onOutputLimit: opts.onOutputLimit,
+            timeout: opts.timeout ?? (["clone", "fetch"].includes(args[0]) ? undefined : LOCAL_TIMEOUT_MS),
+          },
         )
         return {
           exitCode: result.exitCode,
           text: () => result.stdout.toString("utf8"),
           stdout: result.stdout,
           stderr: result.stderr,
-          truncated: result.stdoutTruncated || result.stderrTruncated,
+          truncated: result.stdoutTruncated,
         } satisfies Result
       },
-      Effect.catch((err) => {
-        log.warn("command failed", { command: err.command, cause: err.cause })
-        return Effect.succeed(fail(err))
-      }),
+      (effect) =>
+        effect.pipe(
+          Effect.catch((err) =>
+            Effect.sync(() => {
+              const result = fail(err)
+              log.warn("git subprocess failed", {
+                // The command arguments can contain authenticated remote URLs.
+                failure: result.failure ?? "spawn",
+                maxOutputBytes: err.outputLimit,
+              })
+              return result
+            }),
+          ),
+        ),
     )
 
     // Probe before invoking Git: even a binary diff can read the entire input.
@@ -189,7 +224,9 @@ export const layer = Layer.effect(
     })
 
     const text = Effect.fn("Git.text")(function* (args: string[], opts: Options) {
-      return (yield* run(args, opts)).text()
+      const result = yield* run(args, opts)
+      yield* requireComplete(args[0], result)
+      return result.exitCode === 0 ? result.text() : ""
     })
 
     const lines = Effect.fn("Git.lines")(function* (args: string[], opts: Options) {
@@ -251,6 +288,7 @@ export const layer = Layer.effect(
 
     const hasHead = Effect.fn("Git.hasHead")(function* (cwd: string) {
       const result = yield* run(["rev-parse", "--verify", "HEAD"], { cwd })
+      yield* requireComplete("rev-parse", result)
       return result.exitCode === 0
     })
 
@@ -263,7 +301,12 @@ export const layer = Layer.effect(
 
     const show = Effect.fn("Git.show")(function* (cwd: string, ref: string, file: string, prefix = "") {
       const target = prefix ? `${prefix}${file}` : file
-      const result = yield* run(["show", `${ref}:${target}`], { cwd })
+      const result = yield* run(["show", `${ref}:${target}`], {
+        cwd,
+        maxOutputBytes: MAX_SHOW_BYTES,
+        onOutputLimit: "fail",
+      })
+      yield* requireComplete("show", result)
       if (result.exitCode !== 0) return ""
       if (result.stdout.includes(0)) return ""
       return result.text()
@@ -273,6 +316,8 @@ export const layer = Layer.effect(
       return nuls(
         yield* text(["status", "--porcelain=v1", "--untracked-files=all", "--no-renames", "-z", "--", "."], {
           cwd,
+          maxOutputBytes: MAX_LIST_BYTES,
+          onOutputLimit: "fail",
         }),
       ).flatMap((item) => {
         const file = item.slice(3)
@@ -284,7 +329,11 @@ export const layer = Layer.effect(
 
     const diff = Effect.fn("Git.diff")(function* (cwd: string, ref: string) {
       const list = nuls(
-        yield* text(["diff", "--no-ext-diff", "--no-renames", "--name-status", "-z", ref, "--", "."], { cwd }),
+        yield* text(["diff", "--no-ext-diff", "--no-renames", "--name-status", "-z", ref, "--", "."], {
+          cwd,
+          maxOutputBytes: MAX_LIST_BYTES,
+          onOutputLimit: "fail",
+        }),
       )
       return list.flatMap((code, idx) => {
         if (idx % 2 !== 0) return []
@@ -298,9 +347,11 @@ export const layer = Layer.effect(
       const files = yield* diffFiles(cwd, ref)
       if (!files.length) return []
       return nuls(
-        yield* text(["diff", "--no-ext-diff", "--no-renames", "--numstat", "-z", ref, "--", ...files], {
+        yield* text(["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", ref, "--", ...files], {
           cwd,
           timeout: DIFF_COMMAND_TIMEOUT,
+          maxOutputBytes: MAX_LIST_BYTES,
+          onOutputLimit: "fail",
         }),
       ).flatMap((item) => {
         const a = item.indexOf("\t")
@@ -325,9 +376,25 @@ export const layer = Layer.effect(
     const patch = Effect.fn("Git.patch")(function* (cwd: string, ref: string, file: string, options?: PatchOptions) {
       if (!(yield* diffable(cwd, file, ref))) return { text: "", truncated: false }
       const result = yield* run(
-        ["diff", "--patch", "--no-ext-diff", "--no-renames", `--unified=${options?.context ?? 3}`, ref, "--", file],
-        { cwd, maxOutputBytes: options?.maxOutputBytes, timeout: DIFF_COMMAND_TIMEOUT },
+        [
+          "diff",
+          "--patch",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--no-renames",
+          `--unified=${options?.context ?? 3}`,
+          ref,
+          "--",
+          file,
+        ],
+        {
+          cwd,
+          maxOutputBytes: options?.maxOutputBytes ?? MAX_PATCH_BYTES,
+          onOutputLimit: options?.onOutputLimit,
+          timeout: DIFF_COMMAND_TIMEOUT,
+        },
       )
+      if (result.exitCode !== 0) return { text: "", truncated: result.truncated, failed: true } satisfies Patch
       return { text: result.truncated ? "" : result.text(), truncated: result.truncated } satisfies Patch
     })
 
@@ -335,9 +402,25 @@ export const layer = Layer.effect(
       const files = yield* diffFiles(cwd, ref)
       if (!files.length) return { text: "", truncated: false }
       const result = yield* run(
-        ["diff", "--patch", "--no-ext-diff", "--no-renames", `--unified=${options?.context ?? 3}`, ref, "--", ...files],
-        { cwd, maxOutputBytes: options?.maxOutputBytes, timeout: DIFF_COMMAND_TIMEOUT },
+        [
+          "diff",
+          "--patch",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--no-renames",
+          `--unified=${options?.context ?? 3}`,
+          ref,
+          "--",
+          ...files,
+        ],
+        {
+          cwd,
+          maxOutputBytes: options?.maxOutputBytes ?? MAX_PATCH_BYTES,
+          onOutputLimit: options?.onOutputLimit,
+          timeout: DIFF_COMMAND_TIMEOUT,
+        },
       )
+      if (result.exitCode !== 0) return { text: "", truncated: result.truncated, failed: true } satisfies Patch
       return { text: result.text(), truncated: result.truncated } satisfies Patch
     })
 
@@ -353,14 +436,24 @@ export const layer = Layer.effect(
           "--no-index",
           "--patch",
           "--no-ext-diff",
+          "--no-textconv",
           "--no-renames",
           `--unified=${options?.context ?? 3}`,
           "--",
           "/dev/null",
           file,
         ],
-        { cwd, maxOutputBytes: options?.maxOutputBytes, timeout: DIFF_COMMAND_TIMEOUT },
+        {
+          cwd,
+          maxOutputBytes: options?.maxOutputBytes ?? MAX_PATCH_BYTES,
+          onOutputLimit: options?.onOutputLimit,
+          timeout: DIFF_COMMAND_TIMEOUT,
+        },
       )
+      if (result.exitCode !== 0 && result.exitCode !== 1) {
+        return { text: "", truncated: result.truncated, failed: true } satisfies Patch
+      }
+      if (result.failure) return { text: "", truncated: result.truncated, failed: true } satisfies Patch
       return { text: result.truncated ? "" : result.text(), truncated: result.truncated } satisfies Patch
     })
 

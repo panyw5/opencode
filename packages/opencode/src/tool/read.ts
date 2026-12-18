@@ -1,6 +1,7 @@
 import { Effect, Option, Schema, Scope, Stream } from "effect"
 import { NonNegativeInt } from "@opencode-ai/core/schema"
 import * as path from "path"
+import { opendir } from "node:fs/promises"
 import * as Tool from "./tool"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { LSP } from "@/lsp/lsp"
@@ -10,6 +11,8 @@ import { assertExternalDirectoryEffect } from "./external-directory"
 import { Instruction } from "../session/instruction"
 import { isPdfAttachment, sniffAttachmentMime } from "@/util/media"
 import { Reference } from "@/reference/reference"
+import { abortable, MAX_ATTACHMENT_BYTES, MAX_MUTATION_BYTES, readBytes } from "@/util/file-bounds"
+import * as Log from "@opencode-ai/core/util/log"
 
 const DEFAULT_READ_LIMIT = 2000
 const MAX_LINE_LENGTH = 2000
@@ -17,9 +20,34 @@ const MAX_LINE_SUFFIX = `... (line truncated to ${MAX_LINE_LENGTH} chars)`
 const MAX_BYTES = 50 * 1024
 const MAX_BYTES_LABEL = `${MAX_BYTES / 1024} KB`
 const SAMPLE_BYTES = 4096
+const MAX_SCAN_BYTES = 32 * 1024 * 1024
+const MAX_DIRECTORY_ENTRIES = 25_000
+const MAX_DIRECTORY_NAME_BYTES = 4 * 1024 * 1024
 const SUPPORTED_IMAGE_MIMES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"])
+const log = Log.create({ service: "tool.read" })
 
 class ReadStop extends Schema.TaggedErrorClass<ReadStop>()("ReadStop", {}) {}
+
+function directoryEntries<A>(
+  filepath: string,
+  signal: AbortSignal,
+  read: (dir: Awaited<ReturnType<typeof opendir>>, signal: AbortSignal) => Promise<A>,
+) {
+  return abortable(
+    Effect.tryPromise({
+      try: async (interrupted) => {
+        const dir = await opendir(filepath, { bufferSize: 128 })
+        try {
+          return await read(dir, AbortSignal.any([signal, interrupted]))
+        } finally {
+          await dir.close()
+        }
+      },
+      catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+    }),
+    signal,
+  )
+}
 
 // `offset` and `limit` were originally `z.coerce.number()` — the runtime
 // coercion was useful when the tool was called from a shell but serves no
@@ -45,21 +73,20 @@ export const ReadTool = Tool.define(
     const reference = yield* Reference.Service
     const scope = yield* Scope.Scope
 
-    const miss = Effect.fn("ReadTool.miss")(function* (filepath: string) {
+    const miss = Effect.fn("ReadTool.miss")(function* (filepath: string, signal: AbortSignal) {
       const dir = path.dirname(filepath)
-      const base = path.basename(filepath)
-      const items = yield* fs.readDirectory(dir).pipe(
-        Effect.map((items) =>
-          items
-            .filter(
-              (item) =>
-                item.toLowerCase().includes(base.toLowerCase()) || base.toLowerCase().includes(item.toLowerCase()),
-            )
-            .map((item) => path.join(dir, item))
-            .slice(0, 3),
-        ),
-        Effect.catch(() => Effect.succeed([] as string[])),
-      )
+      const base = path.basename(filepath).toLowerCase()
+      const items = yield* directoryEntries(dir, signal, async (entries, signal) => {
+        const matches: string[] = []
+        for (let count = 0; count < MAX_DIRECTORY_ENTRIES && matches.length < 3; count++) {
+          signal.throwIfAborted()
+          const item = await entries.read()
+          if (!item) break
+          const name = item.name.toLowerCase()
+          if (name.includes(base) || base.includes(name)) matches.push(path.join(dir, item.name))
+        }
+        return matches
+      }).pipe(Effect.catch(() => Effect.succeed([] as string[])))
 
       if (items.length > 0) {
         return yield* Effect.fail(
@@ -70,20 +97,36 @@ export const ReadTool = Tool.define(
       return yield* Effect.fail(new Error(`File not found: ${filepath}`))
     })
 
-    const list = Effect.fn("ReadTool.list")(function* (filepath: string) {
-      const items = yield* fs.readDirectoryEntries(filepath)
-      return yield* Effect.forEach(
+    const list = Effect.fn("ReadTool.list")(function* (filepath: string, signal: AbortSignal) {
+      log.debug("directory listing starting", { filepath, maxEntries: MAX_DIRECTORY_ENTRIES })
+      const items = yield* directoryEntries(filepath, signal, async (entries, signal) => {
+        const items = []
+        let nameBytes = 0
+        while (true) {
+          signal.throwIfAborted()
+          const item = await entries.read()
+          if (!item) return items
+          nameBytes += Buffer.byteLength(item.name)
+          if (items.length >= MAX_DIRECTORY_ENTRIES || nameBytes > MAX_DIRECTORY_NAME_BYTES) {
+            log.warn("directory listing limit exceeded", { filepath, entries: items.length, nameBytes })
+            throw new Error(`Directory listing too large: ${filepath}. Use glob with a narrower pattern.`)
+          }
+          items.push(item)
+        }
+      })
+      const names = Effect.forEach(
         items,
         Effect.fnUntraced(function* (item) {
-          if (item.type === "directory") return item.name + "/"
-          if (item.type !== "symlink") return item.name
+          if (item.isDirectory()) return item.name + "/"
+          if (!item.isSymbolicLink()) return item.name
 
           const target = yield* fs.stat(path.join(filepath, item.name)).pipe(Effect.catch(() => Effect.void))
           if (target?.type === "Directory") return item.name + "/"
           return item.name
         }),
-        { concurrency: "unbounded" },
+        { concurrency: 8 },
       ).pipe(Effect.map((items: string[]) => items.sort((a, b) => a.localeCompare(b))))
+      return yield* abortable(names, signal)
     })
 
     const warm = Effect.fn("ReadTool.warm")(function* (filepath: string) {
@@ -105,49 +148,82 @@ export const ReadTool = Tool.define(
       )
     })
 
-    const lines = Effect.fn("ReadTool.lines")(function* (filepath: string, opts: { limit: number; offset: number }) {
+    const lines = Effect.fn("ReadTool.lines")(function* (
+      filepath: string,
+      opts: { limit: number; offset: number; signal: AbortSignal },
+    ) {
       const start = opts.offset - 1
       const raw: string[] = []
-      const flags = { bytes: 0, count: 0, cut: false, more: false, done: false }
-
-      // Note: prefer manual TextDecoder over Stream.decodeText — when the source stream
-      // ends without flushing, decodeText drops the final unterminated line. We also
-      // avoid Stream.runForEachWhile (it currently swallows the final unterminated
-      // line of the upstream splitLines pipeline) and use a tagged error to stop the
-      // upstream file stream as soon as the byte cap is reached.
+      let count = 0
+      let scannedBytes = 0
+      let outputBytes = 0
+      let cut = false
+      let more = false
+      let scanCapped = false
+      let prefix = ""
+      let endedInCR = false
       const decoder = new TextDecoder("utf-8")
-      yield* fs.stream(filepath).pipe(
-        Stream.map((bytes) => decoder.decode(bytes, { stream: true })),
-        Stream.splitLines,
-        Stream.runForEach((text) =>
-          Effect.gen(function* () {
-            if (flags.done) return yield* new ReadStop()
-            flags.count += 1
-            if (flags.count <= start) return
-
-            if (raw.length >= opts.limit) {
-              flags.more = true
-              return
-            }
-
-            const line = text.length > MAX_LINE_LENGTH ? text.substring(0, MAX_LINE_LENGTH) + MAX_LINE_SUFFIX : text
-            const size = Buffer.byteLength(line, "utf-8") + (raw.length > 0 ? 1 : 0)
-            if (flags.bytes + size <= MAX_BYTES) {
-              raw.push(line)
-              flags.bytes += size
-              return
-            }
-
-            flags.cut = true
-            flags.more = true
-            flags.done = true
-            return yield* new ReadStop()
+      const retain = (text: string, from: number, to: number) => {
+        // Only retain a prefix of the current line, even when its terminator is many chunks away.
+        const remaining = MAX_LINE_LENGTH + 1 - prefix.length
+        if (remaining > 0) prefix += text.slice(from, Math.min(to, from + remaining))
+      }
+      const finishLine = () => {
+        let line = prefix
+        prefix = ""
+        count++
+        if (count <= start) return true
+        if (raw.length >= opts.limit) {
+          more = true
+          return true
+        }
+        if (line.length > MAX_LINE_LENGTH) {
+          const boundary = line.charCodeAt(MAX_LINE_LENGTH - 1)
+          const length = boundary >= 0xd800 && boundary <= 0xdbff ? MAX_LINE_LENGTH - 1 : MAX_LINE_LENGTH
+          line = line.slice(0, length) + MAX_LINE_SUFFIX
+        }
+        const size = Buffer.byteLength(line) + String(count).length + 3
+        if (outputBytes + size > MAX_BYTES) {
+          cut = more = true
+          return false
+        }
+        raw.push(line)
+        outputBytes += size
+        return true
+      }
+      const consume = (text: string) => {
+        if (!text) return true
+        let from = endedInCR && text.startsWith("\n") ? 1 : 0
+        endedInCR = text.endsWith("\r")
+        const breaks = /\r\n?|\n/g
+        breaks.lastIndex = from
+        for (let match = breaks.exec(text); match; match = breaks.exec(text)) {
+          retain(text, from, match.index)
+          if (!finishLine()) return false
+          from = breaks.lastIndex
+        }
+        retain(text, from, text.length)
+        return true
+      }
+      log.debug("text scan starting", { filepath, offset: opts.offset, limit: opts.limit, maxBytes: MAX_SCAN_BYTES })
+      yield* abortable(
+        fs.stream(filepath, { bytesToRead: MAX_SCAN_BYTES + 1 }).pipe(
+          Stream.runForEach((bytes) => {
+            const take = Math.min(bytes.byteLength, MAX_SCAN_BYTES - scannedBytes)
+            scannedBytes += take
+            if (!consume(decoder.decode(bytes.subarray(0, take), { stream: true }))) return Effect.fail(new ReadStop())
+            if (bytes.byteLength === take) return Effect.void
+            scanCapped = true
+            return Effect.fail(new ReadStop())
           }),
+          Effect.catchTag("ReadStop", () => Effect.void),
         ),
-        Effect.catchTag("ReadStop", () => Effect.void),
+        opts.signal,
       )
-
-      return { raw, count: flags.count, cut: flags.cut, more: flags.more, offset: opts.offset }
+      if (!cut && !scanCapped && consume(decoder.decode()) && prefix.length > 0) finishLine()
+      if (scanCapped && prefix.length > MAX_LINE_LENGTH && raw.length < opts.limit) finishLine()
+      log.debug("text scan completed", { filepath, scannedBytes, outputBytes, count, cut, more, scanCapped })
+      return { raw, count, cut, more, scanCapped, offset: opts.offset }
     })
 
     const isBinaryFile = (filepath: string, bytes: Uint8Array) => {
@@ -231,15 +307,28 @@ export const ReadTool = Tool.define(
         metadata: {},
       })
 
-      if (!stat) return yield* miss(filepath)
+      if (!stat) return yield* miss(filepath, ctx.abort)
 
       if (stat.type === "Directory") {
-        const items = yield* list(filepath)
+        const items = yield* list(filepath, ctx.abort)
         const limit = params.limit ?? DEFAULT_READ_LIMIT
         const offset = params.offset || 1
         const start = offset - 1
-        const sliced = items.slice(start, start + limit)
+        const sliced: string[] = []
+        let bytes = 0
+        for (let i = start; i < items.length && sliced.length < limit; i++) {
+          const item = items[i]
+          bytes += Buffer.byteLength(item) + 1
+          if (bytes > MAX_BYTES) break
+          sliced.push(item)
+        }
         const truncated = start + sliced.length < items.length
+        log.debug("directory listing completed", {
+          filepath,
+          entries: items.length,
+          returned: sliced.length,
+          truncated,
+        })
 
         return {
           title,
@@ -262,6 +351,7 @@ export const ReadTool = Tool.define(
         }
       }
 
+      if (stat.type !== "File") return yield* Effect.fail(new Error(`Expected a regular file: ${filepath}`))
       const loaded = yield* instruction.resolve(ctx.messages, filepath, ctx.messageID)
       const sample = yield* readSample(filepath, Number(stat.size), SAMPLE_BYTES)
 
@@ -269,7 +359,11 @@ export const ReadTool = Tool.define(
       const isImage = SUPPORTED_IMAGE_MIMES.has(mime)
 
       if (isImage || isPdfAttachment(mime)) {
-        const bytes = yield* fs.readFile(filepath)
+        const bytes = yield* readBytes(fs, filepath, {
+          limit: MAX_ATTACHMENT_BYTES,
+          kind: `Attachment (${filepath})`,
+          signal: ctx.abort,
+        })
         const msg = isPdfAttachment(mime) ? "PDF read successfully" : "Image read successfully"
         return {
           title,
@@ -285,7 +379,7 @@ export const ReadTool = Tool.define(
             {
               type: "file" as const,
               mime,
-              url: `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`,
+              url: `data:${mime};base64,${bytes.toString("base64")}`,
             },
           ],
         }
@@ -295,8 +389,15 @@ export const ReadTool = Tool.define(
         return yield* Effect.fail(new Error(`Cannot read binary file: ${filepath}`))
       }
 
-      const file = yield* lines(filepath, { limit: params.limit ?? DEFAULT_READ_LIMIT, offset: params.offset || 1 })
+      const file = yield* lines(filepath, {
+        limit: params.limit ?? DEFAULT_READ_LIMIT,
+        offset: params.offset || 1,
+        signal: ctx.abort,
+      })
       if (file.count < file.offset && !(file.count === 0 && file.offset === 1)) {
+        if (file.scanCapped) {
+          return yield* Effect.fail(new Error(`Offset ${file.offset} was not reached within the 32 MB read scan limit`))
+        }
         return yield* Effect.fail(
           new Error(`Offset ${file.offset} is out of range for this file (${file.count} lines)`),
         )
@@ -307,9 +408,13 @@ export const ReadTool = Tool.define(
 
       const last = file.offset + file.raw.length - 1
       const next = last + 1
-      const truncated = file.more || file.cut
+      const truncated = file.more || file.cut || file.scanCapped
+      const nextOffset = file.more ? next : undefined
       if (file.cut) {
         output += `\n\n(Output capped at ${MAX_BYTES_LABEL}. Showing lines ${file.offset}-${last}. Use offset=${next} to continue.)`
+      } else if (file.scanCapped) {
+        output += "\n\n(Stopped at the 32 MB read scan limit. Total line count is unavailable.)"
+        if (nextOffset !== undefined) output += ` Use offset=${nextOffset} to continue.`
       } else if (file.more) {
         output += `\n\n(Showing lines ${file.offset}-${last} of ${file.count}. Use offset=${next} to continue.)`
       } else {
@@ -317,7 +422,8 @@ export const ReadTool = Tool.define(
       }
       output += "\n</content>"
 
-      yield* warm(filepath)
+      if (stat.size <= MAX_MUTATION_BYTES) yield* warm(filepath)
+      else log.debug("skipping LSP warmup for large file", { filepath, size: Number(stat.size) })
 
       if (loaded.length > 0) {
         output += `\n\n<system-reminder>\n${loaded.map((item) => item.content).join("\n\n")}\n</system-reminder>`
@@ -331,8 +437,8 @@ export const ReadTool = Tool.define(
           path: filepath,
           lines: file.raw.map((text, index) => ({ line: file.offset + index, text })),
           offset: file.offset,
-          nextOffset: truncated ? next : undefined,
-          totalLines: file.cut ? undefined : file.count,
+          nextOffset,
+          totalLines: file.cut || file.scanCapped ? undefined : file.count,
           truncated,
         },
         instructions: loaded,
@@ -348,7 +454,7 @@ export const ReadTool = Tool.define(
       description: DESCRIPTION,
       parameters: Parameters,
       execute: (params: Schema.Schema.Type<typeof Parameters>, ctx: Tool.Context) =>
-        run(params, ctx).pipe(Effect.orDie),
+        abortable(run(params, ctx), ctx.abort).pipe(Effect.orDie),
     }
   }),
 )

@@ -80,6 +80,26 @@ describe("Vcs", () => {
   })
 
   it.instance(
+    "rejects a raw diff when separately valid patches exceed the aggregate byte limit",
+    () =>
+      Effect.gen(function* () {
+        const { directory } = yield* TestInstance
+        const vcs = yield* init()
+        const first = path.join(directory, "first-large.txt")
+        const second = path.join(directory, "second-large.txt")
+        // Patches that individually exceed the raw diff budget are reported as
+        // capped placeholders instead of their full body, so the aggregate raw
+        // diff stays within MAX_RAW_DIFF_BYTES.
+        yield* write(first, "a".repeat(5_100_000) + "\n")
+        const single = yield* vcs.diffRaw()
+        expect(single).toBe("")
+        yield* write(second, "b".repeat(5_100_000) + "\n")
+        expect(yield* vcs.diffRaw()).toBe("")
+      }),
+    { git: true },
+  )
+
+  it.instance(
     "branch() returns current branch name",
     () =>
       Effect.gen(function* () {
@@ -253,12 +273,9 @@ describe("Vcs diff", () => {
         return yield* vcs.info()
       }).pipe(provideInstance(tmp))
 
-      expect(info.worktrees).toContainEqual(
-        expect.objectContaining({ path: tmp.replaceAll("\\", "/"), branch: "main" }),
-      )
-      expect(info.worktrees).toContainEqual(
-        expect.objectContaining({ path: dir.replaceAll("\\", "/"), branch: "feature/worktree" }),
-      )
+      const worktrees = info.worktrees?.map((entry) => ({ ...entry, path: path.normalize(entry.path) }))
+      expect(worktrees).toContainEqual(expect.objectContaining({ path: tmp, branch: "main" }))
+      expect(worktrees).toContainEqual(expect.objectContaining({ path: dir, branch: "feature/worktree" }))
     }),
   )
 

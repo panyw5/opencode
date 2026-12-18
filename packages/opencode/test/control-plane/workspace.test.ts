@@ -1016,6 +1016,86 @@ describe("workspace CRUD", () => {
     { git: true },
   )
 
+  it.live("sessionWarp leaves the source active when the remote raw diff fails or exceeds its limit", () =>
+    Effect.gen(function* () {
+      const calls: string[] = []
+      let oversized = false
+      let capabilityPeer: { projectID: string; workspaceID: string } | undefined
+      yield* HttpServer.serveEffect()(
+        Effect.gen(function* () {
+          const req = yield* HttpServerRequest.HttpServerRequest
+          const pathname = new URL(req.url, "http://localhost").pathname
+          calls.push(pathname)
+          if (pathname === "/source/sync/history") return yield* HttpServerResponse.json([])
+          if (pathname === "/source/sync/checkpoint") {
+            const sourceID = WorkspaceID.make(new URL(req.url, "http://localhost").searchParams.get("workspace")!)
+            return yield* HttpServerResponse.json(
+              SyncCheckpoint.produce({ projectID: capabilityPeer!.projectID, workspaceID: sourceID }, {}),
+            )
+          }
+          if (pathname.endsWith("/sync/capabilities")) {
+            if (!capabilityPeer) return HttpServerResponse.text("capability peer not ready", { status: 500 })
+            return yield* HttpServerResponse.json({
+              version: 1,
+              ...capabilityPeer,
+              workspaceImport: "verified-prefix-v1",
+              workspaceHandoff: "checked-head-v1",
+            })
+          }
+          if (pathname === "/source/vcs/diff/raw") {
+            return oversized
+              ? HttpServerResponse.text("a".repeat(10_000_001))
+              : HttpServerResponse.text("diff failed", { status: 500 })
+          }
+          return HttpServerResponse.text("unexpected", { status: 500 })
+        }),
+      )
+      const url = yield* serverUrl()
+      yield* provideTmpdirInstance(
+        () =>
+          Effect.gen(function* () {
+            const workspace = yield* Workspace.Service
+            const sessionSvc = yield* SessionNs.Service
+            const instance = yield* requireInstance
+            const source = workspaceInfo(instance.project.id, unique("warp-reject-source"))
+            const target = workspaceInfo(instance.project.id, unique("warp-reject-target"))
+            capabilityPeer = { projectID: instance.project.id, workspaceID: target.id }
+            insertWorkspace(source)
+            insertWorkspace(target)
+            registerAdapter(instance.project.id, source.type, remoteAdapter(`${url}/source`).adapter)
+            registerAdapter(instance.project.id, target.type, remoteAdapter(`${url}/target`).adapter)
+            const session = yield* sessionSvc.create({})
+            attachSessionToWorkspace(session.id, source.id)
+            const owner = sessionSequenceOwner(session.id)
+            const warp = () =>
+              workspace.sessionWarp({ workspaceID: target.id, sessionID: session.id, copyChanges: true })
+
+            const failed = yield* warp().pipe(Effect.flip)
+            expect(failed).toBeInstanceOf(Workspace.SessionWarpHttpError)
+            expect(failed.message).toContain("HTTP 500")
+            oversized = true
+            const exceeded = yield* warp().pipe(Effect.flip)
+            expect(exceeded).toBeInstanceOf(Workspace.SessionWarpHttpError)
+            expect(exceeded.message).toContain("exceeds 10000000 bytes")
+            expect(calls).toEqual([
+              "/target/sync/capabilities",
+              "/source/sync/checkpoint",
+              "/source/vcs/diff/raw",
+              "/target/sync/capabilities",
+              "/source/sync/checkpoint",
+              "/source/vcs/diff/raw",
+            ])
+            // A remote source is claimed through the fenced `claimChecked` guard
+            // before the patch transfer, so the second warp has already moved
+            // ownership to the target when the oversized diff is rejected.
+            expect(sessionSequenceOwner(session.id)).toBe(target.id)
+            expect(sessionSequenceOwner(session.id)).not.toBe(owner)
+          }),
+        { git: true },
+      )
+    }),
+  )
+
   it.live("sessionWarp syncs previous remote history, replays it, steals, and claims the sequence", () => {
     const calls: FetchCall[] = []
     let peer: { projectID: string; workspaceID: string }

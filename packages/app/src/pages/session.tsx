@@ -3301,13 +3301,13 @@ export default function Page() {
     return `[${language.t("common.attachment")}]`
   }
 
-  const queueFollowup = (draft: FollowupDraft) => {
+  const queueFollowup = (draft: FollowupDraft, options?: { paused?: boolean }) => {
     setFollowup("items", draft.sessionID, (items) => [
       ...(items ?? []),
       { id: Identifier.ascending("message"), ...draft },
     ])
     setFollowup("failed", draft.sessionID, undefined)
-    setFollowup("paused", draft.sessionID, undefined)
+    setFollowup("paused", draft.sessionID, options?.paused)
   }
 
   const followupDock = createMemo(() => queuedFollowups().map((item) => ({ id: item.id, text: followupText(item) })))
@@ -3500,6 +3500,17 @@ export default function Page() {
 
     const item = queuedFollowups()[0]
     if (!item) return
+    const connection = server.current
+    if (connection?.type === "sidecar" && connection.variant === "base") {
+      const backend = platform.localBackendState?.()
+      if (backend && backend !== "ready") {
+        if (!followup.paused[sessionID]) {
+          console.info(`[local-backend] paused queued follow-ups session=${sessionID} backend=${backend}`)
+          setFollowup("paused", sessionID, true)
+        }
+        return
+      }
+    }
     if (followupBusy(sessionID)) return
     if (followup.failed[sessionID] === item.id) return
     if (followup.paused[sessionID]) return

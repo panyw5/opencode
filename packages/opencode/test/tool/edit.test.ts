@@ -91,6 +91,34 @@ const onceBus = Effect.fn("EditToolTest.onceBus")(function* (def: typeof FileWat
 })
 
 describe("tool.edit", () => {
+  it.instance("rejects replaceAll amplification before modifying the file", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const filepath = path.join(test.directory, "repeat.txt")
+      const before = "x".repeat(256 * 1024)
+      yield* put(filepath, before)
+      const error = yield* fail({ filePath: filepath, oldString: "x", newString: "z".repeat(9), replaceAll: true })
+      expect(error.message).toContain("exceeds 2 MB limit")
+      expect(yield* load(filepath)).toBe(before)
+    }),
+  )
+
+  it.instance("bounds fuzzy similarity on long lines", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const filepath = path.join(test.directory, "fuzzy.txt")
+      const before = `start\n${"a".repeat(50_000)}\nend`
+      yield* put(filepath, before)
+      const error = yield* fail({
+        filePath: filepath,
+        oldString: `start\n${"b".repeat(50_000)}\nend`,
+        newString: "changed",
+      })
+      expect(error.message).toContain("Edit match is too costly")
+      expect(yield* load(filepath)).toBe(before)
+    }),
+  )
+
   describe("creating new files", () => {
     it.instance("creates new file when oldString is empty", () =>
       Effect.gen(function* () {

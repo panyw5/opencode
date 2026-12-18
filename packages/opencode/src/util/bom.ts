@@ -1,5 +1,6 @@
 import { Effect } from "effect"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
+import { MAX_MUTATION_BYTES, assertMutationText, readBytes } from "./file-bounds"
 
 const BOM_CODE = 0xfeff
 const BOM = String.fromCharCode(BOM_CODE)
@@ -15,16 +16,25 @@ export function join(text: string, bom: boolean) {
   return BOM + stripped
 }
 
-export const readFile = Effect.fn("Bom.readFile")(function* (fs: AppFileSystem.Interface, filePath: string) {
-  return split(new TextDecoder("utf-8", { ignoreBOM: true }).decode(yield* fs.readFile(filePath)))
+export const readFile = Effect.fn("Bom.readFile")(function* (
+  fs: AppFileSystem.Interface,
+  filePath: string,
+  signal?: AbortSignal,
+) {
+  const kind = `File for mutation (${filePath})`
+  const bytes = yield* readBytes(fs, filePath, { limit: MAX_MUTATION_BYTES, kind, signal })
+  const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes)
+  assertMutationText(text, kind)
+  return split(text)
 })
 
 export const syncFile = Effect.fn("Bom.syncFile")(function* (
   fs: AppFileSystem.Interface,
   filePath: string,
   bom: boolean,
+  signal?: AbortSignal,
 ) {
-  const current = yield* readFile(fs, filePath)
+  const current = yield* readFile(fs, filePath, signal)
   if (current.bom === bom) return current.text
   yield* fs.writeWithDirs(filePath, join(current.text, bom))
   return current.text

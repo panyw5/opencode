@@ -24,6 +24,10 @@ import {
 import * as NodeChildProcess from "node:child_process"
 import { PassThrough } from "node:stream"
 import launch from "cross-spawn"
+import { Log } from "./util/log"
+
+const log = Log.create({ service: "process" })
+const DEFAULT_KILL_GRACE = "2 seconds"
 
 const toError = (err: unknown): Error => (err instanceof globalThis.Error ? err : new globalThis.Error(String(err)))
 
@@ -294,10 +298,15 @@ export const make = Effect.gen(function* () {
   ) => {
     if (globalThis.process.platform === "win32") {
       return Effect.callback<void, PlatformError.PlatformError>((resume) => {
-        NodeChildProcess.exec(`taskkill /pid ${proc.pid} /T /F`, { windowsHide: true }, (err) => {
-          if (err) return resume(Effect.fail(toPlatformError("kill", toError(err), command)))
-          resume(Effect.void)
-        })
+        NodeChildProcess.execFile(
+          "taskkill",
+          ["/pid", String(proc.pid), "/T", "/F"],
+          { windowsHide: true, timeout: 2_000 },
+          (err) => {
+            if (err) return resume(Effect.fail(toPlatformError("kill", toError(err), command)))
+            resume(Effect.void)
+          },
+        )
       })
     }
 
@@ -389,14 +398,24 @@ export const make = Effect.gen(function* () {
               const send = (s: NodeJS.Signals) =>
                 Effect.catch(killGroup(command, proc, s), () => killOne(command, proc, s))
               const sig = command.options.killSignal ?? "SIGTERM"
-              const attempt = send(sig).pipe(Effect.andThen(Deferred.await(signal)), Effect.asVoid)
-              const escalated = command.options.forceKillAfter
-                ? Effect.timeoutOrElse(attempt, {
-                    duration: command.options.forceKillAfter,
-                    orElse: () => send("SIGKILL").pipe(Effect.andThen(Deferred.await(signal)), Effect.asVoid),
-                  })
-                : attempt
-              return yield* Effect.ignore(escalated)
+              const waitForClose = (s: NodeJS.Signals) =>
+                send(s).pipe(Effect.ignore, Effect.andThen(Deferred.await(signal)), Effect.interruptible)
+              yield* Effect.timeoutOrElse(waitForClose(sig), {
+                duration: command.options.forceKillAfter ?? DEFAULT_KILL_GRACE,
+                orElse: () =>
+                  Effect.suspend(() => {
+                    log.warn("escalating subprocess termination", { pid: proc.pid })
+                    return Effect.timeoutOrElse(waitForClose("SIGKILL"), {
+                      duration: DEFAULT_KILL_GRACE,
+                      orElse: () =>
+                        Effect.sync(() => {
+                          log.warn("subprocess did not close after termination", { pid: proc.pid })
+                          for (const pipe of proc.stdio) pipe?.destroy()
+                          proc.unref()
+                        }),
+                    })
+                  }),
+              })
             }),
           )
 

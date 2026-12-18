@@ -1,5 +1,9 @@
 export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
+export class LocalBackendUnavailableError extends Error {
+  override readonly name = "LocalBackendUnavailableError"
+}
+
 export type ConnectionTransport = Readonly<{
   request: FetchLike
   stream: FetchLike

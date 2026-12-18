@@ -7,7 +7,7 @@ import * as path from "path"
 import { Effect, Schema } from "effect"
 import * as Tool from "./tool"
 import { LSP } from "@/lsp/lsp"
-import { createTwoFilesPatch } from "diff"
+import { toolDiff } from "@/file/safe-diff"
 import DESCRIPTION from "./edit.txt"
 import { File } from "../file"
 import { FileWatcher } from "../file/watcher"
@@ -19,6 +19,11 @@ import { assertExternalDirectoryEffect } from "./external-directory"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import * as Bom from "@/util/bom"
 import { assertCurrent, lock } from "./file-mutation"
+import { assertMutationText, assertSize, MAX_MUTATION_BYTES } from "@/util/file-bounds"
+import * as Log from "@opencode-ai/core/util/log"
+
+const log = Log.create({ service: "tool.edit" })
+const MAX_FUZZY_WORK = 16_000_000
 
 function normalizeLineEndings(text: string): string {
   return text.replaceAll("\r\n", "\n")
@@ -70,21 +75,30 @@ export const EditTool = Tool.define(
             ? params.filePath
             : path.join(instance.directory, params.filePath)
           yield* assertExternalDirectoryEffect(ctx, filePath)
+          assertMutationText(params.oldString, "Edit oldString")
+          assertMutationText(params.newString, "Edit newString")
 
           let diff = ""
+          let additions = 0
+          let deletions = 0
           let contentOld = ""
           let contentNew = ""
           let existed = true
           yield* lock(filePath).withPermits(1)(
             Effect.gen(function* () {
+              ctx.abort.throwIfAborted()
+              log.debug("edit preparing", { filePath, replaceAll: params.replaceAll })
               if (params.oldString === "") {
                 existed = yield* afs.existsSafe(filePath)
-                const source = existed ? yield* Bom.readFile(afs, filePath) : { bom: false, text: "" }
+                const source = existed ? yield* Bom.readFile(afs, filePath, ctx.abort) : { bom: false, text: "" }
                 const next = Bom.split(params.newString)
                 const desiredBom = source.bom || next.bom
                 contentOld = source.text
                 contentNew = next.text
-                diff = trimDiff(createTwoFilesPatch(filePath, filePath, contentOld, contentNew))
+                const result = yield* toolDiff(filePath, contentOld, contentNew, ctx.abort)
+                diff = trimDiff(result.patch)
+                additions = result.additions
+                deletions = result.deletions
                 yield* ctx.ask({
                   permission: "edit",
                   patterns: [path.relative(instance.worktree, filePath)],
@@ -94,8 +108,10 @@ export const EditTool = Tool.define(
                     diff,
                   },
                 })
-                yield* assertCurrent(afs, filePath, existed ? contentOld : null)
+                yield* assertCurrent(afs, filePath, existed ? contentOld : null, ctx.abort)
+                ctx.abort.throwIfAborted()
                 yield* afs.writeWithDirs(filePath, Bom.join(contentNew, desiredBom))
+                log.debug("edit overwrite completed", { filePath, existed })
                 yield* ctx.recordFileChange?.({
                   tool: "edit",
                   file: filePath,
@@ -124,7 +140,7 @@ export const EditTool = Tool.define(
               const info = yield* afs.stat(filePath).pipe(Effect.catch(() => Effect.succeed(undefined)))
               if (!info) throw new Error(`File ${filePath} not found`)
               if (info.type === "Directory") throw new Error(`Path is a directory, not a file: ${filePath}`)
-              const source = yield* Bom.readFile(afs, filePath)
+              const source = yield* Bom.readFile(afs, filePath, ctx.abort)
               contentOld = source.text
 
               const ending = detectLineEnding(contentOld)
@@ -132,17 +148,19 @@ export const EditTool = Tool.define(
               const replacement = convertToLineEnding(normalizeLineEndings(params.newString), ending)
 
               const next = Bom.split(replace(contentOld, old, replacement, params.replaceAll))
+              assertMutationText(next.text, "Edited file")
               const desiredBom = source.bom || next.bom
               contentNew = next.text
 
-              diff = trimDiff(
-                createTwoFilesPatch(
-                  filePath,
-                  filePath,
-                  normalizeLineEndings(contentOld),
-                  normalizeLineEndings(contentNew),
-                ),
+              const result = yield* toolDiff(
+                filePath,
+                normalizeLineEndings(contentOld),
+                normalizeLineEndings(contentNew),
+                ctx.abort,
               )
+              diff = trimDiff(result.patch)
+              additions = result.additions
+              deletions = result.deletions
               yield* ctx.ask({
                 permission: "edit",
                 patterns: [path.relative(instance.worktree, filePath)],
@@ -153,8 +171,10 @@ export const EditTool = Tool.define(
                 },
               })
 
-              yield* assertCurrent(afs, filePath, contentOld)
+              yield* assertCurrent(afs, filePath, contentOld, ctx.abort)
+              ctx.abort.throwIfAborted()
               yield* afs.writeWithDirs(filePath, Bom.join(contentNew, desiredBom))
+              log.debug("edit replacement completed", { filePath })
               yield* ctx.recordFileChange?.({ tool: "edit", file: filePath, before: contentOld, after: contentNew }) ??
                 Effect.void
               const unformatted = contentNew
@@ -173,25 +193,20 @@ export const EditTool = Tool.define(
                 file: filePath,
                 event: "change",
               })
-              diff = trimDiff(
-                createTwoFilesPatch(
-                  filePath,
+              if (contentNew !== unformatted) {
+                const result = yield* toolDiff(
                   filePath,
                   normalizeLineEndings(contentOld),
                   normalizeLineEndings(contentNew),
-                ),
-              )
+                  ctx.abort,
+                )
+                diff = trimDiff(result.patch)
+                additions = result.additions
+                deletions = result.deletions
+              }
             }).pipe(Effect.orDie),
           )
 
-          // Count +/- lines in the already-computed unified diff instead of
-          // running a third full diff for statistics.
-          let additions = 0
-          let deletions = 0
-          for (const line of diff.split("\n")) {
-            if (line.startsWith("+") && !line.startsWith("+++")) additions++
-            else if (line.startsWith("-") && !line.startsWith("---")) deletions++
-          }
           const filediff: Snapshot.FileDiff = {
             file: filePath,
             patch: diff,
@@ -228,7 +243,11 @@ export const EditTool = Tool.define(
   }),
 )
 
-export type Replacer = (content: string, find: string) => Generator<string, void, unknown>
+export type Replacer = (
+  content: string,
+  find: string,
+  spend?: (work: number) => void,
+) => Generator<string, void, unknown>
 
 // Similarity thresholds for block anchor fallback matching
 const SINGLE_CANDIDATE_SIMILARITY_THRESHOLD = 0.0
@@ -238,21 +257,20 @@ const MULTIPLE_CANDIDATES_SIMILARITY_THRESHOLD = 0.3
  * Levenshtein distance algorithm implementation
  */
 function levenshtein(a: string, b: string): number {
-  // Handle empty strings
-  if (a === "" || b === "") {
-    return Math.max(a.length, b.length)
-  }
-  const matrix = Array.from({ length: a.length + 1 }, (_, i) =>
-    Array.from({ length: b.length + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)),
-  )
-
+  if (a.length < b.length) return levenshtein(b, a)
+  if (!b) return a.length
+  const row = Uint32Array.from({ length: b.length + 1 }, (_, i) => i)
   for (let i = 1; i <= a.length; i++) {
+    let diagonal = row[0]
+    row[0] = i
     for (let j = 1; j <= b.length; j++) {
       const cost = a[i - 1] === b[j - 1] ? 0 : 1
-      matrix[i][j] = Math.min(matrix[i - 1][j] + 1, matrix[i][j - 1] + 1, matrix[i - 1][j - 1] + cost)
+      const above = row[j]
+      row[j] = Math.min(above + 1, row[j - 1] + 1, diagonal + cost)
+      diagonal = above
     }
   }
-  return matrix[a.length][b.length]
+  return row[b.length]
 }
 
 export const SimpleReplacer: Replacer = function* (_content, find) {
@@ -299,7 +317,7 @@ export const LineTrimmedReplacer: Replacer = function* (content, find) {
   }
 }
 
-export const BlockAnchorReplacer: Replacer = function* (content, find) {
+export const BlockAnchorReplacer: Replacer = function* (content, find, spend) {
   const originalLines = content.split("\n")
   const searchLines = find.split("\n")
 
@@ -317,18 +335,15 @@ export const BlockAnchorReplacer: Replacer = function* (content, find) {
 
   // Collect all candidate positions where both anchors match
   const candidates: Array<{ startLine: number; endLine: number }> = []
+  let end = 0
   for (let i = 0; i < originalLines.length; i++) {
     if (originalLines[i].trim() !== firstLineSearch) {
       continue
     }
 
-    // Look for the matching last line after this first line
-    for (let j = i + 2; j < originalLines.length; j++) {
-      if (originalLines[j].trim() === lastLineSearch) {
-        candidates.push({ startLine: i, endLine: j })
-        break // Only match the first occurrence of the last line
-      }
-    }
+    end = Math.max(end, i + 2)
+    while (end < originalLines.length && originalLines[end].trim() !== lastLineSearch) end++
+    if (end < originalLines.length) candidates.push({ startLine: i, endLine: end })
   }
 
   // Return immediately if no candidates
@@ -352,6 +367,7 @@ export const BlockAnchorReplacer: Replacer = function* (content, find) {
         if (maxLen === 0) {
           continue
         }
+        spend?.(originalLine.length * searchLine.length)
         const distance = levenshtein(originalLine, searchLine)
         similarity += (1 - distance / maxLen) / linesToCheck
 
@@ -401,6 +417,7 @@ export const BlockAnchorReplacer: Replacer = function* (content, find) {
         if (maxLen === 0) {
           continue
         }
+        spend?.(originalLine.length * searchLine.length)
         const distance = levenshtein(originalLine, searchLine)
         similarity += 1 - distance / maxLen
       }
@@ -484,12 +501,10 @@ export const IndentationFlexibleReplacer: Replacer = function* (content, find) {
     const nonEmptyLines = lines.filter((line) => line.trim().length > 0)
     if (nonEmptyLines.length === 0) return text
 
-    const minIndent = Math.min(
-      ...nonEmptyLines.map((line) => {
-        const match = line.match(/^(\s*)/)
-        return match ? match[1].length : 0
-      }),
-    )
+    const minIndent = nonEmptyLines.reduce((min, line) => {
+      const match = line.match(/^(\s*)/)
+      return Math.min(min, match?.[1].length ?? 0)
+    }, Infinity)
 
     return lines.map((line) => (line.trim().length === 0 ? line : line.slice(minIndent))).join("\n")
   }
@@ -614,41 +629,27 @@ export const ContextAwareReplacer: Replacer = function* (content, find) {
   const lastLine = findLines[findLines.length - 1].trim()
 
   // Find blocks that start and end with the context anchors
+  let end = 0
   for (let i = 0; i < contentLines.length; i++) {
     if (contentLines[i].trim() !== firstLine) continue
 
-    // Look for the matching last line
-    for (let j = i + 2; j < contentLines.length; j++) {
-      if (contentLines[j].trim() === lastLine) {
-        // Found a potential context block
-        const blockLines = contentLines.slice(i, j + 1)
-        const block = blockLines.join("\n")
+    end = Math.max(end, i + 2)
+    while (end < contentLines.length && contentLines[end].trim() !== lastLine) end++
+    if (end >= contentLines.length || end - i + 1 !== findLines.length) continue
 
-        // Check if the middle content has reasonable similarity
-        // (simple heuristic: at least 50% of non-empty lines should match when trimmed)
-        if (blockLines.length === findLines.length) {
-          let matchingLines = 0
-          let totalNonEmptyLines = 0
-
-          for (let k = 1; k < blockLines.length - 1; k++) {
-            const blockLine = blockLines[k].trim()
-            const findLine = findLines[k].trim()
-
-            if (blockLine.length > 0 || findLine.length > 0) {
-              totalNonEmptyLines++
-              if (blockLine === findLine) {
-                matchingLines++
-              }
-            }
-          }
-
-          if (totalNonEmptyLines === 0 || matchingLines / totalNonEmptyLines >= 0.5) {
-            yield block
-            break // Only match the first occurrence
-          }
-        }
-        break
-      }
+    // Require at least half the non-empty middle lines to match when trimmed.
+    let matchingLines = 0
+    let totalNonEmptyLines = 0
+    for (let k = 1; k < findLines.length - 1; k++) {
+      const blockLine = contentLines[i + k].trim()
+      const findLine = findLines[k].trim()
+      if (!blockLine && !findLine) continue
+      totalNonEmptyLines++
+      if (blockLine === findLine) matchingLines++
+    }
+    if (totalNonEmptyLines === 0 || matchingLines / totalNonEmptyLines >= 0.5) {
+      yield contentLines.slice(i, end + 1).join("\n")
+      break
     }
   }
 }
@@ -695,6 +696,13 @@ export function replace(content: string, oldString: string, newString: string, r
   }
 
   let notFound = true
+  let remaining = MAX_FUZZY_WORK
+  const spend = (work: number) => {
+    remaining -= work
+    if (remaining >= 0) return
+    log.warn("fuzzy edit work limit exceeded", { contentLength: content.length, searchLength: oldString.length })
+    throw new Error("Edit match is too costly. Provide a smaller, exact oldString with enough context to be unique.")
+  }
 
   for (const replacer of [
     SimpleReplacer,
@@ -707,12 +715,34 @@ export function replace(content: string, oldString: string, newString: string, r
     ContextAwareReplacer,
     MultiOccurrenceReplacer,
   ]) {
-    for (const search of replacer(content, oldString)) {
+    if (replacer === LineTrimmedReplacer) {
+      const countLines = (text: string) => {
+        let count = 1
+        for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) count++
+        return count
+      }
+      spend(content.length * countLines(oldString) + oldString.length * countLines(content))
+    }
+    for (const search of replacer(content, oldString, spend)) {
+      if (replacer !== SimpleReplacer) spend(content.length)
       const index = content.indexOf(search)
       if (index === -1) continue
       notFound = false
       if (replaceAll) {
-        return content.replaceAll(search, newString)
+        const delta = Buffer.byteLength(newString) - Buffer.byteLength(search)
+        if (delta > 0) {
+          let bytes = Buffer.byteLength(content)
+          for (
+            let i = index;
+            i !== -1 && i <= content.length;
+            i = content.indexOf(search, i + Math.max(1, search.length))
+          ) {
+            bytes += delta
+            assertSize(bytes, { limit: MAX_MUTATION_BYTES, kind: "Edited file" })
+            if (i === content.length) break
+          }
+        }
+        return content.replaceAll(search, () => newString)
       }
       const lastIndex = content.lastIndexOf(search)
       if (index !== lastIndex) continue

@@ -146,6 +146,7 @@ const require = __cjs_mod__.createRequire(import.meta.url);
             await fs.writeFile(path.join(chunks, l), await fs.readFile(`${OPENCODE_SERVER_DIST}/${l}`))
           }
           await fs.copyFile(path.join(OPENCODE_SERVER_DIST, "photon-worker.js"), path.join(chunks, "photon-worker.js"))
+          await fs.copyFile(path.join(OPENCODE_SERVER_DIST, "diff-worker.js"), path.join(chunks, "diff-worker.js"))
         },
       },
     ],

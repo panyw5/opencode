@@ -12,6 +12,7 @@ import { Truncate } from "@/tool/truncate"
 import { TestInstance } from "../fixture/fixture"
 import { SessionID, MessageID } from "../../src/session/schema"
 import { testEffect } from "../lib/effect"
+import { MAX_MUTATION_BYTES } from "@/util/file-bounds"
 
 const it = testEffect(
   Layer.mergeAll(
@@ -90,6 +91,27 @@ const expectFailure = <A, E, R>(effect: Effect.Effect<A, E, R>, message?: string
 const expectReadFailure = (filepath: string) => expectFailure(readText(filepath))
 
 describe("tool.apply_patch freeform", () => {
+  it.instance("leaves earlier files untouched when a patch baseline is oversized", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const { ctx, calls } = makeCtx()
+      const original = "x".repeat(MAX_MUTATION_BYTES + 1)
+      yield* writeText(path.join(test.directory, "large.txt"), original)
+      yield* expectFailure(
+        execute(
+          {
+            patchText: "*** Begin Patch\n*** Add File: first.txt\n+new file\n*** Delete File: large.txt\n*** End Patch",
+          },
+          ctx,
+        ),
+        "exceeds 2 MB limit",
+      )
+      expect(calls).toHaveLength(0)
+      yield* expectReadFailure(path.join(test.directory, "first.txt"))
+      expect(yield* readText(path.join(test.directory, "large.txt"))).toBe(original)
+    }),
+  )
+
   it.live("requires patchText", () =>
     Effect.gen(function* () {
       const { ctx } = makeCtx()

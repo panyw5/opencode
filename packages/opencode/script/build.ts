@@ -290,6 +290,7 @@ try {
       entrypoints: [
         "./src/index.ts",
         "./src/photon-worker.ts",
+        "./src/diff-worker.ts",
         ...(embeddedFileMap ? ["opencode-web-ui.gen.ts"] : []),
         "opencode-extension-templates.gen.ts",
       ],

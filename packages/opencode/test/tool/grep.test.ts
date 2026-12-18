@@ -144,6 +144,24 @@ describe("tool.grep", () => {
     }),
   )
 
+  it.instance("bounds broad log searches while keeping the newest matches first", () =>
+    Effect.gen(function* () {
+      const { directory } = yield* TestInstance
+      const old = path.join(directory, "old.log")
+      yield* Effect.promise(() => Bun.write(old, "needle old\n".repeat(100_000)))
+      yield* Effect.promise(() => fs.utimes(old, 1, 1))
+      yield* Effect.promise(() => Bun.write(path.join(directory, "new.log"), "needle new\n"))
+      const grep = yield* (yield* GrepTool).init()
+      const result = yield* grep.execute({ pattern: "needle", include: "*.log" }, ctx)
+      expect(result.metadata.matches).toBe(101)
+      expect(result.metadata.truncated).toBe(true)
+      expect(result.output).toContain("total unknown")
+      expect(result.output).toContain("needle new")
+      expect(result.output).not.toContain("inaccessible")
+      expect(result.output.match(/  Line /g)).toHaveLength(100)
+    }),
+  )
+
   it.instance("supports exact file paths", () =>
     Effect.gen(function* () {
       const test = yield* TestInstance

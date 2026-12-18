@@ -7,6 +7,7 @@ import * as Truncate from "./truncate"
 import { Agent } from "@/agent/agent"
 import type { FileChange } from "@/session/file-change"
 import type { SessionPrompt } from "@/session/prompt"
+import { guardMemory } from "./memory"
 
 interface Metadata {
   [key: string]: any
@@ -141,7 +142,7 @@ function wrap<Parameters extends Schema.Decoder<unknown>, Result extends Metadat
                 }),
             ),
           )
-          const result = yield* execute(decoded as Schema.Schema.Type<Parameters>, ctx)
+          const result = yield* guardMemory(id, execute(decoded as Schema.Schema.Type<Parameters>, ctx))
           if (result.metadata.truncated !== undefined) {
             return result
           }

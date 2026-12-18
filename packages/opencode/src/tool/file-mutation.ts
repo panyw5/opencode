@@ -27,9 +27,11 @@ export const assertCurrent = Effect.fn("FileMutation.assertCurrent")(function* (
   fs: AppFileSystem.Interface,
   file: string,
   expected: string | null,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted()
   const exists = yield* fs.existsSafe(file)
-  const current = exists ? (yield* Bom.readFile(fs, file)).text : null
+  const current = exists ? (yield* Bom.readFile(fs, file, signal)).text : null
   if (current === expected) {
     log.info("file mutation baseline verified", { file, exists })
     return

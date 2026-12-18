@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron"
-import type { BrowserViewState, ElectronAPI, InitStep, ResourceUsageTargetId, SqliteMigrationProgress } from "./types"
+import type { BrowserViewState, ElectronAPI, InitStep, LocalBackendState, ResourceUsageTargetId, SqliteMigrationProgress } from "./types"
 import type { RemoteAccessStatus } from "@opencode-ai/app/remote/types"
 import type { GptProStateEvent } from "@opencode-ai/util/gpt-pro-state"
 
@@ -302,6 +302,12 @@ const api: ElectronAPI = {
     return () => ipcRenderer.removeListener("notification-click", handler)
   },
   getWindowFocused: () => ipcRenderer.invoke("get-window-focused"),
+  getLocalBackendState: () => ipcRenderer.invoke("get-local-backend-state"),
+  onLocalBackendState: (listener) => {
+    const handler = (_: unknown, state: LocalBackendState) => listener(state)
+    ipcRenderer.on("local-backend-state", handler)
+    return () => ipcRenderer.removeListener("local-backend-state", handler)
+  },
   onSystemWake: (listener) => {
     const handler = () => listener()
     ipcRenderer.on("system-wake", handler)
