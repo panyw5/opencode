@@ -1,6 +1,9 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
+import { appendFileSync, mkdirSync } from "node:fs"
+import path from "node:path"
 import { Readable, Transform, Writable } from "node:stream"
 import { StringDecoder } from "node:string_decoder"
+import { Global } from "@opencode-ai/core/global"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import {
   ClientSideConnection,
@@ -27,6 +30,30 @@ import type { AcpConfig } from "./schema"
 import { isRecord } from "@/util/record"
 
 const log = Log.create({ service: "agent-backend.acp" })
+
+const rawCounts = new Map<string, number>()
+
+/**
+ * Diagnostic: appends every ACP session update verbatim to
+ * `<log dir>/acp-raw/<acp session id>.jsonl`, so streamed text can be compared with
+ * what the transcript stored. Write failures are logged and never affect the stream.
+ */
+function recordRawUpdate(event: SessionNotification) {
+  const dir = path.join(Global.Path.log, "acp-raw")
+  const file = path.join(dir, `${event.sessionId}.jsonl`)
+  try {
+    if (!rawCounts.has(file)) {
+      mkdirSync(dir, { recursive: true })
+      rawCounts.set(file, 0)
+      log.info(`recording raw ACP updates session=${event.sessionId} file=${file}`)
+    }
+    const index = rawCounts.get(file)! + 1
+    rawCounts.set(file, index)
+    appendFileSync(file, JSON.stringify({ index, at: new Date().toISOString(), update: event.update }) + "\n")
+  } catch (error) {
+    log.warn(`raw ACP record failed session=${event.sessionId} error=${String(error)}`)
+  }
+}
 
 /**
  * Kiro can answer session/new before its model list loads, then send the models
@@ -327,7 +354,9 @@ export class AcpAgentClient {
       () => ({
         sessionUpdate: async (event) => {
           if (this.retired) {
-            log.debug(`dropped update from retired client session=${event.sessionId} type=${event.update.sessionUpdate}`)
+            log.debug(
+              `dropped update from retired client session=${event.sessionId} type=${event.update.sessionUpdate}`,
+            )
             return
           }
           if (this.sessionID && event.sessionId !== this.sessionID) {
@@ -335,6 +364,7 @@ export class AcpAgentClient {
             return
           }
           log.debug(`update session=${event.sessionId} type=${event.update.sessionUpdate}`)
+          recordRawUpdate(event)
           if (event.sessionId === this.sessionID) this.permissionTools.update(event)
           switch (event.update.sessionUpdate) {
             case "config_option_update":
