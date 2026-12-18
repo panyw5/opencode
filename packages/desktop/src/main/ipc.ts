@@ -186,6 +186,27 @@ type Deps = {
   recordFatalRendererError: (error: FatalRendererError) => Promise<void> | void
 }
 
+function draftHashes(raw: unknown): string[] {
+  if (typeof raw !== "string" || !raw.includes('"draftImage"')) return []
+  const draft = JSON.parse(raw) as { prompt: { draftImage?: string }[] }
+  return draft.prompt.flatMap((part) => part.draftImage ?? [])
+}
+
+// Delete bytes only after the replacement draft has been committed.
+async function updateStore(name: string, key: string, value?: string) {
+  const store = getStore(name)
+  const previous = key.endsWith(":prompt") ? store.get(key) : undefined
+  if (value === undefined) store.delete(key)
+  else store.set(key, value)
+  if (!previous) return
+  try {
+    const removed = draftHashes(previous).filter((hash) => !value?.includes(hash))
+    if (removed.length) await getPromptHistoryStore().removeDraftImages(JSON.stringify([name, key]), removed)
+  } catch (error) {
+    writeLog("prompt-history", `draft cleanup failed error=${error}`, undefined, "warn")
+  }
+}
+
 export function registerIpcHandlers(deps: Deps) {
   const notifications = createSystemNotifications({
     supported: () => Notification.isSupported(),
@@ -466,10 +487,10 @@ export function registerIpcHandlers(deps: Deps) {
     }
   })
   ipcMain.handle("store-set", (_event: IpcMainInvokeEvent, name: string, key: string, value: string) => {
-    getStore(name).set(key, value)
+    return updateStore(name, key, value)
   })
   ipcMain.handle("store-delete", (_event: IpcMainInvokeEvent, name: string, key: string) => {
-    getStore(name).delete(key)
+    return updateStore(name, key)
   })
   ipcMain.handle("store-clear", (_event: IpcMainInvokeEvent, name: string) => {
     getStore(name).clear()
@@ -596,6 +617,12 @@ export function registerIpcHandlers(deps: Deps) {
     }
   })
 
+  ipcMain.handle("save-draft-image", (_event, scope: string, dataUrl: string) =>
+    getPromptHistoryStore().saveDraftImage(scope, dataUrl),
+  )
+  ipcMain.handle("read-draft-image", (_event, scope: string, hash: string) =>
+    getPromptHistoryStore().readDraftImage(scope, hash),
+  )
   ipcMain.handle("prompt-history-append", (_event: IpcMainInvokeEvent, kind: PromptHistoryKind, entry: string) =>
     getPromptHistoryStore().append(kind, entry),
   )

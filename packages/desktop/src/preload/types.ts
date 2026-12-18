@@ -363,6 +363,8 @@ export type ElectronAPI = {
   storeLength: (name: string) => Promise<number>
   getResourceUsage: () => Promise<ResourceUsage>
   cleanResourceTarget: (id: ResourceUsageTargetId) => Promise<ResourceUsage | null>
+  saveDraftImage(scope: string, dataUrl: string): Promise<string>
+  readDraftImage(scope: string, hash: string): Promise<string>
   promptHistoryAppend: (kind: "normal" | "shell", entry: string) => Promise<{ added: boolean }>
   promptHistoryPage: (
     kind: "normal" | "shell",

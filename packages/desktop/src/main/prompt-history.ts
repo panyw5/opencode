@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
-import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises"
+import { mkdir, readFile, readdir, rename, rm, unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { app } from "electron"
 
@@ -83,6 +83,15 @@ export class PromptHistoryStore {
     return join(this.imagesRoot, hash)
   }
 
+  private draftImagesRoot(scope: string) {
+    return join(this.root, "drafts", createHash("sha256").update(scope).digest("hex"))
+  }
+
+  private draftImagePath(root: string, hash: string) {
+    if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error("Invalid draft image hash")
+    return join(root, hash)
+  }
+
   private async ensureDirectories() {
     await Promise.all([mkdir(this.entriesRoot, { recursive: true }), mkdir(this.imagesRoot, { recursive: true })])
   }
@@ -114,12 +123,12 @@ export class PromptHistoryStore {
     await rename(temp, this.indexPath)
   }
 
-  private async storeImage(dataUrl: string) {
+  private async storeImage(dataUrl: string, root = this.imagesRoot) {
     const match = DATA_URL.exec(dataUrl)
     if (!match) throw new Error("Prompt history image is not a base64 data URL")
     const bytes = Buffer.from(match[2]!, "base64")
     const hash = createHash("sha256").update(bytes).digest("hex")
-    const path = this.imagePath(hash)
+    const path = join(root, hash)
     let created = false
     try {
       await writeFile(path, bytes, { flag: "wx" })
@@ -127,7 +136,7 @@ export class PromptHistoryStore {
     } catch (error) {
       if (!isRecord(error) || error.code !== "EEXIST") throw error
     }
-    writeLog("prompt-history", "image externalized", { hash: hash.slice(0, 12), bytes: bytes.length, created })
+    writeLog("prompt-history", `image externalized hash=${hash.slice(0, 12)} bytes=${bytes.length} created=${created}`)
     return hash
   }
 
@@ -187,6 +196,33 @@ export class PromptHistoryStore {
       () => undefined,
     )
     return next
+  }
+
+  async saveDraftImage(scope: string, dataUrl: string) {
+    return this.serialized(async () => {
+      const root = this.draftImagesRoot(scope)
+      await mkdir(root, { recursive: true })
+      const hash = await this.storeImage(dataUrl, root)
+      writeLog("prompt-history", `draft image saved hash=${hash.slice(0, 12)}`)
+      return hash
+    })
+  }
+
+  async readDraftImage(scope: string, hash: string) {
+    return this.serialized(async () => {
+      const bytes = await readFile(this.draftImagePath(this.draftImagesRoot(scope), hash))
+      writeLog("prompt-history", `draft image read hash=${hash.slice(0, 12)} bytes=${bytes.length}`)
+      return bytes.toString("base64")
+    })
+  }
+
+  async removeDraftImages(scope: string, hashes: string[]) {
+    return this.serialized(async () => {
+      const root = this.draftImagesRoot(scope)
+      const paths = [...new Set(hashes)].map((hash) => this.draftImagePath(root, hash))
+      for (const path of paths) await rm(path, { force: true })
+      writeLog("prompt-history", `draft images removed count=${paths.length}`)
+    })
   }
 
   private async appendInternal(kind: PromptHistoryKind, value: unknown, index: HistoryIndex) {

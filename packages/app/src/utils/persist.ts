@@ -497,6 +497,7 @@ export function removePersisted(
 export function persisted<T>(
   target: string | PersistTarget,
   store: [Store<T>, SetStoreFunction<T>],
+  codec?: NoInfer<{ encode: (state: T) => Promise<unknown>; decode: (state: T) => Promise<T> }>,
 ): PersistedWithReady<T> {
   const platform = usePlatform()
   const config: PersistTarget = typeof target === "string" ? { key: target } : target
@@ -597,9 +598,7 @@ export function persisted<T>(
           store: platform.storage?.(name) as KeyedAsyncStorage | undefined,
           includeCurrentKey: true,
         }))
-        .filter(
-          (item): item is { name: string; store: KeyedAsyncStorage; includeCurrentKey: boolean } => !!item.store,
-        ),
+        .filter((item): item is { name: string; store: KeyedAsyncStorage; includeCurrentKey: boolean } => !!item.store),
     ]
 
     const api: AsyncStorage = {
@@ -683,25 +682,42 @@ export function persisted<T>(
   const fail = (error: unknown) => {
     phase = "failed"
     pre.length = 0
-    console.warn(
-      `[persist] init/write failed; writes locked key=${config.key} error=${error instanceof Error ? error.message : String(error)}`,
-    )
+    const reason = error instanceof Error ? error.message : String(error)
+    console.warn(`[persist] init/write failed; writes locked key=${config.key} error=${reason}`)
   }
 
-  // Capture each value immediately while serializing asynchronous disk writes.
-  let pendingWrite = Promise.resolve()
+  // Desktop writes keep only a dirty count until the next snapshot can be sent.
+  let dirty = 0
+  let pendingWrite: Promise<void> | undefined
   const flush = () => {
-    const value = JSON.stringify(unwrap(state))
     if (!isDesktop) {
-      ;(storage as SyncStorage).setItem(config.key, value)
+      ;(storage as SyncStorage).setItem(config.key, JSON.stringify(unwrap(state)))
       return
     }
-    pendingWrite = pendingWrite
-      .then(async () => {
-        if (phase !== "failed") await (storage as AsyncStorage).setItem(config.key, value)
-      })
-      .catch(fail)
-    return pendingWrite
+    dirty += 1
+    return (pendingWrite ??= Promise.resolve().then(async () => {
+      try {
+        while (dirty > 0) {
+          const coalesced = dirty - 1
+          dirty = 0
+          const start = performance.now()
+          const value = JSON.stringify(codec ? await codec.encode(unwrap(state)) : unwrap(state))
+          const writeStart = performance.now()
+          await (storage as AsyncStorage).setItem(config.key, value)
+          if (codec) {
+            const heap = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize
+            console.debug(
+              `[persist] wrote key=${config.key} chars=${value.length} coalesced=${coalesced} heapBytes=${heap} encodeMs=${Math.round(writeStart - start)} writeMs=${Math.round(performance.now() - writeStart)}`,
+            )
+          }
+        }
+      } catch (error) {
+        dirty = 0
+        fail(error)
+      } finally {
+        pendingWrite = undefined
+      }
+    }))
   }
 
   const setState = ((...args: unknown[]) => {
@@ -721,10 +737,10 @@ export function persisted<T>(
     }
   }) as SetStoreFunction<T>
 
-  const hydrate = (raw: string | null) => {
+  const hydrate = (value: T | undefined) => {
     const count = pre.length
-    if (raw !== null) {
-      setStateRaw(reconcile(JSON.parse(raw) as T))
+    if (value !== undefined) {
+      setStateRaw(reconcile(value))
     } else if (count > 0) {
       // Reset to defaults before replaying so functional updates during loading execute once.
       setStateRaw(reconcile(snapshot(defaults) as T))
@@ -746,7 +762,13 @@ export function persisted<T>(
     init = Promise.resolve()
       .then(() => (storage as AsyncStorage).getItem(config.key))
       .then(async (raw) => {
-        await hydrate(raw)
+        let value = raw === null ? undefined : (JSON.parse(raw) as T)
+        if (codec && value !== undefined) {
+          const start = performance.now()
+          value = await codec.decode(value)
+          console.debug(`[persist] decoded key=${config.key} decodeMs=${Math.round(performance.now() - start)}`)
+        }
+        await hydrate(value)
         return raw
       })
       .catch((error) => {
@@ -761,7 +783,7 @@ export function persisted<T>(
     let raw: string | null = null
     try {
       raw = (storage as SyncStorage).getItem(config.key)
-      hydrate(raw)
+      hydrate(raw === null ? undefined : (JSON.parse(raw) as T))
     } catch (error) {
       fail(error)
     }

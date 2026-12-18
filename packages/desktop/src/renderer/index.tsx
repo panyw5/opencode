@@ -366,6 +366,10 @@ const createPlatform = (refreshExtraAgents?: () => Promise<unknown> | unknown): 
     },
 
     storage,
+    draftImages: {
+      save: desktopApi.saveDraftImage,
+      read: desktopApi.readDraftImage,
+    },
     promptHistory: {
       append: (kind, entry) => desktopApi.promptHistoryAppend(kind, entry),
       page: (kind, offset, limit) => desktopApi.promptHistoryPage(kind, offset, limit),
