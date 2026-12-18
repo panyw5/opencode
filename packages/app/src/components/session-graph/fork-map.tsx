@@ -137,7 +137,7 @@ export function ForkMap(props: {
     }
     return { kind: "end", basis: "local-snapshot" }
   }
-  const fork = (bubble: Bubble, automatic: boolean) => {
+  const fork = (bubble: Bubble) => {
     closeMenu()
     dismiss()
     const { node } = bubble.branch
@@ -147,7 +147,7 @@ export function ForkMap(props: {
       .filter((m) => m.text)
       .map((m) => ({ id: m.id, text: m.text, role: m.role, store: "legacy" as const }))
     console.debug(
-      `[fork-map] fork session=${node.id} automatic=${String(automatic)} anchor=${anchor.kind === "message" ? `${anchor.side}:${anchor.messageID}` : "end"}`,
+      `[fork-map] fork session=${node.id} anchor=${anchor.kind === "message" ? `${anchor.side}:${anchor.messageID}` : "end"}`,
     )
     dialog.show(() => (
       <DialogForkBranch
@@ -155,7 +155,7 @@ export function ForkMap(props: {
         workspace={node.workspaceID}
         sessionID={node.id}
         anchor={anchor}
-        automatic={automatic}
+        automatic
         messages={messages}
       />
     ))
@@ -168,8 +168,8 @@ export function ForkMap(props: {
     event.stopPropagation()
     dismiss()
     const canvas = viewport.getBoundingClientRect()
-    const menuWidth = 200
-    const menuHeight = 132
+    const menuWidth = 184
+    const menuHeight = 96
     const left = Math.max(12, Math.min(event.clientX - canvas.left, canvas.width - menuWidth - 12))
     const top = Math.max(12, Math.min(event.clientY - canvas.top, canvas.height - menuHeight - 12))
     console.debug(`[fork-map] context-menu session=${bubble.branch.node.id} message=${bubble.message?.id ?? "end"}`)
@@ -446,21 +446,10 @@ export function ForkMap(props: {
                 class="fork-context-item"
                 data-action="fork-menu-quick"
                 disabled={!canFork(item.bubble)}
-                onClick={() => fork(item.bubble, true)}
+                onClick={() => fork(item.bubble)}
               >
                 <Icon name="fork" size="small" />
-                <span>{language.t("sessionGraph.automatic")}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                class="fork-context-item"
-                data-action="fork-menu-custom"
-                disabled={!canFork(item.bubble)}
-                onClick={() => fork(item.bubble, false)}
-              >
-                <Icon name="sliders" size="small" />
-                <span>{language.t("sessionGraph.create")}</span>
+                <span>{language.t("sessionGraph.relation.fork")}</span>
               </button>
               <div class="fork-context-sep" role="separator" />
               <button
