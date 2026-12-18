@@ -105,7 +105,8 @@ export const SessionQuestionDock: Component<{
       setStore({ remaining: undefined, countdownPaused: false })
       return
     }
-    console.debug(`[question-dock] countdown start id=${props.request.id} expiresAt=${expiresAt}`)
+    const requestID = props.request.id
+    console.debug(`[question-dock] countdown start id=${requestID} expiresAt=${expiresAt}`)
     let expired = false
     const update = () => {
       const paused = !!pause && pause.until > Date.now()
@@ -114,7 +115,7 @@ export const SessionQuestionDock: Component<{
       setStore("remaining", remaining)
       if (remaining !== 0 || expired) return
       expired = true
-      console.debug(`[question-dock] countdown reached deadline id=${props.request.id}; awaiting backend settlement`)
+      console.debug(`[question-dock] countdown reached deadline id=${requestID}; awaiting backend settlement`)
     }
     update()
     const timer = setInterval(update, 250)
@@ -125,7 +126,7 @@ export const SessionQuestionDock: Component<{
     onCleanup(() => {
       clearInterval(timer)
       document.removeEventListener("visibilitychange", visible)
-      console.debug(`[question-dock] countdown stopped id=${props.request.id}`)
+      console.debug(`[question-dock] countdown stopped id=${requestID}`)
     })
   })
 

@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, on, onCleanup, type Accessor } from "solid-js"
+import { createEffect, createMemo, createSignal, on, onCleanup, untrack, type Accessor } from "solid-js"
 import { disposeFileViewerTabState, fileViewerTabKey } from "@opencode-ai/ui/file-viewer-registry"
 
 // Keep-alive for file viewer tabs (P2): a file tab's content must stay mounted
@@ -83,12 +83,10 @@ export function createFileTabKeepAlive(input: FileTabKeepAliveInput) {
     }),
   )
 
-  // The layout can outlive the session page. Dispose the viewers with the page.
+  // The layout can outlive the session page. Dispose the viewers warmed by this page.
   onCleanup(() => {
-    const session = input.sessionKey()
-    for (const tab of input.openedTabs()) {
-      if (!keepable(tab)) continue
-      disposeFileViewerTabState(fileViewerTabKey(session, tab))
+    for (const key of untrack(warmed)) {
+      disposeFileViewerTabState(key)
     }
   })
 

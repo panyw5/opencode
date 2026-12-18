@@ -108,10 +108,11 @@ export function createSessionViews() {
     }),
   )
 
-  function View(props: { slot: TimelineSlot }) {
+  function MountedView(props: { slot: TimelineSlot; current: () => TimelinePage | undefined }) {
     const slot = props.slot
-    const { component: Timeline } = untrack(page)!
-    const current = createMemo(() => (active()?.key === slot.key ? page() : undefined))
+    const current = props.current
+    const initial = untrack(current)!
+    const Timeline = initial.component
     // Changes covers the current timeline without navigating away from it.
     const interactive = () => current()?.suspended === false
     // Background views retain immutable display inputs, never the old page's
@@ -122,7 +123,7 @@ export function createSessionViews() {
           const input = current()
           return input ? read(input) : last
         },
-        untrack(() => read(current()!)),
+        untrack(() => read(initial)),
       )
     }
     const users = snapshot((input) => input.userMessages)
@@ -200,6 +201,20 @@ export function createSessionViews() {
           onFirstLayout={ready}
         />
       </div>
+    )
+  }
+
+  function View(props: { slot: TimelineSlot }) {
+    const slot = props.slot
+    const current = createMemo(() => (active()?.key === slot.key ? page() : undefined))
+    // A background slot may mount while another route is active (e.g. provider
+    // remount or HMR). Wait until its own route attaches before mounting Timeline,
+    // without retaining the TimelinePage object once backgrounded.
+    const mounted = createMemo((wasMounted) => wasMounted || current() !== undefined, false)
+    return (
+      <Show when={mounted()}>
+        <MountedView slot={slot} current={current} />
+      </Show>
     )
   }
 
