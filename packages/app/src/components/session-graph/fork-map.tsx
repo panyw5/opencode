@@ -324,10 +324,12 @@ export function ForkMap(props: {
   }
   const [preview, setPreview] = createSignal<{
     text: string
-    left: number
+    left?: number
+    right?: number
     top?: number
     bottom?: number
     width: number
+    fit?: boolean
     height: number
   }>()
   let timer: ReturnType<typeof setTimeout>
@@ -349,8 +351,10 @@ export function ForkMap(props: {
       const right = canvas.right - rect.right
       const left = rect.left - canvas.left
       const space = Math.max(left, right) - 28
-      const width = Math.min(520, canvas.width - 24, space >= 300 ? space : Infinity)
-      const height = Math.min(560, canvas.height - 24)
+      const maxWidth = Math.round(Math.max(480, Math.min(820, canvas.width * 0.56)))
+      const maxHeight = Math.round(Math.max(420, Math.min(720, canvas.height * 0.72)))
+      const width = Math.min(maxWidth, canvas.width - 24, space >= 300 ? space : Infinity)
+      const height = Math.min(maxHeight, canvas.height - 24)
       const below = canvas.bottom - rect.bottom
       const above = rect.top - canvas.top
       if (space >= 300) {
@@ -358,9 +362,12 @@ export function ForkMap(props: {
         setPreview({
           text,
           width,
+          fit: true,
           height,
           ...(below >= above ? { top: inset } : { bottom: inset }),
-          left: right >= left ? rect.right - canvas.left + 14 : left - width - 14,
+          ...(right >= left
+            ? { left: rect.right - canvas.left + 14 }
+            : { right: canvas.right - rect.left + 14 }),
         })
         return
       }
@@ -713,10 +720,12 @@ export function ForkMap(props: {
               data-testid="fork-preview"
               tabIndex={0}
               style={{
-                left: `${item.left}px`,
+                left: item.left === undefined ? undefined : `${item.left}px`,
+                right: item.right === undefined ? undefined : `${item.right}px`,
                 top: item.top === undefined ? undefined : `${item.top}px`,
                 bottom: item.bottom === undefined ? undefined : `${item.bottom}px`,
-                width: `${item.width}px`,
+                width: item.fit ? "fit-content" : `${item.width}px`,
+                "max-width": `${item.width}px`,
                 "max-height": `${item.height}px`,
               }}
               onPointerEnter={() => clearTimeout(timer)}

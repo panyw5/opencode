@@ -93,6 +93,7 @@
   color: var(--text-strong);
   box-shadow: 0 8px 32px rgb(0 0 0 / 18%);
   overflow-wrap: anywhere;
+  outline: none;
 }
 
 .session-graph-canvas.fork-map {
@@ -101,6 +102,12 @@
   min-height: 0;
   user-select: none;
   border-top: 1px solid var(--border-weak-base);
+  outline: none;
+}
+
+.session-graph-canvas.fork-map:focus,
+.session-graph-canvas.fork-map:focus-visible {
+  outline: none;
 }
 
 .fork-tools {
