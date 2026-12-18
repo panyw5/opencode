@@ -22,7 +22,13 @@ function preview({ info, parts }: { info: Message; parts: Part[] }) {
     })
     .join("\n\n")
     .trim()
-  return { id: info.id, role: info.role, userID: info.role === "user" ? info.id : info.parentID, text }
+  return {
+    id: info.id,
+    role: info.role,
+    userID: info.role === "user" ? info.id : info.parentID,
+    text,
+    ...(info.role === "user" ? { agent: info.agent, model: info.model } : {}),
+  }
 }
 
 export function timelineBranch(

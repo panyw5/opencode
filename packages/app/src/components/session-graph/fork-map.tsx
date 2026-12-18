@@ -22,6 +22,7 @@ import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { domainFromDirectory } from "@/pages/layout/extra-agents"
+import { Identifier } from "@/utils/id"
 import { useForkData, type Branch, type TimelineBranch } from "./fork-data"
 import { DialogForkBranch } from "./fork-dialog"
 import { forkFailure, nativeFork, type ForkAnchor } from "./fork-state"
@@ -184,7 +185,7 @@ export function ForkMap(props: {
       const created = forkResult.data
       if (!created?.id || !created.directory) throw new Error(language.t("sessionGraph.fork.failed"))
 
-      // Immediately insert the new branch and user message bubble into the graph.
+      // Inherit agent/model/variant from the latest user message at or before the fork cut for native sessions.
       const sourceMessages = bubble.branch.messages
       const cutoff =
         anchor.kind === "message"
@@ -193,7 +194,28 @@ export function ForkMap(props: {
               return i >= 0 ? i + Number(anchor.side === "after") : sourceMessages.length
             })()
           : sourceMessages.length
-      const tempMessageID = `pending_${requestID}`
+      const inherited =
+        [...sourceMessages.slice(0, cutoff)].reverse().find((m) => m.role === "user" && m.model) ??
+        [...sourceMessages].reverse().find((m) => m.role === "user" && m.model)
+      const messageID = Identifier.ascending("message")
+
+      const targetClient = sdk.forDomain(domainFromDirectory(created.directory)).createClient({
+        directory: created.directory,
+        throwOnError: true,
+      })
+      await targetClient.session.promptAsync({
+        directory: created.directory,
+        workspace: created.workspaceID,
+        sessionID: created.id,
+        messageID,
+        ...(!source.channel && inherited ? { agent: inherited.agent, model: inherited.model } : {}),
+        parts: [{ type: "text", text: prompt }],
+      })
+      console.debug(
+        `[fork-map] inline-fork prompt sent session=${created.id} messageID=${messageID} model=${inherited?.model ? `${inherited.model.providerID}/${inherited.model.modelID}` : "channel-default"}`,
+      )
+
+      // Immediately insert the new branch and real-ID user message bubble into the graph.
       const prefix = strategy === "native-copy" ? sourceMessages.slice(0, cutoff) : []
       const optimistic: Branch = {
         node: {
@@ -213,7 +235,16 @@ export function ForkMap(props: {
           strategy,
           anchor,
         },
-        messages: [...prefix, { id: tempMessageID, role: "user", userID: tempMessageID, text: prompt }],
+        messages: [
+          ...prefix,
+          {
+            id: messageID,
+            role: "user",
+            userID: messageID,
+            text: prompt,
+            ...(!source.channel && inherited ? { agent: inherited.agent, model: inherited.model } : {}),
+          },
+        ],
       }
       mutate((current) => {
         const list = current ?? initial
@@ -222,24 +253,6 @@ export function ForkMap(props: {
       })
       setComposer({ bubble: undefined, text: "", busy: false, error: "" })
       console.debug(`[fork-map] inline-fork created session=${created.id} strategy=${strategy}`)
-
-      const targetClient = sdk.forDomain(domainFromDirectory(created.directory)).createClient({
-        directory: created.directory,
-        throwOnError: true,
-      })
-      void targetClient.session
-        .promptAsync({
-          directory: created.directory,
-          workspace: created.workspaceID,
-          sessionID: created.id,
-          parts: [{ type: "text", text: prompt }],
-        })
-        .then(() => {
-          console.debug(`[fork-map] inline-fork prompt sent session=${created.id}`)
-        })
-        .catch((error) => {
-          console.warn(`[fork-map] inline-fork prompt failed session=${created.id} error=${String(error)}`)
-        })
     } catch (error) {
       const detail = forkFailure(error)
       console.warn(`[fork-map] inline-fork failed session=${node.id} code=${detail.code ?? "unknown"}`, error)
