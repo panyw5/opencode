@@ -17,6 +17,60 @@ const scopedTmpdir = (options?: Parameters<typeof tmpdir>[0]) =>
   )
 
 describe("Git", () => {
+  it.live("filters repository-relative paths correctly from a subdirectory", () =>
+    Effect.gen(function* () {
+      const tmp = yield* scopedTmpdir({ git: true })
+      const git = yield* Git.Service
+      const sub = path.join(tmp.path, "sub")
+      yield* Effect.promise(() => fs.mkdir(sub))
+      yield* Effect.promise(() => fs.writeFile(path.join(sub, "file.txt"), "old\n"))
+      yield* git.run(["add", "."], { cwd: tmp.path })
+      yield* git.run(["commit", "--no-gpg-sign", "-m", "fixture"], { cwd: tmp.path })
+      yield* Effect.promise(() => fs.writeFile(path.join(sub, "file.txt"), "new\n"))
+      expect((yield* git.patchAll(sub, "HEAD")).text).toContain("+new")
+      expect(yield* git.stats(sub, "HEAD")).toContainEqual({ file: "sub/file.txt", additions: 1, deletions: 1 })
+    }),
+  )
+
+  it.live("skips media, large files and binary content before generating patches or statistics", () =>
+    Effect.gen(function* () {
+      const tmp = yield* scopedTmpdir({ git: true })
+      const git = yield* Git.Service
+      yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, "movie.mp4"), "not even a binary header"))
+      yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, "large.txt"), Buffer.alloc(5_000_001, 65)))
+      yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, "unknown.data"), Buffer.from([1, 0, 2])))
+      yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, "subtitle.srt"), "a subtitle\n"))
+      for (const file of ["movie.mp4", "large.txt", "unknown.data"]) {
+        expect((yield* git.patchUntracked(tmp.path, file)).text).toBe("")
+        expect(yield* git.statUntracked(tmp.path, file)).toBeUndefined()
+      }
+      expect((yield* git.patchUntracked(tmp.path, "subtitle.srt")).text).toContain("+a subtitle")
+      yield* git.run(["add", "."], { cwd: tmp.path })
+      yield* git.run(["commit", "--no-gpg-sign", "-m", "fixtures"], { cwd: tmp.path })
+      yield* Effect.promise(() => fs.appendFile(path.join(tmp.path, "movie.mp4"), "changed"))
+      yield* Effect.promise(() => fs.appendFile(path.join(tmp.path, "large.txt"), "changed"))
+      yield* Effect.promise(() => fs.appendFile(path.join(tmp.path, "unknown.data"), "changed"))
+      yield* Effect.promise(() => fs.appendFile(path.join(tmp.path, "subtitle.srt"), "new subtitle\n"))
+      const patch = yield* git.patchAll(tmp.path, "HEAD")
+      expect(patch.text).toContain("+new subtitle")
+      expect(patch.text).not.toContain("movie.mp4")
+      expect(patch.text).not.toContain("large.txt")
+      expect(patch.text).not.toContain("unknown.data")
+      expect((yield* git.stats(tmp.path, "HEAD")).map((stat) => stat.file)).toEqual(["subtitle.srt"])
+    }),
+  )
+
+  it.live("terminates a slow Git command at its deadline", () =>
+    Effect.gen(function* () {
+      const tmp = yield* scopedTmpdir({ git: true })
+      const git = yield* Git.Service
+      const startedAt = Date.now()
+      const result = yield* git.run(["-c", "alias.slow=!sleep 60", "slow"], { cwd: tmp.path, timeout: "100 millis" })
+      expect(result.exitCode).not.toBe(0)
+      expect(Date.now() - startedAt).toBeLessThan(5_000)
+    }),
+  )
+
   it.live("branch() returns current branch name", () =>
     Effect.gen(function* () {
       const tmp = yield* scopedTmpdir({ git: true })
