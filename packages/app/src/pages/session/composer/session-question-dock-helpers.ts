@@ -14,6 +14,16 @@ export function questionSecondsRemaining(
   return Math.max(0, Math.ceil((expiresAt - now) / 1000))
 }
 
+export function questionSubmitKey(
+  event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "shiftKey" | "altKey">,
+  os: "macos" | "windows" | "linux" | undefined,
+) {
+  if (event.key !== "Enter" || event.shiftKey || event.altKey) return false
+  if (os === "macos") return event.metaKey && !event.ctrlKey
+  if (os === "windows" || os === "linux") return event.ctrlKey && !event.metaKey
+  return event.ctrlKey !== event.metaKey
+}
+
 export function createQuestionSubmissionGuard() {
   let locked = false
 

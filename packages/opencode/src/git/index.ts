@@ -1,8 +1,12 @@
 import { AppProcess } from "@opencode-ai/core/process"
-import { Effect, Layer, Context, Stream } from "effect"
+import { AppFileSystem } from "@opencode-ai/core/filesystem"
+import * as Log from "@opencode-ai/core/util/log"
+import path from "path"
+import { Effect, Layer, Context, Stream, Option } from "effect"
 import { ChildProcess } from "effect/unstable/process"
 
 const cfg = [
+  "--literal-pathspecs",
   "--no-optional-locks",
   "-c",
   "core.autocrlf=false",
@@ -15,6 +19,12 @@ const cfg = [
   "-c",
   "core.quotepath=false",
 ] as const
+
+const log = Log.create({ service: "git" })
+const MAX_DIFF_FILE_BYTES = 5_000_000
+const DIFF_COMMAND_TIMEOUT = "10 seconds"
+const BINARY_EXTENSIONS =
+  /\.(?:mp4|mkv|webm|mov|avi|mp3|m4a|wav|flac|ogg|png|jpe?g|gif|webp|ico|avif|pdf|zip|gz|7z|rar|woff2?|ttf|otf|exe|dll|wasm|docx|xlsx|pptx)$/i
 
 const out = (result: { text(): string }) => result.text().trim()
 const nuls = (text: string) => text.split("\0").filter(Boolean)
@@ -69,6 +79,7 @@ export interface Options {
   readonly env?: Record<string, string>
   readonly maxOutputBytes?: number
   readonly stdin?: ChildProcess.CommandInput
+  readonly timeout?: import("effect").Duration.Input
 }
 
 export interface Interface {
@@ -103,6 +114,7 @@ export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const appProcess = yield* AppProcess.Service
+    const fs = yield* AppFileSystem.Service
     const encoder = new TextEncoder()
     const stdin = (text: string) => Stream.make(encoder.encode(text))
 
@@ -117,7 +129,7 @@ export const layer = Layer.effect(
             stdout: "pipe",
             stderr: "pipe",
           }),
-          { maxOutputBytes: opts.maxOutputBytes },
+          { maxOutputBytes: opts.maxOutputBytes, timeout: opts.timeout },
         )
         return {
           exitCode: result.exitCode,
@@ -127,8 +139,54 @@ export const layer = Layer.effect(
           truncated: result.stdoutTruncated || result.stderrTruncated,
         } satisfies Result
       },
-      Effect.catch((err) => Effect.succeed(fail(err))),
+      Effect.catch((err) => {
+        log.warn("command failed", { command: err.command, cause: err.cause })
+        return Effect.succeed(fail(err))
+      }),
     )
+
+    // Probe before invoking Git: even a binary diff can read the entire input.
+    const diffable = Effect.fn("Git.diffable")(function* (cwd: string, file: string, ref?: string) {
+      const reason = yield* Effect.gen(function* () {
+        if (BINARY_EXTENSIONS.test(file)) return "binary-extension"
+        if (ref) {
+          const base = yield* run(["cat-file", "-s", `${ref}:${yield* prefix(cwd)}${file}`], {
+            cwd,
+            timeout: DIFF_COMMAND_TIMEOUT,
+          })
+          if (base.exitCode === 0 && Number(base.text().trim()) > MAX_DIFF_FILE_BYTES) return "base-file-size"
+        }
+        const filename = path.resolve(cwd, file)
+        const info = yield* fs
+          .stat(filename)
+          .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(undefined)))
+        if (!info) return // Deleted files can still have a textual diff.
+        if (info.type !== "File") return "non-file"
+        if (Number(info.size) > MAX_DIFF_FILE_BYTES) return "file-size"
+        return yield* Effect.scoped(
+          Effect.gen(function* () {
+            const handle = yield* fs.open(filename, { flag: "r" })
+            const sample = Option.getOrElse(yield* handle.readAlloc(8192), () => new Uint8Array())
+            if (sample.includes(0)) return "binary-content"
+          }),
+        )
+      }).pipe(Effect.catch(() => Effect.succeed("unreadable")))
+      if (reason) log.info("diff file skipped", { cwd, file, reason, maxBytes: MAX_DIFF_FILE_BYTES })
+      return !reason
+    })
+
+    const diffFiles = Effect.fn("Git.diffFiles")(function* (cwd: string, ref: string) {
+      const list = yield* diff(cwd, ref)
+      const root = (yield* text(["rev-parse", "--show-toplevel"], { cwd, timeout: DIFF_COMMAND_TIMEOUT })).trim()
+      if (!root) return []
+      const files = yield* Effect.filter(
+        list.map((item) => item.file),
+        (file) => diffable(root, file, ref),
+        { concurrency: 8 },
+      )
+      // name-status paths are repository-relative, even when cwd is a subdirectory.
+      return files.map((file) => path.resolve(root, file))
+    })
 
     const text = Effect.fn("Git.text")(function* (args: string[], opts: Options) {
       return (yield* run(args, opts)).text()
@@ -237,8 +295,13 @@ export const layer = Layer.effect(
     })
 
     const stats = Effect.fn("Git.stats")(function* (cwd: string, ref: string) {
+      const files = yield* diffFiles(cwd, ref)
+      if (!files.length) return []
       return nuls(
-        yield* text(["diff", "--no-ext-diff", "--no-renames", "--numstat", "-z", ref, "--", "."], { cwd }),
+        yield* text(["diff", "--no-ext-diff", "--no-renames", "--numstat", "-z", ref, "--", ...files], {
+          cwd,
+          timeout: DIFF_COMMAND_TIMEOUT,
+        }),
       ).flatMap((item) => {
         const a = item.indexOf("\t")
         const b = item.indexOf("\t", a + 1)
@@ -260,17 +323,20 @@ export const layer = Layer.effect(
     })
 
     const patch = Effect.fn("Git.patch")(function* (cwd: string, ref: string, file: string, options?: PatchOptions) {
+      if (!(yield* diffable(cwd, file, ref))) return { text: "", truncated: false }
       const result = yield* run(
         ["diff", "--patch", "--no-ext-diff", "--no-renames", `--unified=${options?.context ?? 3}`, ref, "--", file],
-        { cwd, maxOutputBytes: options?.maxOutputBytes },
+        { cwd, maxOutputBytes: options?.maxOutputBytes, timeout: DIFF_COMMAND_TIMEOUT },
       )
       return { text: result.truncated ? "" : result.text(), truncated: result.truncated } satisfies Patch
     })
 
     const patchAll = Effect.fn("Git.patchAll")(function* (cwd: string, ref: string, options?: PatchOptions) {
+      const files = yield* diffFiles(cwd, ref)
+      if (!files.length) return { text: "", truncated: false }
       const result = yield* run(
-        ["diff", "--patch", "--no-ext-diff", "--no-renames", `--unified=${options?.context ?? 3}`, ref, "--", "."],
-        { cwd, maxOutputBytes: options?.maxOutputBytes },
+        ["diff", "--patch", "--no-ext-diff", "--no-renames", `--unified=${options?.context ?? 3}`, ref, "--", ...files],
+        { cwd, maxOutputBytes: options?.maxOutputBytes, timeout: DIFF_COMMAND_TIMEOUT },
       )
       return { text: result.text(), truncated: result.truncated } satisfies Patch
     })
@@ -280,6 +346,7 @@ export const layer = Layer.effect(
       file: string,
       options?: PatchOptions,
     ) {
+      if (!(yield* diffable(cwd, file))) return { text: "", truncated: false }
       const result = yield* run(
         [
           "diff",
@@ -292,15 +359,17 @@ export const layer = Layer.effect(
           "/dev/null",
           file,
         ],
-        { cwd, maxOutputBytes: options?.maxOutputBytes },
+        { cwd, maxOutputBytes: options?.maxOutputBytes, timeout: DIFF_COMMAND_TIMEOUT },
       )
       return { text: result.truncated ? "" : result.text(), truncated: result.truncated } satisfies Patch
     })
 
     const statUntracked = Effect.fn("Git.statUntracked")(function* (cwd: string, file: string) {
+      if (!(yield* diffable(cwd, file))) return
       const result = yield* run(["diff", "--no-index", "--numstat", "--", "/dev/null", file], {
         cwd,
         maxOutputBytes: 4096,
+        timeout: DIFF_COMMAND_TIMEOUT,
       })
 
       if (result.truncated) return
@@ -342,6 +411,9 @@ export const layer = Layer.effect(
   }),
 )
 
-export const defaultLayer = layer.pipe(Layer.provide(AppProcess.defaultLayer))
+export const defaultLayer = layer.pipe(
+  Layer.provide(AppProcess.defaultLayer),
+  Layer.provide(AppFileSystem.defaultLayer),
+)
 
 export * as Git from "."

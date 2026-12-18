@@ -11,6 +11,7 @@ let questionReply: typeof import("./session-question-dock-helpers").questionRepl
 let questionRequestNotFound: typeof import("./session-question-dock-helpers").questionRequestNotFound
 let permissionRequestNotFound: typeof import("./session-question-dock-helpers").permissionRequestNotFound
 let questionSecondsRemaining: typeof import("./session-question-dock-helpers").questionSecondsRemaining
+let questionSubmitKey: typeof import("./session-question-dock-helpers").questionSubmitKey
 
 beforeAll(async () => {
   const mod = await import("./session-question-dock-helpers")
@@ -22,6 +23,7 @@ beforeAll(async () => {
   questionRequestNotFound = mod.questionRequestNotFound
   permissionRequestNotFound = mod.permissionRequestNotFound
   questionSecondsRemaining = mod.questionSecondsRemaining
+  questionSubmitKey = mod.questionSubmitKey
 })
 
 const request = (messageID?: string) =>
@@ -51,6 +53,28 @@ describe("session question dock helpers", () => {
     expect(questionSecondsRemaining(6000, 6000)).toBe(0)
     expect(questionSecondsRemaining(6000, 9000)).toBe(0)
   })
+
+  test("uses Ctrl+Enter on Windows and Linux and Command+Enter on macOS", () => {
+    const key = (modifiers: Partial<KeyboardEvent>) => ({
+      key: "Enter",
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      altKey: false,
+      ...modifiers,
+    })
+
+    expect(questionSubmitKey(key({ ctrlKey: true }), "windows")).toBe(true)
+    expect(questionSubmitKey(key({ ctrlKey: true }), "linux")).toBe(true)
+    expect(questionSubmitKey(key({ metaKey: true }), "macos")).toBe(true)
+    expect(questionSubmitKey(key({ metaKey: true }), "windows")).toBe(false)
+    expect(questionSubmitKey(key({ ctrlKey: true }), "macos")).toBe(false)
+    expect(questionSubmitKey(key({ ctrlKey: true }), undefined)).toBe(true)
+    expect(questionSubmitKey(key({ metaKey: true }), undefined)).toBe(true)
+    expect(questionSubmitKey(key({ ctrlKey: true, shiftKey: true }), "windows")).toBe(false)
+    expect(questionSubmitKey(key({ ctrlKey: true, altKey: true }), "windows")).toBe(false)
+  })
+
   test("locks synchronously before mutation state updates", () => {
     const guard = createQuestionSubmissionGuard()
 

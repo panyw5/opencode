@@ -1016,7 +1016,7 @@ export default function Page() {
     enabled: () => sync.project?.vcs === "git",
     visible: () => wantsReview(),
     active: () => vcsMode(),
-    fetch: (mode) => sdk.client.vcs.diff({ mode }).then((result) => result.data ?? []),
+    fetch: (mode, signal) => sdk.client.vcs.diff({ mode }, { signal }).then((result) => result.data ?? []),
   })
   onCleanup(() => reviewData.dispose())
 

@@ -57,6 +57,33 @@ function createService(
 const settle = () => wait(250)
 
 describe("review data service", () => {
+  test("reset and dispose abort outstanding HTTP requests without retries or stale results", async () => {
+    const requests: AbortSignal[] = []
+    const service = createReviewDataService({
+      directory: () => "/repo",
+      enabled: () => true,
+      visible: () => true,
+      fetch: (_mode, signal) => {
+        requests.push(signal)
+        return new Promise((_resolve, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+        )
+      },
+    })
+    service.ensure("git")
+    expect(requests[0]?.aborted).toBe(false)
+    service.reset()
+    expect(requests[0]?.aborted).toBe(true)
+    service.ensure("git")
+    expect(requests).toHaveLength(2)
+    service.dispose()
+    expect(requests[1]?.aborted).toBe(true)
+    await wait(0)
+    expect(service.state.git.error).toBeUndefined()
+    service.ensure("git")
+    expect(requests).toHaveLength(2)
+  })
+
   test("1000 events coalesce into one serial refresh per key", async () => {
     const { service, calls, resolve } = createService()
     service.ensure("git", "open")

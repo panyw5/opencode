@@ -13,6 +13,7 @@ const MAX_PATCH_BYTES = 10_000_000
 const MAX_TOTAL_PATCH_BYTES = 10_000_000
 type DiffOptions = {
   readonly context?: number
+  readonly progress?: FileDiff[]
 }
 
 const emptyPatch = (file: string) => formatPatch(structuredPatch(file, file, "", "", "", "", { context: 0 }))
@@ -175,11 +176,23 @@ const files = Effect.fnUntraced(function* (
   batch: { patches: Map<string, string>; capped: boolean },
   options?: DiffOptions,
 ) {
-  const next: FileDiff[] = []
+  const next = options?.progress ?? []
+  const sorted = list.toSorted((a, b) => a.file.localeCompare(b.file))
+  next.splice(
+    0,
+    next.length,
+    ...sorted.map((item) => ({
+      file: item.file,
+      patch: emptyPatch(item.file),
+      additions: 0,
+      deletions: 0,
+      status: item.status,
+    })),
+  )
   let total = 0
   let capped = false
 
-  for (const item of list.toSorted((a, b) => a.file.localeCompare(b.file))) {
+  for (const [index, item] of sorted.entries()) {
     const stat = map.get(item.file) ?? (item.status === "added" ? yield* git.statUntracked(cwd, item.file) : undefined)
     const patch = yield* patchForItem(git, cwd, ref, item, batch, capped, options)
     const result: { patch: string; capped: boolean } = capped
@@ -190,13 +203,13 @@ const files = Effect.fnUntraced(function* (
       total += Buffer.byteLength(result.patch)
       capped = total >= MAX_TOTAL_PATCH_BYTES
     }
-    next.push({
+    next[index] = {
       file: item.file,
       patch: result.patch,
       additions: stat?.additions ?? 0,
       deletions: stat?.deletions ?? 0,
       status: item.status,
-    })
+    }
   }
 
   return next
@@ -315,6 +328,7 @@ export interface Interface {
 interface State {
   current: string | undefined
   root: Git.Base | undefined
+  diffs: Map<string, Effect.Effect<FileDiff[]>>
 }
 
 function parseWorktreeList(text: string) {
@@ -397,7 +411,7 @@ export const layer: Layer.Layer<Service, never, Git.Service | Bus.Service> = Lay
     const state = yield* InstanceState.make<State>(
       Effect.fn("Vcs.state")(function* (ctx) {
         if (ctx.project.vcs !== "git") {
-          return { current: undefined, root: undefined }
+          return { current: undefined, root: undefined, diffs: new Map() }
         }
 
         const get = Effect.fnUntraced(function* () {
@@ -406,7 +420,7 @@ export const layer: Layer.Layer<Service, never, Git.Service | Bus.Service> = Lay
         const [current, root] = yield* Effect.all([git.branch(ctx.directory), git.defaultBranch(ctx.directory)], {
           concurrency: 2,
         })
-        const value = { current, root }
+        const value: State = { current, root, diffs: new Map() }
         log.info("initialized", { branch: value.current, default_branch: value.root?.name })
 
         yield* (yield* bus.subscribe(FileWatcher.Event.Updated)).pipe(
@@ -428,7 +442,7 @@ export const layer: Layer.Layer<Service, never, Git.Service | Bus.Service> = Lay
       }),
     )
 
-    return Service.of({
+    const service: Interface = Service.of({
       init: Effect.fn("Vcs.init")(function* () {
         yield* InstanceState.get(state).pipe(Effect.forkIn(scope))
       }),
@@ -490,28 +504,47 @@ export const layer: Layer.Layer<Service, never, Git.Service | Bus.Service> = Lay
         const value = yield* InstanceState.get(state)
         const ctx = yield* InstanceState.context
         if (ctx.project.vcs !== "git") return []
-        if (mode === "git") {
-          return yield* track(git, ctx.directory, (yield* git.hasHead(ctx.directory)) ? "HEAD" : undefined, options)
+        const key = `${mode}:${options?.context ?? PATCH_CONTEXT_LINES}`
+        const existing = value.diffs.get(key)
+        if (existing) {
+          log.info("diff joined", { directory: ctx.directory, key })
+          return yield* existing
         }
-
-        if (!value.root) return []
-        if (value.current && value.current === value.root.name) return []
-        const ref = yield* git.mergeBase(ctx.directory, value.root.ref)
-        if (!ref) return []
-        return yield* diffAgainstRef(git, ctx.directory, ref, options)
+        const progress: FileDiff[] = []
+        const startedAt = Date.now()
+        const compute = Effect.gen(function* () {
+          log.info("diff start", { directory: ctx.directory, key })
+          const opts = { ...options, progress }
+          if (mode === "git")
+            return yield* track(git, ctx.directory, (yield* git.hasHead(ctx.directory)) ? "HEAD" : undefined, opts)
+          if (!value.root || (value.current && value.current === value.root.name)) return []
+          const ref = yield* git.mergeBase(ctx.directory, value.root.ref)
+          return ref ? yield* diffAgainstRef(git, ctx.directory, ref, opts) : []
+        }).pipe(
+          Effect.timeoutOrElse({
+            duration: "20 seconds",
+            orElse: () => {
+              log.warn("diff timed out; returning partial result", {
+                directory: ctx.directory,
+                key,
+                files: progress.length,
+              })
+              return Effect.succeed(progress)
+            },
+          }),
+          Effect.ensuring(
+            Effect.sync(() => {
+              value.diffs.delete(key)
+              log.info("diff settled", { directory: ctx.directory, key, durationMs: Date.now() - startedAt })
+            }),
+          ),
+        )
+        const cached = yield* Effect.cached(compute)
+        value.diffs.set(key, cached)
+        return yield* cached
       }),
       diffRaw: Effect.fn("Vcs.diffRaw")(function* () {
-        const ctx = yield* InstanceState.context
-        if (ctx.project.vcs !== "git") return ""
-        const [hasHead, status] = yield* Effect.all([git.hasHead(ctx.directory), git.status(ctx.directory)], {
-          concurrency: 2,
-        })
-        const tracked = hasHead ? (yield* git.patchAll(ctx.directory, "HEAD")).text : ""
-        const untracked = yield* Effect.forEach(
-          status.filter((item) => item.code === "??"),
-          (item) => git.patchUntracked(ctx.directory, item.file).pipe(Effect.map((patch) => patch.text)),
-        )
-        return [tracked, ...untracked].filter(Boolean).join("\n")
+        return (yield* service.diff("git")).map((item) => item.patch ?? "").join("\n")
       }),
       apply: Effect.fn("Vcs.apply")(function* (input: ApplyInput) {
         const ctx = yield* InstanceState.context
@@ -531,6 +564,7 @@ export const layer: Layer.Layer<Service, never, Git.Service | Bus.Service> = Lay
         return { applied: true }
       }),
     })
+    return service
   }),
 )
 

@@ -455,15 +455,19 @@ export const { use: useCommand, provider: CommandProvider } = createSimpleContex
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      dispatchKeybind(event)
+      const handled = dispatchKeybind(event)
+      if (!handled) return
+      event.stopPropagation()
     }
 
     onMount(() => {
-      document.addEventListener("keydown", handleKeyDown)
+      // Capture application shortcuts before embedded editors/terminals consume
+      // their keydown events. Unmatched keys still continue to the focused child.
+      document.addEventListener("keydown", handleKeyDown, { capture: true })
     })
 
     onCleanup(() => {
-      document.removeEventListener("keydown", handleKeyDown)
+      document.removeEventListener("keydown", handleKeyDown, { capture: true })
     })
 
     function register(cb: () => CommandOption[]): void

@@ -83,7 +83,7 @@ export function createReviewDataService(input: {
   visible: () => boolean
   /** Only the active mode is refreshed by event flushes. */
   active?: () => VcsMode | undefined
-  fetch: (mode: VcsMode) => Promise<FileDiff[]>
+  fetch: (mode: VcsMode, signal: AbortSignal) => Promise<FileDiff[]>
 }) {
   const modes = ["git", "branch"] as const
   const [state, setState] = createStore<Record<VcsMode, ReviewVcsInternal>>({
@@ -98,6 +98,8 @@ export function createReviewDataService(input: {
   // Window-aggregated event counter for observability: file storms log one
   // merged line per flush instead of one line per file event.
   let mergedEvents = 0
+  const requests = new Map<VcsMode, AbortController>()
+  let disposed = false
 
   const epoch = () => input.directory() ?? ""
   const debug = (message: string) => console.debug(`[review-data] ${message}`)
@@ -154,6 +156,7 @@ export function createReviewDataService(input: {
   }
 
   const start = (mode: VcsMode, reason: ReviewRefreshReason) => {
+    if (disposed) return
     if (!untrack(input.enabled)) return
     if (untrack(() => state[mode].inflight)) return
     const at = epoch()
@@ -166,9 +169,16 @@ export function createReviewDataService(input: {
       setState(mode, "refreshing", !untrack(() => state[mode].initialLoading))
     })
     const startedAt = Date.now()
+    const controller = new AbortController()
+    requests.set(mode, controller)
+    const timeout = window.setTimeout(() => {
+      debug(`vcs fetch timeout mode=${mode} reason=${reason}`)
+      controller.abort(new DOMException("Diff request timed out", "TimeoutError"))
+    }, 30_000)
+    debug(`vcs fetch start mode=${mode} reason=${reason} generation=${generation}`)
 
     const task = input
-      .fetch(mode)
+      .fetch(mode, controller.signal)
       .then((data) => {
         if (epoch() !== at || isolation !== atIsolation) {
           debug(`drop stale response mode=${mode} reason=${reason} generation=${generation}`)
@@ -220,6 +230,8 @@ export function createReviewDataService(input: {
         }
       })
       .finally(() => {
+        window.clearTimeout(timeout)
+        if (requests.get(mode) === controller) requests.delete(mode)
         if (untrack(() => state[mode].inflight) === task) setState(mode, "inflight", undefined)
       })
 
@@ -278,11 +290,16 @@ export function createReviewDataService(input: {
 
   /** Workspace/connection switch: cancel pending work, isolate old results. */
   const reset = (reason: ReviewRefreshReason = "workspace") => {
+    isolation++
+    for (const [mode, controller] of requests) {
+      debug(`vcs fetch abort mode=${mode} reason=${reason}`)
+      controller.abort()
+    }
+    requests.clear()
     if (flushTimer !== undefined) {
       window.clearTimeout(flushTimer)
       flushTimer = undefined
     }
-    isolation++
     batch(() => {
       for (const mode of modes) {
         clearModeTimers(mode)
@@ -293,6 +310,13 @@ export function createReviewDataService(input: {
   }
 
   const dispose = () => {
+    disposed = true
+    isolation++
+    for (const [mode, controller] of requests) {
+      debug(`vcs fetch abort mode=${mode} reason=dispose`)
+      controller.abort()
+    }
+    requests.clear()
     if (flushTimer !== undefined) {
       window.clearTimeout(flushTimer)
       flushTimer = undefined

@@ -148,6 +148,40 @@ describe("Vcs", () => {
 })
 
 describe("Vcs diff", () => {
+  it.instance(
+    "coalesces simultaneous diff and raw diff requests for the same workspace",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        yield* write(path.join(test.directory, "file.txt"), "shared scan\n")
+        const vcs = yield* init()
+        const [first, second, raw] = yield* Effect.all([vcs.diff("git"), vcs.diff("git"), vcs.diffRaw()], {
+          concurrency: "unbounded",
+        })
+        expect(first).toBe(second)
+        expect(raw).toContain("+shared scan")
+      }),
+    { git: true },
+  )
+
+  it.instance(
+    "keeps skipped media in the change list while returning ordinary text patches",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        yield* write(path.join(test.directory, "video.mp4"), "video payload")
+        yield* write(path.join(test.directory, "notes.txt"), "ordinary note\n")
+        const vcs = yield* init()
+        const result = yield* vcs.diff("git")
+        expect(result).toContainEqual(
+          expect.objectContaining({ file: "video.mp4", status: "added", additions: 0, deletions: 0 }),
+        )
+        expect(result.find((file) => file.file === "notes.txt")?.patch).toContain("+ordinary note")
+        expect(yield* vcs.diffRaw()).not.toContain("video payload")
+      }),
+    { git: true },
+  )
+
   afterEach(async () => {
     await disposeAllInstances()
   })
@@ -219,8 +253,12 @@ describe("Vcs diff", () => {
         return yield* vcs.info()
       }).pipe(provideInstance(tmp))
 
-      expect(info.worktrees).toContainEqual(expect.objectContaining({ path: tmp, branch: "main" }))
-      expect(info.worktrees).toContainEqual(expect.objectContaining({ path: dir, branch: "feature/worktree" }))
+      expect(info.worktrees).toContainEqual(
+        expect.objectContaining({ path: tmp.replaceAll("\\", "/"), branch: "main" }),
+      )
+      expect(info.worktrees).toContainEqual(
+        expect.objectContaining({ path: dir.replaceAll("\\", "/"), branch: "feature/worktree" }),
+      )
     }),
   )
 
