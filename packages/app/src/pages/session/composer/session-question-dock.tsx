@@ -23,6 +23,7 @@ import {
   questionReply,
   questionRequestNotFound,
   questionSecondsRemaining,
+  questionSubmitKey,
   type QuestionImage as Image,
 } from "./session-question-dock-helpers"
 import { captureQuestionFlipSource } from "./session-question-flip"
@@ -276,9 +277,12 @@ export const SessionQuestionDock: Component<{
       )
         return
 
-      // Handle cmd+enter for submit
-      if (e.key === "Enter" && e.metaKey) {
+      if (questionSubmitKey(e, platform.os)) {
         e.preventDefault()
+        e.stopPropagation()
+        console.debug(
+          `[question-dock] shortcut handled id=${props.request.id} session=${props.request.sessionID} os=${platform.os ?? "unknown"} target=dock`,
+        )
         next("command-enter")
         return
       }
@@ -323,7 +327,8 @@ export const SessionQuestionDock: Component<{
       queueMicrotask(checkFocus)
     }
 
-    window.addEventListener("keydown", handleKeyDown)
+    // Capture before embedded terminals/editors can consume the shortcut.
+    window.addEventListener("keydown", handleKeyDown, { capture: true })
     window.addEventListener("pointerdown", handlePointerDown, true)
 
     onCleanup(() => {
@@ -338,7 +343,7 @@ export const SessionQuestionDock: Component<{
       document.removeEventListener("visibilitychange", focus)
       if (focused && !replied) updateFocus(false, "unmount")
       window.removeEventListener("resize", update)
-      window.removeEventListener("keydown", handleKeyDown)
+      window.removeEventListener("keydown", handleKeyDown, { capture: true })
       window.removeEventListener("pointerdown", handlePointerDown, true)
       observer.disconnect()
       if (raf !== undefined) cancelAnimationFrame(raf)
@@ -893,9 +898,12 @@ export const SessionQuestionDock: Component<{
                     setStore("editing", false)
                     return
                   }
-                  if (e.key !== "Enter" || !e.metaKey) return
+                  if (!questionSubmitKey(e, platform.os)) return
                   e.preventDefault()
-                  commitCustom()
+                  console.debug(
+                    `[question-dock] shortcut handled id=${props.request.id} session=${props.request.sessionID} os=${platform.os ?? "unknown"} target=custom-input`,
+                  )
+                  next("command-enter")
                 }}
                 onInput={(e) => {
                   customUpdate(e.currentTarget.value)
