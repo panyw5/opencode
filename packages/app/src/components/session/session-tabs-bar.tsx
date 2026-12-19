@@ -1608,7 +1608,8 @@ function SessionTab(props: {
         <span class="min-w-0 flex-1 truncate">{title()}</span>
         <Show when={busy()}>
           <span
-            class="size-1.5 shrink-0 animate-pulse rounded-full"
+            data-slot="session-tab-busy-dot"
+            class="size-1.5 shrink-0 rounded-full"
             style={{ "background-color": "var(--icon-base)" }}
             aria-hidden
           />
