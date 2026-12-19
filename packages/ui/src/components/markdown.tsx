@@ -480,6 +480,9 @@ export function isMathAutoVisibilitySkipped(wrapper: HTMLElement): boolean {
   if (wrapper.parentElement?.dataset.markdownMathVisibility === "auto" && !wrapper.hasAttribute("data-math-nearby")) {
     return true
   }
+  if (wrapper.closest('[data-slot="markdown-section"]') && !wrapper.hasAttribute("data-math-nearby")) {
+    return true
+  }
   if (wrapper.style.contentVisibility === "auto") return true
   const viewport = wrapper.querySelector<HTMLElement>(":scope > [data-slot='markdown-math-viewport']")
   return viewport?.style.contentVisibility === "auto"
@@ -1077,6 +1080,97 @@ export function observeNearbyMath(
   }
 }
 
+export const MARKDOWN_SECTION_MIN_HTML = 64 * 1024
+export const MARKDOWN_SECTION_MIN_BLOCKS = 40
+const MARKDOWN_SECTION_TARGET_BLOCKS = 16
+const MARKDOWN_SECTION_MIN_GROUP_BLOCKS = 4
+const MARKDOWN_SECTION_HEADING_SPLIT_BLOCKS = 8
+const MARKDOWN_SECTION_TARGET_NODES = 700
+
+function estimateMarkdownBlockHeight(node: ChildNode): number {
+  if (!(node instanceof HTMLElement)) return 0
+  const tag = node.tagName
+  if (tag === "H1" || tag === "H2" || tag === "H3" || tag === "H4" || tag === "H5" || tag === "H6") return 64
+  if (tag === "HR") return 80
+  if (node.getAttribute("data-component") === "markdown-math") return 84
+  if (tag === "PRE" || node.getAttribute("data-component") === "markdown-code") return 200
+  if (tag === "TABLE") {
+    const rows = node.getElementsByTagName("tr").length || 4
+    return Math.min(600, Math.max(120, rows * 38 + 44))
+  }
+  if (tag === "UL" || tag === "OL") {
+    const items = node.getElementsByTagName("li").length || 2
+    return Math.max(60, items * 34 + 24)
+  }
+  const textLen = node.textContent?.length ?? 60
+  return Math.max(40, Math.ceil(textLen / 55) * 28 + 16)
+}
+
+/**
+ * Group top-level blocks of very large completed Markdown documents into
+ * `content-visibility: auto` sections so Chromium only styles, lays out, and
+ * paints the sections intersecting the viewport instead of the entire subtree
+ * on mount.
+ */
+export function partitionMarkdownSections(
+  container: HTMLElement,
+  htmlLength: number,
+  options: { supportsContentVisibility?: boolean } = {},
+): boolean {
+  if (htmlLength < MARKDOWN_SECTION_MIN_HTML) return false
+  if (container.children.length < MARKDOWN_SECTION_MIN_BLOCKS) return false
+  const supported =
+    options.supportsContentVisibility ??
+    (typeof CSS !== "undefined" &&
+      CSS.supports("content-visibility", "auto") &&
+      CSS.supports("contain-intrinsic-block-size", "auto 0px"))
+  if (!supported) return false
+
+  const nodes = Array.from(container.childNodes)
+  const doc = container.ownerDocument
+  const fragment = doc.createDocumentFragment()
+
+  let section = doc.createElement("div")
+  section.setAttribute("data-slot", "markdown-section")
+  let blocks = 0
+  let descendants = 0
+  let estHeight = 0
+
+  const flush = () => {
+    if (!section.childNodes.length) return
+    const clamped = Math.min(4000, Math.max(120, Math.round(estHeight)))
+    section.style.containIntrinsicBlockSize = `auto ${clamped}px`
+    fragment.appendChild(section)
+    section = doc.createElement("div")
+    section.setAttribute("data-slot", "markdown-section")
+    blocks = 0
+    descendants = 0
+    estHeight = 0
+  }
+
+  for (const node of nodes) {
+    if (node instanceof HTMLElement) {
+      const nodeCount = node.getElementsByTagName("*").length + 1
+      const isHeading = node.tagName === "H1" || node.tagName === "H2" || node.tagName === "H3"
+      const shouldSplit =
+        blocks >= MARKDOWN_SECTION_TARGET_BLOCKS ||
+        (blocks >= MARKDOWN_SECTION_MIN_GROUP_BLOCKS && descendants + nodeCount > MARKDOWN_SECTION_TARGET_NODES) ||
+        (isHeading && blocks >= MARKDOWN_SECTION_HEADING_SPLIT_BLOCKS)
+      if (shouldSplit) flush()
+      section.appendChild(node)
+      blocks += 1
+      descendants += nodeCount
+      estHeight += estimateMarkdownBlockHeight(node)
+    } else if (section.childNodes.length > 0 || (node.textContent && node.textContent.trim().length > 0)) {
+      section.appendChild(node)
+    }
+  }
+  flush()
+
+  container.replaceChildren(fragment)
+  return true
+}
+
 export function observeMarkdownMathVisibility(
   root: HTMLElement,
   htmlLength: number,
@@ -1672,7 +1766,17 @@ export function Markdown(
       mathVisibilityCleanup = undefined
     }
     const updateMathVisibility = () => {
-      if (!content || isStreaming || local.plain || html.loading || rendered?.fallback || stage() !== "full") return
+      if (
+        !content ||
+        isStreaming ||
+        local.plain ||
+        html.loading ||
+        rendered?.fallback ||
+        stage() !== "full" ||
+        container.dataset.markdownSectioned === "true"
+      ) {
+        return
+      }
       mathVisibilityCleanup ??= observeMarkdownMathVisibility(
         container,
         content.length,
@@ -1695,6 +1799,7 @@ export function Markdown(
         ? beginMarkdownDomUpdate(container, local.onBeforeDomUpdate)
         : undefined
       resetMathVisibility()
+      delete container.dataset.markdownSectioned
       container.innerHTML = ""
       if (!html.loading) container.dataset.markdownRenderedStage = stage()
       else delete container.dataset.markdownRenderedStage
@@ -2026,6 +2131,11 @@ export function Markdown(
       const stashed = takeMarkdownDomStash(local.cacheKey ?? key(), content, fileLinks)
       if (stashed) {
         beforeDomUpdate()
+        if (stashed.firstElementChild?.getAttribute("data-slot") === "markdown-section") {
+          container.dataset.markdownSectioned = "true"
+        } else {
+          delete container.dataset.markdownSectioned
+        }
         container.replaceChildren(stashed)
         done("replace")
         return
@@ -2038,15 +2148,28 @@ export function Markdown(
     if (local.annotateLines && !local.anchorBlocks) applyLineAnnotations(temp)
     prepareMarkdownDom(temp, { fileLinks })
     if (local.anchorBlocks) applyLineAnnotations(temp)
+    const sectioned =
+      !isStreaming &&
+      !local.plain &&
+      !local.annotateLines &&
+      !local.anchorBlocks &&
+      !rendered?.fallback &&
+      stage() === "full" &&
+      partitionMarkdownSections(temp, content.length)
+    const wasSectioned = container.dataset.markdownSectioned === "true"
 
-    if ((chunked || container.childNodes.length === 0) && !prevHtml) {
+    if ((chunked || container.childNodes.length === 0 || sectioned !== wasSectioned) && (!prevHtml || sectioned !== wasSectioned)) {
       beforeDomUpdate()
+      if (sectioned) container.dataset.markdownSectioned = "true"
+      else delete container.dataset.markdownSectioned
       container.replaceChildren(...Array.from(temp.childNodes))
       done("replace")
       return
     }
 
     beforeDomUpdate()
+    if (sectioned) container.dataset.markdownSectioned = "true"
+    else delete container.dataset.markdownSectioned
     reconcileMarkdownDom(container, temp)
     done("morph")
   })

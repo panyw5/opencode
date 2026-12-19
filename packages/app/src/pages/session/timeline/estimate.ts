@@ -532,11 +532,61 @@ export function rowRenderCost(row: EstimateRowInput, options: EstimateRowHeightO
 }
 
 /**
+ * Build candidate overscan indexes around `[startIndex, endIndex]` using both
+ * a row-count floor (`minRows`) and a pixel-height floor (`minPixels`), capped
+ * at `maxRows` per side so stacks of tiny rows (TurnGap, inbox notifications,
+ * compact diffs) cannot starve overscan of real viewport distance.
+ */
+export function expandOverscanRange(input: {
+  startIndex: number
+  endIndex: number
+  count: number
+  minRows: number
+  maxRows: number
+  minPixels?: number
+  sizeOf?: (index: number) => number
+}): number[] {
+  const { count } = input
+  if (count <= 0 || input.endIndex < input.startIndex) return []
+  const start = Math.max(0, input.startIndex)
+  const end = Math.min(count - 1, input.endIndex)
+  const minRows = Math.max(0, input.minRows)
+  const maxRows = Math.max(minRows, input.maxRows)
+  const minPixels = Math.max(0, input.minPixels ?? 0)
+  const sizeOf = input.sizeOf
+
+  let rangeStart = start
+  let addedBefore = 0
+  let pixelsBefore = 0
+  while (rangeStart > 0 && addedBefore < maxRows && (addedBefore < minRows || pixelsBefore < minPixels)) {
+    rangeStart -= 1
+    addedBefore += 1
+    pixelsBefore += Math.max(0, sizeOf?.(rangeStart) ?? 0)
+  }
+
+  let rangeEnd = end
+  let addedAfter = 0
+  let pixelsAfter = 0
+  while (rangeEnd < count - 1 && addedAfter < maxRows && (addedAfter < minRows || pixelsAfter < minPixels)) {
+    rangeEnd += 1
+    addedAfter += 1
+    pixelsAfter += Math.max(0, sizeOf?.(rangeEnd) ?? 0)
+  }
+
+  const out: number[] = []
+  for (let index = rangeStart; index <= rangeEnd; index++) out.push(index)
+  return out
+}
+
+/**
  * Keep the visible window plus as many overscan rows as the budget allows,
  * expanding outward from the visible edges (closest rows first). Indexes
  * outside the visible window that exceed the budget are dropped; the visible
  * window itself is never trimmed. Each side always keeps at least
- * `minPerSide` rows regardless of budget so scrolling never reveals blanks.
+ * `minPerSide` rows and (when `minPixelsPerSide` + `sizeOf` are provided)
+ * enough rows to cover `minPixelsPerSide` px regardless of budget so fast
+ * scrolling across short rows never evicts an adjacent tall row right before
+ * it enters the viewport.
  */
 export function trimRangeToBudget(input: {
   indexes: ReadonlyArray<number>
@@ -545,9 +595,13 @@ export function trimRangeToBudget(input: {
   costOf: (index: number) => number
   budget: number
   minPerSide?: number
+  minPixelsPerSide?: number
+  sizeOf?: (index: number) => number
 }): number[] {
   const { indexes, startIndex, endIndex, costOf, budget } = input
   const minPerSide = input.minPerSide ?? 0
+  const minPixelsPerSide = Math.max(0, input.minPixelsPerSide ?? 0)
+  const sizeOf = input.sizeOf
   if (indexes.length === 0) return []
   let visibleCost = 0
   const keep = new Set<number>()
@@ -569,12 +623,14 @@ export function trimRangeToBudget(input: {
   above.sort((a, b) => a - b)
   const expand = (candidates: number[]) => {
     let kept = 0
+    let keptPixels = 0
     for (const index of candidates) {
-      const guaranteed = kept < minPerSide
+      const guaranteed = kept < minPerSide || (minPixelsPerSide > 0 && sizeOf !== undefined && keptPixels < minPixelsPerSide)
       const cost = costOf(index)
       if (!guaranteed && cost > remaining) continue
       keep.add(index)
       kept += 1
+      keptPixels += Math.max(0, sizeOf?.(index) ?? 0)
       if (!guaranteed) remaining -= cost
     }
   }

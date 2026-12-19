@@ -3,10 +3,13 @@ import { Marked } from "marked"
 import { parseAnchoredMarkdown, renderMathExpressions } from "../context/marked"
 import {
   isMathAutoVisibilitySkipped,
+  MARKDOWN_SECTION_MIN_BLOCKS,
+  MARKDOWN_SECTION_MIN_HTML,
   markdownMathVisibilityTargets,
   mathCopyButtonPositions,
   observeMarkdownMathVisibility,
   observeNearbyMath,
+  partitionMarkdownSections,
   prepareMarkdownDom,
 } from "./markdown"
 
@@ -285,5 +288,36 @@ describe("standalone Markdown math visibility", () => {
       globalThis.cancelAnimationFrame = origCAF
       globalThis.CSS.supports = origSupports
     }
+  })
+
+  test("partitions large completed markdown into content-visibility sections and skips offscreen math reads", () => {
+    const root = document.createElement("div")
+    root.innerHTML = Array.from(
+      { length: MARKDOWN_SECTION_MIN_BLOCKS + 10 },
+      (_, i) => (i % 10 === 0 ? `<h2>Section ${i}</h2>` : i % 3 === 0 ? display : `<p>Paragraph ${i}</p>`),
+    ).join("")
+    prepareMarkdownDom(root)
+
+    // Small HTML stays flat
+    expect(partitionMarkdownSections(root, MARKDOWN_SECTION_MIN_HTML - 1, { supportsContentVisibility: true })).toBe(
+      false,
+    )
+    expect(root.querySelector('[data-slot="markdown-section"]')).toBeNull()
+
+    // Large HTML gets partitioned into multiple sections with intrinsic block size estimates
+    expect(partitionMarkdownSections(root, MARKDOWN_SECTION_MIN_HTML, { supportsContentVisibility: true })).toBe(true)
+    const sections = Array.from(root.querySelectorAll<HTMLElement>(':scope > [data-slot="markdown-section"]'))
+    expect(sections.length).toBeGreaterThanOrEqual(3)
+    for (const sec of sections) {
+      expect(sec.style.containIntrinsicBlockSize).toMatch(/^auto \d+px$/)
+    }
+
+    // All original blocks are preserved inside sections
+    const totalBlocks = sections.reduce((sum, sec) => sum + sec.children.length, 0)
+    expect(totalBlocks).toBe(MARKDOWN_SECTION_MIN_BLOCKS + 10)
+
+    // Math blocks inside sections are treated as auto-visibility skipped so idle setup never forces layout
+    const math = root.querySelector<HTMLElement>('[data-component="markdown-math"]')!
+    expect(isMathAutoVisibilitySkipped(math)).toBe(true)
   })
 })
