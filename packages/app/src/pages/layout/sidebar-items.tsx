@@ -84,8 +84,8 @@ const ensureSessionTitleShimmerKeyframes = () => {
   style.id = SHIMMER_STYLE_ID
   style.textContent = `
 @keyframes session-title-text-shimmer {
-  0% { background-position: 100% center, 0 0; }
-  100% { background-position: -100% center, 0 0; }
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
 }
 `
   document.head.appendChild(style)
@@ -334,44 +334,13 @@ const SessionRow = (props: {
     ensureSessionTitleShimmerKeyframes()
     if (!active) {
       el.style.color = selected ? "var(--sidebar-session-accent)" : ""
-      el.style.removeProperty("-webkit-text-fill-color")
-      el.style.removeProperty("background-image")
-      el.style.removeProperty("background-size")
-      el.style.removeProperty("background-repeat")
-      el.style.removeProperty("background-position")
-      el.style.removeProperty("-webkit-background-clip")
-      el.style.removeProperty("background-clip")
       el.style.removeProperty("animation")
       el.style.removeProperty("will-change")
       return
     }
-    // Dual-layer fill (same idea as TextShimmer):
-    // 1) muted solid base keeps glyphs always readable
-    // 2) brighter peak band sweeps slowly for high-contrast motion
-    const base = selected
-      ? "color-mix(in srgb, var(--sidebar-session-accent) 55%, var(--text-weak))"
-      : "var(--text-weak)"
-    const peak = selected
-      ? "color-mix(in srgb, var(--sidebar-session-accent) 15%, var(--text-strong))"
-      : "var(--text-strong)"
-    el.style.setProperty("color", "transparent")
-    el.style.setProperty("-webkit-text-fill-color", "transparent")
-    el.style.setProperty(
-      "background-image",
-      [
-        `linear-gradient(90deg, transparent 0%, transparent 46%, ${peak} 50%, transparent 54%, transparent 100%)`,
-        `linear-gradient(${base}, ${base})`,
-      ].join(", "),
-    )
-    el.style.setProperty("background-size", "260% 100%, 100% 100%")
-    el.style.setProperty("background-repeat", "no-repeat, no-repeat")
-    el.style.setProperty("background-position", "100% center, 0 0")
-    el.style.setProperty("-webkit-background-clip", "text")
-    el.style.setProperty("background-clip", "text")
-    el.style.setProperty("will-change", "background-position")
-    el.style.animation = "none"
-    void el.offsetWidth
-    el.style.animation = "session-title-text-shimmer 2.8s linear infinite"
+    el.style.color = selected ? "var(--sidebar-session-accent)" : "var(--text-strong)"
+    el.style.setProperty("will-change", "opacity")
+    el.style.animation = "session-title-text-shimmer 2.4s ease-in-out infinite"
   }
 
   createEffect(() => {

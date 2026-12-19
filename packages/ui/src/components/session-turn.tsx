@@ -22,6 +22,7 @@ import { Icon } from "./icon"
 import { Button } from "./button"
 import { SessionRetry } from "./session-retry"
 import { TextReveal } from "./text-reveal"
+import { TextShimmer } from "./text-shimmer"
 import { createAutoScroll, suppressAutoScrollResize } from "../hooks"
 import { useI18n } from "../context/i18n"
 import { formatThinkingElapsed, hiddenReasoning } from "./session-turn-state"
@@ -417,8 +418,19 @@ export function SessionTurn(
     on(thinkingStartMs, (start) => {
       if (typeof start !== "number") return
       setThinkingNow(Date.now())
-      const timer = setInterval(() => setThinkingNow(Date.now()), 100)
-      onCleanup(() => clearInterval(timer))
+      const tick = () => {
+        if (typeof document !== "undefined" && document.hidden) return
+        setThinkingNow(Date.now())
+      }
+      const timer = setInterval(tick, 500)
+      const onVisibility = () => {
+        if (!document.hidden) setThinkingNow(Date.now())
+      }
+      document.addEventListener("visibilitychange", onVisibility)
+      onCleanup(() => {
+        clearInterval(timer)
+        document.removeEventListener("visibilitychange", onVisibility)
+      })
     }),
   )
   const thinkingElapsed = createMemo(() => {
@@ -691,7 +703,7 @@ export function SessionTurn(
                           data-slot="session-turn-thinking-label"
                           data-shimmer={thinkingPhase() === "thinking" ? "true" : "false"}
                         >
-                          {thinkingStatusLabel()}
+                          <TextShimmer text={thinkingStatusLabel()} active={thinkingPhase() === "thinking"} />
                         </span>
                         <span data-slot="session-turn-thinking-time">{thinkingElapsedLabel()}</span>
                       </span>

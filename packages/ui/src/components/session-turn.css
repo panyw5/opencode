@@ -136,6 +136,7 @@
     font-size: var(--font-size-sm);
     font-variant-numeric: tabular-nums;
     font-weight: var(--font-weight-regular);
+    contain: layout style paint;
   }
 
   [data-slot="session-turn-thinking-status"] {
@@ -167,6 +168,7 @@
     line-height: 18px;
     height: 22px;
     box-sizing: border-box;
+    contain: layout style paint;
   }
 
   [data-component="text-reveal"].session-turn-thinking-heading {

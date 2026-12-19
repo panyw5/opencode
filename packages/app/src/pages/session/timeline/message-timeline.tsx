@@ -2118,8 +2118,19 @@ export function MessageTimeline(props: {
           )
           setNow(Date.now())
           if (!active() || !running()) return
-          const timer = setInterval(() => setNow(Date.now()), 100)
-          onCleanup(() => clearInterval(timer))
+          const tick = () => {
+            if (typeof document !== "undefined" && document.hidden) return
+            setNow(Date.now())
+          }
+          const timer = setInterval(tick, 500)
+          const onVisibility = () => {
+            if (!document.hidden) setNow(Date.now())
+          }
+          document.addEventListener("visibilitychange", onVisibility)
+          onCleanup(() => {
+            clearInterval(timer)
+            document.removeEventListener("visibilitychange", onVisibility)
+          })
         },
       ),
     )

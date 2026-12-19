@@ -55,7 +55,7 @@ export const TextShimmerV2 = <T extends ValidComponent = "span">(props: {
           {text()}
         </span>
         <span data-slot="text-shimmer-v2-shimmer" data-run={run() ? "true" : "false"} aria-hidden="true">
-          {text()}
+          <span data-slot="text-shimmer-v2-shimmer-text">{text()}</span>
         </span>
       </span>
     </Dynamic>

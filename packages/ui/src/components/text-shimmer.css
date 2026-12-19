@@ -4,17 +4,15 @@
   --text-shimmer-swap: 220ms;
   --text-shimmer-index: 0;
   --text-shimmer-angle: 90deg;
-  --text-shimmer-spread: 1.6ch;
-  --text-shimmer-size: 260%;
+  --text-shimmer-spread: 2.2ch;
   --text-shimmer-base-color: var(--text-weak);
   --text-shimmer-peak-color: var(--text-strong);
-  --text-shimmer-sweep: linear-gradient(
+  --text-shimmer-mask: linear-gradient(
     var(--text-shimmer-angle),
     transparent calc(50% - var(--text-shimmer-spread)),
-    var(--text-shimmer-peak-color) 50%,
+    #000 50%,
     transparent calc(50% + var(--text-shimmer-spread))
   );
-  --text-shimmer-base: linear-gradient(var(--text-shimmer-base-color), var(--text-shimmer-base-color));
 
   display: inline-flex;
   align-items: baseline;
@@ -25,6 +23,8 @@
 
 [data-component="text-shimmer"] [data-slot="text-shimmer-char"] {
   display: inline-grid;
+  overflow: hidden;
+  contain: layout paint;
   white-space: pre;
   font: inherit;
   letter-spacing: inherit;
@@ -46,31 +46,34 @@
   opacity: 1;
 }
 
-/* Always apply dual-layer text fill (not only inside @supports).
-   Base gradient keeps glyphs readable; peak band sweeps for brightness. */
+/* GPU-composited shimmer: the masked window translates left-to-right while the
+   inner peak-colored text counter-translates by the exact inverse so glyphs stay
+   pixel-locked with zero main-thread paint per frame. */
 [data-component="text-shimmer"] [data-slot="text-shimmer-char-shimmer"] {
-  color: transparent;
-  -webkit-text-fill-color: transparent;
-  background-image: var(--text-shimmer-sweep), var(--text-shimmer-base);
-  background-size:
-    var(--text-shimmer-size) 100%,
-    100% 100%;
-  background-position:
-    100% 0,
-    0 0;
-  background-repeat: no-repeat;
-  -webkit-background-clip: text;
-  background-clip: text;
+  display: inline-block;
+  overflow: hidden;
+  pointer-events: none;
+  -webkit-mask-image: var(--text-shimmer-mask);
+  mask-image: var(--text-shimmer-mask);
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  transform: translate3d(-100%, 0, 0);
   opacity: 0;
+}
+
+[data-component="text-shimmer"] [data-slot="text-shimmer-char-shimmer-text"] {
+  display: inline-block;
+  white-space: pre;
+  color: var(--text-shimmer-peak-color);
+  transform: translate3d(100%, 0, 0);
+}
+
+[data-component="text-shimmer"][data-active="true"] [data-slot="text-shimmer-char-base"] {
+  opacity: 0.55;
 }
 
 [data-component="text-shimmer"][data-active="true"] [data-slot="text-shimmer-char-shimmer"] {
   opacity: 1;
-}
-
-/* Hide solid base while active so only the dual-layer shimmer paints the glyphs. */
-[data-component="text-shimmer"][data-active="true"] [data-slot="text-shimmer-char-base"] {
-  opacity: 0;
 }
 
 [data-component="text-shimmer"] [data-slot="text-shimmer-char-shimmer"][data-run="true"] {
@@ -80,20 +83,38 @@
   animation-timing-function: linear;
   animation-fill-mode: both;
   animation-delay: calc(var(--text-shimmer-step) * var(--text-shimmer-index) * -1);
-  will-change: background-position;
+  will-change: transform;
+}
+
+[data-component="text-shimmer"]
+  [data-slot="text-shimmer-char-shimmer"][data-run="true"]
+  > [data-slot="text-shimmer-char-shimmer-text"] {
+  animation-name: text-shimmer-sweep-counter;
+  animation-duration: var(--text-shimmer-duration);
+  animation-iteration-count: infinite;
+  animation-timing-function: linear;
+  animation-fill-mode: both;
+  animation-delay: calc(var(--text-shimmer-step) * var(--text-shimmer-index) * -1);
+  will-change: transform;
 }
 
 @keyframes text-shimmer-sweep {
   0% {
-    background-position:
-      100% 0,
-      0 0;
+    transform: translate3d(-100%, 0, 0);
   }
 
   100% {
-    background-position:
-      -100% 0,
-      0 0;
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+@keyframes text-shimmer-sweep-counter {
+  0% {
+    transform: translate3d(100%, 0, 0);
+  }
+
+  100% {
+    transform: translate3d(-100%, 0, 0);
   }
 }
 
@@ -103,49 +124,57 @@
     transition-duration: 0ms;
   }
 
-  [data-component="text-shimmer"] [data-slot="text-shimmer-char-shimmer"] {
-    animation: none !important;
-    color: var(--text-shimmer-base-color);
-    -webkit-text-fill-color: var(--text-shimmer-base-color);
-    background-image: none;
+  [data-component="text-shimmer"][data-active="true"] [data-slot="text-shimmer-char-base"] {
     opacity: 1;
   }
 
-  [data-component="text-shimmer"][data-active="true"] [data-slot="text-shimmer-char-base"] {
-    opacity: 0 !important;
+  [data-component="text-shimmer"] [data-slot="text-shimmer-char-shimmer"] {
+    animation: none !important;
+    opacity: 0;
   }
-}
 
-/* Keep these live status indicators visible even with reduced motion. */
-[data-component="session-turn"] [data-slot="session-turn-thinking-label"][data-shimmer="true"],
-[data-slot="channel-model-loading"] {
-  color: transparent !important;
-  -webkit-text-fill-color: transparent !important;
-  background-image:
-    linear-gradient(90deg, transparent 42%, var(--text-strong) 50%, transparent 58%),
-    linear-gradient(var(--text-interactive-base), var(--text-interactive-base));
-  background-size:
-    260% 100%,
-    100% 100%;
-  background-repeat: no-repeat;
-  background-position:
-    100% center,
-    0 0;
-  -webkit-background-clip: text;
-  background-clip: text;
-  animation: session-title-text-shimmer 2.8s linear infinite;
-  will-change: background-position;
+  [data-component="text-shimmer"] [data-slot="text-shimmer-char-shimmer-text"] {
+    animation: none !important;
+  }
+
+  /* Keep live thinking indicators sweeping even with reduced motion. */
+  [data-slot="session-turn-thinking"] [data-component="text-shimmer"][data-active="true"] [data-slot="text-shimmer-char-base"],
+  [data-slot="reasoning-trigger-label"] [data-component="text-shimmer"][data-active="true"] [data-slot="text-shimmer-char-base"] {
+    opacity: 0.55 !important;
+  }
+
+  [data-slot="session-turn-thinking"] [data-component="text-shimmer"][data-active="true"] [data-slot="text-shimmer-char-shimmer"],
+  [data-slot="reasoning-trigger-label"] [data-component="text-shimmer"][data-active="true"] [data-slot="text-shimmer-char-shimmer"] {
+    animation-name: text-shimmer-sweep !important;
+    animation-duration: var(--text-shimmer-duration) !important;
+    animation-iteration-count: infinite !important;
+    animation-timing-function: linear !important;
+    animation-fill-mode: both !important;
+    animation-delay: calc(var(--text-shimmer-step) * var(--text-shimmer-index) * -1) !important;
+    opacity: 1 !important;
+  }
+
+  [data-slot="session-turn-thinking"]
+    [data-component="text-shimmer"][data-active="true"]
+    [data-slot="text-shimmer-char-shimmer-text"],
+  [data-slot="reasoning-trigger-label"]
+    [data-component="text-shimmer"][data-active="true"]
+    [data-slot="text-shimmer-char-shimmer-text"] {
+    animation-name: text-shimmer-sweep-counter !important;
+    animation-duration: var(--text-shimmer-duration) !important;
+    animation-iteration-count: infinite !important;
+    animation-timing-function: linear !important;
+    animation-fill-mode: both !important;
+    animation-delay: calc(var(--text-shimmer-step) * var(--text-shimmer-index) * -1) !important;
+  }
 }
 
 @keyframes session-title-text-shimmer {
-  0% {
-    background-position:
-      100% center,
-      0 0;
-  }
+  0%,
   100% {
-    background-position:
-      -100% center,
-      0 0;
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
   }
 }

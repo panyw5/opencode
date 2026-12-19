@@ -2377,8 +2377,19 @@ PART_MAPPING["reasoning"] = function ReasoningPartDisplay(props) {
     on(streaming, (active) => {
       if (!active) return
       setNow(Date.now())
-      const timer = setInterval(() => setNow(Date.now()), 100)
-      onCleanup(() => clearInterval(timer))
+      const tick = () => {
+        if (typeof document !== "undefined" && document.hidden) return
+        setNow(Date.now())
+      }
+      const timer = setInterval(tick, 500)
+      const onVisibility = () => {
+        if (!document.hidden) setNow(Date.now())
+      }
+      document.addEventListener("visibilitychange", onVisibility)
+      onCleanup(() => {
+        clearInterval(timer)
+        document.removeEventListener("visibilitychange", onVisibility)
+      })
     }),
   )
   const elapsedLabel = createMemo(() => {
@@ -2419,7 +2430,7 @@ PART_MAPPING["reasoning"] = function ReasoningPartDisplay(props) {
             <div data-slot="reasoning-trigger-title">
               <Icon name="lightbulb" size="small" />
               <span data-slot="reasoning-trigger-label" data-shimmer={streaming() ? "true" : "false"}>
-                {title()}
+                <TextShimmer text={title()} active={streaming()} />
               </span>
               <Show when={streaming()} fallback={<Icon name="circle-check" size="small" />}>
                 <Spinner />

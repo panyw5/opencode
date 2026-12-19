@@ -1471,17 +1471,14 @@ html[data-platform="desktop"][data-color-scheme="dark"] [data-component="collaps
   border: 1px solid var(--gray-dark-5);
 }
 
-/* Session title text-brightness shimmer */
+/* Session title text-brightness shimmer (compositor-only opacity pulse) */
 @keyframes session-title-text-shimmer {
-  0% {
-    background-position:
-      100% center,
-      0 0;
-  }
+  0%,
   100% {
-    background-position:
-      -100% center,
-      0 0;
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
   }
 }
 

@@ -30,35 +30,47 @@
   }
 }
 
-/* The load-session dialog keeps the sweep even under prefers-reduced-motion:
-   the motion is a loading affordance here, not decoration. Same
-   `components` layer as ui/text-shimmer.css so this later rule wins. */
+/* The load-session and model-loading states keep the sweep even under
+   prefers-reduced-motion: the motion is a loading affordance here, not
+   decoration. Same `components` layer as ui/text-shimmer.css so this later
+   rule wins. */
 /* Wider, faster band so the sweep reads clearly at a glance. */
-[data-component="agent-session-loading"] [data-component="text-shimmer"] {
-  --text-shimmer-spread: 3.5ch;
+[data-component="agent-session-loading"] [data-component="text-shimmer"],
+[data-slot="channel-model-loading"] [data-component="text-shimmer"] {
+  --text-shimmer-spread: 2.8ch;
   --text-shimmer-duration: 1.8s;
 }
 
 @layer components {
   @media (prefers-reduced-motion: reduce) {
-    [data-component="agent-session-loading"] [data-component="text-shimmer"] [data-slot="text-shimmer-char-shimmer"] {
+    [data-component="agent-session-loading"] [data-component="text-shimmer"] [data-slot="text-shimmer-char-base"],
+    [data-slot="channel-model-loading"] [data-component="text-shimmer"] [data-slot="text-shimmer-char-base"] {
+      opacity: 0.55 !important;
+    }
+
+    [data-component="agent-session-loading"] [data-component="text-shimmer"] [data-slot="text-shimmer-char-shimmer"],
+    [data-slot="channel-model-loading"] [data-component="text-shimmer"] [data-slot="text-shimmer-char-shimmer"] {
       animation-name: text-shimmer-sweep !important;
       animation-duration: var(--text-shimmer-duration) !important;
       animation-iteration-count: infinite !important;
       animation-timing-function: linear !important;
       animation-fill-mode: both !important;
       animation-delay: calc(var(--text-shimmer-step) * var(--text-shimmer-index) * -1) !important;
-      color: transparent !important;
-      -webkit-text-fill-color: transparent !important;
-      background-image: var(--text-shimmer-sweep), var(--text-shimmer-base) !important;
-      background-size:
-        var(--text-shimmer-size) 100%,
-        100% 100% !important;
-      /* background-position stays unset: an !important declaration would pin
-         the sweep and beat the keyframes. */
-      background-repeat: no-repeat !important;
-      -webkit-background-clip: text !important;
-      background-clip: text !important;
+      opacity: 1 !important;
+    }
+
+    [data-component="agent-session-loading"]
+      [data-component="text-shimmer"]
+      [data-slot="text-shimmer-char-shimmer-text"],
+    [data-slot="channel-model-loading"]
+      [data-component="text-shimmer"]
+      [data-slot="text-shimmer-char-shimmer-text"] {
+      animation-name: text-shimmer-sweep-counter !important;
+      animation-duration: var(--text-shimmer-duration) !important;
+      animation-iteration-count: infinite !important;
+      animation-timing-function: linear !important;
+      animation-fill-mode: both !important;
+      animation-delay: calc(var(--text-shimmer-step) * var(--text-shimmer-index) * -1) !important;
     }
   }
 }

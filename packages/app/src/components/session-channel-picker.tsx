@@ -541,7 +541,9 @@ export function ChannelModelSelect(props: {
                 search={{ placeholder: language.t("dialog.model.search.placeholder"), autofocus: true }}
                 emptyMessage={
                   state.loading ? (
-                    <span data-slot="channel-model-loading">{language.t("prompt.channel.loading")}</span>
+                    <span data-slot="channel-model-loading">
+                      <TextShimmer text={language.t("prompt.channel.loading")} active={true} />
+                    </span>
                   ) : (
                     language.t("prompt.channel.empty")
                   )
