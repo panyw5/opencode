@@ -155,7 +155,7 @@ export function SessionUserMessageRail(props: {
                       viewBox="3 2 18 21"
                       fill="none"
                       stroke="currentColor"
-                      stroke-width="1.9"
+                      stroke-width="1.45"
                       stroke-linecap="round"
                       stroke-linejoin="round"
                       aria-hidden="true"

@@ -212,7 +212,7 @@ export function resolveIcon(name: IconName, pack: IconPack): ResolvedIcon {
       body: `<path d="M14.5 21V4"/><path d="M10.75 7.75L14.5 4L18.25 7.75"/><path d="M14.5 18.2C14.5 15.2 12.2 13.5 9.2 13.5H5.5"/><path d="M8.25 10.75L5.5 13.5L8.25 16.25"/>`,
       fill: "none",
       stroke: "currentColor",
-      strokeWidth: "2",
+      strokeWidth: "1.5",
       strokeLinecap: "round",
       strokeLinejoin: "round",
     }
