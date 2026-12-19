@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test"
 import type { SessionFork } from "@opencode-ai/sdk/v2/client"
-import { nativeFork, nativeSeedAlternative, referenceAfterOperation, referenceForkAvailable, supportsAnchor } from "./fork-state"
+import {
+  nativeFork,
+  nativeSeedAlternative,
+  referenceAfterOperation,
+  referenceForkAvailable,
+  supportsAnchor,
+  supportsNativeHistoryFork,
+} from "./fork-state"
 import { enabledCliAdvisors, cliModes } from "@opencode-ai/util/cli-capabilities"
 
 test("fork choices respect disabled advisors, permissions and history stores", () => {
@@ -55,4 +62,16 @@ test("reference is offered for known unsupported forks with no remote outcome in
       error: { ...operation.error!, code: "ACP_RESTORE_FAILED" },
     }),
   ).toBe(false)
+})
+
+test("supportsNativeHistoryFork hides fork actions on unsupported channels", () => {
+  expect(supportsNativeHistoryFork(undefined)).toBe(false)
+  expect(supportsNativeHistoryFork({})).toBe(true)
+  expect(supportsNativeHistoryFork({ external: { advisor: "codex" } as never })).toBe(false)
+  expect(supportsNativeHistoryFork({ channel: { kind: "cli", advisor: "codex" } })).toBe(true)
+  expect(supportsNativeHistoryFork({ channel: { kind: "cli", advisor: "claude" } })).toBe(true)
+  expect(supportsNativeHistoryFork({ channel: { kind: "cli", advisor: "kiro" } })).toBe(false)
+  expect(supportsNativeHistoryFork({ channel: { kind: "acp", advisor: "codex" } })).toBe(true)
+  expect(supportsNativeHistoryFork({ channel: { kind: "acp", advisor: "kiro" } })).toBe(false)
+  expect(supportsNativeHistoryFork({ channel: { kind: "acp", advisor: "antigravity" } })).toBe(false)
 })

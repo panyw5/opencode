@@ -29,7 +29,7 @@ export function SessionUserMessageRail(props: {
   // marks shorten as it shrinks so they never reach the text.
   space?: number
   onOpen: (entry: SessionUserMessageEntry) => void
-  onFork: () => void
+  onFork?: () => void
 }) {
   const language = useLanguage()
   const [preview, setPreview] = createSignal<{
@@ -137,35 +137,39 @@ export function SessionUserMessageRail(props: {
               }}
             </For>
           </div>
-          <div class="pointer-events-auto ml-0.5 mt-1.5">
-            <Tooltip value={language.t("sessionGraph.tree")} placement="right">
-              <Button
-                variant="ghost"
-                class="flex !size-9 !p-0 items-center justify-center rounded-lg text-icon-base hover:text-icon-strong"
-                aria-label={`Fork · ${language.t("sessionGraph.tree")}`}
-                data-action="fork-map"
-                onClick={props.onFork}
-              >
-                <svg
-                  class="size-[26px] shrink-0"
-                  width="26"
-                  height="26"
-                  viewBox="3 2 18 20"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.9"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M14 20V5" />
-                  <path d="M10.5 8.5L14 5L17.5 8.5" />
-                  <path d="M14 16C14 13.2 11.8 11.5 8.8 11.5H6" />
-                  <path d="M8.5 9L6 11.5L8.5 14" />
-                </svg>
-              </Button>
-            </Tooltip>
-          </div>
+          <Show when={props.onFork}>
+            {(onFork) => (
+              <div class="pointer-events-auto ml-0.5 mt-1.5">
+                <Tooltip value={language.t("sessionGraph.tree")} placement="right">
+                  <Button
+                    variant="ghost"
+                    class="flex !size-9 !p-0 items-center justify-center rounded-lg text-icon-base hover:text-icon-strong"
+                    aria-label={`Fork · ${language.t("sessionGraph.tree")}`}
+                    data-action="fork-map"
+                    onClick={() => onFork()()}
+                  >
+                    <svg
+                      class="size-[26px] shrink-0"
+                      width="26"
+                      height="26"
+                      viewBox="3 2 18 20"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.9"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M14 20V5" />
+                      <path d="M10.5 8.5L14 5L17.5 8.5" />
+                      <path d="M14 16C14 13.2 11.8 11.5 8.8 11.5H6" />
+                      <path d="M8.5 9L6 11.5L8.5 14" />
+                    </svg>
+                  </Button>
+                </Tooltip>
+              </div>
+            )}
+          </Show>
         </nav>
         <Show when={preview()}>
           {(value) => (

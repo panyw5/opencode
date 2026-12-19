@@ -7,6 +7,7 @@ import { graphNodeScope } from "./scope"
 export type Branch = {
   node: Pick<GraphNode, "id" | "directory" | "workspaceID" | "title" | "access" | "openable"> & {
     runtime?: GraphNode["runtime"]
+    capabilities?: GraphNode["capabilities"]
   }
   edge?: GraphEdge
   messages: ReturnType<typeof preview>[]

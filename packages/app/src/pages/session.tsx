@@ -107,6 +107,7 @@ import { SessionSidePanel } from "@/pages/session/session-side-panel"
 import { SessionUserMessageRail, type SessionUserMessageEntry } from "@/pages/session/session-user-message-rail"
 import { ForkMap } from "@/components/session-graph/fork-map"
 import { timelineBranch } from "@/components/session-graph/fork-data"
+import { supportsNativeHistoryFork } from "@/components/session-graph/fork-state"
 import { userMessageRailPad, userMessageRailPreview } from "@/pages/session/session-user-message-rail-model"
 import { working } from "@opencode-ai/ui/session-activity"
 import { TerminalPanel } from "@/pages/session/terminal-panel"
@@ -1981,6 +1982,34 @@ export default function Page() {
     navigate(`/${dir}/session/${sessionID}`)
   }
 
+  const openForkMap = () => {
+    const sessionID = params.id
+    if (!sessionID) return
+    const directory = sdk.directory
+    const activeId = railActiveMessageId()
+    const current = info()
+    const cached = sync.data.message[sessionID]
+    const initial =
+      current?.id === sessionID && cached?.length
+        ? timelineBranch(
+            current,
+            sortMessages(cached),
+            (id) => sync.data.part[id],
+            historyLoading() ? undefined : sync.data.session_history?.[sessionID],
+          )
+        : undefined
+    console.debug(`[fork-map] open session=${sessionID}`)
+    dialog.show(() => (
+      <ForkMap
+        panel={views.panel}
+        directory={directory}
+        sessionID={sessionID}
+        activeId={activeId}
+        initial={initial}
+      />
+    ))
+  }
+
   useSessionCommands({
     navigateMessageByOffset,
     setActiveMessage,
@@ -1988,6 +2017,7 @@ export default function Page() {
     explicitMessages: messages,
     visibleUserMessages,
     review: isDesktop,
+    openForkMap,
   })
 
   const openReviewFile = createOpenReviewFile({
@@ -3487,11 +3517,17 @@ export default function Page() {
       .map((item) => ({ id: item.id, text: line(item.id) }))
   })
 
-  const actions = {
-    fork: (input: { sessionID: string; messageID: string }) => forkMessage(input, "before"),
+  const canNativeFork = createMemo(() => supportsNativeHistoryFork(info()))
+
+  const actions = createMemo(() => ({
+    fork: canNativeFork()
+      ? (input: { sessionID: string; messageID: string }) => forkMessage(input, "before")
+      : undefined,
     revert,
-    forkAfter: (input: { sessionID: string; messageID: string }) => forkMessage(input, "after"),
-  }
+    forkAfter: canNativeFork()
+      ? (input: { sessionID: string; messageID: string }) => forkMessage(input, "after")
+      : undefined,
+  }))
 
   createEffect(() => {
     const sessionID = params.id
@@ -3641,7 +3677,7 @@ export default function Page() {
                 component={MessageTimeline}
                 target={timelineTarget()}
                 suspended={mobileChanges()}
-                actions={actions}
+                actions={actions()}
                 onSendQueued={composer.blocked() ? undefined : flushQueued}
                 onEditQueued={composer.blocked() ? undefined : (id) => void editQueuedMessage(id)}
                 onCancelQueued={composer.blocked() ? undefined : cancelQueuedMessage}
@@ -3725,22 +3761,7 @@ export default function Page() {
                           !!(params.id && sync.session.userMessageIndex.failed(params.id))
                         }
                         onOpen={openUserMessage}
-                        onFork={() => {
-                          const sessionID = params.id
-                          if (!sessionID) return
-                          const directory = sdk.directory
-                          const activeId = railActiveMessageId()
-                          const current = info()
-                          const cached = sync.data.message[sessionID]
-                          const initial = current?.id === sessionID && cached?.length
-                            ? timelineBranch(current, sortMessages(cached), (id) => sync.data.part[id],
-                                historyLoading() ? undefined : sync.data.session_history?.[sessionID])
-                            : undefined
-                          console.debug(`[fork-map] open session=${sessionID}`)
-                          dialog.show(() => (
-                            <ForkMap panel={views.panel} directory={directory} sessionID={sessionID} activeId={activeId} initial={initial} />
-                          ))
-                        }}
+                        onFork={canNativeFork() ? openForkMap : undefined}
                       />
                     </Show>
                   </Show>

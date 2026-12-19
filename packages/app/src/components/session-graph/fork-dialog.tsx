@@ -40,8 +40,6 @@ export type ForkDialogProps = SessionGraphScope & {
   anchor?: ForkAnchor
   messages?: ForkMessage[]
   automatic?: boolean
-  onRefresh?: () => void
-  onCreated?: (session: Session, anchor: ForkAnchor) => void
 }
 
 export function DialogForkBranch(props: ForkDialogProps) {
@@ -193,7 +191,6 @@ export function DialogForkBranch(props: ForkDialogProps) {
     setState({ preview: undefined, consent: false, error: "", reference: false })
   }
   const open = async (session: Session, anchor: ForkAnchor) => {
-    props.onRefresh?.()
     if (disposed) return
     const source = state.source?.channel
     if (session.channel?.kind === "cli" && source?.kind === "cli" && source.mode && source.mode !== "restricted") {
@@ -201,11 +198,6 @@ export function DialogForkBranch(props: ForkDialogProps) {
     }
     if (anchor.kind === "end" && state.strategy === "cli-native" && forksOnFirstInput(session.channel?.advisor) && !session.channel?.cliSessionID)
       showToast({ title: language.t("sessionGraph.deferredFork") })
-    if (props.onCreated) {
-      dialog.close()
-      props.onCreated(session, anchor)
-      return
-    }
     if (anchor.kind === "message" && anchor.side === "before") {
       try {
         const parts = await (async () => {

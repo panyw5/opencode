@@ -25,7 +25,13 @@ import { domainFromDirectory } from "@/pages/layout/extra-agents"
 import { Identifier } from "@/utils/id"
 import { cachedForkFamily, useForkData, type Branch, type TimelineBranch } from "./fork-data"
 import { DialogForkBranch } from "./fork-dialog"
-import { forkFailure, nativeFork, type ForkAnchor } from "./fork-state"
+import {
+  forkFailure,
+  nativeFork,
+  supportsAnchor,
+  supportsNativeHistoryFork,
+  type ForkAnchor,
+} from "./fork-state"
 import { previewBlocks } from "./preview-blocks"
 import { forkTree, type Bubble } from "./fork-tree"
 import { fitViewport, graphSessionHref, zoomViewport, type Point } from "./model"
@@ -270,7 +276,16 @@ export function ForkMap(props: {
     console.debug(`[fork-map] jump session=${node.id} message=${bubble.message?.id ?? "end"}`)
     navigate(href, { scroll: false })
   }
-  const canFork = (bubble: Bubble) => Boolean(bubble.branch.node.directory && bubble.branch.node.access === "live")
+  const canFork = (bubble: Bubble) => {
+    const { node } = bubble.branch
+    if (!node.directory || node.access !== "live") return false
+    const anchor = bubbleAnchor(bubble)
+    const strategies = node.capabilities?.strategies
+    if (strategies?.length) {
+      return strategies.some((item) => item.strategy !== "context-seed" && supportsAnchor(item, anchor))
+    }
+    return supportsNativeHistoryFork(props.initial?.owner)
+  }
   const bubbleAnchor = (bubble: Bubble): ForkAnchor => {
     const message = bubble.message
     if (message) {
@@ -599,29 +614,29 @@ export function ForkMap(props: {
               style={{ left: `${item.left}px`, top: `${item.top}px` }}
               onContextMenu={(event) => event.preventDefault()}
             >
-              <button
-                type="button"
-                role="menuitem"
-                class="fork-context-item"
-                data-action="fork-menu-jump"
-                disabled={!canFork(item.bubble)}
-                onClick={() => fork(item.bubble)}
-              >
-                <Icon name="fork" size="small" />
-                <span>{language.t("sessionGraph.forkAndOpen")}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                class="fork-context-item"
-                data-action="fork-menu-inline"
-                disabled={!canFork(item.bubble)}
-                onClick={() => openComposer(item.bubble, { left: item.left, top: item.top })}
-              >
-                <Icon name="speech-bubble" size="small" />
-                <span>{language.t("sessionGraph.forkNow")}</span>
-              </button>
-              <div class="fork-context-sep" role="separator" />
+              <Show when={canFork(item.bubble)}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="fork-context-item"
+                  data-action="fork-menu-jump"
+                  onClick={() => fork(item.bubble)}
+                >
+                  <Icon name="fork" size="small" />
+                  <span>{language.t("sessionGraph.forkAndOpen")}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="fork-context-item"
+                  data-action="fork-menu-inline"
+                  onClick={() => openComposer(item.bubble, { left: item.left, top: item.top })}
+                >
+                  <Icon name="speech-bubble" size="small" />
+                  <span>{language.t("sessionGraph.forkNow")}</span>
+                </button>
+                <div class="fork-context-sep" role="separator" />
+              </Show>
               <button
                 type="button"
                 role="menuitem"

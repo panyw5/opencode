@@ -1,4 +1,5 @@
 import type { Session, SessionFork, SessionForkData, SessionForkCapabilities } from "@opencode-ai/sdk/v2/client"
+import { supportsAcpHistory, supportsCliHistory } from "@opencode-ai/util/cli-capabilities"
 
 export type ForkStrategy = NonNullable<NonNullable<SessionForkData["body"]>["strategy"]>
 export type ForkAnchor = NonNullable<NonNullable<SessionForkData["body"]>["anchor"]>
@@ -10,6 +11,13 @@ export type FrozenForkRequest = {
   target: ForkTarget
   expectedSnapshot: string
   seedConsent?: { previewHash: string; acceptOmissions: boolean }
+}
+
+export function supportsNativeHistoryFork(session?: Pick<Session, "channel" | "external">): boolean {
+  if (!session || session.external) return false
+  if (!session.channel) return true
+  if (session.channel.kind === "cli") return supportsCliHistory(session.channel.advisor)
+  return supportsAcpHistory(session.channel.advisor)
 }
 
 export function nativeFork(channel: Session["channel"]): { strategy: ForkStrategy; target: ForkTarget } {
