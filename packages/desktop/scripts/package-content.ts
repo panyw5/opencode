@@ -41,16 +41,12 @@ export function assertPackageEntries(entries: PackageEntry[]) {
   }
   const unwanted = entries.find(
     ({ path }) =>
-      /^node_modules\/@opencode-ai\/(core|util|remote-tunnel)\/(src|test|tests|scripts)\//.test(path) ||
-      path.startsWith("node_modules/@opencode-ai/remote-tunnel/node_modules/") ||
-      /^node_modules\/@opentunnel\/(client|protocol)\/(src|dist)\//.test(path) ||
-      /^node_modules\/effect\/(src|ai-docs)\//.test(path) ||
+      /^node_modules\/@opencode-ai\/(core|util|remote-tunnel)\//.test(path) ||
+      /^node_modules\/@opentunnel\/(client|protocol)\//.test(path) ||
+      /^node_modules\/(drizzle-orm|effect|electron-context-menu)\//.test(path) ||
       isPrunedPackagePath(path),
   )
   if (unwanted) throw new Error(`Redundant packaged dependency/source: ${unwanted.path}`)
-  if (!paths.has("node_modules/effect/dist/Effect.js")) throw new Error("Effect runtime must remain available")
-  if (!entries.some(({ path }) => path.startsWith("node_modules/effect/") && /license/i.test(path)))
-    throw new Error("Effect license must remain in the distribution")
 }
 
 async function directorySize(root: string): Promise<{ bytes: number; fonts: number }> {

@@ -58,6 +58,7 @@ try {
     entrypoints: ["./src/node.ts", "./src/photon-worker.ts", "./src/diff-worker.ts"],
     outdir: staging,
     format: "esm",
+    minify: true,
     sourcemap: "linked",
     external: ["jsonc-parser", "@lydell/node-pty"],
     define: {

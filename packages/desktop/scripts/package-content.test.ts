@@ -23,11 +23,9 @@ const runtime = [
   "out/main/sidecar.js",
   "out/main/remote-worker.js",
   "out/preload/index.js",
-  "node_modules/effect/dist/Effect.js",
-  "node_modules/effect/LICENSE",
 ].map((path) => ({ path, size: 1 }))
 
-test("package audit keeps runtime entry points, Effect runtime and licenses", () => {
+test("package audit keeps required runtime entry points", () => {
   expect(() => assertPackageEntries(runtime)).not.toThrow()
   for (const path of runtime.map((entry) => entry.path))
     expect(() => assertPackageEntries(runtime.filter((entry) => entry.path !== path))).toThrow()
@@ -36,14 +34,18 @@ test("package audit keeps runtime entry points, Effect runtime and licenses", ()
 
 test("package audit rejects bundled dependency copies and unused source trees", () => {
   for (const path of [
+    "node_modules/@opencode-ai/core/package.json",
     "node_modules/@opencode-ai/core/src/index.ts",
     "node_modules/@opencode-ai/util/src/path.ts",
     "node_modules/@opencode-ai/remote-tunnel/src/index.ts",
     "node_modules/@opencode-ai/remote-tunnel/node_modules/effect/dist/Effect.js",
     "node_modules/@opentunnel/client/dist/index.js",
     "node_modules/@opentunnel/protocol/src/index.ts",
+    "node_modules/drizzle-orm/index.js",
+    "node_modules/effect/dist/Effect.js",
     "node_modules/effect/src/Effect.ts",
     "node_modules/effect/ai-docs/README.md",
+    "node_modules/electron-context-menu/index.js",
   ])
     expect(() => assertPackageEntries([...runtime, { path, size: 1 }])).toThrow("Redundant")
 })
@@ -51,7 +53,7 @@ test("package audit rejects bundled dependency copies and unused source trees", 
 test("source pruning is scoped, not a blanket deletion of dependency src directories", () => {
   const needed: PackageEntry[] = [
     { path: "node_modules/protobufjs/src/index.js", size: 1 },
-    { path: "node_modules/@opentunnel/client/LICENSE", size: 1 },
+    { path: "node_modules/electron-log/package.json", size: 1 },
   ]
   expect(() => assertPackageEntries([...runtime, ...needed])).not.toThrow()
   expect(config.files).not.toContain("!**/src/**/*")
@@ -85,7 +87,6 @@ test("pruning preserves JS entry points, dynamic runtime files, licenses and sou
     "node_modules/@ai-sdk/openai/dist/index.js",
     "node_modules/@ai-sdk/openai/LICENSE",
     "node_modules/@ai-sdk/amazon-bedrock/node_modules/@ai-sdk/openai/dist/index.mjs",
-    "node_modules/@opencode-ai/core/package.json",
     "node_modules/zod/src/index.ts",
     "node_modules/zod/src/v4/index.ts",
     "node_modules/protobufjs/src/index.js",
@@ -99,4 +100,21 @@ test("pruning preserves JS entry points, dynamic runtime files, licenses and sou
     expect(included(file)).toBe(true)
     expect(() => assertPackageEntries([...runtime, { path: file, size: 1 }])).not.toThrow()
   }
+})
+
+test("electron-builder config trims locales, narrows extraResources, and optimizes Windows NSIS", () => {
+  expect(config.electronLanguages).toContain("en-US")
+  expect(config.electronLanguages).toContain("zh-CN")
+  expect(config.electronLanguages).toContain("zh_CN")
+  expect(config.nsis?.differentialPackage).toBe(false)
+  expect(config.nsis?.useZip).toBe(true)
+  expect(config.nsis?.include).toBe("resources/nsis-installer.nsh")
+  const extra = Array.isArray(config.extraResources) ? config.extraResources : []
+  const icons = extra.find((entry) => typeof entry === "object" && entry.to === "icons")
+  const sidecars = extra.find((entry) => typeof entry === "object" && entry.to === "sidecars")
+  expect(icons && typeof icons === "object" ? icons.filter : undefined).toEqual(["icon.png", "windows.ico", "dock.png"])
+  expect(sidecars && typeof sidecars === "object" ? sidecars.filter : undefined).toEqual([
+    "opencode-cli-*",
+    "!*.sha256",
+  ])
 })

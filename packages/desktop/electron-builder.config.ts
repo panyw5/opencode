@@ -44,8 +44,39 @@ const APP_IDS = {
   prod: "ai.opencode.desktop",
 } as const
 
+const ELECTRON_LANGUAGES = [
+  "ar",
+  "da",
+  "de",
+  "en",
+  "en-GB",
+  "en_GB",
+  "en-US",
+  "es",
+  "es-419",
+  "es_419",
+  "fr",
+  "ja",
+  "ko",
+  "nb",
+  "pl",
+  "pt-BR",
+  "pt_BR",
+  "pt-PT",
+  "pt_PT",
+  "ru",
+  "th",
+  "tr",
+  "uk",
+  "zh-CN",
+  "zh_CN",
+  "zh-TW",
+  "zh_TW",
+]
+
 const getBase = (appId: string): Configuration => ({
   artifactName: "opencode-desktop-${os}-${arch}.${ext}",
+  electronLanguages: ELECTRON_LANGUAGES,
   directories: {
     output: "dist",
     buildResources: "resources",
@@ -92,11 +123,12 @@ const getBase = (appId: string): Configuration => ({
     {
       from: "resources/icons",
       to: "icons",
+      filter: ["icon.png", "windows.ico", "dock.png"],
     },
     {
       from: "resources/sidecars",
       to: "sidecars",
-      filter: ["**/*"],
+      filter: ["opencode-cli-*", "!*.sha256"],
     },
     {
       from: "resources/remote-web",
@@ -134,6 +166,9 @@ const getBase = (appId: string): Configuration => ({
   nsis: {
     oneClick: true,
     perMachine: false,
+    differentialPackage: false,
+    useZip: true,
+    include: "resources/nsis-installer.nsh",
     installerIcon: "resources/icons/windows.ico",
     installerHeaderIcon: "resources/icons/windows.ico",
     uninstallerIcon: "resources/icons/windows.ico",

@@ -68,6 +68,7 @@ export default defineConfig({
       "import.meta.env.OPENCODE_CHANNEL": JSON.stringify(channel),
     },
     build: {
+      minify: "esbuild",
       rollupOptions: {
         input: {
           index: "src/main/index.ts",
@@ -153,6 +154,7 @@ const require = __cjs_mod__.createRequire(import.meta.url);
   },
   preload: {
     build: {
+      minify: "esbuild",
       rollupOptions: {
         input: { index: "src/preload/index.ts" },
         output: {
