@@ -106,14 +106,121 @@ export function forkTree(branches: Branch[], sessionID: string, activeId?: strin
     }
   }
 
-  // Each subtree owns a contiguous range of leaf columns. Iterate to support
-  // long transcripts without depending on the JavaScript call stack.
-  let columns = 0
+  // Layout a pure side subtree with contiguous leaf columns starting at 0,
+  // returning all bubbles in the subtree and per-row [minCol, maxCol] extents.
+  const layoutSubtree = (root: Bubble) => {
+    const list: Bubble[] = []
+    let leaf = 0
+    const walk = [root]
+    while (walk.length) {
+      const bubble = walk.pop()!
+      list.push(bubble)
+      if (!bubble.children.length) bubble.column = leaf++
+      for (let i = bubble.children.length - 1; i >= 0; i--) walk.push(bubble.children[i])
+    }
+    for (let i = list.length - 1; i >= 0; i--) {
+      const kids = list[i].children
+      if (kids.length) list[i].column = (kids[0].column + kids[kids.length - 1].column) / 2
+    }
+    const extents = new Map<number, { min: number; max: number }>()
+    for (const bubble of list) {
+      const row = bubble.row
+      const existing = extents.get(row)
+      if (!existing) extents.set(row, { min: bubble.column, max: bubble.column })
+      else {
+        existing.min = Math.min(existing.min, bubble.column)
+        existing.max = Math.max(existing.max, bubble.column)
+      }
+    }
+    return { list, extents }
+  }
+
+  // Keep the active session's full path (root -> tail) as a straight vertical spine
+  // so loading sibling/child branches never bends or shifts the main branch.
+  const spineSet = new Set<Bubble>()
+  const spine: Bubble[] = []
+  const sessionPath = paths.get(sessionID)
+  const tail = sessionPath?.at(-1) ?? active
+  if (tail) {
+    for (let cursor: Bubble | undefined = tail; cursor; cursor = cursor.parent) {
+      spineSet.add(cursor)
+      spine.push(cursor)
+    }
+    spine.reverse()
+  }
+
   let rows = 0
+  for (const bubble of nodes) rows = Math.max(rows, bubble.row + 1)
+
+  if (spine.length) {
+    const leftBound = new Map<number, number>()
+    const rightBound = new Map<number, number>()
+    for (const bubble of spine) {
+      bubble.column = 0
+      leftBound.set(bubble.row, 0)
+      rightBound.set(bubble.row, 0)
+    }
+
+    const placeRight = (root: Bubble) => {
+      const { list, extents } = layoutSubtree(root)
+      let shift = -Infinity
+      for (const [row, { min }] of extents) {
+        const bound = rightBound.get(row) ?? 0
+        shift = Math.max(shift, bound + 1 - min)
+      }
+      if (!Number.isFinite(shift)) shift = 1
+      for (const bubble of list) {
+        bubble.column += shift
+        rightBound.set(bubble.row, Math.max(rightBound.get(bubble.row) ?? 0, bubble.column))
+      }
+    }
+
+    const placeLeft = (root: Bubble) => {
+      const { list, extents } = layoutSubtree(root)
+      let shift = Infinity
+      for (const [row, { max }] of extents) {
+        const bound = leftBound.get(row) ?? 0
+        shift = Math.min(shift, bound - 1 - max)
+      }
+      if (!Number.isFinite(shift)) shift = -1
+      for (const bubble of list) {
+        bubble.column += shift
+        leftBound.set(bubble.row, Math.min(leftBound.get(bubble.row) ?? 0, bubble.column))
+      }
+    }
+
+    // Place side branches from bottom to top, alternating right and left around the spine.
+    let sideToggle = 0
+    for (let i = spine.length - 1; i >= 0; i--) {
+      const sideChildren = spine[i].children.filter((child) => !spineSet.has(child))
+      for (const child of sideChildren) {
+        if (sideToggle % 2 === 0) placeRight(child)
+        else placeLeft(child)
+        sideToggle++
+      }
+    }
+
+    // Place any disconnected roots to the right without overlapping.
+    for (const root of roots) {
+      if (!spineSet.has(root)) placeRight(root)
+    }
+
+    let minCol = Infinity
+    let maxCol = -Infinity
+    for (const bubble of nodes) {
+      minCol = Math.min(minCol, bubble.column)
+      maxCol = Math.max(maxCol, bubble.column)
+    }
+    if (Number.isFinite(minCol)) {
+      for (const bubble of nodes) bubble.column -= minCol
+      return { nodes, columns: Math.ceil(maxCol - minCol) + 1, rows, active }
+    }
+  }
+
+  let columns = 0
   const stack = roots.reverse()
   while (stack.length) {
     const bubble = stack.pop()!
-    rows = Math.max(rows, bubble.row + 1)
     if (!bubble.children.length) bubble.column = columns++
     for (let i = bubble.children.length - 1; i >= 0; i--) stack.push(bubble.children[i])
   }

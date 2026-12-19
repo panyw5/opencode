@@ -65,6 +65,14 @@ const recent = new WeakMap<
   { initial: NonNullable<TimelineBranch>; messages: Branch["messages"]; expires: number }
 >()
 
+const familyCache = new Map<string, { branches: Branch[]; expires: number }>()
+
+export function cachedForkFamily(directory: string, sessionID: string): Branch[] | undefined {
+  const hit = familyCache.get(`${directory}\0${sessionID}`)
+  if (!hit || hit.expires <= Date.now()) return undefined
+  return hit.branches
+}
+
 export function useForkData() {
   const sdk = useGlobalSDK()
   return async (directory: string, sessionID: string, signal: AbortSignal, initial?: TimelineBranch) => {
@@ -190,6 +198,15 @@ export function useForkData() {
     }
     await Promise.all(Array.from({ length: Math.min(4, family.size) }, worker))
     console.debug(`[fork-map] loaded branches=${family.size}`)
-    return Array.from(family, (id) => branches.get(id)!)
+    const result = Array.from(family, (id) => branches.get(id)!)
+    if (!signal.aborted) {
+      const expires = Date.now() + 60_000
+      for (const item of result) {
+        const dir = item.node.directory ?? directory
+        familyCache.set(`${dir}\0${item.node.id}`, { branches: result, expires })
+      }
+      familyCache.set(`${directory}\0${sessionID}`, { branches: result, expires })
+    }
+    return result
   }
 }

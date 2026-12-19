@@ -23,7 +23,7 @@ import { useLayout } from "@/context/layout"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { domainFromDirectory } from "@/pages/layout/extra-agents"
 import { Identifier } from "@/utils/id"
-import { useForkData, type Branch, type TimelineBranch } from "./fork-data"
+import { cachedForkFamily, useForkData, type Branch, type TimelineBranch } from "./fork-data"
 import { DialogForkBranch } from "./fork-dialog"
 import { forkFailure, nativeFork, type ForkAnchor } from "./fork-state"
 import { previewBlocks } from "./preview-blocks"
@@ -113,7 +113,7 @@ export function ForkMap(props: {
   const [data, { refetch, mutate }] = createResource(() =>
     load(props.directory, props.sessionID, controller.signal, props.initial),
   )
-  const initial = props.initial ? [props.initial.branch] : []
+  const initial = cachedForkFamily(props.directory, props.sessionID) ?? (props.initial ? [props.initial.branch] : [])
   const tree = createMemo(() => {
     const branches = data.error ? [] : data.loading ? initial : (data() ?? [])
     return forkTree(branches, props.sessionID, props.activeId)

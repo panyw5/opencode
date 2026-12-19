@@ -45,7 +45,15 @@ test("siblings and a nested fork share copied history even with new IDs", () => 
   const nested = branch("d", ["hello", "hi", "other"], "b")
   const tree = forkTree([left, nested, right, root], "b", "b2")
   expect(tree.nodes.map((b) => b.message?.text)).toEqual(["hello", "hi", "continue", "left", "right", "other"])
-  expect(tree.nodes[1].children.map((b) => b.column)).toEqual([0, 1, 2, 3])
+  // Active session's spine ("hello" -> "hi" -> "left") stays straight in a single column,
+  // while sibling branches expand on both sides without overlapping.
+  const spineCol = tree.active!.column
+  expect(tree.nodes[0].column).toBe(spineCol)
+  expect(tree.nodes[1].column).toBe(spineCol)
+  const childCols = tree.nodes[1].children.map((b) => b.column)
+  expect(new Set(childCols).size).toBe(4)
+  expect(childCols.some((c) => c < spineCol)).toBe(true)
+  expect(childCols.some((c) => c > spineCol)).toBe(true)
   expect(tree.active?.message?.id).toBe("b2")
   expect(tree.rows).toBe(3)
 })
