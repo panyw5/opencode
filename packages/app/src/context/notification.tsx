@@ -318,12 +318,33 @@ export const { use: useNotification, provider: NotificationProvider } = createSi
       setTitles(sessionID, session.title)
     }
 
+    // Restoring unread issues reruns the bell effect before previous lookups finish.
+    const pendingTitles = new Map<string, number>()
     const resolveTitle = (directory: string, sessionID?: string) => {
-      if (!sessionID || titles[sessionID]) return
-      void lookup(directory, sessionID).then((session) => {
-        if (meta.disposed) return
-        cacheTitle(sessionID, session)
-      })
+      if (!sessionID || titles[sessionID] || meta.disposed) return
+      const domain = domainFromDirectory(directory)
+      const url = server.currentFor(domain)?.http.url
+      if (!url) return
+      const key = JSON.stringify([domain, url, directory, sessionID])
+      const pending = pendingTitles.get(key)
+      if (pending !== undefined) {
+        pendingTitles.set(key, pending + 1)
+        return
+      }
+      pendingTitles.set(key, 0)
+      console.debug(`[notification] title lookup start domain=${domain} session=${sessionID}`)
+      void lookup(directory, sessionID)
+        .then((session) => {
+          if (meta.disposed || server.currentFor(domain)?.http.url !== url || titles[sessionID]) return
+          cacheTitle(sessionID, session)
+        })
+        .catch((error) =>
+          console.warn(`[notification] title lookup failed session=${sessionID} error=${String(error)}`),
+        )
+        .finally(() => {
+          console.debug(`[notification] title lookup end session=${sessionID} joined=${pendingTitles.get(key)}`)
+          pendingTitles.delete(key)
+        })
     }
 
     const meta = { pruned: false, disposed: false }

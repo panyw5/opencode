@@ -36,8 +36,36 @@ const part = (id: string, sessionID: string, messageID: string) =>
   }) as Part
 
 describe("app session cache", () => {
-  test("keeps at most eight hot sessions per directory", () => {
-    expect(SESSION_CACHE_LIMIT).toBe(8)
+  test("retains two lightweight overflow histories, then evicts the least recent unprotected session", () => {
+    const seen = new Set(Array.from({ length: SESSION_CACHE_LIMIT }, (_, i) => String(i)))
+    const store = {
+      message: Object.fromEntries([...seen].map((id) => [id, [msg(id, id)]])),
+      part: {},
+      session_diff: {},
+      todo: {},
+    }
+    const visit = (keep: string) =>
+      pickSessionCacheEvictions({ seen, keep, limit: SESSION_CACHE_LIMIT, preserve: ["0"], overflowStore: () => store })
+    expect(visit("8")).toEqual([])
+    expect(visit("9")).toEqual([])
+    expect(visit("1")).toEqual([])
+    expect(visit("10")).toEqual(["2"])
+    expect(seen.size).toBe(10)
+  })
+
+  test("rechecks growing parts before retaining extra histories and skips oversized tool output", () => {
+    const seen = new Set(["small", "recent"])
+    const store = {
+      message: { small: [msg("m", "small")] },
+      part: { m: [part("p", "small", "m")] },
+      session_diff: {},
+      todo: {},
+    }
+    const visit = () => pickSessionCacheEvictions({ seen, keep: "active", limit: 2, overflowStore: () => store })
+    expect(visit()).toEqual([])
+    store.part.m = [{ type: "tool", state: { status: "completed", output: "x".repeat(3 * 1024 * 1024) } } as Part]
+    expect(visit()).toEqual(["small"])
+    expect([...seen]).toEqual(["recent", "active"])
   })
 
   test("dropSessionCaches clears orphaned parts without message rows", () => {

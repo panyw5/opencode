@@ -153,8 +153,8 @@ const settleMs = 8_500
 // Once content exists, a layout that still cannot settle after this long is
 // pathological — revealing the imperfect frame beats holding a blank overlay.
 const contentSettleMs = 1_500
-// Sessions that settle within this window never flash the loading overlay.
-const overlayFadeMs = 95
+// Keep the layout-ready gate, then uncover the measured timeline in about two frames.
+const overlayFadeMs = 32
 const sessionBackgroundDelayMs = typeof navigator === "undefined" ? 250 : sessionBackgroundDelay(navigator.userAgent)
 const sessionTodoDelayMs = typeof navigator === "undefined" ? 500 : sessionBackgroundDelay(navigator.userAgent, 500)
 // Background-prefetch delay for review data: after the children/todo prefetches
@@ -790,7 +790,7 @@ export default function Page() {
         renderOverlayTimer = window.setTimeout(() => {
           renderOverlayTimer = undefined
           dispatchSessionRender({ type: "overlay-hidden", sessionID: id, generation }, "fade-deadline")
-        }, overlayFadeMs)
+        }, overlayFadeMs + 20)
       },
     ),
   )
@@ -1283,12 +1283,9 @@ export default function Page() {
     noteHistoryInput(root, input)
   }
 
-  const lagKey = "opencode.session.lag.debug"
-
-  const lagging = () => {
-    if (typeof window === "undefined") return false
-    return window.localStorage.getItem(lagKey) === "1"
-  }
+  // Match ScrollView and MessageTimeline: sample once, outside the wheel/scroll path.
+  const lagDebug = typeof window !== "undefined" && window.localStorage.getItem("opencode.session.lag.debug") === "1"
+  const lagging = () => lagDebug
 
   const lag = (kind: string, fields: Record<string, string | number | boolean>) => {
     if (!lagging()) return
@@ -2868,6 +2865,8 @@ export default function Page() {
   const historyEdge = createHistoryEdgeController({
     topThreshold: historyEdgePx,
     debug: (stage, details) => {
+      // Keep load decisions in normal logs without sending every wheel tick to Electron.
+      if (!lagDebug && (stage === "user-input" || stage.startsWith("position-"))) return
       console.debug(
         `[history-edge] sid=${params.id ?? "none"} stage=${stage} ${Object.entries(details)
           .map(([key, value]) => `${key}=${String(value).replaceAll("\u0000", ":")}`)
@@ -2877,7 +2876,7 @@ export default function Page() {
   })
   const prepareHistoryNavigation = () => historyEdge.reset({ navigation: true, cursor: historyCursor() })
   const noteHistoryInput = (root: HTMLDivElement, input: HistoryInput) => {
-    const decision = historyEdge.noteUserInput({ ...input, top: root.scrollTop, cursor: historyCursor() })
+    const decision = historyEdge.noteUserInput({ ...input, top: input.top ?? root.scrollTop, cursor: historyCursor() })
     if (decision.shouldRequest && !historyInFlight() && !historyLoading() && historyMore()) {
       void loadEarlier().catch(fail)
     }
@@ -3772,10 +3771,11 @@ export default function Page() {
                   class="absolute inset-0 z-[70] flex items-center justify-center"
                   classList={{
                     "opacity-100 pointer-events-auto": sessionRenderOverlayStatus() === "showing",
-                    "opacity-0 pointer-events-none transition-opacity duration-75 ease-out":
+                    "opacity-0 pointer-events-none transition-opacity ease-out":
                       sessionRenderOverlayStatus() === "hiding",
                   }}
                   style={{
+                    "transition-duration": `${overlayFadeMs}ms`,
                     background: "var(--background-stronger)",
                   }}
                 >

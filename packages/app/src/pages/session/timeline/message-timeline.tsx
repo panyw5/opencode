@@ -943,9 +943,6 @@ export function MessageTimeline(props: {
       return
     }
     const items = virtualizer.measurementsCache
-    // measurementsCache is sparse while virtual rows are being discovered;
-    // snapshotVirtualItems removes empty slots before building the lookup.
-    const byKey = snapshotVirtualItems(items).byKey
     if (viewportAnchor) {
       // Split the raw scrollTop change into the user's own scrolling and
       // programmatic writes; only height-commit displacement gets corrected.
@@ -978,7 +975,7 @@ export function MessageTimeline(props: {
         timelineLag(
           "virtual-anchor",
           `phase=restore key=${viewportAnchor.key} offset=${Math.round(viewportAnchor.offset)} user=${Math.round(userDelta)} delta=${Math.round(delta)} top=${Math.round(root.scrollTop)} item=${(() => {
-            const item = byKey.get(viewportAnchor.key)
+            const item = anchorItem(viewportAnchor.key)
             return item ? `${Math.round(item.start)}/${Math.round(item.size)}` : "missing"
           })()}`,
         )
@@ -1003,7 +1000,7 @@ export function MessageTimeline(props: {
           timelineLag(
             "virtual-anchor",
             `phase=reading-restore key=${readingAnchor.key} offset=${Math.round(readingAnchor.offset)} user=${Math.round(readingUserDeltaForLog)} delta=${Math.round(readingDelta)} top=${Math.round(root.scrollTop)} item=${(() => {
-              const item = byKey.get(readingAnchor.key)
+              const item = anchorItem(readingAnchor.key)
               return item ? `${Math.round(item.start)}/${Math.round(item.size)}` : "missing"
             })()}`,
           )
@@ -1021,8 +1018,9 @@ export function MessageTimeline(props: {
         }
       }
     }
-    viewportAnchor = captureVirtualViewportAnchor(root, items, programmaticScrollDelta)
-    readingAnchor = captureVirtualViewportAnchor(root, items, programmaticScrollDelta, READING_LINE_RATIO)
+    const geometry = { scrollTop: root.scrollTop, clientHeight: root.clientHeight }
+    viewportAnchor = captureVirtualViewportAnchor(geometry, items, programmaticScrollDelta)
+    readingAnchor = captureVirtualViewportAnchor(geometry, items, programmaticScrollDelta, READING_LINE_RATIO)
     if (lagging()) {
       timelineLag(
         "virtual-anchor",
@@ -2112,10 +2110,12 @@ export function MessageTimeline(props: {
           return `${part?.id ?? "empty"}:${part?.state.status ?? "empty"}:${running()}:${active()}`
         },
         () => {
-          const part = current()
-          console.debug(
-            `[tool-group] activity sid=${sessionID()} part=${part?.id} tool=${part?.tool} status=${part?.state.status} count=${refs().length} continuing=${input.item().continuing === true} end=${input.item().end ?? "none"} timer=${running() ? "start" : "stop"}`,
-          )
+          if (lagging() || running()) {
+            const part = current()
+            console.debug(
+              `[tool-group] activity sid=${sessionID()} part=${part?.id} tool=${part?.tool} status=${part?.state.status} count=${refs().length} continuing=${input.item().continuing === true} end=${input.item().end ?? "none"} timer=${running() ? "start" : "stop"}`,
+            )
+          }
           setNow(Date.now())
           if (!active() || !running()) return
           const tick = () => {
@@ -2658,9 +2658,10 @@ export function MessageTimeline(props: {
         root && !activeNavigation() && raw > virtual + 0.5
           ? captureVisibleSuccessorAnchor(
               root,
-              snapshotVirtualItems(virtualizer.measurementsCache).items,
+              virtualizer.measurementsCache,
               input.rowKey,
               programmaticScrollDelta,
+              timelineIndexByKey().get(input.rowKey),
             )
           : undefined
       if (growthAnchor) {

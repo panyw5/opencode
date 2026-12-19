@@ -110,11 +110,6 @@ function ComposerDockExit(props: {
     return `${Math.max(0, store.height * value())}px`
   })
 
-  const measure = (el: HTMLElement) => {
-    const next = Math.max(el.scrollHeight, el.getBoundingClientRect().height)
-    if (next > 0) setStore("height", next)
-  }
-
   createEffect(() => {
     props.onVisibleChange?.(visible())
   })
@@ -122,22 +117,15 @@ function ComposerDockExit(props: {
   createEffect(() => {
     const el = store.body
     if (!el) return
-    let raf: number | undefined
-    const update = () => {
-      if (raf !== undefined) cancelAnimationFrame(raf)
-      raf = requestAnimationFrame(() => {
-        raf = undefined
-        measure(el)
-      })
-    }
-    update()
-    const observer = new ResizeObserver(update)
-    observer.observe(el)
-    onCleanup(() => {
-      observer.disconnect()
-      if (raf === undefined) return
-      cancelAnimationFrame(raf)
+    // The inner body keeps its natural height while the outer dock animates.
+    // Use the delivered size instead of forcing layout on mount and every resize.
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry || store.body !== el) return
+      const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height
+      if (height > 0) setStore("height", height)
     })
+    observer.observe(el, { box: "border-box" })
+    onCleanup(() => observer.disconnect())
   })
 
   return (
@@ -154,10 +142,9 @@ function ComposerDockExit(props: {
         }}
       >
         <div
-          class="relative"
+          class="relative shrink-0"
           ref={(el) => {
             setStore("body", el)
-            measure(el)
           }}
         >
           {props.children}

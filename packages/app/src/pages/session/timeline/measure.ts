@@ -126,33 +126,33 @@ export function resolveObserverMeasurement(input: {
  */
 export function captureVirtualViewportAnchor(
   root: Pick<HTMLElement, "scrollTop" | "clientHeight">,
-  items: ReadonlyArray<VirtualAnchorItem>,
+  items: ReadonlyArray<VirtualAnchorItem | undefined>,
   programmaticDelta = 0,
   lineRatio = 0,
 ): ViewportAnchor | undefined {
-  const line = root.scrollTop + root.clientHeight * lineRatio
-  let fallback: VirtualAnchorItem | undefined
-  for (const item of items) {
-    if (item.start + item.size <= line) continue
-    if (item.start <= line) {
-      return {
-        key: String(item.key),
-        offset: item.start - root.scrollTop,
-        scrollTop: root.scrollTop,
-        programmaticDelta,
-        capturedSize: item.size,
-      }
-    }
-    fallback ??= item
-    break
+  const top = root.scrollTop
+  const line = top + root.clientHeight * lineRatio
+  // Single-lane rows have ordered ends. Search the live measurement cache
+  // directly, including the first row below a gap in the reading line.
+  let low = 0
+  let high = items.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    const item = items[mid]
+    if (!item) break // A partially built cache may still have holes.
+    if (item.start + item.size <= line) low = mid + 1
+    else high = mid
   }
-  if (!fallback) return undefined
-  return {
-    key: String(fallback.key),
-    offset: fallback.start - root.scrollTop,
-    scrollTop: root.scrollTop,
-    programmaticDelta,
-    capturedSize: fallback.size,
+  for (let i = low; i < items.length; i++) {
+    const item = items[i]
+    if (!item || item.start + item.size <= line) continue
+    return {
+      key: String(item.key),
+      offset: item.start - top,
+      scrollTop: top,
+      programmaticDelta,
+      capturedSize: item.size,
+    }
   }
 }
 
@@ -163,18 +163,19 @@ export function captureVirtualViewportAnchor(
  */
 export function captureVisibleSuccessorAnchor(
   root: Pick<HTMLElement, "scrollTop" | "clientHeight">,
-  items: ReadonlyArray<VirtualAnchorItem>,
+  items: ReadonlyArray<VirtualAnchorItem | undefined>,
   afterKey: string,
   programmaticDelta = 0,
+  afterIndex?: number,
 ): ViewportAnchor | undefined {
   const top = root.scrollTop
   const bottom = top + root.clientHeight
-  let after = false
-  for (const item of items) {
-    if (!after) {
-      if (String(item.key) === afterKey) after = true
-      continue
-    }
+  const index = afterIndex ?? items.findIndex((item) => item && String(item.key) === afterKey)
+  const current = items[index]
+  if (!current || String(current.key) !== afterKey) return
+  for (let i = index + 1; i < items.length; i++) {
+    const item = items[i]
+    if (!item) continue
     if (item.start >= bottom) return
     if (item.start + item.size <= top) continue
     return {

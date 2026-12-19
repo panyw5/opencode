@@ -1173,6 +1173,7 @@ export default function Layout(props: ParentProps) {
       keep: sessionID,
       limit: PREFETCH_MAX_SESSIONS_PER_DIR,
       preserve,
+      overflowStore: () => globalSync.child(directory, { bootstrap: false })[0],
     })
   }
 

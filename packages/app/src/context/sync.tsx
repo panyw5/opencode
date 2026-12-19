@@ -205,6 +205,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         keep: sessionID,
         limit: SESSION_CACHE_LIMIT,
         preserve: globalSync.session.protectedCaches(directory),
+        overflowStore: () => globalSync.child(directory, { bootstrap: false })[0],
       })
       evict(directory, setStore, stale)
     }

@@ -302,6 +302,30 @@ test("returns no reading anchor when every mounted row sits above the line", () 
   expect(captureReadingAnchor(root, [above])).toBeUndefined()
 })
 
+test("locates the reading line in a long timeline without walking preceding rows", () => {
+  let reads = 0
+  const items = Array.from({ length: 10_000 }, (_, i) => ({
+    key: i,
+    get start() {
+      reads++
+      return i * 20
+    },
+    size: 20,
+  }))
+  const root = { scrollTop: 190_000, clientHeight: 400 }
+  expect(captureVirtualViewportAnchor(root, items, 0, 0.5)?.key).toBe("9510")
+  expect(reads).toBeLessThan(25)
+  expect(captureVirtualViewportAnchor({ ...root, scrollTop: 200_000 }, items)).toBeUndefined()
+})
+
+test("anchors across gaps and ignores a stale growth index after history is prepended", () => {
+  const root = { scrollTop: 20, clientHeight: 100 }
+  const items = [{ key: "a", start: 0, size: 20 }, undefined, { key: "b", start: 40, size: 30 }]
+  expect(captureVirtualViewportAnchor(root, items)).toMatchObject({ key: "b", offset: 20 })
+  expect(captureVisibleSuccessorAnchor(root, items, "a", 0, 0)?.key).toBe("b")
+  expect(captureVisibleSuccessorAnchor(root, items, "a", 0, 2)).toBeUndefined()
+})
+
 test("captures a visible successor so growth cannot push it down", () => {
   const root = { scrollTop: 1000, clientHeight: 800 }
   const anchor = captureVisibleSuccessorAnchor(
