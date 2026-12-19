@@ -34,12 +34,22 @@ export function cliModes(advisor: string): readonly CliMode[] {
   return key ? cliCapabilities[key].modes : []
 }
 
-export function enabledCliAdvisors(config?: {
-  external_agents?: Record<string, { enabled?: boolean } | undefined>
-  pi?: { enabled?: boolean }
-}) {
-  return cliAdvisors.filter(id => config?.external_agents?.[id]?.enabled !== false &&
-    (id !== "pi" || config?.pi?.enabled !== false))
+type AgentToggle = { enabled?: boolean } | undefined
+export type AgentToggleConfig = { external_agents?: Record<string, AgentToggle>; pi?: AgentToggle }
+/** Desktop-only advisor toggles, keyed by advisor id. */
+export type LocalAgentToggles = Record<string, AgentToggle>
+
+/**
+ * Same order the server uses: the config file wins, then the desktop toggle. An advisor
+ * with neither is disabled.
+ */
+export function advisorEnabled(id: string, config?: AgentToggleConfig, local?: LocalAgentToggles) {
+  const configured = config?.external_agents?.[id]?.enabled ?? (id === "pi" ? config?.pi?.enabled : undefined)
+  return configured ?? local?.[id]?.enabled ?? false
+}
+
+export function enabledCliAdvisors(config?: AgentToggleConfig, local?: LocalAgentToggles) {
+  return cliAdvisors.filter(id => advisorEnabled(id, config, local))
 }
 
 // ACP message cuts also require a compatible adapter and a verified native turn ID.

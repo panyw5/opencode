@@ -26,6 +26,8 @@ import { useSessionTabs } from "@/context/session-tabs"
 import { useSync } from "@/context/sync"
 import { useSessionLayout } from "@/pages/session/session-layout"
 import { useSDK } from "@/context/sdk"
+import type { CliAgents } from "@/context/platform"
+import { advisorEnabled, type AgentToggleConfig, type LocalAgentToggles } from "@opencode-ai/util/cli-capabilities"
 import "./session-channel-picker.css"
 
 export const CHANNEL_IDS = [
@@ -103,20 +105,37 @@ export function ChannelIcon(props: { id: string; class?: string }) {
 }
 
 type BackendConfig = { type?: string; command?: readonly string[] }
-type AgentToggle = { enabled?: boolean } | undefined
 
 /** Advisors that can actually drive a session: enabled and ACP configured with a command. */
-export function readyChannels(config?: {
-  agent_backends?: Record<string, BackendConfig | undefined>
-  external_agents?: Record<string, AgentToggle>
-  pi?: AgentToggle
-}) {
+export function readyChannels(
+  config?: AgentToggleConfig & { agent_backends?: Record<string, BackendConfig | undefined> },
+  local?: LocalAgentToggles,
+) {
   return CHANNEL_IDS.filter((id) => {
     const backend = config?.agent_backends?.[id]
     if (backend?.type !== "acp" || !backend.command?.[0]?.trim()) return false
-    const toggle = id === "pi" ? config?.pi : config?.external_agents?.[id]
-    return toggle?.enabled !== false
+    return advisorEnabled(id, config, local)
   }).map((id) => ({ id, label: CHANNEL_LABELS[id] }))
+}
+
+/** Reads the desktop advisor toggles; resolves empty on platforms without a desktop store. */
+export async function loadLocalAgentToggles(cliAgents?: CliAgents): Promise<LocalAgentToggles> {
+  if (!cliAgents) return {}
+  const entries = await Promise.all(
+    CHANNEL_IDS.map(async (id) => {
+      try {
+        return [id, { enabled: (await cliAgents.get(id)).enabled }] as const
+      } catch (error) {
+        console.warn(`[channel] desktop toggle read failed advisor=${id} error=${String(error)}`)
+        return [id, undefined] as const
+      }
+    }),
+  )
+  const toggles = Object.fromEntries(entries)
+  console.debug(
+    `[channel] desktop toggles ${entries.map(([id, value]) => `${id}=${String(value?.enabled)}`).join(" ")}`,
+  )
+  return toggles
 }
 
 export type SessionChoice = { id: string; label: string; kind: "acp" | "cli" }

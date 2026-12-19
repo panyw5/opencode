@@ -20,7 +20,6 @@ import { Button } from "@opencode-ai/ui/button"
 import { GptProSettings } from "@/components/gpt-pro-settings"
 import { DshDefaultsEditor } from "@/components/dsh-defaults-editor"
 import { AgentBackendSettings, RemoteAgentBackendSettings } from "@/components/agent-backend-settings"
-import { readyChannels } from "@/components/session-channel-picker"
 import { cliAdvisors } from "@opencode-ai/util/cli-capabilities"
 import { createAgentBackendStatus, managedAcpUpgrade } from "@/components/agent-backend-status"
 import { DirectoryInput } from "@/components/directory-input"
@@ -5981,7 +5980,7 @@ export default function ConfigPage() {
         label: agent.label,
         meta: `${agent.command} ${transport} · ${model ?? t("config.claws.info.unknown")}`,
         sourceUrl: agent.sourceUrl,
-        enabled: config?.enabled ?? true,
+        enabled: config?.enabled ?? false,
       })
     }
     return items
@@ -9881,7 +9880,10 @@ export default function ConfigPage() {
                             <Show when={cliAdvisors.some((id) => id === descriptor().id)}>
                               <SessionTransportToggle
                                 advisor={descriptor().id}
-                                acpReady={readyChannels(cfg()).some((item) => item.id === descriptor().id)}
+                                acpReady={(() => {
+                                  const backend = cfg().agent_backends?.[descriptor().id]
+                                  return backend?.type === "acp" && !!backend.command[0]?.trim()
+                                })()}
                               />
                             </Show>
                             <AgentBackendSettings

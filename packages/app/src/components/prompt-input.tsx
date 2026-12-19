@@ -1,5 +1,5 @@
 import { useFilteredList } from "@opencode-ai/ui/hooks"
-import { enabledCliAdvisors } from "@opencode-ai/util/cli-capabilities"
+import { enabledCliAdvisors, type LocalAgentToggles } from "@opencode-ai/util/cli-capabilities"
 import { CliModePicker } from "./cli-mode-picker"
 import { useSpring } from "@opencode-ai/ui/motion-spring"
 import { Popper } from "@kobalte/core/popper"
@@ -57,6 +57,7 @@ import {
   ChannelBadge,
   ChannelControls,
   ChannelToggles,
+  loadLocalAgentToggles,
   readyChannels,
   sessionChoices,
   type ChannelID,
@@ -523,9 +524,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     pending: boolean
     // True once this directory's GET /config answered; cached seeds are not authoritative.
     fresh: boolean
-  }>({ pending: false, fresh: false })
-  const channelChoices = createMemo(() => readyChannels(channelState.config))
-  const cliChoices = createMemo(() => enabledCliAdvisors(channelState.config))
+    // Desktop advisor toggles; the config file overrides them.
+    local: LocalAgentToggles
+  }>({ pending: false, fresh: false, local: {} })
+  const channelChoices = createMemo(() => readyChannels(channelState.config, channelState.local))
+  const cliChoices = createMemo(() => enabledCliAdvisors(channelState.config, channelState.local))
   const sessionOptions = createMemo(() =>
     sessionChoices(
       channelChoices().map((item) => item.id),
@@ -1223,6 +1226,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       console.debug(
         `[agent-backend] loading consult mentions directory=${directory} ms=${(performance.now() - started).toFixed(0)} acp=${Object.values(config?.agent_backends ?? {}).filter((item) => item?.type === "acp").length}`,
       )
+      void loadLocalAgentToggles(api).then((local) => {
+        if (!cancelled && id === request) setChannelState("local", local)
+      })
       void loadReadyConsultMentions(api, platform.gptPro, config).then((items) => {
         if (!cancelled && id === request) setReadyConsults(items)
       })

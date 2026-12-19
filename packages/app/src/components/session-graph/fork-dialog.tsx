@@ -1,7 +1,8 @@
 import { For, Show, createEffect, createMemo, on, onCleanup, onMount, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
-import { enabledCliAdvisors, forksOnFirstInput } from "@opencode-ai/util/cli-capabilities"
-import { readyChannels } from "../session-channel-picker"
+import { enabledCliAdvisors, forksOnFirstInput, type LocalAgentToggles } from "@opencode-ai/util/cli-capabilities"
+import { loadLocalAgentToggles, readyChannels } from "../session-channel-picker"
+import { usePlatform } from "@/context/platform"
 import type { Session, SessionFork, SessionForkCapabilities, SessionForkPreview } from "@opencode-ai/sdk/v2/client"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { Button } from "@opencode-ai/ui/button"
@@ -50,6 +51,7 @@ export function DialogForkBranch(props: ForkDialogProps) {
   const dialog = useDialog()
   const navigate = useNavigate()
   const graph = useSessionGraph()
+  const platform = usePlatform()
   const runtime = global.forDomain(domainFromDirectory(props.directory))
   const client = runtime.createClient({ directory: props.directory, throwOnError: true })
   const scope: SessionGraphScope = { directory: props.directory, workspace: props.workspace }
@@ -59,6 +61,7 @@ export function DialogForkBranch(props: ForkDialogProps) {
   const journalReady = requests.ready
   const [state, setState] = createStore({
     config: undefined as Parameters<typeof readyChannels>[0],
+    local: {} as LocalAgentToggles,
     source: undefined as Session | undefined,
     capabilities: undefined as SessionForkCapabilities | undefined,
     strategy: "" as ForkStrategy | "",
@@ -85,6 +88,9 @@ export function DialogForkBranch(props: ForkDialogProps) {
     generation++
   })
   onMount(async () => {
+    void loadLocalAgentToggles(platform.cliAgents).then(local => {
+      if (!disposed) setState("local", local)
+    })
     void client.config.get(scope).then(result => {
       if (!disposed && result.data) setState("config", result.data)
     }).catch(() => console.warn("[fork] unable to load channel options"))
@@ -163,7 +169,9 @@ export function DialogForkBranch(props: ForkDialogProps) {
   const capability = () => state.capabilities?.strategies.find((item) => item.strategy === state.strategy)
   const targets = (backend: ForkTarget["backend"]) => {
     if (!state.config || backend === "native") return []
-    return backend === "cli" ? enabledCliAdvisors(state.config) : readyChannels(state.config).map(item => item.id)
+    return backend === "cli"
+      ? enabledCliAdvisors(state.config, state.local)
+      : readyChannels(state.config, state.local).map(item => item.id)
   }
   const allowed = () => {
     if (state.strategy === "context-seed" && state.backend !== "native" && !targets(state.backend).some(id => id === state.advisor)) return false

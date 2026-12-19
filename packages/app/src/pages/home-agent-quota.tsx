@@ -1,8 +1,9 @@
 import { Button } from "@opencode-ai/ui/button"
 import { Spinner } from "@opencode-ai/ui/spinner"
-import { createMemo, For, Show } from "solid-js"
+import { createMemo, createResource, For, Show } from "solid-js"
 import { formatResetLabel, QUOTA_ADVISORS, useChannelQuotas } from "@/components/channel-quota"
-import { ChannelIcon, readyChannels } from "@/components/session-channel-picker"
+import { ChannelIcon, loadLocalAgentToggles, readyChannels } from "@/components/session-channel-picker"
+import { usePlatform } from "@/context/platform"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
 import { useLanguage } from "@/context/language"
@@ -17,7 +18,11 @@ export default function HomeAgentQuota() {
   const language = useLanguage()
   const sync = useGlobalSync()
   const sdk = useGlobalSDK()
-  const channels = createMemo(() => readyChannels(sync.data.config).filter((item) => QUOTA_ADVISORS.has(item.id)))
+  const platform = usePlatform()
+  const [local] = createResource(() => loadLocalAgentToggles(platform.cliAgents))
+  const channels = createMemo(() =>
+    readyChannels(sync.data.config, local.latest).filter((item) => QUOTA_ADVISORS.has(item.id)),
+  )
   const quotas = useChannelQuotas(() => channels().map((item) => item.id), sdk)
   // Agents with live quota first; unavailable ones follow so their short cards stack together.
   const ordered = createMemo(() => {
