@@ -209,7 +209,7 @@ export function resolveIcon(name: IconName, pack: IconPack): ResolvedIcon {
     return {
       pack,
       viewBox: "0 0 24 24",
-      body: `<path d="M14 20V5"/><path d="M10.5 8.5L14 5L17.5 8.5"/><path d="M14 16C14 13.2 11.8 11.5 8.8 11.5H6"/><path d="M8.5 9L6 11.5L8.5 14"/>`,
+      body: `<path d="M14.5 21V4"/><path d="M10.75 7.75L14.5 4L18.25 7.75"/><path d="M14.5 18.2C14.5 15.2 12.2 13.5 9.2 13.5H5.5"/><path d="M8.25 10.75L5.5 13.5L8.25 16.25"/>`,
       fill: "none",
       stroke: "currentColor",
       strokeWidth: "2",
