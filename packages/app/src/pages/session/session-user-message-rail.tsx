@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js"
 import { Portal } from "solid-js/web"
-import { IconButton } from "@opencode-ai/ui/icon-button"
+import { Button } from "@opencode-ai/ui/button"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { useLanguage } from "@/context/language"
 import { userMessageRailHeight, userMessageRailMarkWidth } from "@/pages/session/session-user-message-rail-model"
@@ -137,15 +137,33 @@ export function SessionUserMessageRail(props: {
               }}
             </For>
           </div>
-          <div class="pointer-events-auto ml-1.5 mt-1">
+          <div class="pointer-events-auto ml-1 mt-1.5">
             <Tooltip value={language.t("sessionGraph.tree")} placement="right">
-              <IconButton
-                icon="fork"
+              <Button
                 variant="ghost"
+                class="flex !size-8 !p-0 items-center justify-center rounded-lg text-icon-base hover:text-icon-strong"
                 aria-label={`Fork · ${language.t("sessionGraph.tree")}`}
                 data-action="fork-map"
                 onClick={props.onFork}
-              />
+              >
+                <svg
+                  class="size-5 shrink-0"
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M14 20V5" />
+                  <path d="M10.5 8.5L14 5L17.5 8.5" />
+                  <path d="M14 16C14 13.2 11.8 11.5 8.8 11.5H6" />
+                  <path d="M8.5 9L6 11.5L8.5 14" />
+                </svg>
+              </Button>
             </Tooltip>
           </div>
         </nav>
