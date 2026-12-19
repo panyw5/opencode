@@ -73,7 +73,7 @@
 
   [data-slot="basic-tool-tool-info-main"] {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: 8px;
     min-width: 0;
     overflow: hidden;
@@ -81,6 +81,8 @@
   }
 
   [data-slot="basic-tool-tool-title"] {
+    display: inline-flex;
+    align-items: center;
     flex-shrink: 0;
     font-family: var(--font-family-mono);
     font-style: normal;
