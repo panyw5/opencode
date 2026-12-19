@@ -137,23 +137,23 @@ export function SessionUserMessageRail(props: {
               }}
             </For>
           </div>
-          <div class="pointer-events-auto ml-1 mt-1.5">
+          <div class="pointer-events-auto ml-0.5 mt-1.5">
             <Tooltip value={language.t("sessionGraph.tree")} placement="right">
               <Button
                 variant="ghost"
-                class="flex !size-8 !p-0 items-center justify-center rounded-lg text-icon-base hover:text-icon-strong"
+                class="flex !size-9 !p-0 items-center justify-center rounded-lg text-icon-base hover:text-icon-strong"
                 aria-label={`Fork · ${language.t("sessionGraph.tree")}`}
                 data-action="fork-map"
                 onClick={props.onFork}
               >
                 <svg
-                  class="size-5 shrink-0"
-                  width="20"
-                  height="20"
-                  viewBox="0 0 24 24"
+                  class="size-[26px] shrink-0"
+                  width="26"
+                  height="26"
+                  viewBox="3 2 18 20"
                   fill="none"
                   stroke="currentColor"
-                  stroke-width="2"
+                  stroke-width="1.9"
                   stroke-linecap="round"
                   stroke-linejoin="round"
                   aria-hidden="true"
