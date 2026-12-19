@@ -13,6 +13,7 @@ import {
   estimateRowHeight,
   estimateTextLines,
   ERROR_CARD_MAX_HEIGHT,
+  expandOverscanRange,
   INJECTED_PROMPT_HEIGHT,
   MIN_ROW_ESTIMATE,
   OPEN_TOOL_HEIGHT,
@@ -716,6 +717,69 @@ describe("trimRangeToBudget", () => {
       budget: 10,
     })
     expect(trimmed).toEqual([2, 4, 7, 9])
+  })
+
+  test("preserves rows up to minPixelsPerSide even when budget is exhausted", () => {
+    // Mirrors the session tail where 5 short rows (total 280px) separate the
+    // bottom visible row from a tall expensive markdown row (28,826px, cost 8).
+    const sizes = [28826, 114, 24, 59, 24, 59, 991]
+    const costs = [8, 1.1, 0.25, 1.6, 0.25, 1.6, 2]
+    const trimmed = trimRangeToBudget({
+      indexes: [0, 1, 2, 3, 4, 5, 6],
+      startIndex: 6,
+      endIndex: 6,
+      costOf: (i) => costs[i] ?? 1,
+      sizeOf: (i) => sizes[i] ?? 0,
+      budget: 2, // no spare budget beyond visible row
+      minPerSide: 1,
+      minPixelsPerSide: 480,
+    })
+    expect(trimmed).toEqual([0, 1, 2, 3, 4, 5, 6])
+  })
+})
+
+describe("expandOverscanRange", () => {
+  test("expands past minRows until minPixels is covered on each side", () => {
+    const sizes = [100, 28826, 114, 24, 59, 24, 59, 991]
+    const indexes = expandOverscanRange({
+      startIndex: 7,
+      endIndex: 7,
+      count: sizes.length,
+      minRows: 2,
+      maxRows: 12,
+      minPixels: 480,
+      sizeOf: (i) => sizes[i] ?? 0,
+    })
+    // Rows 6..2 sum to 280px (< 480px), so row 1 (28826px) is included and stops before row 0.
+    expect(indexes).toEqual([1, 2, 3, 4, 5, 6, 7])
+  })
+
+  test("stops at minRows when tall adjacent rows already satisfy minPixels", () => {
+    const sizes = [600, 600, 600, 600, 600]
+    const indexes = expandOverscanRange({
+      startIndex: 2,
+      endIndex: 2,
+      count: sizes.length,
+      minRows: 2,
+      maxRows: 12,
+      minPixels: 480,
+      sizeOf: (i) => sizes[i] ?? 0,
+    })
+    expect(indexes).toEqual([0, 1, 2, 3, 4])
+  })
+
+  test("respects maxRows cap even when short rows stay below minPixels", () => {
+    const sizes = Array.from({ length: 20 }, () => 24)
+    const indexes = expandOverscanRange({
+      startIndex: 19,
+      endIndex: 19,
+      count: sizes.length,
+      minRows: 2,
+      maxRows: 6,
+      minPixels: 480,
+      sizeOf: (i) => sizes[i] ?? 0,
+    })
+    expect(indexes).toEqual([13, 14, 15, 16, 17, 18, 19])
   })
 })
 

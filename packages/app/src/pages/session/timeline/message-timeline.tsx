@@ -13,7 +13,7 @@ import {
   type JSX,
 } from "solid-js"
 import { createStore } from "solid-js/store"
-import { createVirtualizer, defaultRangeExtractor, type VirtualItem, type Virtualizer } from "@tanstack/solid-virtual"
+import { createVirtualizer, type VirtualItem, type Virtualizer } from "@tanstack/solid-virtual"
 import { Button } from "@opencode-ai/ui/button"
 import { Card } from "@opencode-ai/ui/card"
 import { Collapsible } from "@opencode-ai/ui/collapsible"
@@ -86,6 +86,7 @@ import {
 } from "./measure"
 import {
   estimateRowHeight,
+  expandOverscanRange,
   rowRenderCost,
   timelineEstimateWidth,
   timelineTextMetrics,
@@ -211,8 +212,14 @@ const overscanExpansionDelayMs = 750
 /** Overscan budget: visible-row cost × multiplier (+ base so small viewports still prefetch). */
 const OVERSCAN_COST_MULTIPLIER = 2
 const OVERSCAN_COST_BASE = 8
-/** Fast scrolling drops prefetch to a couple of cheap rows to protect frame time. */
+/** Fast scrolling drops prefetch to a couple of cheap rows to protect frame time,
+ * while keeping a pixel floor per side so stacks of short rows (TurnGap, inbox
+ * notifications, compact diffs) never evict an adjacent tall row right before
+ * it enters the viewport. */
 const FAST_SCROLL_OVERSCAN = 2
+const FAST_SCROLL_MAX_OVERSCAN = 12
+const FAST_SCROLL_MIN_OVERSCAN_PX = 480
+const NORMAL_MIN_OVERSCAN_PX = 600
 const FAST_SCROLL_BUDGET_SHARE = 0.4
 const FAST_SCROLL_SPEED = 1.5 // px per ms
 const FAST_SCROLL_WINDOW_MS = 140
@@ -878,8 +885,39 @@ export function MessageTimeline(props: {
   }
 
   // Scroll velocity (px/ms, exponentially smoothed) drives overscan: fast
-  // flings shrink the prefetch window so mounting rows cannot overrun frames.
-  const fastScrolling = () => scrollLedger.isFast()
+  // flings shrink the prefetch window so mounting rows cannot overrun frames,
+  // and a settle timer restores normal overscan once motion stops even if no
+  // further scroll events arrive.
+  const [fastScrollActive, setFastScrollActive] = createSignal(false)
+  let fastScrollResetTimer: number | undefined
+  const clearFastScrollReset = () => {
+    if (fastScrollResetTimer === undefined) return
+    clearTimeout(fastScrollResetTimer)
+    fastScrollResetTimer = undefined
+  }
+  const syncFastScroll = (fast: boolean) => {
+    clearFastScrollReset()
+    if (!fast) {
+      if (fastScrollActive()) {
+        setFastScrollActive(false)
+        if (lagging()) timelineLag("fast-scroll", "active=false reason=slow-or-reset")
+      }
+      return
+    }
+    if (!fastScrollActive()) {
+      setFastScrollActive(true)
+      if (lagging()) timelineLag("fast-scroll", "active=true")
+    }
+    fastScrollResetTimer = window.setTimeout(() => {
+      fastScrollResetTimer = undefined
+      if (!scrollLedger.isFast() && fastScrollActive()) {
+        setFastScrollActive(false)
+        if (lagging()) timelineLag("fast-scroll", "active=false reason=settle")
+      }
+    }, FAST_SCROLL_WINDOW_MS + 16)
+  }
+  onCleanup(clearFastScrollReset)
+  const fastScrolling = () => fastScrollActive() || scrollLedger.isFast()
 
   // Anchors captured after the previous measurement batch; restored right
   // after the next one (synchronously inside the ResizeObserver callback,
@@ -1152,6 +1190,22 @@ export function MessageTimeline(props: {
   let resizePinFrame: number | undefined
   let resizePinnedIndexes: number[] = []
   const [visibleRange, setVisibleRange] = createStore({ start: -1, end: -1 })
+  let virtualizerRef: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined
+  const rowSizeAt = (index: number) => {
+    const cached = virtualizerRef?.measurementsCache[index]?.size
+    if (cached !== undefined && cached > 0) return cached
+    const row = timelineRows()[index]
+    if (!row) return 0
+    return (
+      timelineRowCache.getHeight(TimelineRow.key(row), measurementVersion(row), 0) ??
+      estimateRowHeight(row, estimatorWidth(), {
+        ...estimatorOptions(),
+        viewportHeight: listSize().height,
+        viewportWidth: viewportWidth(),
+        textLineHeight: textMetrics().lineHeight,
+      })
+    )
+  }
   const virtualizer: Virtualizer<HTMLDivElement, HTMLDivElement> = createVirtualizer<HTMLDivElement, HTMLDivElement>({
     get count() {
       return timelineRows().length
@@ -1212,13 +1266,28 @@ export function MessageTimeline(props: {
       return (index: number) =>
         TimelineRow.key(rows[index] ?? new TimelineRow.TurnGap({ userMessageID: `removed:${index}` }))
     },
-    overscan: 50,
+    get overscan() {
+      return fastScrollActive() ? Math.min(FAST_SCROLL_OVERSCAN, renderOverscan()) : renderOverscan()
+    },
     paddingEnd: 64,
     rangeExtractor: (range) => {
       const rows = timelineRows()
       const fast = fastScrolling()
+      const viewportHeight = listSize().height
       const overscan = fast ? Math.min(FAST_SCROLL_OVERSCAN, renderOverscan()) : renderOverscan()
-      const indexes = defaultRangeExtractor({ ...range, overscan })
+      const maxRows = fast ? Math.min(FAST_SCROLL_MAX_OVERSCAN, renderOverscan()) : renderOverscan()
+      const minPixels = fast
+        ? Math.max(FAST_SCROLL_MIN_OVERSCAN_PX, Math.round(viewportHeight * 0.6))
+        : Math.max(NORMAL_MIN_OVERSCAN_PX, Math.round(viewportHeight * 0.75))
+      const indexes = expandOverscanRange({
+        startIndex: range.startIndex,
+        endIndex: range.endIndex,
+        count: range.count,
+        minRows: overscan,
+        maxRows,
+        minPixels,
+        sizeOf: rowSizeAt,
+      })
       const options = estimatorOptions()
       const costOf = (index: number) => rowRenderCost(rows[index] ?? unknownRow, options)
       let visibleCost = 0
@@ -1230,9 +1299,11 @@ export function MessageTimeline(props: {
         endIndex: range.endIndex,
         costOf,
         budget,
-        // A floor per side guards against budget-starved windows leaving
-        // blanks when a huge row dominates the visible cost.
+        // Row and pixel floors per side guard against budget-starved windows or
+        // stacks of tiny rows evicting an adjacent tall row before it enters view.
         minPerSide: fast ? 1 : 3,
+        minPixelsPerSide: minPixels,
+        sizeOf: rowSizeAt,
       })
       const active = activeAssistantRowIndex()
       const lastIndex = rows.length - 1
@@ -1260,6 +1331,7 @@ export function MessageTimeline(props: {
       viewport.schedule("range")
     },
   })
+  virtualizerRef = virtualizer
   let prewarmTimer: number | undefined
   let cancelPrewarmIdle: (() => void) | undefined
   let lastWheelAt = -Infinity
@@ -1801,6 +1873,7 @@ export function MessageTimeline(props: {
 
       if (Math.abs(root.scrollTop - top) > 0.5) root.scrollTop = top
       scrollLedger.reset(top)
+      syncFastScroll(false)
       programmaticScrollDelta = 0
       batch(() => {
         updateViewportSize(width, height)
@@ -1982,6 +2055,7 @@ export function MessageTimeline(props: {
     if (!canLayout() || root !== listRoot() || !root.isConnected) return
     const user = inputProvenance !== undefined
     const motion = scrollLedger.observe(geometry.scrollTop, { user: user && !activeNavigation() })
+    syncFastScroll(motion.fast)
     if (lagging()) {
       timelineLag(
         "scroll",

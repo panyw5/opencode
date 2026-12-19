@@ -27,6 +27,19 @@
     margin-bottom: 0;
   }
 
+  > [data-slot="markdown-section"] {
+    content-visibility: auto;
+    display: flow-root;
+  }
+
+  > [data-slot="markdown-section"]:first-child > *:first-child {
+    margin-top: 0;
+  }
+
+  > [data-slot="markdown-section"]:last-child > *:last-child {
+    margin-bottom: 0;
+  }
+
   /* Headings: Same size, distinguished by color and spacing */
   h1,
   h2,
