@@ -20,6 +20,8 @@ import { Button } from "@opencode-ai/ui/button"
 import { GptProSettings } from "@/components/gpt-pro-settings"
 import { DshDefaultsEditor } from "@/components/dsh-defaults-editor"
 import { AgentBackendSettings, RemoteAgentBackendSettings } from "@/components/agent-backend-settings"
+import { readyChannels } from "@/components/session-channel-picker"
+import { cliAdvisors } from "@opencode-ai/util/cli-capabilities"
 import { createAgentBackendStatus, managedAcpUpgrade } from "@/components/agent-backend-status"
 import { DirectoryInput } from "@/components/directory-input"
 import { ExtraAgentInfoCard } from "@/components/extra-agent-info-card"
@@ -2217,6 +2219,29 @@ function ClawFormActions(props: {
         disabled={props.busy || props.saving || props.testing || props.detecting || !props.dirty}
       />
     </div>
+  )
+}
+
+/** Chooses whether new sessions for an advisor run over ACP or the CLI; the composer offers no choice. */
+function SessionTransportToggle(props: { advisor: string; acpReady: boolean }) {
+  const language = useLanguage()
+  const settings = useSettings()
+  const cli = () => !props.acpReady || settings.sessions.transport(props.advisor) === "cli"
+  return (
+    <AgentSettingsCard title={language.t("agentBackend.sessionTransport")} size="wide">
+      <Toggle
+        checked={cli()}
+        disabled={!props.acpReady}
+        description={
+          props.acpReady
+            ? language.t("agentBackend.sessionTransport.description")
+            : language.t("agentBackend.sessionTransport.cliOnly")
+        }
+        onChange={(value) => settings.sessions.setTransport(props.advisor, value ? "cli" : "acp")}
+      >
+        {language.t("agentBackend.sessionTransport.useCli")}
+      </Toggle>
+    </AgentSettingsCard>
   )
 }
 
@@ -9852,6 +9877,13 @@ export default function ConfigPage() {
                       {(descriptor) => (
                         <CliAgentEditor
                           backendSettings={(cliSettings) => (
+                            <>
+                            <Show when={cliAdvisors.some((id) => id === descriptor().id)}>
+                              <SessionTransportToggle
+                                advisor={descriptor().id}
+                                acpReady={readyChannels(cfg()).some((item) => item.id === descriptor().id)}
+                              />
+                            </Show>
                             <AgentBackendSettings
                               cliSettings={cliSettings}
                               cliInstalled={cliAgentInfo[descriptor().id]?.installed}
@@ -9865,6 +9897,7 @@ export default function ConfigPage() {
                                 await patchConfig(patch)
                               }}
                             />
+                            </>
                           )}
                           item={selectedClaw()}
                           descriptor={descriptor()}

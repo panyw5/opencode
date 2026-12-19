@@ -58,6 +58,7 @@ import {
   ChannelControls,
   ChannelToggles,
   readyChannels,
+  sessionChoices,
   type ChannelID,
 } from "@/components/session-channel-picker"
 import { createChannelBrandIconElement } from "@/components/channel-brand-icon"
@@ -68,6 +69,7 @@ import { useCommand } from "@/context/command"
 import { Persist, persisted } from "@/utils/persist"
 import { usePermission } from "@/context/permission"
 import { useLanguage } from "@/context/language"
+import { useSettings } from "@/context/settings"
 import { dict as enDict } from "@/i18n/en"
 import { usePlatform } from "@/context/platform"
 import { useServer } from "@/context/server"
@@ -460,6 +462,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const command = useCommand()
   const permission = usePermission()
   const language = useLanguage()
+  const settings = useSettings()
   const theme = useTheme()
   const claudeTheme = createMemo(() => theme.themeId() === "claude")
   type DictKey = keyof typeof enDict
@@ -523,6 +526,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   }>({ pending: false, fresh: false })
   const channelChoices = createMemo(() => readyChannels(channelState.config))
   const cliChoices = createMemo(() => enabledCliAdvisors(channelState.config))
+  const sessionOptions = createMemo(() =>
+    sessionChoices(
+      channelChoices().map((item) => item.id),
+      cliChoices(),
+      (advisor) => settings.sessions.transport(advisor),
+    ),
+  )
   let editorRef!: HTMLDivElement
   let fileInputRef: HTMLInputElement | undefined
   let scrollRef!: HTMLDivElement
@@ -1230,11 +1240,15 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   createEffect(() => {
     const current = local.channel.current()
     if (!channelState.fresh || !current || params.id) return
-    const ready =
-      current.kind === "cli"
-        ? cliChoices().some((id) => id === current.advisor)
-        : channelChoices().some((item) => item.id === current.advisor)
-    if (ready) return
+    const choice = sessionOptions().find((item) => item.id === current.advisor)
+    if (choice && choice.kind === (current.kind ?? "acp")) return
+    if (choice) {
+      console.debug(
+        `[channel] draft transport follows settings advisor=${current.advisor} from=${current.kind ?? "acp"} to=${choice.kind}`,
+      )
+      local.channel.set({ advisor: choice.id, kind: choice.kind })
+      return
+    }
     console.debug(
       `[channel] draft channel no longer ready, clearing advisor=${current.advisor} kind=${current.kind ?? "acp"}`,
     )
@@ -2882,7 +2896,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
           when={
             !hideChannelSelector() &&
             !params.id &&
-            (channelState.pending || channelChoices().length > 0 || cliChoices().length > 0)
+            (channelState.pending || sessionOptions().length > 0)
           }
         >
           <div data-slot="prompt-channels-row" class="flex justify-center px-3 pb-1.5">
@@ -2902,8 +2916,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
               }
             >
               <ChannelToggles
-                options={channelChoices()}
-                cli={cliChoices()}
+                options={sessionOptions()}
                 kind={channelKind()}
                 current={currentChannel()}
                 onSelect={setChannel}

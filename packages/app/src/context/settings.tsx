@@ -52,6 +52,10 @@ export interface Settings {
   }
   notifications: NotificationSettings
   sounds: SoundSettings
+  sessions: {
+    /** Transport for new sessions of advisors that support both ACP and CLI. */
+    transport: Record<string, "acp" | "cli">
+  }
 }
 
 function migrate(value: unknown) {
@@ -108,6 +112,9 @@ const defaultSettings: Settings = {
     permissions: "staplebops-02",
     errorsEnabled: true,
     errors: "nope-03",
+  },
+  sessions: {
+    transport: {},
   },
 }
 
@@ -334,6 +341,14 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         errors: withFallback(() => store.sounds?.errors, defaultSettings.sounds.errors),
         setErrors(value: string) {
           setStore("sounds", "errors", value)
+        },
+      },
+      sessions: {
+        transport: (advisor: string) => store.sessions?.transport?.[advisor],
+        setTransport(advisor: string, value: "acp" | "cli") {
+          console.debug(`[settings] setSessionTransport advisor=${advisor} transport=${value}`)
+          if (!store.sessions) setStore("sessions", { transport: {} })
+          setStore("sessions", "transport", advisor, value)
         },
       },
     }

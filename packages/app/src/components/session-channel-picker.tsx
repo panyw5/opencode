@@ -119,25 +119,45 @@ export function readyChannels(config?: {
   }).map((id) => ({ id, label: CHANNEL_LABELS[id] }))
 }
 
+export type SessionChoice = { id: string; label: string; kind: "acp" | "cli" }
+
+/** One entry per advisor; advisors with both transports use the transport chosen in Settings (ACP by default). */
+export function sessionChoices(
+  acp: readonly string[],
+  cli: readonly string[],
+  prefer: (advisor: string) => "acp" | "cli" | undefined,
+): SessionChoice[] {
+  return CHANNEL_IDS.filter((id) => acp.includes(id) || cli.includes(id)).map((id) => {
+    const both = acp.includes(id) && cli.includes(id)
+    const kind = both ? (prefer(id) ?? "acp") : acp.includes(id) ? "acp" : "cli"
+    return { id, label: CHANNEL_LABELS[id], kind }
+  })
+}
+
 export function ChannelToggles(props: {
-  options: Array<{ id: string; label: string }>
-  cli: string[]
+  options: SessionChoice[]
   kind?: "acp" | "cli"
   current?: string
   onSelect: (advisor: string | undefined, kind?: "acp" | "cli") => void
 }) {
   const language = useLanguage()
-  const choices = createMemo(() => [{ id: "opencode", label: language.t("prompt.channel.native") }, ...props.options])
-  const quotas = useChannelQuotas(() => props.options.map((item) => item.id))
+  const choices = createMemo((): SessionChoice[] => [
+    { id: "opencode", label: language.t("prompt.channel.native"), kind: "acp" },
+    ...props.options,
+  ])
+  const quotas = useChannelQuotas(() => props.options.filter((item) => item.kind === "acp").map((item) => item.id))
   return (
     <Show when={choices().length > 0}>
       <div data-slot="prompt-channels" class="flex flex-wrap items-center justify-center gap-2">
         <For each={choices()}>
           {(item) => {
-            const active = () => props.kind !== "cli" && item.id === (props.current ?? "opencode")
-            const label = () => `${item.label}${props.cli.includes(item.id) ? " · ACP" : ""}`
-            const quota = () => (item.id === "opencode" ? undefined : quotas.quota(item.id))
-            const loading = () => (item.id === "opencode" ? false : quotas.loading(item.id))
+            const active = () =>
+              item.id === "opencode"
+                ? !props.current
+                : item.id === props.current && (props.kind ?? "acp") === item.kind
+            const label = () => `${item.label}${item.kind === "cli" ? " · CLI" : ""}`
+            const quota = () => (item.id === "opencode" || item.kind === "cli" ? undefined : quotas.quota(item.id))
+            const loading = () => (item.id === "opencode" || item.kind === "cli" ? false : quotas.loading(item.id))
             const hasQuota = () => Boolean(quota()?.available)
             return (
               <Tooltip
@@ -168,8 +188,11 @@ export function ChannelToggles(props: {
                     "border-transparent text-text-weak hover:bg-surface-base-hover hover:text-text-strong": !active(),
                   }}
                   aria-pressed={active()}
+                  data-channel-kind={item.id === "opencode" ? undefined : item.kind}
                   title={hasQuota() ? undefined : language.t("prompt.channel.label")}
-                  onClick={() => props.onSelect(item.id === "opencode" || active() ? undefined : item.id)}
+                  onClick={() =>
+                    props.onSelect(item.id === "opencode" || active() ? undefined : item.id, item.kind)
+                  }
                 >
                   <ChannelIcon id={item.id} />
                   <span>{label()}</span>
@@ -179,19 +202,6 @@ export function ChannelToggles(props: {
             )
           }}
         </For>
-        <Show when={props.cli.length > 0}>
-          <Select
-            options={props.cli}
-            current={props.kind === "cli" ? props.current : undefined}
-            value={(id) => id}
-            label={(id) => `${CHANNEL_LABELS[id]} · CLI`}
-            placeholder="CLI"
-            onSelect={(id) => props.onSelect(id, "cli")}
-            variant="ghost"
-            class="rounded-full border border-border-weak-base px-3 h-10"
-            triggerProps={{ "aria-label": "CLI", "data-slot": "prompt-cli-picker" }}
-          />
-        </Show>
       </div>
     </Show>
   )
