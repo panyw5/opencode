@@ -1,5 +1,22 @@
 import { Popover as Kobalte } from "@kobalte/core/popover"
-import { Component, ComponentProps, createMemo, getOwner, JSX, runWithOwner, Show, ValidComponent } from "solid-js"
+import {
+  Component,
+  ComponentProps,
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  getOwner,
+  JSX,
+  on,
+  onCleanup,
+  onMount,
+  runWithOwner,
+  Show,
+  ValidComponent,
+} from "solid-js"
+import { Portal } from "solid-js/web"
+import { Icon } from "@opencode-ai/ui/icon"
 import { createStore } from "solid-js/store"
 import { useLocal, type ModelKey } from "@/context/local"
 import { useModels } from "@/context/models"
@@ -168,6 +185,190 @@ const CurrentModelSummary: Component<{ model: ModelState; class?: string }> = (p
   )
 }
 
+type ModelItem = ReturnType<ModelState["list"]>[number]
+type VariantOption = { value: string | undefined; label: string }
+
+const VARIANT_OPEN_DELAY = 60
+const VARIANT_SWITCH_DELAY = 140
+const VARIANT_CLOSE_DELAY = 220
+const VARIANT_GUTTER = 4
+const VARIANT_INSET = 7
+const VARIANT_Z = 101
+const VARIANT_WIDTH = 176
+
+const modelKey = (item: ModelItem) => `${item.provider.id}:${item.id}`
+const variantKeys = (item: ModelItem) => Object.keys(item.variants ?? {})
+
+function logVariant(kind: string, fields: Record<string, string | number | boolean | undefined>) {
+  if (!dbg()) return
+  console.debug(`[model-variant-menu] ${kind} ${JSON.stringify(fields)}`)
+}
+
+/** One model row. The chevron is a sibling of the list button so the row keeps a single, continuous hover surface. */
+const ModelVariantRow: Component<{
+  rowKey: string
+  open: boolean
+  children: JSX.Element
+  onEnter: (row: HTMLElement) => void
+  onLeave: () => void
+  onMount: (row: HTMLElement) => void
+  onUnmount: (row: HTMLElement) => void
+}> = (props) => {
+  let row!: HTMLDivElement
+  onMount(() => props.onMount(row))
+  onCleanup(() => props.onUnmount(row))
+  return (
+    <div
+      ref={row}
+      data-model-variant-row={props.rowKey}
+      data-variant-open={props.open ? "" : undefined}
+      class="relative w-full [&>[data-slot=list-item]]:pr-[34px]"
+      onPointerEnter={() => props.onEnter(row)}
+      onPointerLeave={() => props.onLeave()}
+      onMouseEnter={() => props.onEnter(row)}
+      onMouseLeave={() => props.onLeave()}
+    >
+      {props.children}
+      <span
+        aria-hidden="true"
+        data-slot="model-variant-chevron"
+        style={{
+          position: "absolute",
+          right: "10px",
+          top: "50%",
+          transform: "translateY(-50%)",
+          display: "flex",
+          "pointer-events": "none",
+          color: "var(--icon-base)",
+        }}
+      >
+        <Icon name="chevron-right" size="small" />
+      </span>
+    </div>
+  )
+}
+
+/** Single floating panel for the hovered row; it sits to the right of the model list. */
+const ModelVariantMenu: Component<{
+  anchor: HTMLElement
+  label: string
+  options: VariantOption[]
+  checked: (value: string | undefined) => boolean
+  highlight: number
+  onHighlight: (index: number) => void
+  onPick: (value: string | undefined) => void
+  onPointerEnter: () => void
+  onPointerLeave: () => void
+  onDismiss: (reason: "escape" | "scroll" | "resize") => void
+}> = (props) => {
+  let panel: HTMLDivElement | undefined
+  const [pos, setPos] = createSignal({ top: 0, left: 0, flipped: false }, { equals: (a, b) => a.top === b.top && a.left === b.left && a.flipped === b.flipped })
+
+  const place = () => {
+    if (!panel || !props.anchor.isConnected) return
+    const row = props.anchor.getBoundingClientRect()
+    const shell =
+      props.anchor.closest<HTMLElement>("[data-model-selector-popover-content]")?.getBoundingClientRect() ?? row
+    const height = panel.offsetHeight
+    const right = Math.round(shell.right + VARIANT_GUTTER)
+    const flipped = right + VARIANT_WIDTH > window.innerWidth - 8
+    const left = flipped ? Math.max(8, Math.round(shell.left - VARIANT_GUTTER - VARIANT_WIDTH)) : right
+    const top = Math.max(8, Math.min(Math.round(row.top - 7), window.innerHeight - height - 8))
+    setPos({ top, left, flipped })
+    logVariant("place", {
+      top,
+      left,
+      width: VARIANT_WIDTH,
+      height,
+      flipped,
+      rowTop: Math.round(row.top),
+      shellRight: Math.round(shell.right),
+    })
+  }
+
+  createEffect(on(() => props.anchor, place))
+
+  // The list can recycle row nodes while filtering or refreshing; dismiss rather than float over a stale row.
+  createEffect(() => {
+    const anchor = props.anchor
+    if (!anchor.isConnected) props.onDismiss("scroll")
+  })
+
+  onMount(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      props.onDismiss("escape")
+    }
+    const scroll = (event: Event) => {
+      if (event.target instanceof Node && panel?.contains(event.target)) return
+      props.onDismiss("scroll")
+    }
+    const resize = () => props.onDismiss("resize")
+    window.addEventListener("keydown", key, true)
+    document.addEventListener("scroll", scroll, true)
+    window.addEventListener("resize", resize)
+    onCleanup(() => {
+      window.removeEventListener("keydown", key, true)
+      document.removeEventListener("scroll", scroll, true)
+      window.removeEventListener("resize", resize)
+    })
+  })
+
+  return (
+    <Portal>
+      <div
+        ref={panel}
+        role="menu"
+        aria-label={props.label}
+        data-component="dropdown-menu-content"
+        data-model-variant-menu=""
+        data-kb-top-layer=""
+        style={{
+          position: "fixed",
+          top: `${pos().top}px`,
+          left: `${pos().left}px`,
+          "z-index": VARIANT_Z,
+          width: `${VARIANT_WIDTH}px`,
+          "max-height": "min(360px, calc(100vh - 16px))",
+          "overflow-y": "auto",
+          "background-color": "var(--background-stronger)",
+          "transform-origin": pos().flipped ? "top right" : "top left",
+        }}
+        onPointerEnter={() => props.onPointerEnter()}
+        onPointerLeave={() => props.onPointerLeave()}
+        onMouseDown={(event) => event.preventDefault()}
+      >
+        <For each={props.options}>
+          {(option, index) => (
+            <div
+              role="menuitemradio"
+              tabIndex={-1}
+              aria-checked={props.checked(option.value)}
+              data-slot="dropdown-menu-radio-item"
+              data-highlighted={props.highlight === index() ? "" : undefined}
+              onPointerMove={() => {
+                if (props.highlight !== index()) props.onHighlight(index())
+              }}
+              onClick={() => props.onPick(option.value)}
+            >
+              <span data-slot="dropdown-menu-item-label" class="capitalize truncate">
+                {option.label}
+              </span>
+              <span data-slot="dropdown-menu-item-indicator" aria-hidden="true">
+                <Show when={props.checked(option.value)}>
+                  <Icon name="check-small" />
+                </Show>
+              </span>
+            </div>
+          )}
+        </For>
+      </div>
+    </Portal>
+  )
+}
+
 const ModelList: Component<{
   provider?: string
   class?: string
@@ -175,6 +376,7 @@ const ModelList: Component<{
   action?: JSX.Element
   model?: ModelState
   tooltip?: boolean
+  variants?: boolean
 }> = (props) => {
   const owner = getOwner()
   const model = props.model ?? useLocal().model
@@ -189,67 +391,249 @@ const ModelList: Component<{
       .filter((m) => (props.provider ? m.provider.id === props.provider : true)),
   )
 
-  return (
-    <List
-      class={`model-selector-list flex-1 min-h-0 [&_[data-slot=list-viewport]]:flex-1 [&_[data-slot=list-viewport]]:min-h-0 ${props.class ?? ""}`}
-      virtual={false}
-      search={{ placeholder: language.t("dialog.model.search.placeholder"), autofocus: true, action: props.action }}
-      emptyMessage={language.t("dialog.model.empty")}
-      key={(x) => `${x.provider.id}:${x.id}`}
-      items={models}
-      current={model.current()}
-      filterKeys={["provider.name", "provider.id", "name", "id", "ref"]}
-      sortBy={(a, b) => a.name.localeCompare(b.name)}
-      groupBy={(x) => x.provider.name}
-      groupHeader={(group) => (
-        <span
-          data-slot="model-provider-heading"
-          title={[...new Set(group.items.map((item) => item.api?.npm).filter(Boolean))].join(" / ") || undefined}
-        >
-          <ProviderIcon id={providerGroupIconID(group.items)} aria-hidden="true" />
-          <span class="truncate">{group.category}</span>
-        </span>
-      )}
-      sortGroupsBy={(a, b) => {
-        const aProvider = a.items[0].provider.id
-        const bProvider = b.items[0].provider.id
-        return compareProviderGroups(providerOrder(), aProvider, bProvider, popularProviders)
-      }}
-      itemWrapper={
-        props.tooltip === false
-          ? undefined
-          : (item, node) =>
-              runWithOwner(owner, () => (
-                <Tooltip
-                  class="w-full"
-                  placement="right-start"
-                  gutter={12}
-                  value={<ModelTooltip model={item} latest={item.latest} free={isFree(item.provider.id, item.cost)} />}
-                >
-                  {node}
-                </Tooltip>
-              ))
+  const variantsOn = () => props.variants === true
+  const rows = new Map<string, HTMLElement>()
+  const [menu, setMenu] = createStore<{
+    key?: string
+    item?: ModelItem
+    anchor?: HTMLElement
+    highlight: number
+    keyboard: boolean
+  }>({ highlight: -1, keyboard: false })
+  let openTimer: number | undefined
+  let closeTimer: number | undefined
+
+  const clearOpen = () => {
+    if (openTimer) window.clearTimeout(openTimer)
+    openTimer = undefined
+  }
+  const clearClose = () => {
+    if (closeTimer) window.clearTimeout(closeTimer)
+    closeTimer = undefined
+  }
+  onCleanup(() => {
+    clearOpen()
+    clearClose()
+  })
+
+  const isActive = (item: ModelItem) => {
+    const current = model.current()
+    return !!current && current.provider.id === item.provider.id && current.id === item.id
+  }
+  const variantOptions = (item: ModelItem): VariantOption[] => [
+    { value: undefined, label: language.t("common.default") },
+    ...variantKeys(item).map((value) => ({ value, label: value })),
+  ]
+  const variantChecked = (item: ModelItem, value: string | undefined) =>
+    isActive(item) && model.variant.current() === value
+
+  const showVariants = (item: ModelItem, anchor: HTMLElement, source: "hover" | "keyboard") => {
+    clearOpen()
+    clearClose()
+    const options = variantOptions(item)
+    const checked = options.findIndex((option) => variantChecked(item, option.value))
+    setMenu({
+      key: modelKey(item),
+      item,
+      anchor,
+      highlight: source === "keyboard" ? Math.max(0, checked) : -1,
+      keyboard: source === "keyboard",
+    })
+    logVariant("open", {
+      key: modelKey(item),
+      source,
+      count: options.length,
+      active: isActive(item),
+      current: model.variant.current() ?? "default",
+    })
+  }
+
+  const hideVariants = (reason: string) => {
+    clearOpen()
+    clearClose()
+    if (!menu.key) return
+    logVariant("close", { key: menu.key, reason })
+    setMenu({ key: undefined, item: undefined, anchor: undefined, highlight: -1, keyboard: false })
+  }
+
+  const enterRow = (item: ModelItem, row: HTMLElement) => {
+    if (!variantsOn() || variantKeys(item).length === 0) return
+    const key = modelKey(item)
+    clearOpen()
+    if (menu.key === key) {
+      clearClose()
+      return
+    }
+    const delay = menu.key ? VARIANT_SWITCH_DELAY : VARIANT_OPEN_DELAY
+    logVariant("row-enter", { key, open: menu.key ?? "none", delay })
+    openTimer = window.setTimeout(() => showVariants(item, row, "hover"), delay)
+  }
+
+  const leaveRow = () => {
+    clearOpen()
+    if (!menu.key) return
+    clearClose()
+    logVariant("schedule-close", { key: menu.key, delay: VARIANT_CLOSE_DELAY })
+    closeTimer = window.setTimeout(() => hideVariants("leave"), VARIANT_CLOSE_DELAY)
+  }
+
+  const keepVariants = () => {
+    clearOpen()
+    clearClose()
+  }
+
+  const pickVariant = (item: ModelItem, value: string | undefined) => {
+    logVariant("pick", { provider: item.provider.id, model: item.id, variant: value ?? "default" })
+    hideVariants("pick")
+    model.set({ modelID: item.id, providerID: item.provider.id }, { recent: true })
+    model.variant.set(value)
+    logVariant("picked", {
+      model: model.current()?.id,
+      variant: model.variant.current() ?? "default",
+      selected: String(model.variant.selected()),
+    })
+    props.onSelect()
+  }
+
+  const handleKey = (event: KeyboardEvent, item: ModelItem | undefined) => {
+    if (!variantsOn()) return
+    const open = menu.item
+    if (open && menu.keyboard) {
+      const options = variantOptions(open)
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault()
+        const step = event.key === "ArrowDown" ? 1 : -1
+        const next =
+          menu.highlight < 0
+            ? step > 0
+              ? 0
+              : options.length - 1
+            : (menu.highlight + step + options.length) % options.length
+        setMenu("highlight", next)
+        return
       }
-      onSelect={(x) => {
-        logModelOpen("select", { provider: x?.provider.id, model: x?.id })
-        model.set(x ? { modelID: x.id, providerID: x.provider.id } : undefined, {
-          recent: true,
-        })
-        props.onSelect()
-      }}
-    >
-      {(i) => (
-        <div class="w-full flex items-center gap-x-2 text-13-regular">
-          <span class="truncate">{i.name}</span>
-          <Show when={isFree(i.provider.id, i.cost)}>
-            <Tag>{language.t("model.tag.free")}</Tag>
-          </Show>
-          <Show when={i.latest}>
-            <Tag>{language.t("model.tag.latest")}</Tag>
-          </Show>
-        </div>
-      )}
-    </List>
+      if (event.key === "Enter" && !event.isComposing && menu.highlight >= 0) {
+        event.preventDefault()
+        pickVariant(open, options[menu.highlight]?.value)
+        return
+      }
+      if (event.key === "ArrowLeft") {
+        event.preventDefault()
+        hideVariants("arrow-left")
+        return
+      }
+    }
+    if (open && !menu.keyboard && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      hideVariants("keyboard-nav")
+      return
+    }
+    if (event.key !== "ArrowRight" || !item || variantKeys(item).length === 0) return
+    const input = event.target
+    if (input instanceof HTMLInputElement && input.selectionStart !== input.value.length) return
+    const row = rows.get(modelKey(item))
+    if (!row) return
+    event.preventDefault()
+    showVariants(item, row, "keyboard")
+  }
+
+  return (
+    <>
+      <List
+        class={`model-selector-list flex-1 min-h-0 [&_[data-slot=list-viewport]]:flex-1 [&_[data-slot=list-viewport]]:min-h-0 ${props.class ?? ""}`}
+        virtual={false}
+        search={{ placeholder: language.t("dialog.model.search.placeholder"), autofocus: true, action: props.action }}
+        emptyMessage={language.t("dialog.model.empty")}
+        key={(x) => `${x.provider.id}:${x.id}`}
+        items={models}
+        current={model.current()}
+        filterKeys={["provider.name", "provider.id", "name", "id", "ref"]}
+        sortBy={(a, b) => a.name.localeCompare(b.name)}
+        groupBy={(x) => x.provider.name}
+        groupHeader={(group) => (
+          <span
+            data-slot="model-provider-heading"
+            title={[...new Set(group.items.map((item) => item.api?.npm).filter(Boolean))].join(" / ") || undefined}
+          >
+            <ProviderIcon id={providerGroupIconID(group.items)} aria-hidden="true" />
+            <span class="truncate">{group.category}</span>
+          </span>
+        )}
+        sortGroupsBy={(a, b) => {
+          const aProvider = a.items[0].provider.id
+          const bProvider = b.items[0].provider.id
+          return compareProviderGroups(providerOrder(), aProvider, bProvider, popularProviders)
+        }}
+        onKeyEvent={handleKey}
+        itemWrapper={(item, node) => {
+          if (variantsOn() && variantKeys(item).length > 0) {
+            const key = modelKey(item)
+            return (
+              <ModelVariantRow
+                rowKey={key}
+                open={menu.key === key}
+                onMount={(row) => rows.set(key, row)}
+                onUnmount={(row) => {
+                  if (rows.get(key) === row) rows.delete(key)
+                  if (menu.anchor === row) hideVariants("row-unmounted")
+                }}
+                onEnter={(row) => enterRow(item, row)}
+                onLeave={leaveRow}
+              >
+                {node}
+              </ModelVariantRow>
+            )
+          }
+          if (props.tooltip === false) return node
+          return runWithOwner(owner, () => (
+            <Tooltip
+              class="w-full"
+              placement="right-start"
+              gutter={12}
+              value={<ModelTooltip model={item} latest={item.latest} free={isFree(item.provider.id, item.cost)} />}
+            >
+              {node}
+            </Tooltip>
+          ))
+        }}
+        onSelect={(x) => {
+          logModelOpen("select", { provider: x?.provider.id, model: x?.id })
+          hideVariants("row-select")
+          model.set(x ? { modelID: x.id, providerID: x.provider.id } : undefined, {
+            recent: true,
+          })
+          if (x && variantsOn()) model.variant.set(undefined)
+          props.onSelect()
+        }}
+      >
+        {(i) => (
+          <div class="w-full flex items-center gap-x-2 text-13-regular">
+            <span class="truncate">{i.name}</span>
+            <Show when={isFree(i.provider.id, i.cost)}>
+              <Tag>{language.t("model.tag.free")}</Tag>
+            </Show>
+            <Show when={i.latest}>
+              <Tag>{language.t("model.tag.latest")}</Tag>
+            </Show>
+          </div>
+        )}
+      </List>
+      <Show when={menu.item && menu.anchor ? { item: menu.item, anchor: menu.anchor } : undefined} keyed>
+        {(open) => (
+          <ModelVariantMenu
+            anchor={open.anchor}
+            label={open.item.name}
+            options={variantOptions(open.item)}
+            checked={(value) => variantChecked(open.item, value)}
+            highlight={menu.highlight}
+            onHighlight={(index) => setMenu("highlight", index)}
+            onPick={(value) => pickVariant(open.item, value)}
+            onPointerEnter={keepVariants}
+            onPointerLeave={leaveRow}
+            onDismiss={(reason) => hideVariants(reason)}
+          />
+        )}
+      </Show>
+    </>
   )
 }
 
@@ -263,6 +647,8 @@ export function ModelSelectorPopover(props: {
   fitViewport?: boolean
   style?: JSX.CSSProperties
   showSummary?: boolean
+  /** Per-model thinking-effort submenu. Only the session composer enables it. */
+  variants?: boolean
   /** Rendered between the summary and the model list; `close` dismisses the popover for picks that bypass the list. */
   header?: (ctx: { close: () => void }) => JSX.Element
   children?: JSX.Element
@@ -598,7 +984,14 @@ export function ModelSelectorPopover(props: {
             event.preventDefault()
             event.stopPropagation()
           }}
-          onPointerDownOutside={() => {
+          onPointerDownOutside={(event) => {
+            const target = event.detail?.originalEvent?.target ?? event.target
+            if (target instanceof Element && target.closest("[data-model-variant-menu]")) {
+              // The effort submenu is portaled outside the popover; keep the picker open for its clicks.
+              event.preventDefault()
+              logModelOpen("ignore-close", { seq, reason: "variant-menu-pointer" })
+              return
+            }
             logModelOpen("close", {
               seq,
               reason: "outside-pointer",
@@ -655,6 +1048,7 @@ export function ModelSelectorPopover(props: {
             onSelect={() => setStore("open", false)}
             class="p-1"
             tooltip={false}
+            variants={props.variants}
             action={
               <div class="flex items-center gap-1">
                 <Tooltip placement="top" value={language.t("command.provider.connect")}>

@@ -2761,7 +2761,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     }
   }
 
-  const variants = createMemo(() => ["default", ...local.model.variant.list()])
   const trace = dbg()
   const hover = { skipDelayDuration: 0 }
   surface.bind({
@@ -2769,11 +2768,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     get read() { return read() },
     get style() { return buttons() },
     pick, attachMarkdown, expand, toggleRead,
-  })
-
-  const variantLabel = createMemo(() => {
-    const defaultText = language.t("common.default")
-    return (x: string) => (x === "default" ? defaultText : x)
   })
 
   const ProBackgroundToggle = () => (
@@ -2813,19 +2807,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 disabled={!!lockedAgent()}
                 class="w-full capitalize"
                 triggerProps={{ "aria-label": language.t("command.agent.cycle") }}
-              />
-            </label>
-          </Show>
-          <Show when={controls().nativeVariant}>
-            <label class="flex flex-col gap-2 text-13-medium text-text-weak">
-              {language.t("command.model.variant.cycle")}
-              <Select
-                options={variants()}
-                current={local.model.variant.current() ?? "default"}
-                label={variantLabel()}
-                onSelect={(value) => local.model.variant.set(value === "default" ? undefined : value)}
-                class="w-full"
-                triggerProps={{ "aria-label": language.t("command.model.variant.cycle") }}
               />
             </label>
           </Show>
@@ -3334,6 +3315,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                           >
                             <ModelSelectorPopover
                               debugName={trace ? "model-selector" : undefined}
+                              variants={controls().nativeVariant}
                               triggerAs={Button}
                               triggerProps={{
                                 variant: "ghost",
@@ -3394,55 +3376,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                             </ModelSelectorPopover>
                           </TooltipKeybind>
                         </Show>
-                      </Show>
-                      <Show when={!compactComposer() && controls().nativeVariant}>
-                        <TooltipKeybind
-                          {...hover}
-                          placement="top"
-                          gutter={4}
-                          openDelay={promptTooltipDelay}
-                          lazyExpand={true}
-                          onOpenChange={
-                            trace
-                              ? (open) => {
-                                  logPromptHover("variant-selector", open ? "tooltip-open" : "tooltip-close")
-                                }
-                              : undefined
-                          }
-                          title={language.t("command.model.variant.cycle")}
-                          keybind={command.keybind("model.variant.cycle")}
-                        >
-                          <Select
-                            size="normal"
-                            options={variants()}
-                            current={local.model.variant.current() ?? "default"}
-                            label={variantLabel()}
-                            onSelect={(x) => local.model.variant.set(x === "default" ? undefined : x)}
-                            class="prompt-pick prompt-variant capitalize max-w-[160px]"
-                            valueClass="truncate"
-                            triggerStyle={control()}
-                            variant="ghost"
-                            triggerProps={
-                              trace
-                                ? {
-                                    onPointerEnter: (e: PointerEvent) =>
-                                      logPromptHover("variant-selector", "pointer-enter", e),
-                                    onPointerLeave: (e: PointerEvent) =>
-                                      logPromptHover("variant-selector", "pointer-leave", e),
-                                    onFocus: () => logPromptHover("variant-selector", "focus"),
-                                    onBlur: () => logPromptHover("variant-selector", "blur"),
-                                  }
-                                : undefined
-                            }
-                            onOpenChange={
-                              trace
-                                ? (open) => {
-                                    logPromptHover("variant-selector", open ? "select-open" : "select-close")
-                                  }
-                                : undefined
-                            }
-                          />
-                        </TooltipKeybind>
                       </Show>
                       <Show when={channelKind() === "cli" && currentChannel()} keyed>
                         {(advisor) => (
