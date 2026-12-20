@@ -726,6 +726,24 @@ test("does not skip a virtual row inside the visible range", () => {
       ...range,
     }),
   ).toBe("auto")
+  expect(
+    timelineRowContentVisibility({
+      index: 1,
+      activeIndex: undefined,
+      lastIndex: 8,
+      ...range,
+      margin: 2,
+    }),
+  ).toBe("visible")
+  expect(
+    timelineRowContentVisibility({
+      index: 0,
+      activeIndex: undefined,
+      lastIndex: 8,
+      ...range,
+      margin: 2,
+    }),
+  ).toBe("auto")
 })
 
 test("exports distance-gated bottom easing for existing page callers", () => {

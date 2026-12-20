@@ -28,8 +28,15 @@
   }
 
   > [data-slot="markdown-section"] {
-    content-visibility: auto;
     display: flow-root;
+
+    &:not([data-section-nearby]) {
+      content-visibility: auto;
+    }
+
+    &[data-section-nearby] {
+      contain: layout style paint;
+    }
   }
 
   > [data-slot="markdown-section"]:first-child > *:first-child {

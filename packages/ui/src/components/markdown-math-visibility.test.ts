@@ -5,9 +5,11 @@ import {
   isMathAutoVisibilitySkipped,
   MARKDOWN_SECTION_MIN_BLOCKS,
   MARKDOWN_SECTION_MIN_HTML,
+  MARKDOWN_SECTION_RESIZE_EVENT,
   markdownMathVisibilityTargets,
   mathCopyButtonPositions,
   observeMarkdownMathVisibility,
+  observeMarkdownSections,
   observeNearbyMath,
   partitionMarkdownSections,
   prepareMarkdownDom,
@@ -319,5 +321,97 @@ describe("standalone Markdown math visibility", () => {
     // Math blocks inside sections are treated as auto-visibility skipped so idle setup never forces layout
     const math = root.querySelector<HTMLElement>('[data-component="markdown-math"]')!
     expect(isMathAutoVisibilitySkipped(math)).toBe(true)
+    math.closest('[data-slot="markdown-section"]')!.toggleAttribute("data-section-nearby", true)
+    expect(isMathAutoVisibilitySkipped(math)).toBe(false)
+  })
+
+  test("observes markdown sections: seeds boundary nearby state, persists measured height, and dispatches resize delta above reading line", () => {
+    const origIO = globalThis.IntersectionObserver
+    const origRO = globalThis.ResizeObserver
+    let notifyIO!: IntersectionObserverCallback
+    let notifyRO!: ResizeObserverCallback
+    globalThis.IntersectionObserver = class {
+      constructor(cb: IntersectionObserverCallback) {
+        notifyIO = cb
+      }
+      observe() {}
+      disconnect() {}
+    } as unknown as typeof IntersectionObserver
+    globalThis.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) {
+        notifyRO = cb
+      }
+      observe() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+
+    try {
+      const viewport = document.createElement("div")
+      viewport.getBoundingClientRect = () => ({ top: 0, bottom: 800, left: 0, right: 800, width: 800, height: 800, x: 0, y: 0, toJSON() {} })
+      const root = document.createElement("div")
+      viewport.appendChild(root)
+      document.body.appendChild(viewport)
+
+      root.innerHTML = Array.from(
+        { length: MARKDOWN_SECTION_MIN_BLOCKS + 10 },
+        (_, i) => (i % 10 === 0 ? `<h2>Section ${i}</h2>` : i % 3 === 0 ? display : `<p>Paragraph ${i}</p>`),
+      ).join("")
+      prepareMarkdownDom(root)
+      expect(partitionMarkdownSections(root, MARKDOWN_SECTION_MIN_HTML, { supportsContentVisibility: true })).toBe(true)
+
+      const sections = Array.from(root.querySelectorAll<HTMLElement>(':scope > [data-slot="markdown-section"]'))
+      expect(sections.length).toBeGreaterThanOrEqual(3)
+
+      const received: number[] = []
+      viewport.addEventListener(MARKDOWN_SECTION_RESIZE_EVENT, (event) => {
+        received.push((event as CustomEvent<{ delta: number }>).detail.delta)
+        event.preventDefault()
+      })
+
+      const release = observeMarkdownSections(root, viewport, () => true)
+      expect(release).toBeDefined()
+
+      // First and last sections are eagerly seeded as nearby; middle section starts offscreen.
+      expect(sections[0].hasAttribute("data-section-nearby")).toBe(true)
+      expect(sections[sections.length - 1].hasAttribute("data-section-nearby")).toBe(true)
+      const middle = sections[1]
+      expect(middle.hasAttribute("data-section-nearby")).toBe(false)
+
+      // Give middle a known intrinsic size of 500px, then simulate it entering nearby and growing to 660px above reading line (400px).
+      middle.style.containIntrinsicBlockSize = "auto 500px"
+      middle.getBoundingClientRect = () => ({ top: -400, bottom: 260, left: 0, right: 800, width: 800, height: 660, x: 0, y: -400, toJSON() {} })
+      notifyIO([{ target: middle, isIntersecting: true } as unknown as IntersectionObserverEntry], {} as IntersectionObserver)
+      expect(middle.hasAttribute("data-section-nearby")).toBe(true)
+
+      // Initial RO report matches estimate (est may differ from 500 if pre-seeded before style override; fire initial then resized).
+      const initialEst = Number(/(\d+)px/.exec(middle.style.containIntrinsicBlockSize)?.[1] ?? 500)
+      notifyRO(
+        [{ target: middle, borderBoxSize: [{ blockSize: 660 }], contentRect: { height: 660 } } as unknown as ResizeObserverEntry],
+        {} as ResizeObserver,
+      )
+      expect(middle.style.containIntrinsicBlockSize).toBe("auto 660px")
+      expect(received.length).toBe(1)
+      expect(received[0]).toBeGreaterThan(0)
+      expect(initialEst).toBe(500)
+
+      // Resizing a section strictly BELOW the reading line must not dispatch a scroll compensation delta.
+      const lower = sections[sections.length - 1]
+      lower.getBoundingClientRect = () => ({ top: 600, bottom: 1100, left: 0, right: 800, width: 800, height: 500, x: 0, y: 600, toJSON() {} })
+      notifyRO(
+        [{ target: lower, borderBoxSize: [{ blockSize: 400 }], contentRect: { height: 400 } } as unknown as ResizeObserverEntry],
+        {} as ResizeObserver,
+      )
+      notifyRO(
+        [{ target: lower, borderBoxSize: [{ blockSize: 550 }], contentRect: { height: 550 } } as unknown as ResizeObserverEntry],
+        {} as ResizeObserver,
+      )
+      expect(received.length).toBe(1)
+
+      release!()
+      viewport.remove()
+    } finally {
+      globalThis.IntersectionObserver = origIO
+      globalThis.ResizeObserver = origRO
+    }
   })
 })

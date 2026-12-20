@@ -480,7 +480,8 @@ export function isMathAutoVisibilitySkipped(wrapper: HTMLElement): boolean {
   if (wrapper.parentElement?.dataset.markdownMathVisibility === "auto" && !wrapper.hasAttribute("data-math-nearby")) {
     return true
   }
-  if (wrapper.closest('[data-slot="markdown-section"]') && !wrapper.hasAttribute("data-math-nearby")) {
+  const section = wrapper.closest('[data-slot="markdown-section"]')
+  if (section && !section.hasAttribute("data-section-nearby") && !wrapper.hasAttribute("data-math-nearby")) {
     return true
   }
   if (wrapper.style.contentVisibility === "auto") return true
@@ -1082,17 +1083,25 @@ export function observeNearbyMath(
 
 export const MARKDOWN_SECTION_MIN_HTML = 64 * 1024
 export const MARKDOWN_SECTION_MIN_BLOCKS = 40
+export const MARKDOWN_SECTION_RESIZE_EVENT = "opencode:markdown-section-resize"
 const MARKDOWN_SECTION_TARGET_BLOCKS = 16
 const MARKDOWN_SECTION_MIN_GROUP_BLOCKS = 4
 const MARKDOWN_SECTION_HEADING_SPLIT_BLOCKS = 8
 const MARKDOWN_SECTION_TARGET_NODES = 700
+const MARKDOWN_SECTION_NEARBY_MARGIN = "1200px 0px"
+const MARKDOWN_SECTION_READING_LINE = 0.5
 
 function estimateMarkdownBlockHeight(node: ChildNode): number {
   if (!(node instanceof HTMLElement)) return 0
   const tag = node.tagName
   if (tag === "H1" || tag === "H2" || tag === "H3" || tag === "H4" || tag === "H5" || tag === "H6") return 64
   if (tag === "HR") return 80
-  if (node.getAttribute("data-component") === "markdown-math") return 84
+  if (node.getAttribute("data-component") === "markdown-math") {
+    const rows = node.getElementsByClassName("mtr").length
+    const hasFrac = node.getElementsByClassName("mfrac").length > 0
+    if (rows > 1) return Math.min(480, Math.max(96, rows * 52 + (hasFrac ? 28 : 0)))
+    return hasFrac ? 128 : 88
+  }
   if (tag === "PRE" || node.getAttribute("data-component") === "markdown-code") return 200
   if (tag === "TABLE") {
     const rows = node.getElementsByTagName("tr").length || 4
@@ -1104,6 +1113,130 @@ function estimateMarkdownBlockHeight(node: ChildNode): number {
   }
   const textLen = node.textContent?.length ?? 60
   return Math.max(40, Math.ceil(textLen / 55) * 28 + 16)
+}
+
+function parseIntrinsicBlockSize(section: HTMLElement): number | undefined {
+  const match = /([0-9]+(?:\.[0-9]+)?)px/.exec(section.style.containIntrinsicBlockSize)
+  if (!match) return undefined
+  const value = Number(match[1])
+  return Number.isFinite(value) && value > 0 ? value : undefined
+}
+
+function sectionHeightFromEntry(entry: ResizeObserverEntry): number | undefined {
+  const box = entry.borderBoxSize
+  const blockSize = Array.isArray(box) ? box[0]?.blockSize : (box as { blockSize?: number } | undefined)?.blockSize
+  if (typeof blockSize === "number" && blockSize > 0) return blockSize
+  const contentHeight = entry.contentRect?.height
+  return typeof contentHeight === "number" && contentHeight > 0 ? contentHeight : undefined
+}
+
+/**
+ * Keep sections near the viewport eagerly rendered (`data-section-nearby` ->
+ * `contain: layout style paint` instead of `content-visibility: auto`) so fast
+ * trackpad scrolls never paint a blank frame above the footer meta row, and
+ * compensate `scrollTop` synchronously inside the ResizeObserver pass when a
+ * section above the reading line resolves from its intrinsic estimate to its
+ * actual laid-out height.
+ */
+export function observeMarkdownSections(
+  root: HTMLElement,
+  viewport: HTMLElement | undefined,
+  active: () => boolean,
+  onNearbyMath?: (elements: HTMLElement[]) => void,
+) {
+  if (typeof IntersectionObserver === "undefined" || typeof ResizeObserver === "undefined") return undefined
+  const sections = Array.from(root.querySelectorAll<HTMLElement>(':scope > [data-slot="markdown-section"]'))
+  if (!sections.length) return undefined
+
+  // Seed boundary sections as nearby immediately so scrolling up into the tail
+  // (above the meta footer) or down into the head never paints a blank frame
+  // waiting for Chromium's content-visibility:auto proximity pass.
+  sections[0]?.toggleAttribute("data-section-nearby", true)
+  sections[sections.length - 1]?.toggleAttribute("data-section-nearby", true)
+
+  const scrollRoot = () => viewport ?? view(root)
+  const knownHeight = new Map<HTMLElement, number>()
+  for (const section of sections) {
+    // Only pre-seed offscreen (auto-contained) sections with their intrinsic
+    // estimate; eagerly nearby boundary sections record their real height on
+    // their initial ResizeObserver delivery without producing a fake delta.
+    if (!section.hasAttribute("data-section-nearby")) {
+      const est = parseIntrinsicBlockSize(section)
+      if (est !== undefined) knownHeight.set(section, est)
+    }
+  }
+
+  const near = new IntersectionObserver(
+    (entries) => {
+      if (!active()) return
+      const enteredMath: HTMLElement[] = []
+      for (const entry of entries) {
+        const section = entry.target
+        if (!(section instanceof HTMLElement)) continue
+        const wasNearby = section.hasAttribute("data-section-nearby")
+        section.toggleAttribute("data-section-nearby", entry.isIntersecting)
+        if (entry.isIntersecting && !wasNearby && onNearbyMath) {
+          for (const wrapper of section.querySelectorAll<HTMLElement>('[data-component="markdown-math"]')) {
+            enteredMath.push(wrapper)
+          }
+        }
+      }
+      if (enteredMath.length) onNearbyMath?.(enteredMath)
+    },
+    { root: scrollRoot(), rootMargin: MARKDOWN_SECTION_NEARBY_MARGIN },
+  )
+  for (const section of sections) near.observe(section)
+
+  const resize = new ResizeObserver((entries) => {
+    if (!active() || !root.isConnected) return
+    const scroller = scrollRoot()
+    let viewRect: DOMRect | undefined
+    let readingLine = 0
+    let aboveDelta = 0
+    for (const entry of entries) {
+      const section = entry.target
+      if (!(section instanceof HTMLElement)) continue
+      const next = sectionHeightFromEntry(entry)
+      if (next === undefined) continue
+      const prev = knownHeight.get(section)
+      knownHeight.set(section, next)
+      if (section.hasAttribute("data-section-nearby") || (prev !== undefined && Math.abs(next - prev) >= 0.5)) {
+        const rounded = Math.round(next)
+        const target = `auto ${rounded}px`
+        if (section.style.containIntrinsicBlockSize !== target) {
+          section.style.containIntrinsicBlockSize = target
+        }
+      }
+      if (prev === undefined) continue
+      const delta = next - prev
+      if (Math.abs(delta) < 0.5) continue
+      if (!scroller) continue
+      if (!viewRect) {
+        viewRect = scroller.getBoundingClientRect()
+        readingLine = viewRect.top + viewRect.height * MARKDOWN_SECTION_READING_LINE
+      }
+      const secRect = section.getBoundingClientRect()
+      if (secRect.bottom - delta <= readingLine + 1) {
+        aboveDelta += delta
+      }
+    }
+    if (Math.abs(aboveDelta) < 0.5) return
+    const event = new CustomEvent<{ delta: number }>(MARKDOWN_SECTION_RESIZE_EVENT, {
+      bubbles: true,
+      cancelable: true,
+      detail: { delta: aboveDelta },
+    })
+    root.dispatchEvent(event)
+    if (!event.defaultPrevented && scroller && getComputedStyle(scroller).overflowAnchor === "none") {
+      scroller.scrollTop = Math.max(0, scroller.scrollTop + aboveDelta)
+    }
+  })
+  for (const section of sections) resize.observe(section, { box: "border-box" })
+
+  return () => {
+    near.disconnect()
+    resize.disconnect()
+  }
 }
 
 /**
@@ -1563,6 +1696,7 @@ export function Markdown(
   let cancelCopySetup: (() => void) | undefined
   let copyCleanup: (() => void) | undefined
   let mathVisibilityCleanup: (() => void) | undefined
+  let sectionVisibilityCleanup: (() => void) | undefined
   let nearbyMathFrame: number | undefined
   const pendingNearbyMath = new Set<HTMLElement>()
   let measuredNearbyMath = new WeakSet<HTMLElement>()
@@ -1595,7 +1729,11 @@ export function Markdown(
         pendingNearbyMath.clear()
         return
       }
-      const batch = Array.from(pendingNearbyMath).filter((el) => el.isConnected && el.hasAttribute("data-math-nearby"))
+      const batch = Array.from(pendingNearbyMath).filter(
+        (el) =>
+          el.isConnected &&
+          (el.hasAttribute("data-math-nearby") || !!el.closest('[data-slot="markdown-section"][data-section-nearby]')),
+      )
       pendingNearbyMath.clear()
       if (!batch.length) return
       for (const el of batch) measuredNearbyMath.add(el)
@@ -1622,6 +1760,7 @@ export function Markdown(
     live = false
     cancelNearbyMathMeasure()
     mathVisibilityCleanup?.()
+    sectionVisibilityCleanup?.()
     if (info.streaming) {
       console.debug(`[markdown] cleanup key=${info.key || "none"} text=${String(info.text)}`)
     }
@@ -1764,17 +1903,20 @@ export function Markdown(
       cancelNearbyMathMeasure()
       mathVisibilityCleanup?.()
       mathVisibilityCleanup = undefined
+      sectionVisibilityCleanup?.()
+      sectionVisibilityCleanup = undefined
     }
     const updateMathVisibility = () => {
-      if (
-        !content ||
-        isStreaming ||
-        local.plain ||
-        html.loading ||
-        rendered?.fallback ||
-        stage() !== "full" ||
-        container.dataset.markdownSectioned === "true"
-      ) {
+      if (!content || isStreaming || local.plain || html.loading || rendered?.fallback || stage() !== "full") {
+        return
+      }
+      if (container.dataset.markdownSectioned === "true") {
+        sectionVisibilityCleanup ??= observeMarkdownSections(
+          container,
+          local.viewport,
+          active,
+          scheduleNearbyMathEnhancement,
+        )
         return
       }
       mathVisibilityCleanup ??= observeMarkdownMathVisibility(

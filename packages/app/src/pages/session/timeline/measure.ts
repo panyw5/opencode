@@ -365,6 +365,7 @@ export function timelineRowContentVisibility(input: {
   lastIndex: number
   visibleStartIndex?: number
   visibleEndIndex?: number
+  margin?: number
 }) {
   if (input.index === input.activeIndex || input.index === input.lastIndex) return "visible"
   if (
@@ -374,7 +375,10 @@ export function timelineRowContentVisibility(input: {
     input.visibleEndIndex < input.visibleStartIndex
   )
     return "auto"
-  return input.index >= input.visibleStartIndex && input.index <= input.visibleEndIndex ? "visible" : "auto"
+  const margin = Math.max(0, input.margin ?? 0)
+  return input.index >= input.visibleStartIndex - margin && input.index <= input.visibleEndIndex + margin
+    ? "visible"
+    : "auto"
 }
 
 /** Retained for page callers that still use distance-gated bottom easing. */

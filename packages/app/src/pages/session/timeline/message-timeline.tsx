@@ -1899,6 +1899,7 @@ export function MessageTimeline(props: {
 
     let observer: ResizeObserver | undefined
     let rows: ResizeObserver | undefined
+    let handleSectionResize: ((event: Event) => void) | undefined
     if (typeof ResizeObserver !== "undefined") {
       observer = new ResizeObserver((entries) => {
         if (!isCurrent()) return
@@ -1915,6 +1916,39 @@ export function MessageTimeline(props: {
         updateViewportSize(width, height)
       })
       observer.observe(root, { box: "border-box" })
+      handleSectionResize = (event: Event) => {
+        if (!isCurrent()) return
+        const custom = event as CustomEvent<{ delta?: number }>
+        const delta = custom.detail?.delta
+        event.preventDefault()
+        if (typeof delta !== "number" || !Number.isFinite(delta) || Math.abs(delta) < 0.5) return
+        if (activeNavigation() || props.navigationState().following) return
+        const target = event.target instanceof HTMLElement ? event.target : undefined
+        const rowEl = target?.closest<HTMLElement>("[data-timeline-key]")
+        const rowKey = rowEl?.dataset.timelineKey
+        if (!rowKey || !rowEl) return
+        const coversReadingLine = readingAnchor
+          ? readingAnchor.key === rowKey
+          : (() => {
+              const vr = root.getBoundingClientRect()
+              const rr = rowEl.getBoundingClientRect()
+              const line = vr.top + vr.height * READING_LINE_RATIO
+              return rr.top <= line && rr.bottom >= line
+            })()
+        if (!coversReadingLine) return
+        const applied = scrollRuntime.apply(root, root.scrollTop + delta, "layout", currentNavigationToken())
+        if (Math.abs(applied) >= 0.5) {
+          if (viewportAnchor) viewportAnchor = { ...viewportAnchor, offset: viewportAnchor.offset - applied }
+          if (readingAnchor) readingAnchor = { ...readingAnchor, offset: readingAnchor.offset - applied }
+        }
+        if (lagging()) {
+          timelineLag(
+            "section-anchor",
+            `key=${rowKey} delta=${Math.round(delta)} applied=${Math.round(applied)} top=${Math.round(root.scrollTop)}`,
+          )
+        }
+      }
+      root.addEventListener("opencode:markdown-section-resize", handleSectionResize)
       rows = rowObserver = new ResizeObserver((entries) => {
         if (!isCurrent()) return
         for (const entry of entries) {
@@ -1958,6 +1992,7 @@ export function MessageTimeline(props: {
       release()
       console.debug(`[timeline] viewport-release sid=${id}`)
       observer?.disconnect()
+      if (handleSectionResize) root.removeEventListener("opencode:markdown-section-resize", handleSectionResize)
       rows?.disconnect()
       rowObserver = undefined
       if (frame !== undefined) cancelAnimationFrame(frame)
@@ -2626,6 +2661,7 @@ export function MessageTimeline(props: {
         lastIndex: timelineRows().length - 1,
         visibleStartIndex: visibleRange.start,
         visibleEndIndex: visibleRange.end,
+        margin: 2,
       })
     })
     // Visibility and streaming state are separate concerns. The last row stays
