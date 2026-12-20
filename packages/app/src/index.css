@@ -1037,7 +1037,7 @@
     background-color: var(--background-stronger) !important;
   }
 
-  [data-component="prompt-input"] + [data-slot="prompt-placeholder"] {
+  [data-slot="prompt-placeholder"] {
     color: var(--text-weaker);
   }
 

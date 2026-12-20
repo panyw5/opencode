@@ -17,7 +17,7 @@
   --prompt-control-size: 44px;
   border: 1px solid var(--border-weak-base);
   border-radius: 20px;
-  background: var(--background-base);
+  background: var(--input-base);
   box-shadow: 0 3px 16px rgb(0 0 0 / 0.05);
 
   &[data-narrow="true"] {
@@ -32,6 +32,7 @@
   }
 
   [data-slot="prompt-editor-scroll"] {
+    min-height: 40px;
     max-height: min(160px, calc(var(--app-viewport-height, 100dvh) * 0.26));
   }
 
