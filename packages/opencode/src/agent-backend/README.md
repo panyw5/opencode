@@ -34,7 +34,7 @@ the other advisors use their existing CLI JSON runners. Existing
     "claude": {
       "type": "acp",
       "command": ["/absolute/path/to/your-acp-adapter"],
-      "permission": "deny"
+      "permission": "ask"
     },
     "codex": { "type": "cli-json" },
     "pi": { "type": "native-rpc" }
@@ -46,7 +46,7 @@ the other advisors use their existing CLI JSON runners. Existing
 through the configuration panel or supply an existing executable's arguments.
 Opening settings or loading project configuration never installs packages.
 Optional ACP fields are `env` (environment overrides), `model`, `mode`, and
-`permission` (`deny`, the default, or `ask`). Commands and environment values are
+`permission` (`ask`, the default, or `deny`). Commands and environment values are
 explicit trusted configuration. Desktop CLI binary/config-home settings do not
 rewrite the ACP command; supply adapter-specific environment/configuration there.
 
@@ -124,9 +124,9 @@ pure mode.
   on POSIX (the direct child on Windows), escalating after a grace period.
 - No automatic retry or cross-backend fallback: a failed request may already
   have performed operations. Change configuration explicitly before retrying.
-- `permission: deny` refuses ACP permission requests. `ask` routes each request
+- `permission: ask` routes each request
   through OpenCode's `external_agent_tool` permission rules and only grants
-  `allow_once`. Configure that permission as `ask` for interactive approval.
+  `allow_once`. `permission: deny` refuses ACP permission requests.
 - Consult calls default to `read-only`, including tools that previously bypassed approvals.
   Explicit `workspace-write` requires `external_consult_write` for the advisor and each root.
   Existing wildcard grants do not authorize these writes. Follow-ups retain the original mode.

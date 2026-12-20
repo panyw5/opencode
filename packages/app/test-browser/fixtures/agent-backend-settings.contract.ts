@@ -75,7 +75,7 @@ const normalized = (acp = backend()): AcpConfig => ({
   env: acp.env ?? {},
   model: acp.model,
   mode: acp.mode,
-  permission: acp.permission ?? "deny",
+  permission: acp.permission ?? "ask",
 })
 
 function deferred<T>() {

@@ -428,7 +428,7 @@ export const layer = Layer.effect(
         client,
         connection,
         consultTools,
-        permissionPolicy: selection.permission ?? "deny",
+        permissionPolicy: selection.permission ?? "ask",
         ruleset: session.permission ? [...session.permission] : [],
         publishing: Promise.resolve(),
         commands: [],

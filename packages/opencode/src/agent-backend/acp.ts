@@ -48,7 +48,7 @@ export function acpBackend(
           yield* askConsult(ctx, advisor, cwd, mode, "prompt", {
             backend: "acp",
             command: config.command,
-            policy: config.permission ?? "deny",
+            policy: config.permission ?? "ask",
           })
           yield* assertExternalDirectoryEffect(ctx, cwd, { kind: "directory" })
           const live = new AcpTranscript()
@@ -81,7 +81,7 @@ export function acpBackend(
             model: client.model ?? input.model ?? acpConfig.model ?? "default",
             timeout_ms: timeout,
             timeout_kind: "idle",
-            permission: config.permission ?? "deny",
+            permission: config.permission ?? "ask",
             permission_mode: mode,
             enforcement: "prompt",
             capabilities: client.capabilities,
@@ -129,7 +129,7 @@ export function acpBackend(
             requestPermission: (request, signal, details) =>
               AcpPermission.handle(request, AbortSignal.any([signal, ctx.abort]), details, {
                 advisor,
-                policy: config.permission ?? "deny",
+                policy: config.permission ?? "ask",
                 consult: { mode, cwd },
                 bridge,
                 ask: ctx.ask,
@@ -175,7 +175,7 @@ export function acpBackend(
                 ? ` Transcript recorded ${live.transcript.length} event(s) but no agent message.`
                 : ""
             const denied = deniedPermissions
-              ? ` ${deniedPermissions} permission request(s) denied by policy "${config.permission ?? "deny"}".`
+              ? ` ${deniedPermissions} permission request(s) denied by policy "${config.permission ?? "ask"}".`
               : ""
             return new Error(`ACP agent ended the turn without a response.${detail}${denied}`)
           }

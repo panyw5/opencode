@@ -47,7 +47,7 @@ function backendSignature(backend: NonNullable<Config["agent_backends"]>[Advisor
     env: Object.fromEntries(Object.entries(backend.env ?? {}).sort(([a], [b]) => a.localeCompare(b))),
     model: backend.model?.trim() || undefined,
     mode: backend.mode?.trim() || undefined,
-    permission: backend.permission ?? "deny",
+    permission: backend.permission ?? "ask",
     tools: backend.tools?.length ? [...backend.tools].sort() : undefined,
   })
 }
@@ -62,7 +62,7 @@ const connectionKey = (config: AcpConfig) =>
     env: Object.fromEntries(Object.entries(config.env ?? {}).sort(([a], [b]) => a.localeCompare(b))),
     model: config.model?.trim() || undefined,
     mode: config.mode?.trim() || undefined,
-    permission: config.permission ?? "deny",
+    permission: config.permission ?? "ask",
   })
 
 export function AgentBackendSettings(props: {
@@ -88,7 +88,7 @@ export function AgentBackendSettings(props: {
     env: "{}",
     model: "",
     mode: "",
-    permission: "deny",
+    permission: "ask",
     tools: ((props.config.agent_backends?.[props.advisor] as AcpConfig | undefined)?.tools ?? []) as string[],
     confirmation: undefined as AgentBackendPrepareResponse | undefined,
     confirmMessage: false,
@@ -317,7 +317,7 @@ export function AgentBackendSettings(props: {
           env: backend?.type === "acp" ? JSON.stringify(backend.env ?? {}) : "{}",
           model: backend?.type === "acp" ? (backend.model ?? "") : "",
           mode: backend?.type === "acp" ? (backend.mode ?? "") : "",
-          permission: backend?.type === "acp" ? (backend.permission ?? "deny") : "deny",
+          permission: backend?.type === "acp" ? (backend.permission ?? "ask") : "deny",
           tools: backend?.type === "acp" ? [...(backend.tools ?? [])] : [],
           busy: "",
           error: "",
