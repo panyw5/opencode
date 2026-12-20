@@ -56,14 +56,14 @@
   position: absolute;
   pointer-events: none;
   border-radius: 3px;
-  background: color-mix(in srgb, var(--text-interactive-base) 16%, transparent);
-  border-bottom: 1.5px solid color-mix(in srgb, var(--text-interactive-base) 72%, transparent);
-  transition: background-color 120ms ease;
+  background: color-mix(in srgb, var(--text-interactive-base) 20%, transparent);
+  border-bottom: 1.5px solid color-mix(in srgb, var(--text-interactive-base) 76%, transparent);
+  opacity: 0;
+  transition: opacity 140ms ease;
 }
 
-.quick-qa-highlight-rect[data-active="true"] {
-  background: color-mix(in srgb, var(--text-interactive-base) 26%, transparent);
-  border-bottom-color: var(--text-interactive-base);
+.quick-qa-highlight-rect[data-hovered="true"] {
+  opacity: 1;
 }
 
 .quick-qa-badge {

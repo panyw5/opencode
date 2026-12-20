@@ -116,6 +116,7 @@ export function SessionQuickQA(props: {
 
   const sessionItems = createMemo(() => quickQA.forSession(props.sessionID))
 
+  const [hoveredID, setHoveredID] = createSignal<string | undefined>()
   const [menu, setMenu] = createSignal<{
     left: number
     top: number
@@ -594,6 +595,7 @@ export function SessionQuickQA(props: {
                 {(item) => {
                   const entry = () => annotations[item.id]
                   const isActive = () => popover.open && popover.itemID === item.id
+                  const isHovered = () => hoveredID() === item.id
                   const qaCount = () => Math.max(1, item.turns.filter((t) => t.role === "user").length)
                   return (
                     <Show when={entry()}>
@@ -604,7 +606,7 @@ export function SessionQuickQA(props: {
                               <div
                                 class="quick-qa-highlight-rect"
                                 data-quick-qa-id={item.id}
-                                data-active={isActive() ? "true" : undefined}
+                                data-hovered={isHovered() ? "true" : undefined}
                                 style={{
                                   left: `${rect.left}px`,
                                   top: `${rect.top}px`,
@@ -625,6 +627,10 @@ export function SessionQuickQA(props: {
                               left: `${layout().badge.left}px`,
                               top: `${layout().badge.top}px`,
                             }}
+                            onPointerEnter={() => setHoveredID(item.id)}
+                            onPointerLeave={() => setHoveredID((prev) => (prev === item.id ? undefined : prev))}
+                            onFocus={() => setHoveredID(item.id)}
+                            onBlur={() => setHoveredID((prev) => (prev === item.id ? undefined : prev))}
                             onPointerDown={(event) => {
                               event.stopPropagation()
                               event.preventDefault()
