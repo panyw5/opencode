@@ -154,16 +154,39 @@
 }
 
 .quick-qa-quote {
+  flex-shrink: 0;
   margin: 10px 12px 0;
-  padding: 8px 10px;
-  max-height: 112px;
+  padding: 8px 11px;
+  max-height: 148px;
   overflow: auto;
+  overscroll-behavior: contain;
   border-left: 2.5px solid var(--text-interactive-base);
   border-radius: 0 8px 8px 0;
   background: color-mix(in srgb, var(--text-interactive-base) 7%, var(--surface-base));
-  font-size: 12px;
-  line-height: 1.45;
+  font-size: 13px;
+  line-height: 1.5;
   color: var(--text-base);
+
+  & > :first-child,
+  & [data-component="markdown"] > :first-child {
+    margin-top: 0;
+  }
+
+  & > :last-child,
+  & [data-component="markdown"] > :last-child {
+    margin-bottom: 0;
+  }
+
+  & h1,
+  & h2,
+  & h3,
+  & h4,
+  & h5,
+  & h6 {
+    font-size: 13px;
+    line-height: 1.45;
+    margin: 0;
+  }
 }
 
 .quick-qa-turns {
