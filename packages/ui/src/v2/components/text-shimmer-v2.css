@@ -30,8 +30,8 @@
 
 [data-component="text-shimmer-v2"] [data-slot="text-shimmer-v2-char"] {
   display: inline-grid;
-  overflow: hidden;
-  contain: layout paint;
+  overflow: clip;
+  contain: paint;
   white-space: pre;
   font: inherit;
   letter-spacing: inherit;
