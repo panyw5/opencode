@@ -208,6 +208,7 @@ function logVariant(kind: string, fields: Record<string, string | number | boole
 const ModelVariantRow: Component<{
   rowKey: string
   open: boolean
+  variant?: string
   children: JSX.Element
   onEnter: (row: HTMLElement) => void
   onLeave: () => void
@@ -229,6 +230,28 @@ const ModelVariantRow: Component<{
       onMouseLeave={() => props.onLeave()}
     >
       {props.children}
+      <span
+        data-slot="model-variant-status"
+        style={{
+          position: "absolute",
+          right: "30px",
+          top: "50%",
+          transform: "translateY(-50%)",
+          "max-width": "96px",
+          overflow: "hidden",
+          "text-overflow": "ellipsis",
+          "white-space": "nowrap",
+          "pointer-events": "none",
+          "font-family": "var(--font-family-sans)",
+          "font-size": "var(--font-size-x-small, 11px)",
+          "font-weight": "var(--font-weight-medium)",
+          "letter-spacing": "var(--letter-spacing-normal)",
+          color: "var(--text-weak)",
+          "text-transform": "capitalize",
+        }}
+      >
+        {props.variant}
+      </span>
       <span
         aria-hidden="true"
         data-slot="model-variant-chevron"
@@ -571,6 +594,7 @@ const ModelList: Component<{
               <ModelVariantRow
                 rowKey={key}
                 open={menu.key === key}
+                variant={isActive(item) ? model.variant.current() : undefined}
                 onMount={(row) => rows.set(key, row)}
                 onUnmount={(row) => {
                   if (rows.get(key) === row) rows.delete(key)
