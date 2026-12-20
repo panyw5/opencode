@@ -208,6 +208,8 @@ function logVariant(kind: string, fields: Record<string, string | number | boole
 const ModelVariantRow: Component<{
   rowKey: string
   open: boolean
+  selected: boolean
+  hasVariant: boolean
   variant?: string
   children: JSX.Element
   onEnter: (row: HTMLElement) => void
@@ -223,7 +225,9 @@ const ModelVariantRow: Component<{
       ref={row}
       data-model-variant-row={props.rowKey}
       data-variant-open={props.open ? "" : undefined}
-      class="relative w-full [&>[data-slot=list-item]]:pr-[34px] [&>[data-slot=list-item]]:pl-[28px] [&>[data-slot=list-item]>[data-slot=list-item-selected-icon]]:hidden"
+      class={`relative w-full [&>[data-slot=list-item]]:pl-[34px] [&>[data-slot=list-item]>[data-slot=list-item-selected-icon]]:hidden ${
+        props.hasVariant ? "[&>[data-slot=list-item]]:pr-[34px]" : "[&>[data-slot=list-item]]:pr-[10px]"
+      }`}
       onPointerEnter={() => props.onEnter(row)}
       onPointerLeave={() => props.onLeave()}
       onMouseEnter={() => props.onEnter(row)}
@@ -243,11 +247,12 @@ const ModelVariantRow: Component<{
           color: "var(--icon-strong-base)",
         }}
       >
-        <Show when={props.open}>
+        <Show when={props.selected}>
           <Icon name="circle-check" size="small" />
         </Show>
       </span>
-      <span
+      <Show when={props.hasVariant}>
+        <span
         data-slot="model-variant-status"
         style={{
           position: "absolute",
@@ -267,11 +272,13 @@ const ModelVariantRow: Component<{
           "text-transform": "capitalize",
         }}
       >
-        {props.variant}
-      </span>
-      <span
-        aria-hidden="true"
-        data-slot="model-variant-chevron"
+          {props.variant}
+        </span>
+      </Show>
+      <Show when={props.hasVariant}>
+        <span
+          aria-hidden="true"
+          data-slot="model-variant-chevron"
         style={{
           position: "absolute",
           right: "10px",
@@ -282,8 +289,9 @@ const ModelVariantRow: Component<{
           color: "var(--icon-base)",
         }}
       >
-        <Icon name="chevron-right" size="small" />
-      </span>
+          <Icon name="chevron-right" size="small" />
+        </span>
+      </Show>
     </div>
   )
 }
@@ -605,36 +613,41 @@ const ModelList: Component<{
         }}
         onKeyEvent={handleKey}
         itemWrapper={(item, node) => {
-          if (variantsOn() && variantKeys(item).length > 0) {
-            const key = modelKey(item)
-            return (
-              <ModelVariantRow
-                rowKey={key}
-                open={menu.key === key}
-                variant={isActive(item) ? model.variant.current() : undefined}
-                onMount={(row) => rows.set(key, row)}
-                onUnmount={(row) => {
-                  if (rows.get(key) === row) rows.delete(key)
-                  if (menu.anchor === row) hideVariants("row-unmounted")
-                }}
-                onEnter={(row) => enterRow(item, row)}
-                onLeave={leaveRow}
-              >
-                {node}
-              </ModelVariantRow>
-            )
-          }
-          if (props.tooltip === false) return node
-          return runWithOwner(owner, () => (
-            <Tooltip
-              class="w-full"
-              placement="right-start"
-              gutter={12}
-              value={<ModelTooltip model={item} latest={item.latest} free={isFree(item.provider.id, item.cost)} />}
+          const key = modelKey(item)
+          const content =
+            props.tooltip === false
+              ? node
+              : runWithOwner(owner, () => (
+                  <Tooltip
+                    class="w-full"
+                    placement="right-start"
+                    gutter={12}
+                    value={<ModelTooltip model={item} latest={item.latest} free={isFree(item.provider.id, item.cost)} />}
+                  >
+                    {node}
+                  </Tooltip>
+                ))
+          const hasVariant = variantsOn() && variantKeys(item).length > 0
+          return (
+            <ModelVariantRow
+              rowKey={key}
+              open={menu.key === key}
+              selected={isActive(item)}
+              hasVariant={hasVariant}
+              variant={hasVariant && isActive(item) ? model.variant.current() : undefined}
+              onMount={(row) => rows.set(key, row)}
+              onUnmount={(row) => {
+                if (rows.get(key) === row) rows.delete(key)
+                if (menu.anchor === row) hideVariants("row-unmounted")
+              }}
+              onEnter={(row) => {
+                if (hasVariant) enterRow(item, row)
+              }}
+              onLeave={hasVariant ? leaveRow : () => undefined}
             >
-              {node}
-            </Tooltip>
-          ))
+              {content}
+            </ModelVariantRow>
+          )
         }}
         onSelect={(x) => {
           logModelOpen("select", { provider: x?.provider.id, model: x?.id })
