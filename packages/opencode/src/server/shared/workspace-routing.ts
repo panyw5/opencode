@@ -23,7 +23,11 @@ export function isSessionTransferRoute(method: string, path: string) {
 }
 
 export function getWorkspaceRouteSessionID(url: URL) {
-  if (["/session/status", "/session/graph"].includes(url.pathname) || url.pathname.startsWith("/session/fork/"))
+  if (
+    ["/session/status", "/session/graph", "/session/quick-qa"].includes(url.pathname) ||
+    url.pathname.startsWith("/session/fork/") ||
+    url.pathname.startsWith("/session/quick-qa/")
+  )
     return null
   // These metadata/preview endpoints authorize against the caller's explicit
   // directory; resolving context from the requested source would widen scope.

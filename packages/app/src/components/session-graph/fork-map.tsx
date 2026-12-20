@@ -180,6 +180,10 @@ export function ForkMap(props: {
     const branches = data.error ? [] : data.loading ? initial : (data() ?? [])
     return forkTree(branches, props.sessionID, props.activeId)
   })
+  createRenderEffect(() => {
+    const ids = Array.from(new Set(tree().nodes.map((b) => b.branch.node.id)))
+    if (ids.length) quickQA.ensureLoaded(ids)
+  })
   const [composer, setComposer] = createStore({
     bubble: undefined as Bubble | undefined,
     left: 0,

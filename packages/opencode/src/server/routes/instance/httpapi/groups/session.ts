@@ -15,6 +15,7 @@ import { SessionTransfer } from "@/session/transfer"
 import { ExternalSessionState } from "@/session/external-schema"
 import { ChannelOptions, ChannelUpdateInput } from "@/session/channel-schema"
 import { SessionSummary } from "@/session/summary"
+import { SessionQuickQA } from "@/session/quick-qa"
 import { Todo } from "@/session/todo"
 import { MessageID, PartID, SessionID } from "@/session/schema"
 import { Snapshot } from "@/snapshot"
@@ -270,9 +271,16 @@ export const StopAfterStepPayload = Schema.Struct({
   messageID: Schema.optional(Schema.String),
 })
 
+export const QuickQAListQuery = Schema.Struct({
+  ...WorkspaceRoutingQueryFields,
+  sessionIDs: Schema.String,
+})
+
 export const SessionPaths = {
   list: root,
   status: `${root}/status`,
+  quickQAList: `${root}/quick-qa`,
+  quickQAItem: `${root}/quick-qa/:qaID`,
   get: `${root}/:sessionID`,
   children: `${root}/:sessionID/children`,
   mathWorkers: `${root}/:sessionID/math-workers`,
@@ -333,6 +341,42 @@ export const SessionApi = HttpApi.make("session")
             summary: "Query session relationship graph",
             description:
               "Metadata-only scoped graph. Comma-separated relationTypes: fork,subagent,consultation. Defaults depth=2/limit=100; maxima 32/1000. Ancestor paths take priority. A stale cursor requires reconciliation from page one.",
+          }),
+        ),
+        HttpApiEndpoint.get("quickQAList", SessionPaths.quickQAList, {
+          query: QuickQAListQuery,
+          success: described(Schema.Array(SessionQuickQA.Item), "Quick Q&A items for the requested sessions"),
+          error: [HttpApiError.BadRequest],
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "session.quickQAList",
+            summary: "List quick Q&A annotations",
+            description: "Query persisted inline quick Q&A annotations for one or more comma-separated session IDs.",
+          }),
+        ),
+        HttpApiEndpoint.put("quickQAUpsert", SessionPaths.quickQAItem, {
+          params: { qaID: Schema.String },
+          query: WorkspaceRoutingQuery,
+          payload: SessionQuickQA.Item,
+          success: described(SessionQuickQA.Item, "Persisted quick Q&A item"),
+          error: [HttpApiError.BadRequest],
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "session.quickQAUpsert",
+            summary: "Upsert quick Q&A annotation",
+            description: "Create or update an inline quick Q&A annotation in SQLite.",
+          }),
+        ),
+        HttpApiEndpoint.delete("quickQARemove", SessionPaths.quickQAItem, {
+          params: { qaID: Schema.String },
+          query: WorkspaceRoutingQuery,
+          success: described(Schema.Boolean, "Whether the quick Q&A annotation was deleted"),
+          error: [HttpApiError.BadRequest],
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "session.quickQARemove",
+            summary: "Delete quick Q&A annotation",
+            description: "Delete an inline quick Q&A annotation from SQLite.",
           }),
         ),
         HttpApiEndpoint.get("forkCapabilities", "/session/:sessionID/fork-capabilities", {

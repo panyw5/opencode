@@ -38,6 +38,7 @@ export type QuickQAItem = {
 
 export type QuickQAState = {
   items: QuickQAItem[]
+  deleted?: Record<string, number>
 }
 
 const MAX_EXCERPT_CHARS = 4000
@@ -176,7 +177,59 @@ export function migrateQuickQAState(raw: unknown): QuickQAState {
       updatedAt: typeof candidate.updatedAt === "number" ? candidate.updatedAt : Date.now(),
     })
   }
-  return { items: valid }
+  const rawDeleted = (raw as { deleted?: unknown }).deleted
+  const deleted: Record<string, number> = {}
+  if (rawDeleted && typeof rawDeleted === "object" && !Array.isArray(rawDeleted)) {
+    for (const [id, ts] of Object.entries(rawDeleted as Record<string, unknown>)) {
+      if (typeof ts === "number" && Number.isFinite(ts)) deleted[id] = ts
+    }
+  }
+  return { items: valid, ...(Object.keys(deleted).length ? { deleted } : {}) }
+}
+
+const TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000
+
+export function mergeQuickQAStates(local: QuickQAState, remote: QuickQAState, now = Date.now()): QuickQAState {
+  const byId = new Map<string, QuickQAItem>()
+  const consider = (item: QuickQAItem) => {
+    const prev = byId.get(item.id)
+    if (!prev) {
+      byId.set(item.id, item)
+      return
+    }
+    if (
+      item.updatedAt > prev.updatedAt ||
+      (item.updatedAt === prev.updatedAt && item.turns.length > prev.turns.length)
+    ) {
+      byId.set(item.id, item)
+    }
+  }
+  for (const item of remote.items) consider(item)
+  for (const item of local.items) consider(item)
+
+  const deleted: Record<string, number> = {}
+  const recordDeleted = (source?: Record<string, number>) => {
+    if (!source) return
+    for (const [id, ts] of Object.entries(source)) {
+      if (typeof ts !== "number" || !Number.isFinite(ts)) continue
+      if (now - ts > TOMBSTONE_TTL_MS) continue
+      deleted[id] = Math.max(deleted[id] ?? 0, ts)
+    }
+  }
+  recordDeleted(remote.deleted)
+  recordDeleted(local.deleted)
+
+  const items: QuickQAItem[] = []
+  for (const item of byId.values()) {
+    const delTs = deleted[item.id] ?? 0
+    if (delTs >= item.updatedAt) continue
+    items.push(item)
+  }
+  items.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+  return {
+    items,
+    ...(Object.keys(deleted).length ? { deleted } : {}),
+  }
 }
 
 type TextRun = {

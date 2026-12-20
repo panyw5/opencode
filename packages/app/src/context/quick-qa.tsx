@@ -1,5 +1,5 @@
-import { batch, createEffect, createMemo, createSignal } from "solid-js"
-import { createStore } from "solid-js/store"
+import { batch, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import { createStore, reconcile, unwrap } from "solid-js/store"
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import { working } from "@opencode-ai/ui/session-activity"
 import type { ProviderListResponse, Session } from "@opencode-ai/sdk/v2/client"
@@ -11,9 +11,11 @@ import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
 import type { State } from "@/context/global-sync/types"
 import { usePlatform } from "@/context/platform"
+import { useServer } from "@/context/server"
 import { useSettings } from "@/context/settings"
 import { Identifier } from "@/utils/id"
 import { Persist, persisted } from "@/utils/persist"
+import { authTokenFromCredentials } from "@/utils/server"
 import {
   buildQuickQAPrompt,
   matchQuickQAForBubble,
@@ -64,6 +66,53 @@ function pickAgent(store: State | undefined, preferred?: string) {
   return nonSubagent[0]?.name ?? store.agent[0]?.name ?? "build"
 }
 
+function stripExcerpt(item: QuickQAItem): QuickQAItem {
+  return {
+    id: item.id,
+    anchor: {
+      sessionID: item.anchor.sessionID,
+      directory: item.anchor.directory,
+      turnID: item.anchor.turnID,
+      role: item.anchor.role,
+      ...(item.anchor.messageID ? { messageID: item.anchor.messageID } : {}),
+      selectedMarkdown: item.anchor.selectedMarkdown,
+      selectedText: item.anchor.selectedText,
+      prefix: item.anchor.prefix,
+      suffix: item.anchor.suffix,
+      messageExcerpt: "",
+    },
+    ...(item.qaSessionID ? { qaSessionID: item.qaSessionID } : {}),
+    ...(item.qaDirectory ? { qaDirectory: item.qaDirectory } : {}),
+    ...(item.qaChannel ? { qaChannel: { ...item.qaChannel } } : {}),
+    turns: item.turns.map((t) => ({ ...t })),
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+  }
+}
+
+function toWirePayload(item: QuickQAItem) {
+  return {
+    id: item.id,
+    anchor: {
+      sessionID: item.anchor.sessionID,
+      directory: item.anchor.directory,
+      turnID: item.anchor.turnID,
+      role: item.anchor.role,
+      ...(item.anchor.messageID ? { messageID: item.anchor.messageID } : {}),
+      selectedMarkdown: item.anchor.selectedMarkdown,
+      selectedText: item.anchor.selectedText,
+      prefix: item.anchor.prefix,
+      suffix: item.anchor.suffix,
+    },
+    ...(item.qaSessionID ? { qaSessionID: item.qaSessionID } : {}),
+    ...(item.qaDirectory ? { qaDirectory: item.qaDirectory } : {}),
+    ...(item.qaChannel ? { qaChannel: { ...item.qaChannel } } : {}),
+    turns: item.turns.map((t) => ({ ...t })),
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+  }
+}
+
 export type QuickQAAskInput = {
   anchor: QuickQAAnchor
   question: string
@@ -83,8 +132,10 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
     const globalSDK = useGlobalSDK()
     const globalSync = useGlobalSync()
     const platform = usePlatform()
+    const server = useServer()
     const settings = useSettings()
 
+    // Lightweight local cache + legacy fallback; SQLite on the backend is the source of truth.
     const [saved, setSaved, , ready] = persisted<QuickQAState>(
       { ...Persist.global("quick-qa", ["quick-qa.v1"]), migrate: migrateQuickQAState },
       createStore<QuickQAState>({ items: [] }),
@@ -109,6 +160,201 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
       return platform.os === "windows" ? raw.replace(/\//g, "\\") : raw
     })
 
+    const apiFetch = async (path: string, init?: RequestInit): Promise<Response | undefined> => {
+      const base = globalSDK.url
+      if (!base) return undefined
+      const url = `${base.replace(/\/+$/, "")}${path}`
+      const headers = new Headers(init?.headers)
+      if (init?.body && !headers.has("content-type")) headers.set("content-type", "application/json")
+      const http = server.current?.http
+      if (http?.password) {
+        headers.set("Authorization", `Basic ${authTokenFromCredentials({ username: http.username, password: http.password })}`)
+      }
+      const fn = platform.fetch ?? globalThis.fetch
+      return fn(url, { ...init, headers })
+    }
+
+    // Track which session IDs have been queried so window focus refreshes only active sessions.
+    const trackedSessions = new Set<string>()
+    const inFlightFetches = new Map<string, Promise<void>>()
+    const upsertTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+    const persistItemToBackend = async (item: QuickQAItem) => {
+      const clean = stripExcerpt(item)
+      try {
+        const res = await apiFetch(`/session/quick-qa/${encodeURIComponent(clean.id)}`, {
+          method: "PUT",
+          body: JSON.stringify(toWirePayload(clean)),
+        })
+        if (!res) return
+        if (!res.ok) {
+          console.warn(`[quick-qa] sqlite upsert failed id=${clean.id} status=${res.status}`)
+          return
+        }
+        console.debug(`[quick-qa] sqlite upsert ok id=${clean.id} turns=${clean.turns.length}`)
+      } catch (err) {
+        console.warn(`[quick-qa] sqlite upsert error id=${clean.id} error=${String(err)}`)
+      }
+    }
+
+    const scheduleUpsert = (itemID: string, delayMs = 280) => {
+      const existing = upsertTimers.get(itemID)
+      if (existing) clearTimeout(existing)
+      upsertTimers.set(
+        itemID,
+        setTimeout(() => {
+          upsertTimers.delete(itemID)
+          const item = unwrap(saved.items).find((entry) => entry.id === itemID)
+          if (item) void persistItemToBackend(item)
+        }, delayMs),
+      )
+    }
+
+    const deleteItemFromBackend = async (itemID: string) => {
+      try {
+        const res = await apiFetch(`/session/quick-qa/${encodeURIComponent(itemID)}`, {
+          method: "DELETE",
+        })
+        if (!res) return
+        if (!res.ok) {
+          console.warn(`[quick-qa] sqlite delete failed id=${itemID} status=${res.status}`)
+          return
+        }
+        console.debug(`[quick-qa] sqlite delete ok id=${itemID}`)
+      } catch (err) {
+        console.warn(`[quick-qa] sqlite delete error id=${itemID} error=${String(err)}`)
+      }
+    }
+
+    const fetchSessions = async (sessionIDs: readonly string[], force = false) => {
+      const ids = Array.from(new Set(sessionIDs.map((id) => id.trim()).filter(Boolean)))
+      if (!ids.length) return
+      const key = ids.slice().sort().join(",")
+      if (!force && inFlightFetches.has(key)) return inFlightFetches.get(key)
+      for (const id of ids) trackedSessions.add(id)
+
+      const run = (async () => {
+        try {
+          const res = await apiFetch(`/session/quick-qa?sessionIDs=${encodeURIComponent(key)}`)
+          if (!res || !res.ok) {
+            if (res && res.status !== 404) {
+              console.warn(`[quick-qa] sqlite list failed status=${res.status} sessions=${ids.length}`)
+            }
+            return
+          }
+          const data = (await res.json()) as unknown
+          if (!Array.isArray(data)) return
+          const remoteItems = migrateQuickQAState({ items: data }).items.map(stripExcerpt)
+          const queriedSet = new Set(ids)
+          const remoteById = new Map(remoteItems.map((item) => [item.id, item]))
+
+          // Replace queried sessions' items with SQLite truth (preserving any currently-sending optimistic item).
+          const next: QuickQAItem[] = []
+          const included = new Set<string>()
+          for (const existing of unwrap(saved.items)) {
+            if (!queriedSet.has(existing.anchor.sessionID)) {
+              next.push(stripExcerpt(existing))
+              included.add(existing.id)
+              continue
+            }
+            const remote = remoteById.get(existing.id)
+            if (remote) {
+              next.push(existing.updatedAt > remote.updatedAt ? stripExcerpt(existing) : remote)
+              included.add(existing.id)
+            } else if (runtime.sending[existing.id]) {
+              next.push(stripExcerpt(existing))
+              included.add(existing.id)
+            }
+          }
+          for (const remote of remoteItems) {
+            if (included.has(remote.id)) continue
+            next.push(remote)
+            included.add(remote.id)
+          }
+          next.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+          setSaved("items", reconcile(next, { key: "id" }))
+          console.debug(`[quick-qa] sqlite list synced sessions=${ids.length} remote=${remoteItems.length}`)
+        } catch (err) {
+          console.warn(`[quick-qa] sqlite list error error=${String(err)}`)
+        } finally {
+          inFlightFetches.delete(key)
+        }
+      })()
+
+      inFlightFetches.set(key, run)
+      return run
+    }
+
+    const ensureLoaded = (sessionIDs: readonly string[]) => {
+      void fetchSessions(sessionIDs)
+    }
+
+    // One-time migration of any legacy local or quick-qa.json records into SQLite.
+    let migratedLegacy = false
+    createEffect(() => {
+      if (migratedLegacy || !ready() || !globalSDK.url) return
+      migratedLegacy = true
+      void (async () => {
+        const candidates = new Map<string, QuickQAItem>()
+        for (const item of unwrap(saved.items)) {
+          candidates.set(item.id, stripExcerpt(item))
+        }
+        const root = qaRoot()
+        if (root && platform.platform === "desktop" && platform.readLocalFile) {
+          const legacyFile = joinPath(root, "quick-qa.json")
+          const raw = await platform.readLocalFile(legacyFile).catch(() => null)
+          if (raw) {
+            try {
+              const parsed = migrateQuickQAState(JSON.parse(raw))
+              for (const item of parsed.items) {
+                const prev = candidates.get(item.id)
+                if (!prev || item.updatedAt > prev.updatedAt) {
+                  candidates.set(item.id, stripExcerpt(item))
+                }
+              }
+            } catch {
+              // ignore malformed legacy file
+            }
+          }
+        }
+        if (!candidates.size) return
+        // Strip legacy messageExcerpt from local cache immediately.
+        setSaved("items", reconcile(Array.from(candidates.values()), { key: "id" }))
+        let migratedCount = 0
+        for (const item of candidates.values()) {
+          const res = await apiFetch(`/session/quick-qa/${encodeURIComponent(item.id)}`, {
+            method: "PUT",
+            body: JSON.stringify(toWirePayload(item)),
+          }).catch(() => undefined)
+          if (res?.ok) migratedCount++
+          if (res?.status === 404) return
+        }
+        if (migratedCount > 0) {
+          console.info(`[quick-qa] migrated legacy items to sqlite count=${migratedCount}`)
+        }
+      })()
+    })
+
+    // Refresh currently-tracked sessions when switching back to this window (e.g. installed <-> dev app).
+    createEffect(() => {
+      const onFocus = () => {
+        if (trackedSessions.size > 0) void fetchSessions(Array.from(trackedSessions), true)
+      }
+      const onVisibility = () => {
+        if (document.visibilityState === "visible" && trackedSessions.size > 0) {
+          void fetchSessions(Array.from(trackedSessions), true)
+        }
+      }
+      window.addEventListener("focus", onFocus)
+      document.addEventListener("visibilitychange", onVisibility)
+      onCleanup(() => {
+        window.removeEventListener("focus", onFocus)
+        document.removeEventListener("visibilitychange", onVisibility)
+        for (const t of upsertTimers.values()) clearTimeout(t)
+        upsertTimers.clear()
+      })
+    })
+
     const childStore = createMemo(() => {
       const dir = qaRoot()
       if (!dir) return undefined
@@ -117,7 +363,7 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
 
     const qaData = createMemo(() => childStore()?.[0])
 
-    // Sync live streamed assistant responses from qaData back into persisted turns.
+    // Sync live streamed assistant responses from qaData into state and persist to SQLite.
     createEffect(() => {
       const store = qaData()
       if (!store) return
@@ -141,6 +387,7 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
           if (item.turns[existingIndex].text !== text) {
             setSaved("items", i, "turns", existingIndex, "text", text)
             setSaved("items", i, "updatedAt", Date.now())
+            scheduleUpsert(item.id)
           }
         } else {
           setSaved("items", i, "turns", item.turns.length, {
@@ -150,6 +397,7 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
             createdAt: Date.now(),
           })
           setSaved("items", i, "updatedAt", Date.now())
+          scheduleUpsert(item.id)
         }
       }
     })
@@ -206,17 +454,18 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
       if (!targetID) {
         targetID = crypto.randomUUID()
         isFirstTurn = true
-        const createdItem: QuickQAItem = {
+        const createdItem = stripExcerpt({
           id: targetID,
           anchor: input.anchor,
           turns: [{ id: userTurnID, role: "user", text: question, createdAt: now }],
           createdAt: now,
           updatedAt: now,
-        }
+        })
         setSaved("items", saved.items.length, createdItem)
       }
 
       const itemID = targetID
+      trackedSessions.add(input.anchor.sessionID)
       setRuntime("sending", itemID, true)
       setRuntime("error", itemID, undefined)
       setRuntime("pendingUserMsg", itemID, userTurnID)
@@ -261,6 +510,9 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
             `[quick-qa] session created id=${itemID} qaSession=${qaSessionID} channel=${createChannel ? `${createChannel.kind}:${createChannel.advisor}` : "opencode"}`,
           )
         }
+
+        const latestItem = unwrap(saved.items).find((entry) => entry.id === itemID)
+        if (latestItem) void persistItemToBackend(latestItem)
 
         const store = qaData()
         const connected = new Set(store?.provider.connected ?? [])
@@ -347,10 +599,16 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
     }
 
     const remove = (itemID: string) => {
+      const existing = upsertTimers.get(itemID)
+      if (existing) {
+        clearTimeout(existing)
+        upsertTimers.delete(itemID)
+      }
       const next = saved.items.filter((item) => item.id !== itemID)
       if (next.length === saved.items.length) return
       console.debug(`[quick-qa] remove id=${itemID} remaining=${next.length}`)
       setSaved("items", next)
+      void deleteItemFromBackend(itemID)
     }
 
     const byId = (itemID: string | undefined) => (itemID ? saved.items.find((item) => item.id === itemID) : undefined)
@@ -385,6 +643,7 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
       byId,
       forSession,
       forBubble,
+      ensureLoaded,
       ask,
       stop,
       remove,

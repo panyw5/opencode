@@ -3,6 +3,7 @@ import {
   buildQuickQAPrompt,
   formatQuickQAPreview,
   matchQuickQAForBubble,
+  mergeQuickQAStates,
   migrateQuickQAState,
   quickQASnippet,
   quickQATitle,
@@ -100,5 +101,46 @@ describe("quick-qa-model", () => {
     expect(migrated.items).toHaveLength(1)
     expect(migrated.items[0].id).toBe("qa_ok")
     expect(migrated.items[0].turns).toHaveLength(1)
+  })
+
+  test("mergeQuickQAStates unions items, keeps newer version, and respects deletion tombstones", () => {
+    const now = 1_000_000
+    const aOld: QuickQAItem = {
+      id: "qa_a",
+      anchor: sampleAnchor,
+      turns: [{ id: "m1", role: "user", text: "q1", createdAt: 100 }],
+      createdAt: 100,
+      updatedAt: 100,
+    }
+    const aNew: QuickQAItem = {
+      ...aOld,
+      turns: [
+        { id: "m1", role: "user", text: "q1", createdAt: 100 },
+        { id: "m2", role: "assistant", text: "a1", createdAt: 200 },
+      ],
+      updatedAt: 200,
+    }
+    const bItem: QuickQAItem = {
+      id: "qa_b",
+      anchor: sampleAnchor,
+      turns: [{ id: "m3", role: "user", text: "q2", createdAt: 150 }],
+      createdAt: 150,
+      updatedAt: 150,
+    }
+    const cDeleted: QuickQAItem = {
+      id: "qa_c",
+      anchor: sampleAnchor,
+      turns: [{ id: "m4", role: "user", text: "q3", createdAt: 120 }],
+      createdAt: 120,
+      updatedAt: 120,
+    }
+    const merged = mergeQuickQAStates(
+      { items: [aOld, cDeleted], deleted: {} },
+      { items: [aNew, bItem], deleted: { qa_c: 300 } },
+      now,
+    )
+    expect(merged.items.map((i) => i.id)).toEqual(["qa_a", "qa_b"])
+    expect(merged.items[0].turns).toHaveLength(2)
+    expect(merged.deleted?.qa_c).toBe(300)
   })
 })

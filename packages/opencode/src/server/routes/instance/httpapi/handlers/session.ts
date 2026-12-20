@@ -37,6 +37,7 @@ import { Database, and, eq, inArray } from "@/storage/db"
 import { SessionTable } from "@/session/session.sql"
 import { directorySqlEq } from "@/util/directory-sql"
 import { SessionSummary } from "@/session/summary"
+import { SessionQuickQA } from "@/session/quick-qa"
 import { Todo } from "@/session/todo"
 import {
   discoverMathWorkers,
@@ -1755,5 +1756,14 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       .handle("deleteMessage", deleteMessage)
       .handle("deletePart", deletePart)
       .handle("updatePart", updatePart)
+      .handle("quickQAList", ({ query }) =>
+        Effect.sync(() => SessionQuickQA.list(query.sessionIDs.split(","))),
+      )
+      .handle("quickQAUpsert", ({ params, payload }) =>
+        Effect.sync(() => SessionQuickQA.upsert({ ...payload, id: params.qaID })),
+      )
+      .handle("quickQARemove", ({ params }) =>
+        Effect.sync(() => SessionQuickQA.remove(params.qaID)),
+      )
   }),
 ).pipe(Layer.provide(SessionInput.defaultLayer))

@@ -115,6 +115,9 @@ export function SessionQuickQA(props: {
   const formID = createUniqueId()
 
   const sessionItems = createMemo(() => quickQA.forSession(props.sessionID))
+  createEffect(() => {
+    if (props.sessionID) quickQA.ensureLoaded([props.sessionID])
+  })
 
   const [hoveredID, setHoveredID] = createSignal<string | undefined>()
   const [menu, setMenu] = createSignal<{
