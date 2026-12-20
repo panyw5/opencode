@@ -68,7 +68,6 @@ import { showToast } from "./toast"
 import { TextShimmer } from "./text-shimmer"
 import { AnimatedCountList } from "./tool-count-summary"
 import { ToolStatusTitle } from "./tool-status-title"
-import { Spinner } from "./spinner"
 import { previousTodoList, todoSnapshot } from "./message-todo"
 import { animate } from "motion"
 import { attached, kind, lineReferences, sessionAttachmentImages } from "./message-file"
@@ -2432,8 +2431,8 @@ PART_MAPPING["reasoning"] = function ReasoningPartDisplay(props) {
               <span data-slot="reasoning-trigger-label" data-shimmer={streaming() ? "true" : "false"}>
                 <TextShimmer text={title()} active={streaming()} />
               </span>
-              <Show when={streaming()} fallback={<Icon name="circle-check" size="small" />}>
-                <Spinner />
+              <Show when={!streaming()}>
+                <Icon name="circle-check" size="small" />
               </Show>
             </div>
             <Show when={elapsedLabel()}>{(value) => <span data-slot="reasoning-trigger-time">{value()}</span>}</Show>
