@@ -15,6 +15,7 @@ import {
   selectionClickPoint,
   type SelectionPoint,
 } from "./session-selection-state"
+import "./session-selection-toolbar.css"
 
 function containsPoint(rect: DOMRect, { clientX, clientY }: SelectionPoint) {
   return clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom
@@ -278,19 +279,38 @@ export function SessionSelectionToolbar(props: {
           onPointerDown={(event) => event.preventDefault()}
           onMouseDown={(event) => event.preventDefault()}
         >
-          <Button size="small" variant="ghost" data-action="selection-quick-qa" onClick={askQuickQA}>
+          <Button
+            size="small"
+            variant="ghost"
+            icon="speech-bubble"
+            data-action="selection-quick-qa"
+            onClick={askQuickQA}
+          >
             {language.t("sessionGraph.quickQA")}
           </Button>
-          <Button size="small" variant="ghost" data-action="selection-copy-markdown" onClick={copy}>
+          <Button
+            size="small"
+            variant="ghost"
+            icon={state.copied ? "check" : "copy-content"}
+            data-action="selection-copy-markdown"
+            onClick={copy}
+          >
             {language.t(state.copied ? "session.selection.copied" : "session.selection.copyMarkdown")}
           </Button>
-          <Button size="small" variant="ghost" data-action="selection-to-prompt" onClick={() => send("prompt")}>
+          <Button
+            size="small"
+            variant="ghost"
+            icon="prompt"
+            data-action="selection-to-prompt"
+            onClick={() => send("prompt")}
+          >
             {language.t("session.selection.toPrompt")}
           </Button>
           <Show when={platform.platform === "desktop"}>
             <Button
               size="small"
               variant="ghost"
+              icon="robot"
               data-action="selection-to-assistant"
               disabled={settings.assistant.model() === "disabled"}
               onClick={() => send("assistant")}
