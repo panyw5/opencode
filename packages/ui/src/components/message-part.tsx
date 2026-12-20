@@ -273,6 +273,7 @@ export interface MessageProps {
   parts: PartType[]
   animate?: boolean
   queued?: boolean
+  sending?: boolean
   onSendQueued?: () => void
   onEditQueued?: () => void
   onCancelQueued?: () => void
@@ -1085,6 +1086,7 @@ export function Message(props: MessageProps) {
             parts={props.parts}
             animate={props.animate}
             queued={props.queued}
+            sending={props.sending}
             onSendQueued={props.onSendQueued}
             onEditQueued={props.onEditQueued}
             onCancelQueued={props.onCancelQueued}
@@ -1361,6 +1363,7 @@ export function UserMessageDisplay(props: {
   parts: PartType[]
   animate?: boolean
   queued?: boolean
+  sending?: boolean
   onSendQueued?: () => void
   onEditQueued?: () => void
   onCancelQueued?: () => void
@@ -1489,7 +1492,12 @@ export function UserMessageDisplay(props: {
   }
 
   return (
-    <div data-component="user-message" data-queued={props.queued ? "" : undefined} aria-busy={props.queued}>
+    <div
+      data-component="user-message"
+      data-queued={props.queued ? "" : undefined}
+      data-sending={props.sending ? "" : undefined}
+      aria-busy={props.queued || props.sending}
+    >
       <Show when={sessionReferences().length}>
         <div data-slot="user-message-session-references">
           <For each={sessionReferences()}>
@@ -1606,7 +1614,7 @@ export function UserMessageDisplay(props: {
             </div>
           </div>
           <div data-slot="user-message-meta-bar">
-            <Show when={agent() || provider() || model() || metaTail() || props.queued}>
+            <Show when={agent() || provider() || model() || metaTail() || props.queued || props.sending}>
               <span data-slot="user-message-meta-wrap">
                 <Show when={agent()}>
                   <span data-slot="user-message-meta-agent" class="text-12-regular cursor-default">
@@ -1698,6 +1706,16 @@ export function UserMessageDisplay(props: {
                       {i18n.t("ui.message.cancelQueued")}
                     </button>
                   </Show>
+                </Show>
+                <Show when={props.sending}>
+                  <Show when={agent() || provider() || model() || metaTail() || props.queued}>
+                    <span data-slot="user-message-meta-sep" class="text-12-regular cursor-default">
+                      {"\u00A0\u00B7\u00A0"}
+                    </span>
+                  </Show>
+                  <span data-slot="user-message-sending" class="text-12-regular cursor-default" role="status">
+                    {i18n.t("ui.sessionTurn.status.sending")}
+                  </span>
                 </Show>
               </span>
             </Show>

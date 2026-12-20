@@ -2351,6 +2351,7 @@ export function MessageTimeline(props: {
                     parts={getMessageParts(value().id)}
                     animate={props.shouldAnimateMessage?.(value().id)}
                     queued={queuedMessageIDs().has(value().id)}
+                    sending={item().sending}
                     onSendQueued={props.onSendQueued}
                     onEditQueued={props.onEditQueued ? () => props.onEditQueued?.(value().id) : undefined}
                     onCancelQueued={props.onCancelQueued ? () => props.onCancelQueued?.(value().id) : undefined}

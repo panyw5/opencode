@@ -526,6 +526,7 @@ export type RowContentVersionInput = {
     refs?: ReadonlyArray<{ messageID: string; partID: string }>
   }>
   label?: string
+  sending?: boolean
   phase?: string
   reasoningHeading?: string
   diffs?: ReadonlyArray<{ file: string }>
@@ -553,7 +554,7 @@ export function rowContentVersion(
       return `comments:${row.userMessageID ?? ""}`
 
     case "UserMessage":
-      return `user:${row.userMessageID ?? ""}`
+      return `user:${row.userMessageID ?? ""}:${row.sending ? "sending" : "idle"}`
 
     case "TurnDivider":
       return `divider:${row.userMessageID ?? ""}:${row.label ?? ""}`

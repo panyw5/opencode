@@ -17,6 +17,7 @@ export type TimelineRowMap = {
   UserMessage: {
     userMessageID: string
     anchor: boolean
+    sending?: boolean
   }
   TurnDivider: {
     userMessageID: string
@@ -52,6 +53,7 @@ export namespace TimelineRow {
   export class UserMessage extends Data.TaggedClass("UserMessage")<{
     userMessageID: string
     anchor: boolean
+    sending?: boolean
   }> {}
   export class TurnDivider extends Data.TaggedClass("TurnDivider")<{
     userMessageID: string
@@ -136,7 +138,7 @@ export namespace TimelineRow {
       case "Retry":
         return b._tag === "Retry"
       case "UserMessage":
-        return b._tag === "UserMessage" && a.anchor === b.anchor
+        return b._tag === "UserMessage" && a.anchor === b.anchor && a.sending === b.sending
       case "TurnDivider":
         return b._tag === "TurnDivider" && a.label === b.label
       case "Thinking":
@@ -317,6 +319,11 @@ export namespace Timeline {
     const assistantPartByRef = new Map(
       assistantPartRefs.map((ref) => [`${ref.messageID}\n${ref.part.id}`, ref.part] as const),
     )
+    const reasoningParts = assistantMessages.flatMap((message) =>
+      getMessageParts(message.id).filter((part) => part.type === "reasoning" && !!part.text?.trim()),
+    )
+    const hasReasoning = reasoningParts.length > 0
+    const sending = isActive && status === "busy" && !error && assistantPartRefs.length === 0 && !hasReasoning
     if (comments.length > 0)
       rows.push(
         new TimelineRow.CommentStrip({
@@ -329,6 +336,7 @@ export namespace Timeline {
         new TimelineRow.UserMessage({
           userMessageID: userMessage.id,
           anchor: comments.length === 0,
+          sending,
         }),
       )
 
@@ -419,13 +427,9 @@ export namespace Timeline {
     const continuing = isActive && status !== "idle" && !error
     flushToolGroups(continuing, continuing ? undefined : assistantMessages.at(-1)?.time.completed)
 
-    if (isActive && status === "busy" && !error && (showReasoning ? assistantPartRefs.length === 0 : true)) {
-      const reasoningParts = assistantMessages.flatMap((message) =>
-        getMessageParts(message.id).filter((part) => part.type === "reasoning" && !!part.text?.trim()),
-      )
+    if (!sending && isActive && status === "busy" && !error && (showReasoning ? assistantPartRefs.length === 0 : true)) {
       // Before the first reasoning token arrives the request is still in flight —
       // surface "Sending" rather than "Thinking" so the label matches reality.
-      const hasReasoning = reasoningParts.length > 0
       const heading = reasoningParts
         .map((part) => (part.type === "reasoning" ? reasoningHeading(part.text) : undefined))
         .find((value): value is string => !!value)

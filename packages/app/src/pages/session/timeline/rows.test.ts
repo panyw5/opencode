@@ -323,6 +323,23 @@ describe("constructMessageRows", () => {
     expect(rows.map((row) => row._tag)).toEqual(["UserMessage"])
   })
 
+  test("includes sending on the user row before assistant content arrives", () => {
+    const message = userMessage("user-sending")
+    const rows = construct(
+      message,
+      partsByID([textPart(message.id, "hello")]),
+      [],
+      0,
+      true,
+      true,
+      "busy",
+      true,
+    )
+
+    expect(rows.map((row) => row._tag)).toEqual(["UserMessage"])
+    expect(rows[0]).toMatchObject({ sending: true })
+  })
+
   test("collapses consecutive tool groups into one timeline row", () => {
     const user = userMessage("user-tools")
     const assistant = assistantMessage("assistant-tools", user.id)
