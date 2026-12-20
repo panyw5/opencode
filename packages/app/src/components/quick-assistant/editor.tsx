@@ -40,6 +40,7 @@ export function QuickAssistantEditor(props: {
   agents: Agent[]
   commands: Command[]
   history: Prompt[]
+  placeholder?: string
   setRef: (node: HTMLDivElement) => void
   onChange: (prompt: Prompt) => void
   onSend: () => void
@@ -419,7 +420,7 @@ export function QuickAssistantEditor(props: {
           role="textbox"
           aria-multiline="true"
           aria-label={language.t("prompt.editor.title")}
-          data-placeholder="Ask about the current OpenCode session or a quick task..."
+          data-placeholder={props.placeholder ?? "Ask about the current OpenCode session or a quick task..."}
           class="w-full min-h-[84px] max-h-64 cursor-text overflow-y-auto bg-transparent px-4 pt-3.5 pb-1 text-14-regular text-text-strong outline-none whitespace-pre-wrap break-words empty:before:pointer-events-none empty:before:content-[attr(data-placeholder)] empty:before:text-text-weaker"
           style={{ "line-height": "26px" }}
           onPaste={attachments.handlePaste}

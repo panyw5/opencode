@@ -3,6 +3,10 @@ import { createStore } from "solid-js/store"
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import { working } from "@opencode-ai/ui/session-activity"
 import type { ProviderListResponse } from "@opencode-ai/sdk/v2/client"
+import { buildRequestParts } from "@/components/prompt-input/build-request-parts"
+import { promptText } from "@/components/prompt-input/prompt-text"
+import { quickPromptText } from "@/components/quick-assistant/editor-model"
+import type { ImageAttachmentPart, Prompt } from "@/context/prompt"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
 import type { State } from "@/context/global-sync/types"
@@ -62,9 +66,13 @@ function pickAgent(store: State | undefined, preferred?: string) {
 export type QuickQAAskInput = {
   anchor: QuickQAAnchor
   question: string
+  prompt?: Prompt
   itemID?: string
   sessionModel?: { providerID: string; modelID: string }
   sessionAgent?: string
+  model?: { providerID: string; modelID: string }
+  agent?: string
+  variant?: string
 }
 
 export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContext({
@@ -239,7 +247,9 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
 
         const store = qaData()
         const connected = new Set(store?.provider.connected ?? [])
-        let model = validModel(store, input.sessionModel) ? input.sessionModel : undefined
+        let model =
+          (validModel(store, input.model) ? input.model : undefined) ??
+          (validModel(store, input.sessionModel) ? input.sessionModel : undefined)
         if (!model) {
           const assistantSetting = settings.assistant.model()
           if (
@@ -252,13 +262,34 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
           }
         }
         if (!model) {
-          model = pickFallbackModel(store?.provider, connected) ?? input.sessionModel
+          model = pickFallbackModel(store?.provider, connected) ?? input.model ?? input.sessionModel
         }
-        const agent = pickAgent(store, input.sessionAgent)
+        const agent = pickAgent(store, input.agent ?? input.sessionAgent)
 
-        const promptText = isFirstTurn ? buildQuickQAPrompt(input.anchor, question) : question
+        const promptBody = isFirstTurn ? buildQuickQAPrompt(input.anchor, question) : question
+        const draft = input.prompt
+        const requestParts = draft?.length
+          ? (() => {
+              const images = draft.filter((part): part is ImageAttachmentPart => part.type === "image")
+              const trimmed = promptText(draft).trim()
+              const leading = quickPromptText(draft).length - quickPromptText(draft).trimStart().length
+              const offset = Math.max(0, promptBody.length - trimmed.length - leading)
+              return buildRequestParts({
+                prompt: draft.map((part) =>
+                  part.type === "image" ? part : { ...part, start: part.start + offset, end: part.end + offset },
+                ),
+                images,
+                context: [],
+                text: promptBody,
+                messageID: userTurnID,
+                sessionID: qaSessionID,
+                sessionDirectory: input.anchor.directory || dir,
+              }).requestParts
+            })()
+          : [{ type: "text" as const, text: promptBody }]
+
         console.debug(
-          `[quick-qa] promptAsync id=${itemID} qaSession=${qaSessionID} agent=${agent} model=${model ? `${model.providerID}/${model.modelID}` : "default"} len=${promptText.length}`,
+          `[quick-qa] promptAsync id=${itemID} qaSession=${qaSessionID} agent=${agent} model=${model ? `${model.providerID}/${model.modelID}` : "default"} variant=${input.variant ?? "default"} parts=${requestParts.map((p) => p.type).join(",")}`,
         )
 
         await client.session.promptAsync({
@@ -266,7 +297,8 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
           messageID: userTurnID,
           agent,
           ...(model ? { model } : {}),
-          parts: [{ type: "text", text: promptText }],
+          ...(input.variant ? { variant: input.variant } : {}),
+          parts: requestParts,
         })
         console.debug(`[quick-qa] promptAsync accepted id=${itemID} qaSession=${qaSessionID}`)
         return saved.items.find((item) => item.id === itemID)
@@ -340,6 +372,9 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
       error: (itemID: string | undefined) => (itemID ? runtime.error[itemID] : undefined),
       requestOpen,
       consumeOpen,
+      agents: () => qaData()?.agent ?? [],
+      commands: () => qaData()?.command ?? [],
+      providers: () => qaData()?.provider,
     }
   },
 })

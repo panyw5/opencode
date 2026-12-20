@@ -105,16 +105,19 @@
 .quick-qa-popover {
   position: fixed;
   z-index: 55;
-  width: min(440px, calc(100vw - 24px));
-  max-height: min(560px, calc(100vh - 32px));
+  width: min(560px, calc(100vw - 24px));
+  min-width: 420px;
+  min-height: 300px;
+  max-height: min(700px, calc(100vh - 32px));
   display: flex;
   flex-direction: column;
-  border-radius: 14px;
+  border-radius: 16px;
   border: 1px solid var(--border-base);
   background: var(--surface-raised-stronger-non-alpha, var(--background-stronger));
   color: var(--text-strong);
-  box-shadow: 0 14px 40px rgb(0 0 0 / 32%);
+  box-shadow: 0 16px 48px rgb(0 0 0 / 34%);
   overflow: hidden;
+  resize: both;
   user-select: text;
 }
 
@@ -216,44 +219,27 @@
   overflow-wrap: anywhere;
 }
 
-.quick-qa-form {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.quick-qa-composer-wrap {
   padding: 10px 12px 12px;
   border-top: 1px solid var(--border-weak-base);
   background: var(--surface-raised-stronger-non-alpha, var(--background-stronger));
+  flex-shrink: 0;
 }
 
-.quick-qa-input {
-  width: 100%;
-  box-sizing: border-box;
-  resize: none;
-  min-height: 54px;
-  max-height: 140px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border-weak-base);
-  background: var(--surface-base);
-  color: var(--text-strong);
-  font: inherit;
-  font-size: 13px;
-  line-height: 1.45;
-  outline: none;
+.quick-qa-composer {
+  border-radius: var(--radius-4xl, 18px);
+  border: 1px solid color-mix(in srgb, var(--border-base) 78%, transparent);
+  background: var(--background-base);
+  transition: border-color 140ms ease;
 
-  &:focus {
+  &:focus-within {
     border-color: var(--text-interactive-base);
   }
 }
 
-.quick-qa-form-foot {
+.quick-qa-composer-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.quick-qa-hint {
-  font-size: 11px;
-  color: var(--text-weak);
+  gap: 6px;
+  padding: 4px 8px 8px;
 }

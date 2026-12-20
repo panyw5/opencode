@@ -1,13 +1,22 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, type Accessor } from "solid-js"
-import { createStore } from "solid-js/store"
+import { For, Show, createEffect, createMemo, createSignal, createUniqueId, onCleanup, onMount, type Accessor } from "solid-js"
+import { createStore, reconcile } from "solid-js/store"
 import { Portal } from "solid-js/web"
 import { Button } from "@opencode-ai/ui/button"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Markdown } from "@opencode-ai/ui/markdown"
+import { Select } from "@opencode-ai/ui/select"
+import { Tooltip } from "@opencode-ai/ui/tooltip"
+import { useTheme } from "@opencode-ai/ui/theme/context"
 import { showToast } from "@opencode-ai/ui/toast"
+import { ModelSelectorPopover, parseModelRef, useBoundModelState } from "@/components/dialog-select-model"
+import { clonePromptParts } from "@/components/prompt-input/history"
+import { QuickAssistantEditor } from "@/components/quick-assistant/editor"
+import { emptyQuickPrompt, quickPromptCanSend, quickPromptText } from "@/components/quick-assistant/editor-model"
 import { useLanguage } from "@/context/language"
+import type { Prompt } from "@/context/prompt"
 import { useQuickQA } from "@/context/quick-qa"
+import { useSync } from "@/context/sync"
 import {
   extractSelectionContext,
   findSelectionRangeInContainer,
@@ -34,7 +43,7 @@ type AnnotationLayout = {
   badge: { left: number; top: number }
 }
 
-function clampPopoverPosition(left: number, top: number, width = 440, height = 420) {
+function clampPopoverPosition(left: number, top: number, width = 560, height = 460) {
   const maxW = Math.min(width, window.innerWidth - 24)
   const maxH = Math.min(height, window.innerHeight - 32)
   return {
@@ -99,6 +108,10 @@ export function SessionQuickQA(props: {
 }) {
   const language = useLanguage()
   const quickQA = useQuickQA()
+  const sync = useSync()
+  const theme = useTheme()
+  const claudeTheme = createMemo(() => theme.themeId() === "claude")
+  const formID = createUniqueId()
 
   const sessionItems = createMemo(() => quickQA.forSession(props.sessionID))
 
@@ -115,27 +128,92 @@ export function SessionQuickQA(props: {
     draftAnchor?: QuickQAAnchor
     left: number
     top: number
-    input: string
+    prompt: Prompt
+    history: Prompt[]
+    selectedAgent?: string
+    selectedModel?: { providerID: string; modelID: string }
+    selectedVariant?: string
   }>({
     open: false,
     itemID: undefined,
     draftAnchor: undefined,
     left: 0,
     top: 0,
-    input: "",
+    prompt: emptyQuickPrompt(),
+    history: [],
+    selectedAgent: undefined,
+    selectedModel: undefined,
+    selectedVariant: undefined,
+  })
+
+  const availableAgents = createMemo(() => {
+    const list = quickQA.agents().length ? quickQA.agents() : sync.data.agent
+    return list.filter((agent) => agent.mode !== "subagent" && !agent.hidden)
+  })
+  const availableCommands = createMemo(() =>
+    quickQA.commands().length ? quickQA.commands() : sync.data.command,
+  )
+  const effectiveAgent = createMemo(() => {
+    const chosen = popover.selectedAgent ?? props.sessionAgent?.()
+    const list = availableAgents()
+    if (chosen && list.some((a) => a.name === chosen)) return chosen
+    return list.find((a) => a.name === "build")?.name ?? list.find((a) => a.name === "assistant")?.name ?? list[0]?.name ?? "build"
+  })
+  const effectiveModel = createMemo(() => popover.selectedModel ?? props.sessionModel?.())
+  const boundModel = useBoundModelState({
+    value: () => {
+      const m = effectiveModel()
+      return m ? `${m.providerID}/${m.modelID}` : ""
+    },
+    onChange: (next) => {
+      const parsed = parseModelRef(next)
+      if (!parsed) return
+      setPopover({ selectedModel: parsed, selectedVariant: undefined })
+    },
+  })
+  const modelLabel = createMemo(() => {
+    const m = effectiveModel()
+    if (!m) return language.t("command.model.choose")
+    return boundModel.current()?.name ?? `${m.providerID}/${m.modelID}`
+  })
+  const modelVariants = createMemo(() => {
+    const m = effectiveModel()
+    if (!m) return []
+    const providers = quickQA.providers() ?? sync.data.provider
+    const provider = providers?.all.find((p) => p.id === m.providerID)
+    const info = provider?.models[m.modelID]
+    return info?.variants ? Object.keys(info.variants) : []
+  })
+  const variantOptions = createMemo(() => ["default", ...modelVariants()])
+  const variantLabel = createMemo(() => {
+    const defaultText = language.t("common.default")
+    return (x: string) => (x === "default" ? defaultText : x)
   })
 
   const activeItem = createMemo(() => quickQA.byId(popover.itemID))
   const activeAnchor = createMemo(() => activeItem()?.anchor ?? popover.draftAnchor)
   const activeBusy = createMemo(() => quickQA.isBusy(activeItem()))
   const activeError = createMemo(() => quickQA.error(popover.itemID))
+  const canSend = createMemo(() =>
+    quickPromptCanSend({
+      prompt: popover.prompt,
+      busy: activeBusy(),
+      loading: false,
+      ready: true,
+    }),
+  )
 
-  let inputEl: HTMLTextAreaElement | undefined
+  let editorEl: HTMLDivElement | undefined
   let turnsEl: HTMLDivElement | undefined
 
   const closeMenu = () => setMenu(undefined)
   const closePopover = () => {
-    setPopover({ open: false, itemID: undefined, draftAnchor: undefined, input: "" })
+    setPopover({
+      open: false,
+      itemID: undefined,
+      draftAnchor: undefined,
+      prompt: emptyQuickPrompt(),
+    })
   }
 
   const openDraft = (anchor: QuickQAAnchor, origin: { left: number; top: number }) => {
@@ -150,15 +228,15 @@ export function SessionQuickQA(props: {
       draftAnchor: anchor,
       left: pos.left,
       top: pos.top,
-      input: "",
+      prompt: emptyQuickPrompt(),
     })
-    queueMicrotask(() => inputEl?.focus())
+    queueMicrotask(() => editorEl?.focus())
   }
 
   const openItem = (item: QuickQAItem, origin?: { left: number; top: number }) => {
     closeMenu()
-    const fallbackLeft = Math.round((window.innerWidth - 440) / 2)
-    const fallbackTop = Math.round(window.innerHeight * 0.18)
+    const fallbackLeft = Math.round((window.innerWidth - 560) / 2)
+    const fallbackTop = Math.round(window.innerHeight * 0.14)
     const pos = clampPopoverPosition(origin?.left ?? fallbackLeft, origin?.top ?? fallbackTop)
     console.debug(`[quick-qa] open item id=${item.id} turns=${item.turns.length}`)
     setPopover({
@@ -167,11 +245,11 @@ export function SessionQuickQA(props: {
       draftAnchor: undefined,
       left: pos.left,
       top: pos.top,
-      input: "",
+      prompt: emptyQuickPrompt(),
     })
     queueMicrotask(() => {
       if (turnsEl) turnsEl.scrollTop = turnsEl.scrollHeight
-      inputEl?.focus()
+      editorEl?.focus()
     })
   }
 
@@ -195,15 +273,23 @@ export function SessionQuickQA(props: {
 
   const submitQuestion = async () => {
     const anchor = activeAnchor()
-    const question = popover.input.trim()
-    if (!anchor || !question || activeBusy()) return
-    setPopover("input", "")
+    if (!anchor || !canSend()) return
+    const draft = clonePromptParts(popover.prompt)
+    const question = quickPromptText(draft).trim()
+    const hasImages = draft.some((p) => p.type === "image")
+    if (!question && !hasImages) return
+    setPopover("history", (prev) => [...prev.slice(-19), draft])
+    setPopover("prompt", reconcile(emptyQuickPrompt()))
     const result = await quickQA.ask({
       anchor,
-      question,
+      question: question || "Please analyze the attached image(s).",
+      prompt: draft,
       itemID: popover.itemID,
       sessionModel: props.sessionModel?.(),
       sessionAgent: props.sessionAgent?.(),
+      model: effectiveModel(),
+      agent: effectiveAgent(),
+      variant: popover.selectedVariant,
     })
     if (result && !popover.itemID) {
       setPopover({ itemID: result.id, draftAnchor: undefined })
@@ -649,63 +735,113 @@ export function SessionQuickQA(props: {
                 )}
               </Show>
 
-              <form
-                class="quick-qa-form"
-                onSubmit={(event) => {
-                  event.preventDefault()
-                  void submitQuestion()
-                }}
-              >
-                <textarea
-                  ref={(el) => {
-                    inputEl = el
+              <div class="quick-qa-composer-wrap">
+                <form
+                  id={formID}
+                  data-prompt-composer={formID}
+                  data-prompt-kind="quick"
+                  data-prompt-scope="quick-qa"
+                  data-prevent-autofocus
+                  class="quick-qa-composer"
+                  onSubmit={(event) => {
+                    event.preventDefault()
+                    void submitQuestion()
                   }}
-                  class="quick-qa-input"
-                  data-testid="quick-qa-input"
-                  rows={2}
-                  placeholder={language.t("sessionGraph.quickQAPlaceholder")}
-                  value={popover.input}
-                  disabled={activeBusy()}
-                  onInput={(event) => setPopover("input", event.currentTarget.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape") {
-                      event.preventDefault()
-                      event.stopPropagation()
-                      closePopover()
-                      return
-                    }
-                    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-                      event.preventDefault()
-                      event.stopPropagation()
-                      void submitQuestion()
-                    }
-                  }}
-                />
-                <div class="quick-qa-form-foot">
-                  <span class="quick-qa-hint">{language.t("sessionGraph.quickQAHint")}</span>
-                  <div class="flex items-center gap-1.5">
-                    <Show when={activeBusy() && popover.itemID}>
-                      <Button
-                        type="button"
+                >
+                  <QuickAssistantEditor
+                    setRef={(el) => {
+                      editorEl = el
+                    }}
+                    prompt={popover.prompt}
+                    directory={props.directory}
+                    scope="quick-qa"
+                    agents={availableAgents()}
+                    commands={availableCommands()}
+                    history={popover.history}
+                    placeholder={language.t("sessionGraph.quickQAPlaceholder")}
+                    onChange={(next) => setPopover("prompt", reconcile(next))}
+                    onClose={closePopover}
+                    onSend={() => void submitQuestion()}
+                  />
+                  <div class="quick-qa-composer-bar">
+                    <Show when={availableAgents().length > 0}>
+                      <Select
+                        size="normal"
+                        options={availableAgents().map((a) => a.name)}
+                        current={effectiveAgent()}
+                        label={(name) => name.charAt(0).toUpperCase() + name.slice(1)}
+                        onSelect={(name) => name && setPopover("selectedAgent", name)}
+                        class="prompt-pick min-w-0 max-w-[130px] shrink-0"
+                        valueClass="truncate"
+                        triggerStyle={{ height: "28px", "max-width": "100%" }}
                         variant="ghost"
-                        size="small"
-                        onClick={() => popover.itemID && void quickQA.stop(popover.itemID)}
-                      >
-                        {language.t("sessionGraph.quickQAStop")}
-                      </Button>
+                        triggerProps={{
+                          "data-action": "quick-qa-agent-select",
+                          "aria-label": language.t("command.agent.cycle"),
+                        }}
+                      />
                     </Show>
-                    <Button
-                      type="submit"
-                      variant="primary"
-                      size="small"
-                      data-action="quick-qa-submit"
-                      disabled={activeBusy() || !popover.input.trim()}
+                    <ModelSelectorPopover
+                      model={boundModel}
+                      showSummary
+                      triggerAs={Button}
+                      triggerProps={{
+                        type: "button",
+                        variant: "ghost",
+                        size: "normal",
+                        style: { height: "28px" },
+                        class: "prompt-pick min-w-0 max-w-[min(240px,42%)] shrink group",
+                        "data-action": "quick-qa-model-select",
+                        "aria-label": language.t("command.model.choose"),
+                      }}
                     >
-                      {language.t("sessionGraph.forkSend")}
-                    </Button>
+                      <span class="truncate">{modelLabel()}</span>
+                      <Show when={modelVariants().length === 0}>
+                        <Icon name="chevron-down" size="small" class="shrink-0" />
+                      </Show>
+                    </ModelSelectorPopover>
+                    <Show when={modelVariants().length > 0}>
+                      <div class="min-w-0 max-w-[120px] shrink-0">
+                        <Select
+                          size="normal"
+                          options={variantOptions()}
+                          current={popover.selectedVariant ?? "default"}
+                          label={variantLabel()}
+                          onSelect={(x) => setPopover("selectedVariant", x === "default" ? undefined : x)}
+                          class="prompt-pick prompt-variant min-w-0 max-w-[120px] [&_[data-slot=select-select-trigger-icon]]:text-text-weaker"
+                          valueClass="truncate text-text-weaker"
+                          triggerStyle={{ height: "28px", "max-width": "100%" }}
+                          variant="ghost"
+                          triggerProps={{
+                            "data-action": "quick-qa-variant-select",
+                            "aria-label": language.t("command.model.variant.cycle"),
+                          }}
+                        />
+                      </div>
+                    </Show>
+                    <div class="min-w-0 flex-1" />
+                    <Tooltip
+                      placement="top"
+                      value={activeBusy() ? language.t("prompt.action.stop") : language.t("prompt.action.send")}
+                      class="shrink-0"
+                    >
+                      <IconButton
+                        type="button"
+                        onClick={() =>
+                          activeBusy() && popover.itemID ? void quickQA.stop(popover.itemID) : void submitQuestion()
+                        }
+                        data-action="quick-qa-submit"
+                        icon={activeBusy() ? "stop" : claudeTheme() ? "arrow-up" : "arrow-up-bold"}
+                        variant="primary"
+                        iconSize="normal"
+                        class="size-8 shrink-0 rounded-full shadow-xs-border disabled:cursor-not-allowed disabled:opacity-50"
+                        disabled={!activeBusy() && !canSend()}
+                        aria-label={activeBusy() ? language.t("prompt.action.stop") : language.t("prompt.action.send")}
+                      />
+                    </Tooltip>
                   </div>
-                </div>
-              </form>
+                </form>
+              </div>
             </section>
           </Portal>
         )}
