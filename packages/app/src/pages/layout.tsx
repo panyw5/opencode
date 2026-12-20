@@ -1462,6 +1462,16 @@ export default function Layout(props: ParentProps) {
         title={stripScheduledSessionTitle(session.title)}
         projects={layout.projects.rail().filter((project) => !sameWorkspacePath(project.worktree, sourceRoot))}
         onTransfer={async (targetDirectory, mode) => {
+          const [sourceStore] = globalSync.child(session.directory, { bootstrap: false })
+          const descendants: Session[] = []
+          const queue = [session.id]
+          while (queue.length) {
+            const parent = queue.shift()!
+            for (const child of sourceStore.session.filter((item) => item.parentID === parent)) {
+              descendants.push(child)
+              queue.push(child.id)
+            }
+          }
           const { data } = await client.session
             .transfer({
               sessionID: session.id,
@@ -1477,17 +1487,25 @@ export default function Layout(props: ParentProps) {
             })
           if (!data) throw new Error(language.t("common.requestFailed"))
           if (mode === "move") {
+            // The backend moves the whole session tree; mirror that for every known descendant.
+            const moved = [data, ...descendants.map((child) => ({ ...child, directory: data.directory }))]
+            console.info(
+              `[session-transfer] moved root=${data.id} children=${descendants.length} from=${session.directory} to=${data.directory}`,
+            )
+            const ids = new Set(moved.map((item) => item.id))
             for (const [root, recent] of Object.entries(store.lastProjectSession)) {
-              if (recent.id === session.id && sameWorkspacePath(recent.directory, session.directory)) {
+              if (ids.has(recent.id) && sameWorkspacePath(recent.directory, session.directory)) {
                 clearLastProjectSession(root)
               }
             }
-            layout.sessionBar.setInfo(session.directory, data.id, {
-              directory: data.directory,
-              title: data.title,
-              parentID: data.parentID ?? null,
-            })
-            sessionTabs.restore(data)
+            for (const item of moved) {
+              layout.sessionBar.setInfo(session.directory, item.id, {
+                directory: item.directory,
+                title: item.title,
+                parentID: item.parentID ?? null,
+              })
+              sessionTabs.restore(item)
+            }
             void globalSync.project.loadSessions(session.directory, { silent: true, force: true })
           }
           void globalSync.project.loadSessions(data.directory, { silent: true, force: true })

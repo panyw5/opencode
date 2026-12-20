@@ -708,14 +708,42 @@ export function copy(
 
 // Transfer owns an immediate transaction in the destination project. Keep its
 // writes synchronous while executing the same copy plan as a recoverable fork.
-export function transferCopy(db: TxOrDb, row: typeof SessionTable.$inferSelect, destination: Destination) {
+// Child copies keep their parent link, agent, model and permission ruleset. Copied
+// consultation transcripts stay read-only history: their CLI process is not copied.
+export function transferCopy(
+  db: TxOrDb,
+  row: typeof SessionTable.$inferSelect,
+  destination: Destination,
+  child?: { parentID: SessionID; messageIDs: Map<string, string> },
+) {
   const target = newTarget(destination, row.title, Date.now())
+  const external = child ? Session.fromRow(row).external : undefined
+  if (child) {
+    target.parentID = child.parentID
+    const original = Session.fromRow(row)
+    if (original.agent) target.agent = original.agent
+    if (original.model) target.model = original.model
+    if (original.permission) target.permission = original.permission
+  }
   const request = normalize({ sessionID: row.id, requestID: RequestID.make(`transfer:${target.id}`) })
-  const frozen = prepare(readSnapshot(db, row, request.anchor), request)
+  // The consultation marker only selects a live runtime; its stored history is ordinary local history.
+  const snapshotRow = external ? { ...row, metadata: { ...row.metadata, external: undefined } } : row
+  const frozen = prepare(readSnapshot(db, snapshotRow, request.anchor), request)
   const { source, messages, state } = frozen
   if (source.time.compacting) fail("SOURCE_BUSY", "Source must be stable before copying")
+  if (external)
+    target.external = {
+      ...external,
+      sourceMessageID: (child!.messageIDs.get(external.sourceMessageID) ?? external.sourceMessageID) as typeof external.sourceMessageID,
+      historical: true,
+      ownerPID: undefined,
+    }
   db.insert(SessionTable)
-    .values({ ...Session.toRow(target), location_id: target.locationID, metadata: { localTransfer: true } })
+    .values({
+      ...Session.toRow(target),
+      location_id: target.locationID,
+      metadata: { localTransfer: true, ...(target.external ? { external: target.external } : {}) },
+    })
     .run()
   const writer: Writer = {
     updateMessage: (message) =>
@@ -732,7 +760,11 @@ export function transferCopy(db: TxOrDb, row: typeof SessionTable.$inferSelect, 
         return part
       }),
   }
-  Effect.runSync(copy(writer, source.id, target.id, messages, state))
+  const copied = Effect.runSync(copy(writer, source.id, target.id, messages, state))
+  // clone() maps messages one-to-one in order.
+  const messageIDs = new Map(messages.map((m, index) => [m.info.id as string, copied[index].info.id as string]))
+  // Fork lineage tracks independent sessions only; a copied child follows its parent's copy.
+  if (child) return { target, messageIDs }
   const info = prepared(
     frozen,
     target,
@@ -752,7 +784,7 @@ export function transferCopy(db: TxOrDb, row: typeof SessionTable.$inferSelect, 
     previousRevision: 0,
     info: { ...info, status: "ready", phase: "ready", revision: 1 },
   })
-  return target
+  return { target, messageIDs }
 }
 
 export const recover = Effect.gen(function* () {

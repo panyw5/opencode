@@ -77,7 +77,39 @@ function sourceRow(db: TxOrDb, id: SessionID, source: InstanceContext) {
   return new NotFoundError({ message: `Session not found in the source project: ${id}` })
 }
 
-function restriction(db: TxOrDb, row: typeof SessionTable.$inferSelect, mode: Input["mode"]) {
+// Child sessions in breadth-first order, so every parent precedes its children.
+function descendants(db: TxOrDb, rootID: SessionID) {
+  const result: (typeof SessionTable.$inferSelect)[] = []
+  const seen = new Set<string>([rootID])
+  const queue: SessionID[] = [rootID]
+  while (queue.length) {
+    const parent = queue.shift()!
+    for (const child of db.select().from(SessionTable).where(eq(SessionTable.parent_id, parent)).all()) {
+      if (seen.has(child.id)) continue
+      seen.add(child.id)
+      result.push(child)
+      queue.push(child.id)
+    }
+  }
+  return result
+}
+
+// Moved consultation transcripts become read-only: the live CLI process stays bound to the source instance.
+function childMetadata(row: typeof SessionTable.$inferSelect) {
+  const external = row.metadata?.external
+  return {
+    ...row.metadata,
+    ...localTransferMetadata,
+    ...(external ? { external: { ...external, historical: true } } : {}),
+  }
+}
+
+function restriction(
+  db: TxOrDb,
+  row: typeof SessionTable.$inferSelect,
+  mode: Input["mode"],
+  role: "root" | "child" = "root",
+) {
   const id = row.id
   SessionLineage.assertNoPendingSeed(id)
   if (
@@ -89,12 +121,10 @@ function restriction(db: TxOrDb, row: typeof SessionTable.$inferSelect, mode: In
       .get()
   )
     return "Sessions owned by a workspace cannot be transferred."
-  if (row.metadata?.external || row.metadata?.channel) return "External and channel sessions cannot be transferred."
-  if (
-    row.parent_id ||
-    db.select({ id: SessionTable.id }).from(SessionTable).where(eq(SessionTable.parent_id, id)).get()
-  )
-    return "Sessions with a parent or child session cannot be transferred."
+  if (row.metadata?.channel || (role === "root" && row.metadata?.external))
+    return "External and channel sessions cannot be transferred."
+  if (role === "root" && row.parent_id)
+    return "Child sessions cannot be transferred on their own; transfer their root session instead."
   if (
     row.agent === "math-worker" ||
     row.agent === "math-orchestrator" ||
@@ -163,17 +193,27 @@ export const layer = Layer.effect(
         return yield* history.withLock(
           id,
           Effect.gen(function* () {
-            yield* runState.assertNotBusy(id)
-            if (
-              (yield* status.get(id)).type !== "idle" ||
-              (yield* jobs.list()).some(
-                (job) =>
-                  job.status === "running" &&
-                  (job.id === id || job.metadata?.sessionId === id || job.metadata?.parentSessionId === id),
-              ) ||
-              (yield* shells.list({ sessionID: id })).some((shell) => shell.status === "running")
-            )
-              return yield* new Session.BusyError({ sessionID: id })
+            // Both modes carry the whole session tree.
+            const tree = [id, ...(yield* Effect.sync(() => Database.use((db) => descendants(db, id).map((row) => row.id))))]
+            log.info("transfer tree", { sessionID: id, mode: input.mode, sessions: tree.length, ids: tree })
+            const running = yield* jobs.list()
+            for (const member of tree) {
+              yield* runState.assertNotBusy(member)
+              if (
+                (yield* status.get(member)).type !== "idle" ||
+                running.some(
+                  (job) =>
+                    job.status === "running" &&
+                    (job.id === member ||
+                      job.metadata?.sessionId === member ||
+                      job.metadata?.parentSessionId === member),
+                ) ||
+                (yield* shells.list({ sessionID: member })).some((shell) => shell.status === "running")
+              ) {
+                log.info("transfer busy", { sessionID: id, busy: member })
+                return yield* new Session.BusyError({ sessionID: member })
+              }
+            }
 
             const result = yield* Effect.sync(() => {
               try {
@@ -224,33 +264,87 @@ export const layer = Layer.effect(
                       summary_files: null,
                       summary_diffs: null,
                     }
-                    if (input.mode === "move") {
-                      db.update(SessionTable)
-                        .set({ ...binding, time_updated: row.time_updated })
-                        .where(eq(SessionTable.id, id))
-                        .run()
-                      db.update(PartTable)
-                        .set({ data: sqlHistoricalPatch, time_updated: PartTable.time_updated })
-                        .where(and(eq(PartTable.session_id, id), isPatch))
-                        .run()
-                      db.delete(TodoTable).where(eq(TodoTable.session_id, id)).run()
-                      db.delete(InstructionSnapshotTable).where(eq(InstructionSnapshotTable.session_id, id)).run()
-                      db.delete(CodeModeInstructionTable).where(eq(CodeModeInstructionTable.session_id, id)).run()
-                      db.delete(SessionContextEpochTable).where(eq(SessionContextEpochTable.session_id, id)).run()
-                      SessionLineage.relocate(db, id, {
-                        projectID: project.id,
-                        locationID: location.id,
-                        directory: target.directory,
-                      })
-                      return { before: Session.fromRow(row), info: Session.fromRow({ ...row, ...binding }), target }
+                    const children = descendants(db, id)
+                    if (children.length !== tree.length - 1 || children.some((child) => !tree.includes(child.id)))
+                      return new Unsupported({ message: "The session tree changed; try the transfer again." })
+                    for (const child of children) {
+                      const owned = sourceRow(db, child.id, source)
+                      if (owned instanceof NotFoundError)
+                        return new Unsupported({
+                          message: "A child session belongs to a different project or directory and cannot be transferred.",
+                        })
+                      const childReason = restriction(db, owned, input.mode, "child")
+                      if (childReason) return new Unsupported({ message: `Child session "${owned.title}": ${childReason}` })
                     }
-                    const info = SessionFork.transferCopy(db, row, {
+                    if (input.mode === "move") {
+                      const moved = [row, ...children].map((member) => {
+                        // Children keep their agent, model and permission ruleset so a resumed subagent
+                        // never gains broader access than it had in the source project.
+                        const update =
+                          member.id === id
+                            ? binding
+                            : {
+                                ...binding,
+                                metadata: childMetadata(member),
+                                agent: member.agent,
+                                model: member.model,
+                                permission: member.permission,
+                              }
+                        db.update(SessionTable)
+                          .set({ ...update, time_updated: member.time_updated })
+                          .where(eq(SessionTable.id, member.id))
+                          .run()
+                        db.update(PartTable)
+                          .set({ data: sqlHistoricalPatch, time_updated: PartTable.time_updated })
+                          .where(and(eq(PartTable.session_id, member.id), isPatch))
+                          .run()
+                        db.delete(TodoTable).where(eq(TodoTable.session_id, member.id)).run()
+                        db.delete(InstructionSnapshotTable)
+                          .where(eq(InstructionSnapshotTable.session_id, member.id))
+                          .run()
+                        db.delete(CodeModeInstructionTable)
+                          .where(eq(CodeModeInstructionTable.session_id, member.id))
+                          .run()
+                        db.delete(SessionContextEpochTable)
+                          .where(eq(SessionContextEpochTable.session_id, member.id))
+                          .run()
+                        SessionLineage.relocate(db, member.id, {
+                          projectID: project.id,
+                          locationID: location.id,
+                          directory: target.directory,
+                        })
+                        return { before: Session.fromRow(member), info: Session.fromRow({ ...member, ...update }) }
+                      })
+                      return { moved, info: moved[0].info, target }
+                    }
+                    const destination = {
                       projectID: project.id,
                       locationID: location.id,
                       directory: target.directory,
                       path: "",
-                    })
-                    return { info, target }
+                    }
+                    // Parents precede children, so every child copy can link to its parent's copy.
+                    // A thrown ForkError rolls back the whole tree.
+                    const copies = new Map<string, ReturnType<typeof SessionFork.transferCopy>>()
+                    const root = SessionFork.transferCopy(db, row, destination)
+                    copies.set(id, root)
+                    const copied = [root.target]
+                    for (const child of children) {
+                      const parent = copies.get(child.parent_id!)!
+                      try {
+                        const copy = SessionFork.transferCopy(db, child, destination, {
+                          parentID: parent.target.id,
+                          messageIDs: parent.messageIDs,
+                        })
+                        copies.set(child.id, copy)
+                        copied.push(copy.target)
+                      } catch (error) {
+                        if (error instanceof ForkError)
+                          throw new ForkError({ code: error.code, message: `Child session "${child.title}": ${error.message}` })
+                        throw error
+                      }
+                    }
+                    return { copied, info: root.target, target }
                   },
                   { behavior: "immediate", operation: "session transfer" },
                 )
@@ -266,18 +360,28 @@ export const layer = Layer.effect(
               targetProjectID: result.info.projectID,
               targetLocationID: result.info.locationID,
               mode: input.mode,
+              sessions: result.moved?.length ?? result.copied?.length,
             })
 
-            if (result.before) {
-              yield* runState.invalidate(id)
-              yield* summary.invalidate(id)
-              yield* storage.remove(["session_diff", id]).pipe(Effect.ignore)
-              // Bus notifications only: running the Deleted projector would cascade into history.
-              yield* bus.publish(Session.Event.Deleted, { sessionID: id, info: result.before })
+            if (result.moved) {
+              // Children first so clients never see an orphaned child after its root disappears.
+              for (const member of result.moved.toReversed()) {
+                yield* runState.invalidate(member.before.id)
+                yield* summary.invalidate(member.before.id)
+                yield* storage.remove(["session_diff", member.before.id]).pipe(Effect.ignore)
+                // Bus notifications only: running the Deleted projector would cascade into history.
+                yield* bus.publish(Session.Event.Deleted, { sessionID: member.before.id, info: member.before })
+              }
+              for (const member of result.moved)
+                yield* bus
+                  .publish(Session.Event.Created, { sessionID: member.info.id, info: member.info })
+                  .pipe(Effect.provideService(InstanceRef, result.target))
+              return result.info
             }
-            yield* bus
-              .publish(Session.Event.Created, { sessionID: result.info.id, info: result.info })
-              .pipe(Effect.provideService(InstanceRef, result.target))
+            for (const info of result.copied)
+              yield* bus
+                .publish(Session.Event.Created, { sessionID: info.id, info })
+                .pipe(Effect.provideService(InstanceRef, result.target))
             return result.info
           }).pipe(Effect.uninterruptible),
         )
