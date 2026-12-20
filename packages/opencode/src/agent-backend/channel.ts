@@ -712,13 +712,31 @@ export const layer = Layer.effect(
         time: { created: Date.now() },
       }
       yield* sessions.updateMessage(user)
-      yield* sessions.updatePart({
-        id: PartID.ascending(),
-        sessionID: session.id,
-        messageID: userID,
-        type: "text",
-        text,
-      })
+      // Persist what the user typed plus the original file parts, as normal
+      // sessions do, so attachments render as thumbnails. The agent-facing
+      // `text` keeps its "Referenced files" list.
+      const files = input.parts.flatMap((part) => (part.type === "file" ? [part] : []))
+      const visible = userText(input.parts)
+      if (visible || !files.length)
+        yield* sessions.updatePart({
+          id: PartID.ascending(),
+          sessionID: session.id,
+          messageID: userID,
+          type: "text",
+          text: visible || text,
+        })
+      for (const file of files)
+        yield* sessions.updatePart({
+          id: PartID.ascending(),
+          sessionID: session.id,
+          messageID: userID,
+          type: "file",
+          mime: file.mime,
+          filename: file.filename,
+          url: file.url,
+          ...(file.source ? { source: file.source } : {}),
+        })
+      log.info(`user message persisted session=${session.id} message=${userID} text=${visible.length} files=${files.length}`)
       yield* status.set(session.id, { type: "busy" }, { activeUserMessageID: userID, queuedUserMessageIDs: [] })
 
       if (input.noReply) {
@@ -1055,11 +1073,15 @@ const forkChannel = (sessionID: SessionID, action: "options" | "dispose") =>
 export const activateFork = (sessionID: SessionID) => forkChannel(sessionID, "options").pipe(Effect.asVoid)
 export const disposeFork = (sessionID: SessionID) => forkChannel(sessionID, "dispose").pipe(Effect.asVoid)
 
-function promptText(parts: PromptInput["parts"]) {
-  const text = parts
+function userText(parts: PromptInput["parts"]) {
+  return parts
     .flatMap((part) => (part.type === "text" && !part.synthetic && !part.ignored ? [part.text.trim()] : []))
     .filter(Boolean)
     .join("\n\n")
+}
+
+function promptText(parts: PromptInput["parts"]) {
+  const text = userText(parts)
   const files = parts
     .flatMap((part) => (part.type === "file" ? [part.filename] : []))
     .filter((value): value is string => Boolean(value))

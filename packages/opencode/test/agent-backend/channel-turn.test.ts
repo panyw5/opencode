@@ -120,6 +120,36 @@ describe("SessionChannel turn lifecycle", () => {
   })
 
   it.instance(
+    "persists image attachments as file parts on the user message",
+    () =>
+      Effect.gen(function* () {
+        const ctx = yield* requireInstance
+        const sessions = yield* Session.Service
+        const channel = yield* SessionChannel.Service
+        const session = yield* sessions.create({ channel: { kind: "acp", advisor: "antigravity" } })
+        const url = "data:image/png;base64,iVBORw0KGgo="
+
+        yield* channel.prompt({
+          sessionID: session.id,
+          parts: [
+            { type: "text", text: "pid" },
+            { type: "file", mime: "image/png", filename: "shot.png", url },
+          ],
+        })
+
+        const user = (yield* sessions.messages({ sessionID: session.id })).find((item) => item.info.role === "user")!
+        expect(text(user)).toBe("pid")
+        expect(user.parts.flatMap((part) => (part.type === "file" ? [[part.mime, part.filename, part.url]] : []))).toEqual(
+          [["image/png", "shot.png", url]],
+        )
+        expect(prompts(yield* records(ctx.directory))).toEqual(["pid\n\nReferenced files:\n- shot.png"])
+        yield* channel.dispose(session.id)
+      }),
+    { git: true, config: fixtureConfig },
+    { timeout: 30000 },
+  )
+
+  it.instance(
     "Effect interruption closes the turn like Stop and only after the agent answered the prompt",
     () =>
       Effect.gen(function* () {
