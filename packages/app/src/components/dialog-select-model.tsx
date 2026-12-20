@@ -223,13 +223,30 @@ const ModelVariantRow: Component<{
       ref={row}
       data-model-variant-row={props.rowKey}
       data-variant-open={props.open ? "" : undefined}
-      class="relative w-full [&>[data-slot=list-item]]:pr-[34px]"
+      class="relative w-full [&>[data-slot=list-item]]:pr-[34px] [&>[data-slot=list-item]]:pl-[28px] [&>[data-slot=list-item]>[data-slot=list-item-selected-icon]]:hidden"
       onPointerEnter={() => props.onEnter(row)}
       onPointerLeave={() => props.onLeave()}
       onMouseEnter={() => props.onEnter(row)}
       onMouseLeave={() => props.onLeave()}
     >
       {props.children}
+      <span
+        aria-hidden="true"
+        data-slot="model-variant-selected"
+        style={{
+          position: "absolute",
+          left: "10px",
+          top: "50%",
+          transform: "translateY(-50%)",
+          display: "flex",
+          "pointer-events": "none",
+          color: "var(--icon-strong-base)",
+        }}
+      >
+        <Show when={props.open}>
+          <Icon name="circle-check" size="small" />
+        </Show>
+      </span>
       <span
         data-slot="model-variant-status"
         style={{
