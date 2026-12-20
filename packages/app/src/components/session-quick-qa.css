@@ -73,19 +73,19 @@
   -webkit-user-select: none;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 20px;
-  padding: 0 7px;
+  gap: 3px;
+  height: 17px;
+  padding: 0 6px;
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--text-interactive-base) 45%, var(--border-base));
   background: var(--surface-raised-stronger-non-alpha, var(--background-stronger));
   color: var(--text-interactive-base);
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 500;
   line-height: 1;
   box-shadow: 0 2px 8px rgb(0 0 0 / 16%);
   cursor: pointer;
-  transform: translate(4px, -6px);
+  transform: translate(-6px, -16px);
   z-index: 5;
   transition: transform 120ms ease, background-color 120ms ease, border-color 120ms ease;
 
@@ -93,7 +93,7 @@
   &:focus-visible {
     background: color-mix(in srgb, var(--text-interactive-base) 14%, var(--background-stronger));
     border-color: var(--text-interactive-base);
-    transform: translate(4px, -7px);
+    transform: translate(-6px, -17px);
     outline: none;
   }
 }

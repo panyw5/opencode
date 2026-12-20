@@ -22,6 +22,7 @@ import {
   findSelectionRangeInContainer,
   quickQATitle,
   type QuickQAAnchor,
+  type QuickQAChannel,
   type QuickQAItem,
 } from "@/context/quick-qa-model"
 import { selectionMarkdown } from "./session-selection-markdown"
@@ -133,6 +134,7 @@ export function SessionQuickQA(props: {
     selectedAgent?: string
     selectedModel?: { providerID: string; modelID: string }
     selectedVariant?: string
+    channelMode: "opencode" | "session-channel"
   }>({
     open: false,
     itemID: undefined,
@@ -144,7 +146,32 @@ export function SessionQuickQA(props: {
     selectedAgent: undefined,
     selectedModel: undefined,
     selectedVariant: undefined,
+    channelMode: "opencode",
   })
+
+  const sessionChannel = createMemo<QuickQAChannel | undefined>(() => {
+    const ch = sync.session.get(props.sessionID)?.channel
+    if (!ch?.advisor) return undefined
+    return {
+      kind: ch.kind === "cli" ? "cli" : "acp",
+      advisor: ch.advisor,
+      ...(ch.model ? { model: ch.model } : {}),
+      ...(ch.mode ? { mode: ch.mode } : {}),
+    }
+  })
+  const activeChannel = createMemo<QuickQAChannel | undefined>(() => {
+    const existing = activeItem()
+    if (existing?.qaSessionID) return existing.qaChannel
+    if (popover.channelMode === "session-channel") return sessionChannel()
+    return undefined
+  })
+  const channelLocked = createMemo(() => !!activeItem()?.qaSessionID)
+  const channelLabel = (mode: "opencode" | "session-channel") => {
+    if (mode === "opencode") return "OpenCode"
+    const ch = activeItem()?.qaChannel ?? sessionChannel()
+    if (!ch) return "ACP"
+    return `${(ch.kind ?? "acp").toUpperCase()} · ${ch.advisor}`
+  }
 
   const availableAgents = createMemo(() => {
     const list = quickQA.agents().length ? quickQA.agents() : sync.data.agent
@@ -229,6 +256,7 @@ export function SessionQuickQA(props: {
       left: pos.left,
       top: pos.top,
       prompt: emptyQuickPrompt(),
+      channelMode: "opencode",
     })
     queueMicrotask(() => editorEl?.focus())
   }
@@ -246,6 +274,7 @@ export function SessionQuickQA(props: {
       left: pos.left,
       top: pos.top,
       prompt: emptyQuickPrompt(),
+      channelMode: item.qaChannel ? "session-channel" : "opencode",
     })
     queueMicrotask(() => {
       if (turnsEl) turnsEl.scrollTop = turnsEl.scrollHeight
@@ -290,6 +319,7 @@ export function SessionQuickQA(props: {
       model: effectiveModel(),
       agent: effectiveAgent(),
       variant: popover.selectedVariant,
+      channel: activeChannel(),
     })
     if (result && !popover.itemID) {
       setPopover({ itemID: result.id, draftAnchor: undefined })
@@ -793,60 +823,87 @@ export function SessionQuickQA(props: {
                     onSend={() => void submitQuestion()}
                   />
                   <div class="quick-qa-composer-bar">
-                    <Show when={availableAgents().length > 0}>
+                    <Show when={sessionChannel() || activeItem()?.qaChannel}>
                       <Select
                         size="normal"
-                        options={availableAgents().map((a) => a.name)}
-                        current={effectiveAgent()}
-                        label={(name) => name.charAt(0).toUpperCase() + name.slice(1)}
-                        onSelect={(name) => name && setPopover("selectedAgent", name)}
-                        class="prompt-pick min-w-0 max-w-[130px] shrink-0"
+                        options={["opencode", "session-channel"] as const}
+                        current={activeChannel() ? "session-channel" : "opencode"}
+                        label={channelLabel}
+                        disabled={channelLocked()}
+                        onSelect={(mode) => mode && setPopover("channelMode", mode)}
+                        class="prompt-pick min-w-0 max-w-[150px] shrink-0"
                         valueClass="truncate"
                         triggerStyle={{ height: "28px", "max-width": "100%" }}
                         variant="ghost"
                         triggerProps={{
-                          "data-action": "quick-qa-agent-select",
-                          "aria-label": language.t("command.agent.cycle"),
+                          "data-action": "quick-qa-channel-select",
+                          "aria-label": "Channel",
                         }}
                       />
                     </Show>
-                    <ModelSelectorPopover
-                      model={boundModel}
-                      showSummary
-                      triggerAs={Button}
-                      triggerProps={{
-                        type: "button",
-                        variant: "ghost",
-                        size: "normal",
-                        style: { height: "28px" },
-                        class: "prompt-pick min-w-0 max-w-[min(240px,42%)] shrink group",
-                        "data-action": "quick-qa-model-select",
-                        "aria-label": language.t("command.model.choose"),
-                      }}
+                    <Show
+                      when={!activeChannel()}
+                      fallback={
+                        <Show when={activeChannel()?.model}>
+                          {(m) => <span class="truncate text-12-regular text-text-weak px-1">{m()}</span>}
+                        </Show>
+                      }
                     >
-                      <span class="truncate">{modelLabel()}</span>
-                      <Show when={modelVariants().length === 0}>
-                        <Icon name="chevron-down" size="small" class="shrink-0" />
-                      </Show>
-                    </ModelSelectorPopover>
-                    <Show when={modelVariants().length > 0}>
-                      <div class="min-w-0 max-w-[120px] shrink-0">
+                      <Show when={availableAgents().length > 0}>
                         <Select
                           size="normal"
-                          options={variantOptions()}
-                          current={popover.selectedVariant ?? "default"}
-                          label={variantLabel()}
-                          onSelect={(x) => setPopover("selectedVariant", x === "default" ? undefined : x)}
-                          class="prompt-pick prompt-variant min-w-0 max-w-[120px] [&_[data-slot=select-select-trigger-icon]]:text-text-weaker"
-                          valueClass="truncate text-text-weaker"
+                          options={availableAgents().map((a) => a.name)}
+                          current={effectiveAgent()}
+                          label={(name) => name.charAt(0).toUpperCase() + name.slice(1)}
+                          onSelect={(name) => name && setPopover("selectedAgent", name)}
+                          class="prompt-pick min-w-0 max-w-[130px] shrink-0"
+                          valueClass="truncate"
                           triggerStyle={{ height: "28px", "max-width": "100%" }}
                           variant="ghost"
                           triggerProps={{
-                            "data-action": "quick-qa-variant-select",
-                            "aria-label": language.t("command.model.variant.cycle"),
+                            "data-action": "quick-qa-agent-select",
+                            "aria-label": language.t("command.agent.cycle"),
                           }}
                         />
-                      </div>
+                      </Show>
+                      <ModelSelectorPopover
+                        model={boundModel}
+                        showSummary
+                        triggerAs={Button}
+                        triggerProps={{
+                          type: "button",
+                          variant: "ghost",
+                          size: "normal",
+                          style: { height: "28px" },
+                          class: "prompt-pick min-w-0 max-w-[min(240px,42%)] shrink group",
+                          "data-action": "quick-qa-model-select",
+                          "aria-label": language.t("command.model.choose"),
+                        }}
+                      >
+                        <span class="truncate">{modelLabel()}</span>
+                        <Show when={modelVariants().length === 0}>
+                          <Icon name="chevron-down" size="small" class="shrink-0" />
+                        </Show>
+                      </ModelSelectorPopover>
+                      <Show when={modelVariants().length > 0}>
+                        <div class="min-w-0 max-w-[120px] shrink-0">
+                          <Select
+                            size="normal"
+                            options={variantOptions()}
+                            current={popover.selectedVariant ?? "default"}
+                            label={variantLabel()}
+                            onSelect={(x) => setPopover("selectedVariant", x === "default" ? undefined : x)}
+                            class="prompt-pick prompt-variant min-w-0 max-w-[120px] [&_[data-slot=select-select-trigger-icon]]:text-text-weaker"
+                            valueClass="truncate text-text-weaker"
+                            triggerStyle={{ height: "28px", "max-width": "100%" }}
+                            variant="ghost"
+                            triggerProps={{
+                              "data-action": "quick-qa-variant-select",
+                              "aria-label": language.t("command.model.variant.cycle"),
+                            }}
+                          />
+                        </div>
+                      </Show>
                     </Show>
                     <div class="min-w-0 flex-1" />
                     <Tooltip

@@ -18,11 +18,19 @@ export type QuickQAAnchor = {
   messageExcerpt: string
 }
 
+export type QuickQAChannel = {
+  kind?: "acp" | "cli"
+  advisor: string
+  model?: string
+  mode?: string
+}
+
 export type QuickQAItem = {
   id: string
   anchor: QuickQAAnchor
   qaSessionID?: string
   qaDirectory?: string
+  qaChannel?: QuickQAChannel
   turns: QuickQATurn[]
   createdAt: number
   updatedAt: number
@@ -142,6 +150,27 @@ export function migrateQuickQAState(raw: unknown): QuickQAState {
       },
       qaSessionID: typeof candidate.qaSessionID === "string" ? candidate.qaSessionID : undefined,
       qaDirectory: typeof candidate.qaDirectory === "string" ? candidate.qaDirectory : undefined,
+      qaChannel:
+        candidate.qaChannel &&
+        typeof candidate.qaChannel === "object" &&
+        typeof (candidate.qaChannel as Partial<QuickQAChannel>).advisor === "string"
+          ? {
+              kind:
+                (candidate.qaChannel as Partial<QuickQAChannel>).kind === "cli" ||
+                (candidate.qaChannel as Partial<QuickQAChannel>).kind === "acp"
+                  ? (candidate.qaChannel as Partial<QuickQAChannel>).kind
+                  : undefined,
+              advisor: (candidate.qaChannel as QuickQAChannel).advisor,
+              model:
+                typeof (candidate.qaChannel as Partial<QuickQAChannel>).model === "string"
+                  ? (candidate.qaChannel as QuickQAChannel).model
+                  : undefined,
+              mode:
+                typeof (candidate.qaChannel as Partial<QuickQAChannel>).mode === "string"
+                  ? (candidate.qaChannel as QuickQAChannel).mode
+                  : undefined,
+            }
+          : undefined,
       turns,
       createdAt: typeof candidate.createdAt === "number" ? candidate.createdAt : Date.now(),
       updatedAt: typeof candidate.updatedAt === "number" ? candidate.updatedAt : Date.now(),

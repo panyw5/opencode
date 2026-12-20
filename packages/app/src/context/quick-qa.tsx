@@ -2,7 +2,7 @@ import { batch, createEffect, createMemo, createSignal } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import { working } from "@opencode-ai/ui/session-activity"
-import type { ProviderListResponse } from "@opencode-ai/sdk/v2/client"
+import type { ProviderListResponse, Session } from "@opencode-ai/sdk/v2/client"
 import { buildRequestParts } from "@/components/prompt-input/build-request-parts"
 import { promptText } from "@/components/prompt-input/prompt-text"
 import { quickPromptText } from "@/components/quick-assistant/editor-model"
@@ -20,6 +20,7 @@ import {
   migrateQuickQAState,
   quickQATitle,
   type QuickQAAnchor,
+  type QuickQAChannel,
   type QuickQAItem,
   type QuickQAState,
 } from "./quick-qa-model"
@@ -73,6 +74,7 @@ export type QuickQAAskInput = {
   model?: { providerID: string; modelID: string }
   agent?: string
   variant?: string
+  channel?: QuickQAChannel
 }
 
 export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContext({
@@ -229,10 +231,22 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
         const idx = saved.items.findIndex((item) => item.id === itemID)
         if (idx < 0) return undefined
         let qaSessionID = saved.items[idx].qaSessionID
+        const activeChannel = saved.items[idx].qaChannel ?? input.channel
 
         if (!qaSessionID) {
           const title = `Quick Q&A: ${quickQATitle(saved.items[idx], 48)}`
-          const res = await client.session.create({ title })
+          const createChannel = activeChannel
+            ? {
+                kind: activeChannel.kind ?? ("acp" as const),
+                advisor: activeChannel.advisor,
+                ...(activeChannel.model ? { model: activeChannel.model } : {}),
+                ...(activeChannel.mode ? { mode: activeChannel.mode } : {}),
+              }
+            : undefined
+          const res = await client.session.create({
+            title,
+            ...(createChannel ? { channel: createChannel as NonNullable<Session["channel"]> } : {}),
+          })
           qaSessionID = res.data?.id
           if (!qaSessionID) throw new Error("Failed to create quick Q&A session")
           batch(() => {
@@ -240,9 +254,12 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
             if (currentIdx >= 0) {
               setSaved("items", currentIdx, "qaSessionID", qaSessionID)
               setSaved("items", currentIdx, "qaDirectory", dir)
+              if (createChannel) setSaved("items", currentIdx, "qaChannel", createChannel)
             }
           })
-          console.debug(`[quick-qa] session created id=${itemID} qaSession=${qaSessionID}`)
+          console.debug(
+            `[quick-qa] session created id=${itemID} qaSession=${qaSessionID} channel=${createChannel ? `${createChannel.kind}:${createChannel.advisor}` : "opencode"}`,
+          )
         }
 
         const store = qaData()
@@ -289,15 +306,19 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
           : [{ type: "text" as const, text: promptBody }]
 
         console.debug(
-          `[quick-qa] promptAsync id=${itemID} qaSession=${qaSessionID} agent=${agent} model=${model ? `${model.providerID}/${model.modelID}` : "default"} variant=${input.variant ?? "default"} parts=${requestParts.map((p) => p.type).join(",")}`,
+          `[quick-qa] promptAsync id=${itemID} qaSession=${qaSessionID} channel=${activeChannel ? `${activeChannel.kind ?? "acp"}:${activeChannel.advisor}` : "opencode"} agent=${activeChannel ? "channel-default" : agent} model=${activeChannel ? (activeChannel.model ?? "channel-default") : model ? `${model.providerID}/${model.modelID}` : "default"} variant=${input.variant ?? "default"} parts=${requestParts.map((p) => p.type).join(",")}`,
         )
 
         await client.session.promptAsync({
           sessionID: qaSessionID,
           messageID: userTurnID,
-          agent,
-          ...(model ? { model } : {}),
-          ...(input.variant ? { variant: input.variant } : {}),
+          ...(!activeChannel
+            ? {
+                agent,
+                ...(model ? { model } : {}),
+                ...(input.variant ? { variant: input.variant } : {}),
+              }
+            : {}),
           parts: requestParts,
         })
         console.debug(`[quick-qa] promptAsync accepted id=${itemID} qaSession=${qaSessionID}`)
