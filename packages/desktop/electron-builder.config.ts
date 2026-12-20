@@ -167,7 +167,7 @@ const getBase = (appId: string): Configuration => ({
     oneClick: true,
     perMachine: false,
     differentialPackage: false,
-    useZip: true,
+    useZip: false,
     include: "resources/nsis-installer.nsh",
     installerIcon: "resources/icons/windows.ico",
     installerHeaderIcon: "resources/icons/windows.ico",

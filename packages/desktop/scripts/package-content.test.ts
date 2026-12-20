@@ -107,7 +107,7 @@ test("electron-builder config trims locales, narrows extraResources, and optimiz
   expect(config.electronLanguages).toContain("zh-CN")
   expect(config.electronLanguages).toContain("zh_CN")
   expect(config.nsis?.differentialPackage).toBe(false)
-  expect(config.nsis?.useZip).toBe(true)
+  expect(config.nsis?.useZip).toBe(false)
   expect(config.nsis?.include).toBe("resources/nsis-installer.nsh")
   const extra = Array.isArray(config.extraResources) ? config.extraResources : []
   const icons = extra.find((entry) => typeof entry === "object" && entry.to === "icons")
