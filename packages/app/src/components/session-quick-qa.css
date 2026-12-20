@@ -69,6 +69,8 @@
 .quick-qa-badge {
   position: absolute;
   pointer-events: auto;
+  user-select: none;
+  -webkit-user-select: none;
   display: inline-flex;
   align-items: center;
   gap: 4px;

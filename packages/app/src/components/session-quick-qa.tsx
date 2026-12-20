@@ -310,7 +310,7 @@ export function SessionQuickQA(props: {
   }
 
   // --- Annotation overlay measurement ---
-  const [annotations, setAnnotations] = createSignal<AnnotationLayout[]>([])
+  const [annotations, setAnnotations] = createStore<Record<string, AnnotationLayout | undefined>>({})
   let layoutFrame: number | undefined
 
   const measureAnnotations = () => {
@@ -318,13 +318,13 @@ export function SessionQuickQA(props: {
     const content = props.contentRoot()
     const items = sessionItems()
     if (!content || !items.length) {
-      setAnnotations([])
+      for (const key of Object.keys(annotations)) setAnnotations(key, undefined)
       return
     }
     const contentRect = content.getBoundingClientRect()
     if (!contentRect.width && !contentRect.height) return
 
-    const next: AnnotationLayout[] = []
+    const seen = new Set<string>()
     for (const item of items) {
       const escaped = CSS.escape(item.anchor.turnID)
       const candidates: HTMLElement[] = []
@@ -373,31 +373,41 @@ export function SessionQuickQA(props: {
       if (rects.length > 0) {
         const last = rects[rects.length - 1]
         const maxLeft = Math.max(8, contentRect.width - 52)
-        next.push({
-          item,
-          rects,
-          badge: {
-            left: Math.min(maxLeft, last.left + last.width),
-            top: last.top,
-          },
-        })
+        seen.add(item.id)
+        setAnnotations(
+          item.id,
+          reconcile({
+            item,
+            rects,
+            badge: {
+              left: Math.min(maxLeft, last.left + last.width),
+              top: last.top,
+            },
+          }),
+        )
       } else {
         // Fallback badge pinned near the top-right of the last candidate scope when DOM cannot be exact-matched.
         const fallbackScope = candidates[candidates.length - 1]
         const scopeRect = fallbackScope.getBoundingClientRect()
         if (scopeRect.width > 0 && scopeRect.height > 0) {
-          next.push({
-            item,
-            rects: [],
-            badge: {
-              left: Math.max(8, scopeRect.right - contentRect.left - 56),
-              top: scopeRect.top - contentRect.top + 4,
-            },
-          })
+          seen.add(item.id)
+          setAnnotations(
+            item.id,
+            reconcile({
+              item,
+              rects: [],
+              badge: {
+                left: Math.max(8, scopeRect.right - contentRect.left - 56),
+                top: scopeRect.top - contentRect.top + 4,
+              },
+            }),
+          )
         }
       }
     }
-    setAnnotations(next)
+    for (const key of Object.keys(annotations)) {
+      if (!seen.has(key)) setAnnotations(key, undefined)
+    }
   }
 
   const scheduleMeasure = () => {
@@ -416,7 +426,13 @@ export function SessionQuickQA(props: {
     const content = props.contentRoot()
     const root = props.root()
     if (!content || !root) return
-    const mutation = new MutationObserver(scheduleMeasure)
+    const mutation = new MutationObserver((records) => {
+      const relevant = records.some((record) => {
+        const target = record.target instanceof Element ? record.target : record.target.parentElement
+        return !target?.closest("[data-quick-qa-overlay]")
+      })
+      if (relevant) scheduleMeasure()
+    })
     mutation.observe(content, { childList: true, subtree: true, characterData: true })
     const resize = new ResizeObserver(scheduleMeasure)
     resize.observe(content)
@@ -544,48 +560,61 @@ export function SessionQuickQA(props: {
         {(mount) => (
           <Portal mount={mount()}>
             <div class="quick-qa-overlay-layer" data-quick-qa-overlay="true">
-              <For each={annotations()}>
-                {(entry) => {
-                  const isActive = () => popover.open && popover.itemID === entry.item.id
-                  const qaCount = () => Math.max(1, entry.item.turns.filter((t) => t.role === "user").length)
+              <For each={sessionItems()}>
+                {(item) => {
+                  const entry = () => annotations[item.id]
+                  const isActive = () => popover.open && popover.itemID === item.id
+                  const qaCount = () => Math.max(1, item.turns.filter((t) => t.role === "user").length)
                   return (
-                    <>
-                      <For each={entry.rects}>
-                        {(rect) => (
-                          <div
-                            class="quick-qa-highlight-rect"
-                            data-quick-qa-id={entry.item.id}
+                    <Show when={entry()}>
+                      {(layout) => (
+                        <>
+                          <For each={layout().rects}>
+                            {(rect) => (
+                              <div
+                                class="quick-qa-highlight-rect"
+                                data-quick-qa-id={item.id}
+                                data-active={isActive() ? "true" : undefined}
+                                style={{
+                                  left: `${rect.left}px`,
+                                  top: `${rect.top}px`,
+                                  width: `${rect.width}px`,
+                                  height: `${rect.height}px`,
+                                }}
+                              />
+                            )}
+                          </For>
+                          <button
+                            type="button"
+                            class="quick-qa-badge"
+                            data-testid="quick-qa-badge"
+                            data-quick-qa-id={item.id}
                             data-active={isActive() ? "true" : undefined}
+                            title={quickQATitle(item, 100)}
                             style={{
-                              left: `${rect.left}px`,
-                              top: `${rect.top}px`,
-                              width: `${rect.width}px`,
-                              height: `${rect.height}px`,
+                              left: `${layout().badge.left}px`,
+                              top: `${layout().badge.top}px`,
                             }}
-                          />
-                        )}
-                      </For>
-                      <button
-                        type="button"
-                        class="quick-qa-badge"
-                        data-testid="quick-qa-badge"
-                        data-quick-qa-id={entry.item.id}
-                        data-active={isActive() ? "true" : undefined}
-                        title={quickQATitle(entry.item, 100)}
-                        style={{
-                          left: `${entry.badge.left}px`,
-                          top: `${entry.badge.top}px`,
-                        }}
-                        onClick={(event) => {
-                          event.stopPropagation()
-                          const rect = event.currentTarget.getBoundingClientRect()
-                          openItem(entry.item, { left: rect.right + 10, top: rect.top - 12 })
-                        }}
-                      >
-                        <Icon name="speech-bubble" size="small" />
-                        <span>{qaCount()}</span>
-                      </button>
-                    </>
+                            onPointerDown={(event) => {
+                              event.stopPropagation()
+                              event.preventDefault()
+                            }}
+                            onMouseDown={(event) => {
+                              event.stopPropagation()
+                              event.preventDefault()
+                            }}
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              const rect = event.currentTarget.getBoundingClientRect()
+                              openItem(item, { left: rect.right + 10, top: rect.top - 12 })
+                            }}
+                          >
+                            <Icon name="speech-bubble" size="small" />
+                            <span>{qaCount()}</span>
+                          </button>
+                        </>
+                      )}
+                    </Show>
                   )
                 }}
               </For>
