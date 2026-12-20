@@ -80,12 +80,14 @@
 
 [data-component="image-preview"][data-toolbar-position="bottom"] {
   pointer-events: none;
-  background: rgb(0 0 0 / 0.22);
+  background: rgb(0 0 0 / 0.56);
+  backdrop-filter: blur(2px);
 
   [data-slot="image-preview-container"] {
-    width: calc(100% - 16px);
-    max-width: none;
-    height: calc(100% - 24px);
+    width: min(84vw, 1120px);
+    max-width: calc(100vw - 48px);
+    height: min(78vh, 820px);
+    max-height: calc(100vh - 96px);
   }
 
   [data-slot="image-preview-container"] [data-slot="image-preview-content"] {
