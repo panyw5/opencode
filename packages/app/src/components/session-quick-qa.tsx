@@ -149,6 +149,7 @@ export function SessionQuickQA(props: {
     channelMode: "opencode",
   })
 
+  const activeItem = createMemo(() => quickQA.byId(popover.itemID))
   const sessionChannel = createMemo<QuickQAChannel | undefined>(() => {
     const ch = sync.session.get(props.sessionID)?.channel
     if (!ch?.advisor) return undefined
@@ -217,7 +218,6 @@ export function SessionQuickQA(props: {
     return (x: string) => (x === "default" ? defaultText : x)
   })
 
-  const activeItem = createMemo(() => quickQA.byId(popover.itemID))
   const activeAnchor = createMemo(() => activeItem()?.anchor ?? popover.draftAnchor)
   const activeBusy = createMemo(() => quickQA.isBusy(activeItem()))
   const activeError = createMemo(() => quickQA.error(popover.itemID))
