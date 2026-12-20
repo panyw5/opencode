@@ -37,6 +37,7 @@ import { FileProvider } from "@/context/file"
 import { GlobalSDKProvider } from "@/context/global-sdk"
 import { SessionGraphProvider } from "@/context/session-graph"
 import { GlobalSyncProvider } from "@/context/global-sync"
+import { QuickQAProvider } from "@/context/quick-qa"
 import { OpenAppsProvider } from "@/context/open-apps"
 import { ExtensionHostProvider } from "@/extensions/host"
 import { notifyExtensionPageError } from "@/extensions/safe-mode"
@@ -453,23 +454,25 @@ function IconPackFromSettings(props: ParentProps) {
 function AppShellProviders(props: ParentProps) {
   return (
     <SettingsProvider>
-      <IconPackFromSettings>
-        <PermissionProvider>
-          <SessionHistoryProvider>
-            <LayoutProvider>
-              <NotificationProvider>
-                <ModelsProvider>
-                  <CommandProvider>
-                    <ExtensionHostProvider>
-                      <Layout>{props.children}</Layout>
-                    </ExtensionHostProvider>
-                  </CommandProvider>
-                </ModelsProvider>
-              </NotificationProvider>
-            </LayoutProvider>
-          </SessionHistoryProvider>
-        </PermissionProvider>
-      </IconPackFromSettings>
+      <QuickQAProvider>
+        <IconPackFromSettings>
+          <PermissionProvider>
+            <SessionHistoryProvider>
+              <LayoutProvider>
+                <NotificationProvider>
+                  <ModelsProvider>
+                    <CommandProvider>
+                      <ExtensionHostProvider>
+                        <Layout>{props.children}</Layout>
+                      </ExtensionHostProvider>
+                    </CommandProvider>
+                  </ModelsProvider>
+                </NotificationProvider>
+              </LayoutProvider>
+            </SessionHistoryProvider>
+          </PermissionProvider>
+        </IconPackFromSettings>
+      </QuickQAProvider>
     </SettingsProvider>
   )
 }

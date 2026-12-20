@@ -80,13 +80,13 @@
 
 .fork-preview {
   position: absolute;
-  z-index: 1;
+  z-index: 6;
   box-sizing: border-box;
-  overflow: auto;
-  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   user-select: text;
   cursor: auto;
-  padding: 16px 18px;
   border-radius: 14px;
   border: 1px solid var(--border-base);
   background: var(--surface-raised-stronger-non-alpha, var(--background-stronger));
@@ -94,6 +94,161 @@
   box-shadow: 0 8px 32px rgb(0 0 0 / 18%);
   overflow-wrap: anywhere;
   outline: none;
+}
+
+.fork-preview-pinned {
+  box-shadow: 0 14px 40px rgb(0 0 0 / 28%);
+  border-color: color-mix(in srgb, var(--text-interactive-base) 42%, var(--border-base));
+  resize: both;
+  min-width: 260px;
+  min-height: 160px;
+}
+
+.fork-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 8px 7px 14px;
+  border-bottom: 1px solid var(--border-weak-base);
+  background: color-mix(in srgb, var(--text-strong) 3%, var(--surface-raised-stronger-non-alpha, var(--background-stronger)));
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.fork-preview-pinned .fork-preview-head {
+  cursor: grab;
+
+  &:active {
+    cursor: grabbing;
+  }
+}
+
+.fork-preview-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-base);
+}
+
+.fork-preview-subtitle {
+  font-weight: 400;
+  color: var(--text-weak);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fork-preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.fork-preview-pin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-weak);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+
+  &:hover,
+  &:focus-visible {
+    background: color-mix(in srgb, var(--text-strong) 12%, transparent);
+    color: var(--text-strong);
+    outline: none;
+  }
+
+  &[data-pinned="true"] {
+    color: var(--text-interactive-base);
+    background: color-mix(in srgb, var(--text-interactive-base) 14%, transparent);
+  }
+}
+
+.fork-preview-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 14px 18px 16px;
+}
+
+.fork-bubble-qa-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.2;
+  background: color-mix(in srgb, var(--text-interactive-base) 14%, transparent);
+  color: var(--text-interactive-base);
+  flex-shrink: 0;
+}
+
+.fork-qa-card {
+  position: absolute;
+  pointer-events: auto;
+  width: 176px;
+  height: 44px;
+  padding: 5px 9px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  text-align: left;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--text-interactive-base) 42%, var(--border-base));
+  border-left: 3px solid var(--text-interactive-base);
+  background: var(--surface-raised-stronger-non-alpha, var(--background-stronger));
+  color: var(--text-strong);
+  box-shadow: 0 3px 12px rgb(0 0 0 / 12%);
+  cursor: pointer;
+  transition: border-color 120ms ease, box-shadow 120ms ease, transform 120ms ease;
+
+  &:hover,
+  &:focus-visible {
+    border-color: var(--text-interactive-base);
+    box-shadow: 0 6px 18px rgb(0 0 0 / 20%);
+    outline: none;
+  }
+}
+
+.fork-qa-card-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-interactive-base);
+  min-width: 0;
+}
+
+.fork-qa-card-snippet {
+  color: var(--text-weak);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fork-qa-card-question {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--text-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .session-graph-canvas.fork-map {

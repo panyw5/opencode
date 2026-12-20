@@ -62,6 +62,7 @@ import { useGlobalSync } from "@/context/global-sync"
 import { markSessionProfile } from "@/utils/session-profile"
 import { useComponentMountProfile } from "@/utils/component-mount-profile"
 import { SessionSelectionToolbar } from "@/components/session-selection-toolbar"
+import { SessionQuickQA } from "@/components/session-quick-qa"
 import { timelineMessageScrollTop } from "./scroll-owner"
 import {
   captureVirtualViewportAnchor,
@@ -497,6 +498,14 @@ export function MessageTimeline(props: {
   const sessionID = () => id
   const ownerSessionKey = props.sessionKey
   const [listRoot, setListRoot] = createSignal<HTMLDivElement>()
+  const [contentRoot, setContentRoot] = createSignal<HTMLDivElement>()
+  const latestUserMeta = createMemo(() => {
+    for (let i = props.userMessages.length - 1; i >= 0; i--) {
+      const m = props.userMessages[i]
+      if (m?.model) return { model: m.model, agent: m.agent }
+    }
+    return undefined
+  })
   const [viewportReady, setViewportReady] = createSignal(false)
   const [prewarm, setPrewarm] = createStore<{ key?: string }>({})
   let mounted = true
@@ -2975,6 +2984,7 @@ export function MessageTimeline(props: {
         <div
           ref={(element) => {
             virtualContent = element
+            setContentRoot(element)
           }}
           data-timeline-virtual-content
           style={{
@@ -2998,6 +3008,15 @@ export function MessageTimeline(props: {
       </ScrollView>
       <Show when={canLayout()}>
         <SessionSelectionToolbar root={listRoot} onPrompt={props.onSelectionToPrompt} />
+        <SessionQuickQA
+          root={listRoot}
+          contentRoot={contentRoot}
+          sessionID={props.sessionID}
+          directory={sdk.directory}
+          sessionModel={() => latestUserMeta()?.model}
+          sessionAgent={() => latestUserMeta()?.agent}
+          onPrompt={props.onSelectionToPrompt}
+        />
       </Show>
       <Show when={canLayout() && sessionFind.open()}>
         <FileSearchBar

@@ -7,6 +7,7 @@ import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
 import { useSettings } from "@/context/settings"
 import { QUICK_ASSISTANT_SELECTION_EVENT } from "@/utils/selection-prompt"
+import { QUICK_QA_SELECTION_EVENT } from "./session-quick-qa"
 import { selectionMarkdown } from "./session-selection-markdown"
 import {
   createSelectionFrameScheduler,
@@ -184,6 +185,14 @@ export function SessionSelectionToolbar(props: {
     if (target === "prompt") props.onPrompt(markdown)
     else window.dispatchEvent(new CustomEvent(QUICK_ASSISTANT_SELECTION_EVENT, { detail: markdown }))
   }
+  const askQuickQA = () => {
+    if (!range || !props.root()?.contains(range.commonAncestorContainer)) return hide()
+    const cloned = range.cloneRange()
+    console.debug(`[session-selection] quick-qa trigger length=${selectionLength}`)
+    hide()
+    window.getSelection()?.removeAllRanges()
+    window.dispatchEvent(new CustomEvent(QUICK_QA_SELECTION_EVENT, { detail: { range: cloned } }))
+  }
   const copy = async () => {
     const markdown = text()
     if (!markdown) return hide()
@@ -269,6 +278,9 @@ export function SessionSelectionToolbar(props: {
           onPointerDown={(event) => event.preventDefault()}
           onMouseDown={(event) => event.preventDefault()}
         >
+          <Button size="small" variant="ghost" data-action="selection-quick-qa" onClick={askQuickQA}>
+            {language.t("sessionGraph.quickQA")}
+          </Button>
           <Button size="small" variant="ghost" data-action="selection-copy-markdown" onClick={copy}>
             {language.t(state.copied ? "session.selection.copied" : "session.selection.copyMarkdown")}
           </Button>

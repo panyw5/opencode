@@ -21,6 +21,8 @@ import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { useGlobalSDK } from "@/context/global-sdk"
+import { useQuickQA } from "@/context/quick-qa"
+import { formatQuickQAPreview, quickQASnippet, quickQATitle, type QuickQAItem } from "@/context/quick-qa-model"
 import { domainFromDirectory } from "@/pages/layout/extra-agents"
 import { Identifier } from "@/utils/id"
 import { cachedForkFamily, useForkData, type Branch, type TimelineBranch } from "./fork-data"
@@ -41,8 +43,61 @@ import "./fork-map.css"
 const pitch = 284
 const step = 106
 const gap = 30
+const bubbleHalfWidth = 127
+const qaCardWidth = 176
+const qaCardHeight = 44
+const qaCardGapX = 26
+const qaCardStepY = 52
 const x = (b: Bubble) => (b.column + 0.5) * pitch
 const y = (b: Bubble) => b.row * step + gap / 2
+
+function PinIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M9.8 2.2L13.8 6.2L12.6 7.4L11.6 7L9 9.6L9.4 11.4L8.3 12.5L5.7 9.9L2.5 13.5L6.1 10.3L3.5 7.7L4.6 6.6L6.4 7L9 4.4L8.6 3.4L9.8 2.2Z"
+        stroke="currentColor"
+        stroke-width="1.35"
+        stroke-linejoin="round"
+      />
+    </svg>
+  )
+}
+
+function QaConnector(props: {
+  fromX: number
+  fromY: number
+  toX: number
+  toY: number
+}) {
+  const minX = Math.min(props.fromX, props.toX) - 6
+  const minY = Math.min(props.fromY, props.toY) - 6
+  const width = Math.abs(props.toX - props.fromX) + 12
+  const height = Math.abs(props.toY - props.fromY) + 12
+  const sx = props.fromX - minX
+  const sy = props.fromY - minY
+  const ex = props.toX - minX
+  const ey = props.toY - minY
+  const mx = (sx + ex) / 2
+  return (
+    <svg
+      aria-hidden="true"
+      class="absolute text-text-interactive-base pointer-events-none"
+      width={width}
+      height={height}
+      style={{ left: `${minX}px`, top: `${minY}px`, opacity: 0.72 }}
+    >
+      <path
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.35"
+        stroke-dasharray="3 2.5"
+        d={`M${sx} ${sy} C${mx} ${sy} ${mx} ${ey} ${ex} ${ey}`}
+      />
+      <circle cx={sx} cy={sy} r="2.5" fill="currentColor" />
+    </svg>
+  )
+}
 
 function Connector(props: { from: Bubble; to: Bubble }) {
   const dx = x(props.from) - x(props.to)
@@ -112,6 +167,7 @@ export function ForkMap(props: {
   const dialog = useDialog()
   const layout = useLayout()
   const sdk = useGlobalSDK()
+  const quickQA = useQuickQA()
   const navigate = useNavigate()
   const load = useForkData()
   const controller = new AbortController()
@@ -337,8 +393,15 @@ export function ForkMap(props: {
     console.debug(`[fork-map] context-menu session=${bubble.branch.node.id} message=${bubble.message?.id ?? "end"}`)
     setMenu({ bubble, left, top })
   }
-  const [preview, setPreview] = createSignal<{
+  type PreviewPayload = {
+    key: string
+    title: string
+    subtitle?: string
     text: string
+    bubble?: Bubble
+    qaItem?: QuickQAItem
+  }
+  type HoverPreview = PreviewPayload & {
     left?: number
     right?: number
     top?: number
@@ -346,7 +409,112 @@ export function ForkMap(props: {
     width: number
     fit?: boolean
     height: number
-  }>()
+  }
+  type PinnedPreview = PreviewPayload & {
+    id: string
+    left: number
+    top: number
+    width: number
+    height: number
+    z: number
+  }
+  const [preview, setPreview] = createSignal<HoverPreview>()
+  const [pinned, setPinned] = createStore<PinnedPreview[]>([])
+  let topZ = 1
+  let hoverPreviewEl: HTMLElement | undefined
+  let pinnedDrag: { id: string; pointerId: number; dx: number; dy: number } | undefined
+
+  const bringPinnedToFront = (id: string) => {
+    const idx = pinned.findIndex((item) => item.id === id)
+    if (idx < 0) return
+    setPinned(idx, "z", ++topZ)
+  }
+
+  const unpinPreview = (id: string) => {
+    const next = pinned.filter((item) => item.id !== id)
+    console.debug(`[fork-map] preview unpinned id=${id} remaining=${next.length}`)
+    setPinned(next)
+  }
+
+  const pinCurrentPreview = (item: HoverPreview) => {
+    const canvas = viewport.getBoundingClientRect()
+    const measured = hoverPreviewEl?.getBoundingClientRect()
+    const rawW = measured?.width || item.width
+    const rawH = measured?.height || Math.min(item.height, 440)
+    const width = Math.max(260, Math.min(rawW, canvas.width - 24))
+    const height = Math.max(160, Math.min(rawH, canvas.height - 24))
+    const rawLeft = measured
+      ? measured.left - canvas.left
+      : item.left !== undefined
+        ? item.left
+        : item.right !== undefined
+          ? canvas.width - item.right - width
+          : 16
+    const rawTop = measured
+      ? measured.top - canvas.top
+      : item.top !== undefined
+        ? item.top
+        : item.bottom !== undefined
+          ? canvas.height - item.bottom - height
+          : 16
+    const left = Math.max(12, Math.min(rawLeft, canvas.width - width - 12))
+    const top = Math.max(12, Math.min(rawTop, canvas.height - height - 12))
+
+    const existingIndex = pinned.findIndex((entry) => entry.key === item.key)
+    if (existingIndex >= 0) {
+      setPinned(existingIndex, "z", ++topZ)
+      dismiss()
+      console.debug(`[fork-map] preview already pinned key=${item.key}; focused`)
+      return
+    }
+    const id = crypto.randomUUID()
+    setPinned(pinned.length, {
+      id,
+      key: item.key,
+      title: item.title,
+      subtitle: item.subtitle,
+      text: item.text,
+      bubble: item.bubble,
+      qaItem: item.qaItem,
+      left,
+      top,
+      width,
+      height,
+      z: ++topZ,
+    })
+    dismiss()
+    console.debug(`[fork-map] preview pinned id=${id} key=${item.key} total=${pinned.length}`)
+  }
+
+  const onPinnedHeadPointerDown = (event: PointerEvent, item: PinnedPreview) => {
+    if (event.button !== 0 || (event.target as Element).closest("button")) return
+    event.stopPropagation()
+    bringPinnedToFront(item.id)
+    const target = event.currentTarget as HTMLElement
+    target.setPointerCapture(event.pointerId)
+    pinnedDrag = {
+      id: item.id,
+      pointerId: event.pointerId,
+      dx: event.clientX - item.left,
+      dy: event.clientY - item.top,
+    }
+  }
+
+  const onPinnedHeadPointerMove = (event: PointerEvent) => {
+    if (!pinnedDrag || pinnedDrag.pointerId !== event.pointerId) return
+    const idx = pinned.findIndex((entry) => entry.id === pinnedDrag!.id)
+    if (idx < 0) return
+    const canvas = viewport.getBoundingClientRect()
+    const card = pinned[idx]
+    const left = Math.max(8, Math.min(event.clientX - pinnedDrag.dx, canvas.width - Math.min(card.width, 140) - 8))
+    const top = Math.max(8, Math.min(event.clientY - pinnedDrag.dy, canvas.height - 48))
+    setPinned(idx, { left, top })
+  }
+
+  const onPinnedHeadLostCapture = () => {
+    pinnedDrag = undefined
+  }
+
   let timer: ReturnType<typeof setTimeout>
   const dismiss = () => {
     clearTimeout(timer)
@@ -357,9 +525,9 @@ export function ForkMap(props: {
     timer = setTimeout(dismiss, 160)
   }
   onCleanup(() => clearTimeout(timer))
-  const showPreview = (button: HTMLElement, text?: string) => {
+  const showPreview = (button: HTMLElement, payload?: PreviewPayload) => {
     dismiss()
-    if (!text || menu() || composer.bubble) return
+    if (!payload?.text || menu() || composer.bubble) return
     timer = setTimeout(() => {
       const rect = button.getBoundingClientRect()
       const canvas = viewport.getBoundingClientRect()
@@ -375,7 +543,7 @@ export function ForkMap(props: {
       if (space >= 300) {
         const inset = Math.max(12, Math.min(above, below, canvas.height - height - 12))
         setPreview({
-          text,
+          ...payload,
           width,
           fit: true,
           height,
@@ -390,7 +558,7 @@ export function ForkMap(props: {
       const available = Math.min(height, Math.max(above, below) - 28)
       if (available <= 0) return
       setPreview({
-        text,
+        ...payload,
         width,
         height: available,
         left: (canvas.width - width) / 2,
@@ -557,6 +725,27 @@ export function ForkMap(props: {
               const message = bubble.message
               const role = () =>
                 message ? language.t(message.role === "user" ? "share.user" : "share.assistant") : "Fork"
+              const bubblePreview = (): PreviewPayload | undefined =>
+                message?.text
+                  ? {
+                      key: `bubble:${node.id}:${message.id}`,
+                      title: role(),
+                      subtitle: node.title,
+                      text: message.text,
+                      bubble,
+                    }
+                  : undefined
+              const qaItems = createMemo(() =>
+                quickQA.forBubble(node.id, message?.userID, message?.role, message?.id),
+              )
+              const qaSide = createMemo<"right" | "left">(() => {
+                const nodes = tree().nodes
+                const col = Math.round(bubble.column)
+                const rightBusy = nodes.some((other) => other.row === bubble.row && Math.round(other.column) === col + 1)
+                const leftBusy = nodes.some((other) => other.row === bubble.row && Math.round(other.column) === col - 1)
+                return rightBusy && !leftBusy ? "left" : "right"
+              })
+              const bubbleCenterY = () => y(bubble) + (step - gap) / 2
               return (
                 <>
                   <Show when={bubble.parent}>{(parent) => <Connector from={parent()} to={bubble} />}</Show>
@@ -569,7 +758,7 @@ export function ForkMap(props: {
                     aria-current={bubble === tree().active ? "location" : undefined}
                     disabled={!graphSessionHref(node, base64Encode)}
                     onPointerEnter={(event) => {
-                      if (!drag && event.pointerType !== "touch") showPreview(event.currentTarget, message?.text)
+                      if (!drag && event.pointerType !== "touch") showPreview(event.currentTarget, bubblePreview())
                     }}
                     onPointerLeave={leave}
                     onBlur={leave}
@@ -579,13 +768,19 @@ export function ForkMap(props: {
                     onFocus={(event) => {
                       if (!event.currentTarget.matches(":focus-visible")) return
                       center(bubble, Math.max(0.8, view.zoom))
-                      showPreview(event.currentTarget, message?.text)
+                      showPreview(event.currentTarget, bubblePreview())
                     }}
                   >
                     <span class="flex items-center gap-2 text-11-medium text-text-weak">
                       <span class="shrink-0">{role()}</span>
                       <Show when={bubble.first}>
                         <span class="truncate">{node.title}</span>
+                      </Show>
+                      <Show when={qaItems().length > 0}>
+                        <span class="fork-bubble-qa-pill" title={language.t("sessionGraph.quickQA")}>
+                          <Icon name="speech-bubble" size="small" />
+                          <span>{qaItems().length}</span>
+                        </span>
                       </Show>
                       <Show when={bubble === tree().active}>
                         <span class="ml-auto shrink-0 text-text-strong">{language.t("sessionGraph.here")}</span>
@@ -600,6 +795,68 @@ export function ForkMap(props: {
                             : language.t(`sessionGraph.access.${node.access}`))}
                     </span>
                   </button>
+                  <For each={qaItems()}>
+                    {(qa, index) => {
+                      const side = qaSide()
+                      const count = () => qaItems().length
+                      const cardCenterY = () => bubbleCenterY() + (index() - (count() - 1) / 2) * qaCardStepY
+                      const cardLeft = () =>
+                        side === "right"
+                          ? x(bubble) + bubbleHalfWidth + qaCardGapX
+                          : x(bubble) - bubbleHalfWidth - qaCardGapX - qaCardWidth
+                      const fromX = () => (side === "right" ? x(bubble) + bubbleHalfWidth : x(bubble) - bubbleHalfWidth)
+                      const toX = () => (side === "right" ? cardLeft() : cardLeft() + qaCardWidth)
+                      const qaPreview = (): PreviewPayload => ({
+                        key: `qa:${qa.id}`,
+                        title: language.t("sessionGraph.quickQA"),
+                        subtitle: quickQASnippet(qa, 36),
+                        text: formatQuickQAPreview(qa, {
+                          quote: language.t("sessionGraph.quickQAQuote"),
+                          question: language.t("sessionGraph.quickQAQuestion"),
+                          answer: language.t("sessionGraph.quickQAAnswer"),
+                        }),
+                        bubble,
+                        qaItem: qa,
+                      })
+                      return (
+                        <>
+                          <QaConnector
+                            fromX={fromX()}
+                            fromY={bubbleCenterY()}
+                            toX={toX()}
+                            toY={cardCenterY()}
+                          />
+                          <button
+                            type="button"
+                            class="fork-qa-card"
+                            data-testid="fork-qa-card"
+                            data-quick-qa-id={qa.id}
+                            style={{
+                              left: `${cardLeft()}px`,
+                              top: `${cardCenterY() - qaCardHeight / 2}px`,
+                            }}
+                            onPointerEnter={(event) => {
+                              if (!drag && event.pointerType !== "touch") showPreview(event.currentTarget, qaPreview())
+                            }}
+                            onPointerLeave={leave}
+                            onBlur={leave}
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              quickQA.requestOpen(qa.id)
+                              open(bubble)
+                            }}
+                          >
+                            <span class="fork-qa-card-head">
+                              <Icon name="speech-bubble" size="small" />
+                              <span class="shrink-0">{language.t("sessionGraph.quickQA")}</span>
+                              <span class="fork-qa-card-snippet">· {quickQASnippet(qa, 22)}</span>
+                            </span>
+                            <span class="fork-qa-card-question">{quickQATitle(qa, 44)}</span>
+                          </button>
+                        </>
+                      )
+                    }}
+                  </For>
                 </>
               )
             }}
@@ -731,6 +988,9 @@ export function ForkMap(props: {
         <Show when={preview()} keyed>
           {(item) => (
             <aside
+              ref={(el) => {
+                hoverPreviewEl = el
+              }}
               class="fork-preview"
               data-testid="fork-preview"
               tabIndex={0}
@@ -748,10 +1008,104 @@ export function ForkMap(props: {
               onFocusIn={() => clearTimeout(timer)}
               onFocusOut={leave}
             >
-              <PreviewBody text={item.text} />
+              <header class="fork-preview-head">
+                <div class="fork-preview-meta">
+                  <span class="shrink-0">{item.title}</span>
+                  <Show when={item.subtitle}>
+                    {(sub) => <span class="fork-preview-subtitle">· {sub()}</span>}
+                  </Show>
+                </div>
+                <div class="fork-preview-actions">
+                  <button
+                    type="button"
+                    class="fork-preview-pin-btn"
+                    data-action="fork-preview-pin"
+                    aria-label={language.t("sessionGraph.previewPin")}
+                    title={language.t("sessionGraph.previewPin")}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      pinCurrentPreview(item)
+                    }}
+                  >
+                    <PinIcon />
+                  </button>
+                </div>
+              </header>
+              <div class="fork-preview-body">
+                <PreviewBody text={item.text} />
+              </div>
             </aside>
           )}
         </Show>
+        <For each={pinned}>
+          {(item) => (
+            <aside
+              class="fork-preview fork-preview-pinned"
+              data-testid="fork-preview-pinned"
+              data-pinned-id={item.id}
+              tabIndex={0}
+              style={{
+                left: `${item.left}px`,
+                top: `${item.top}px`,
+                width: `${item.width}px`,
+                height: `${item.height}px`,
+                "z-index": 10 + item.z,
+              }}
+              onPointerDown={() => bringPinnedToFront(item.id)}
+            >
+              <header
+                class="fork-preview-head"
+                onPointerDown={(event) => onPinnedHeadPointerDown(event, item)}
+                onPointerMove={onPinnedHeadPointerMove}
+                onLostPointerCapture={onPinnedHeadLostCapture}
+              >
+                <div class="fork-preview-meta">
+                  <span class="shrink-0">{item.title}</span>
+                  <Show when={item.subtitle}>
+                    {(sub) => <span class="fork-preview-subtitle">· {sub()}</span>}
+                  </Show>
+                </div>
+                <div class="fork-preview-actions">
+                  <Show when={item.bubble}>
+                    {(bubble) => (
+                      <IconButton
+                        type="button"
+                        variant="ghost"
+                        size="small"
+                        icon="arrow-right"
+                        data-action="fork-preview-jump"
+                        aria-label={language.t("sessionGraph.previewJump")}
+                        title={language.t("sessionGraph.previewJump")}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          if (item.qaItem) quickQA.requestOpen(item.qaItem.id)
+                          open(bubble())
+                        }}
+                      />
+                    )}
+                  </Show>
+                  <button
+                    type="button"
+                    class="fork-preview-pin-btn"
+                    data-pinned="true"
+                    data-action="fork-preview-close"
+                    aria-label={language.t("sessionGraph.previewUnpin")}
+                    title={language.t("sessionGraph.previewUnpin")}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      unpinPreview(item.id)
+                    }}
+                  >
+                    <Icon name="close" size="small" />
+                  </button>
+                </div>
+              </header>
+              <div class="fork-preview-body">
+                <PreviewBody text={item.text} />
+              </div>
+            </aside>
+          )}
+        </For>
       </div>
     )
   }
