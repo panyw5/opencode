@@ -236,6 +236,28 @@ export function SessionQuickQA(props: {
 
   let editorEl: HTMLDivElement | undefined
   let turnsEl: HTMLDivElement | undefined
+  let stickTurnsToBottom = true
+
+  const turnsBottomThreshold = 32
+  const isTurnsNearBottom = (element: HTMLElement) =>
+    element.scrollHeight - element.clientHeight - element.scrollTop <= turnsBottomThreshold
+
+  const scrollTurnsToBottom = () => {
+    if (!turnsEl || !stickTurnsToBottom) return
+    turnsEl.scrollTop = turnsEl.scrollHeight
+  }
+
+  const handleTurnsScroll = (event: Event) => {
+    const element = event.currentTarget
+    if (!(element instanceof HTMLElement)) return
+    const next = isTurnsNearBottom(element)
+    if (next !== stickTurnsToBottom) {
+      console.debug(
+        `[quick-qa] scroll-follow changed follow=${next ? 1 : 0} gap=${Math.round(element.scrollHeight - element.clientHeight - element.scrollTop)}`,
+      )
+    }
+    stickTurnsToBottom = next
+  }
 
   const closeMenu = () => setMenu(undefined)
   const closePopover = () => {
@@ -281,7 +303,8 @@ export function SessionQuickQA(props: {
       channelMode: item.qaChannel ? "session-channel" : "opencode",
     })
     queueMicrotask(() => {
-      if (turnsEl) turnsEl.scrollTop = turnsEl.scrollHeight
+      stickTurnsToBottom = true
+      scrollTurnsToBottom()
       editorEl?.focus()
     })
   }
@@ -300,7 +323,7 @@ export function SessionQuickQA(props: {
     const lastTurn = item.turns.at(-1)
     void lastTurn?.text.length
     queueMicrotask(() => {
-      if (turnsEl) turnsEl.scrollTop = turnsEl.scrollHeight
+      scrollTurnsToBottom()
     })
   })
 
@@ -329,7 +352,7 @@ export function SessionQuickQA(props: {
       setPopover({ itemID: result.id, draftAnchor: undefined })
     }
     queueMicrotask(() => {
-      if (turnsEl) turnsEl.scrollTop = turnsEl.scrollHeight
+      scrollTurnsToBottom()
     })
   }
 
@@ -777,7 +800,7 @@ export function SessionQuickQA(props: {
               </div>
 
               <Show when={activeItem()?.turns.length || activeBusy()}>
-                <div ref={turnsEl} class="quick-qa-turns">
+                <div ref={turnsEl} class="quick-qa-turns" onScroll={handleTurnsScroll}>
                   <For each={activeItem()?.turns ?? []}>
                     {(turn) => (
                       <div class="quick-qa-turn" data-role={turn.role}>
