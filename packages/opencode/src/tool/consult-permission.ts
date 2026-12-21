@@ -7,7 +7,7 @@ const Mode = Schema.Literals(["read-only", "workspace-write"])
 export type ConsultMode = typeof Mode.Type
 export const ConsultModeSchema = Schema.optional(Mode).annotate({
   description:
-    "Defaults to read-only for review. Request workspace-write explicitly for implementation. Follow-ups keep the same scope. Some agents rely on instructions even for read-only behavior and directory limits. ACP uses adapter policy and host approval for reported operations, not CLI sandbox flags.",
+    "Evaluate the advisor's required operations before calling. Defaults to read-only. Under ACP, read-only permits only read/search operations and automatically denies shell/command execution (kind=execute), file edits, MCP, and bridged tools without prompting the user. Request workspace-write explicitly whenever the task needs shell commands, scripts, builds/tests, numerical computation, MCP/bridged tools, or file edits (even if you instruct the advisor in the prompt not to modify workspace files); reported execute/write operations then go through host approval. Follow-ups keep the same scope. Non-ACP CLI backends use their own sandbox/trust flags or prompt instructions.",
 })
 
 export function frameConsult(prompt: string, mode: ConsultMode) {

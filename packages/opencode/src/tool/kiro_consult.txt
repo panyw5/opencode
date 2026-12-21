@@ -1,5 +1,7 @@
-Consult the locally authenticated Kiro CLI as an external advisor. Send a self-contained prompt with the goal, relevant paths, constraints, and expected answer; Kiro cannot see this conversation.
+Consult the locally authenticated Kiro advisor (via ACP when configured, or Kiro CLI). Send a self-contained prompt with the goal, relevant paths, constraints, and expected answer; Kiro cannot see this conversation.
 
-Requires a Kiro CLI with V3 JSON streaming and a stored login or KIRO_API_KEY. `permission_mode` defaults to `read-only`, which adds no tool trust to Kiro's existing policy. Explicit `workspace-write` adds Kiro's `fs_write` capability, which can allow file edits and deletions, including outside the working directory. The prompt specifies the approved scope, and Kiro's own policies and saved permissions still apply. The trust list grants permissions to the named capability and does not disable other tools already allowed by Kiro.
+Evaluate Kiro's permission needs before calling:
+- Under ACP, `permission_mode` defaults to `read-only`, which allows only `read`/`search` operations and automatically denies all `execute` (shell/script/numerical computation), edit, and MCP/bridged tool requests without prompting the user. Pass `permission_mode: "workspace-write"` whenever Kiro needs to run shell commands, Python/Mathematica/symbolic scripts, tests, or edit files (add a no-edit constraint in the prompt if workspace files must remain unchanged).
+- Under the Kiro CLI fallback (V3 JSON streaming with stored login or `KIRO_API_KEY`), `read-only` adds no tool trust to Kiro's existing policy, while `workspace-write` adds Kiro's `fs_write` capability (which can allow file edits and deletions, including outside the working directory). Kiro's own policies and saved permissions still apply.
 
 Desktop follow-ups use the same permission mode and exact Kiro session ID reported by the prior turn.

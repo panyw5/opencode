@@ -161,7 +161,7 @@ export function buildConsultMentionGuidance(
       ]
     if (name === "gpt-pro") return gptProGuidance(options)
     return [
-      `For @${name}, use the ${mention.tool} tool if available for the requested consultation. Use read-only for review. When the user delegates file changes, request permission_mode=workspace-write explicitly.`,
+      `For @${name}, use the ${mention.tool} tool if available for the requested consultation. Evaluate the advisor's permission needs before calling: use read-only only when file reading/searching is sufficient (ACP automatically denies shell/execute commands and MCP tools in read-only mode). When the task requires shell commands, scripts, builds/tests, numerical computation, or file changes, request permission_mode=workspace-write explicitly.`,
     ]
   })
   if (!instructions.length) return ""
