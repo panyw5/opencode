@@ -44,10 +44,10 @@ const pitch = 284
 const step = 106
 const gap = 30
 const bubbleHalfWidth = 127
-const qaCardWidth = 176
-const qaCardHeight = 44
+const qaCardWidth = 224
+const qaCardHeight = 76
 const qaCardGapX = 26
-const qaCardStepY = 52
+const qaCardStepY = 84
 const x = (b: Bubble) => (b.column + 0.5) * pitch
 const y = (b: Bubble) => b.row * step + gap / 2
 
