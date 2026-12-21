@@ -371,7 +371,7 @@ export function ForkMap(props: {
     console.debug(
       `[fork-map] fork session=${node.id} anchor=${anchor.kind === "message" ? `${anchor.side}:${anchor.messageID}` : "end"}`,
     )
-    dialog.show(() => (
+    dialog.showForOwner(() => (
       <DialogForkBranch
         directory={node.directory!}
         workspace={node.workspaceID}

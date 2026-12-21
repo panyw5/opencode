@@ -1998,8 +1998,8 @@ export default function Page() {
             historyLoading() ? undefined : sync.data.session_history?.[sessionID],
           )
         : undefined
-    console.debug(`[fork-map] open session=${sessionID}`)
-    dialog.show(() => (
+    console.debug(`[fork-map] open owner-bound session=${sessionID}`)
+    dialog.showForOwner(() => (
       <ForkMap
         panel={views.panel}
         directory={directory}
