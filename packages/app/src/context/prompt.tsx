@@ -335,8 +335,9 @@ export const { use: usePrompt, provider: PromptProvider } = createSimpleContext(
       if (!id || !session().ready()) return
       const draft = graph.pendingDraft(directory, id)
       if (!draft) return
+      console.debug(`[prompt] applying pending fork draft session=${id} parts=${draft.length}`)
       session().set(draft)
-      graph.draft(directory, id)
+      void graph.draft(directory, id)
     })
     const pick = (scope?: Scope) => (scope ? load(decodeRouteDirectory(scope.dir), scope.id) : session())
 

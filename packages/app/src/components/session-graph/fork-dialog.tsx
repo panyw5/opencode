@@ -16,7 +16,7 @@ import { useLanguage } from "@/context/language"
 import { domainFromDirectory } from "@/pages/layout/extra-agents"
 import { useSessionGraph } from "@/context/session-graph"
 import { extractPromptFromParts } from "@/utils/prompt"
-import { v2ForkParts } from "./fork-draft"
+import { loadForkDraftParts } from "./fork-draft"
 import { forkJournalKey, unscopedPendingRequest, type SessionGraphScope } from "./scope"
 import {
   canRetryFork,
@@ -200,34 +200,13 @@ export function DialogForkBranch(props: ForkDialogProps) {
       showToast({ title: language.t("sessionGraph.deferredFork") })
     if (anchor.kind === "message" && anchor.side === "before") {
       try {
-        const parts = await (async () => {
-          if (anchor.store === "legacy") {
-            const result = await client.session.message({
-              ...scope,
-              sessionID: props.sessionID,
-              messageID: anchor.messageID,
-            })
-            if (result.data?.info.role !== "user") throw new Error(language.t("sessionGraph.anchorUnavailable"))
-            return result.data.parts
-          }
-          let cursor: string | undefined
-          const seen = new Set<string>()
-          do {
-            const result = await client.v2.session.messages({
-              ...scope,
-              sessionID: props.sessionID,
-              cursor,
-              limit: 100,
-              order: "desc",
-            })
-            const message = result.data?.items.find((item) => item.id === anchor.messageID)
-            if (message?.type === "user") return v2ForkParts(message)
-            cursor = result.data?.cursor.next
-            if (cursor && seen.has(cursor)) break
-            if (cursor) seen.add(cursor)
-          } while (cursor)
-          throw new Error(language.t("sessionGraph.anchorUnavailable"))
-        })()
+        const parts = await loadForkDraftParts({
+          client,
+          scope,
+          sourceSessionID: props.sessionID,
+          anchor,
+          unavailableMessage: language.t("sessionGraph.anchorUnavailable"),
+        })
         if (disposed) return
         await graph.draft(
           session.directory,

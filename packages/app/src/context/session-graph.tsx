@@ -1,5 +1,6 @@
 import { createContext, useContext, type ParentProps } from "solid-js"
 import { createStore } from "solid-js/store"
+import { forkDraftKey, legacyForkDraftKey } from "@/components/session-graph/fork-draft"
 import { useGlobalSDK } from "./global-sdk"
 import { domainFromDirectory } from "@/pages/layout/extra-agents"
 import { Persist, persisted } from "@/utils/persist"
@@ -23,18 +24,37 @@ export function SessionGraphProvider(props: ParentProps) {
     Persist.global("session.fork.drafts.v1"),
     createStore({ entries: {} as Record<string, Prompt> }),
   )
-  const draftKey = (directory: string, sessionID: string) => {
+  const keys = (directory: string, sessionID: string) => {
     const domain = domainFromDirectory(directory)
-    return JSON.stringify([sdk.forDomain(domain).url, domain, directory, sessionID])
+    return {
+      stable: forkDraftKey(domain, directory, sessionID),
+      legacy: legacyForkDraftKey(sdk.forDomain(domain).url, domain, directory, sessionID),
+    }
   }
   const value: Value = {
     journal: createForkJournal(journal, setJournal, journalReady),
     pendingDraft(directory, sessionID) {
-      return drafts.entries[draftKey(directory, sessionID)]
+      const { stable, legacy } = keys(directory, sessionID)
+      const hit = drafts.entries[stable] ?? drafts.entries[legacy]
+      if (hit) {
+        console.debug(
+          `[session-graph] pending draft hit session=${sessionID} source=${drafts.entries[stable] ? "stable" : "legacy"} parts=${hit.length}`,
+        )
+      }
+      return hit
     },
     async draft(directory, sessionID, value) {
       await draftsReady.promise
-      setDrafts("entries", draftKey(directory, sessionID), value!)
+      const { stable, legacy } = keys(directory, sessionID)
+      if (value) {
+        console.debug(`[session-graph] saving fork draft session=${sessionID} parts=${value.length}`)
+        setDrafts("entries", stable, value)
+        if (drafts.entries[legacy]) setDrafts("entries", legacy, undefined!)
+        return
+      }
+      console.debug(`[session-graph] clearing fork draft session=${sessionID}`)
+      if (drafts.entries[stable]) setDrafts("entries", stable, undefined!)
+      if (drafts.entries[legacy]) setDrafts("entries", legacy, undefined!)
     },
   }
   return <Context.Provider value={value}>{props.children}</Context.Provider>

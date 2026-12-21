@@ -88,6 +88,13 @@ export const en = {
   "sessionGraph.previewPin": "Pin preview",
   "sessionGraph.previewUnpin": "Close pinned preview",
   "sessionGraph.previewJump": "Jump to message",
+  "sessionGraph.emptyBranch.title": "No messages in this branch yet",
+  "sessionGraph.emptyBranch.beforeFirstMessage":
+    "This branch was forked before the first message of the source session, so no earlier history was copied. Send a new prompt below, or restore the original prompt.",
+  "sessionGraph.emptyBranch.generic":
+    "This branch has no copied messages yet. Send a message below to start, or open the source session.",
+  "sessionGraph.emptyBranch.restorePrompt": "Restore original prompt",
+  "sessionGraph.emptyBranch.openSource": "Open source session",
 }
 
 type Keys = keyof typeof en
@@ -173,6 +180,12 @@ export const zh: Record<Keys, string> = {
   "sessionGraph.previewPin": "钉住预览",
   "sessionGraph.previewUnpin": "关闭钉住的预览",
   "sessionGraph.previewJump": "跳转到该消息",
+  "sessionGraph.emptyBranch.title": "此分支暂无历史消息",
+  "sessionGraph.emptyBranch.beforeFirstMessage":
+    "此分支是在源会话的第 1 条用户消息之前创建的，因此不包含之前的历史记录。您可以在下方直接开始新对话，或恢复原提问到输入框。",
+  "sessionGraph.emptyBranch.generic": "此分支尚未包含任何消息。您可以在下方发送消息开始对话，或打开源会话查看。",
+  "sessionGraph.emptyBranch.restorePrompt": "恢复原提问到输入框",
+  "sessionGraph.emptyBranch.openSource": "打开源会话",
 }
 
 export const zht: Record<Keys, string> = {
@@ -257,4 +270,10 @@ export const zht: Record<Keys, string> = {
   "sessionGraph.previewPin": "釘住預覽",
   "sessionGraph.previewUnpin": "關閉釘住的預覽",
   "sessionGraph.previewJump": "跳轉到該訊息",
+  "sessionGraph.emptyBranch.title": "此分支暫無歷史訊息",
+  "sessionGraph.emptyBranch.beforeFirstMessage":
+    "此分支是在來源會話的第 1 條使用者訊息之前建立的，因此不包含之前的歷史紀錄。您可以在下方直接開始新對話，或恢復原提問到輸入框。",
+  "sessionGraph.emptyBranch.generic": "此分支尚未包含任何訊息。您可以在下方傳送訊息開始對話，或開啟來源會話檢視。",
+  "sessionGraph.emptyBranch.restorePrompt": "恢復原提問到輸入框",
+  "sessionGraph.emptyBranch.openSource": "開啟來源會話",
 }

@@ -105,6 +105,7 @@ import { createReviewDataService } from "@/pages/session/review-data-service"
 import { DraftWorkspaceReview } from "@/pages/session/draft-workspace-review"
 import { SessionSidePanel } from "@/pages/session/session-side-panel"
 import { SessionUserMessageRail, type SessionUserMessageEntry } from "@/pages/session/session-user-message-rail"
+import { EmptyForkNotice } from "@/components/session-graph/empty-fork-notice"
 import { ForkMap } from "@/components/session-graph/fork-map"
 import { timelineBranch } from "@/components/session-graph/fork-data"
 import { supportsNativeHistoryFork } from "@/components/session-graph/fork-state"
@@ -3629,6 +3630,16 @@ export default function Page() {
     viewportState.cancelInitial()
   })
 
+  const emptySession = createMemo(() => {
+    const id = params.id
+    if (!id) return false
+    if (pendingSubmission() || historyLoading() || historyMore()) return false
+    if (sessionRenderOverlayStatus() === "showing") return false
+    const loaded = sync.data.message[id]
+    if (!loaded || loaded.length > 0) return false
+    return visibleUserMessages().length === 0
+  })
+
   return (
     <SessionFrame
       mobileTab={store.mobileTab}
@@ -3749,6 +3760,24 @@ export default function Page() {
                           emptyClass: "h-full pb-64 -mt-4 flex flex-col items-center justify-center text-center gap-6",
                         })}
                       </div>
+                    </Show>
+                    <Show when={emptySession() && !mobileChanges() && params.id}>
+                      {(id) => (
+                        <EmptyForkNotice
+                          sessionID={id()}
+                          directory={info()?.directory ?? sdk.directory}
+                          projectID={info()?.projectID}
+                          workspaceID={info()?.workspaceID}
+                          onRestorePrompt={(parts) => {
+                            prompt.set(parts)
+                            focusInput()
+                          }}
+                          onOpenSource={({ directory, sessionID, title }) => {
+                            layout.sessionBar.open(directory, sessionID, title)
+                            navigate(`/${base64Encode(directory)}/session/${sessionID}`)
+                          }}
+                        />
+                      )}
                     </Show>
                     <Show when={isDesktop() && userMessageEntries().length > 0}>
                       <SessionUserMessageRail
