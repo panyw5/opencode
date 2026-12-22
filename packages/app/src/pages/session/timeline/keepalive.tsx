@@ -173,7 +173,7 @@ export function createSessionViews() {
     const skipHidden = typeof CSS !== "undefined" && CSS.supports("content-visibility", "hidden")
     return (
       <div
-        class="absolute inset-0"
+        class="absolute inset-0 pointer-events-auto"
         style={{
           "content-visibility": interactive() ? undefined : "hidden",
           "clip-path": interactive() ? undefined : "inset(50%)",
@@ -224,7 +224,12 @@ export function createSessionViews() {
     const slots = createMemo(() => state().entries.map((entry) => entry.slot))
     const directories = createMemo(() => [...new Set(slots().map((slot) => slot.directory))])
     const host = (
-      <div class="absolute inset-0" data-slot="session-views">
+      // The host spans the whole panel so retained timelines can be hosted
+      // without a layout jump. It is positioned and therefore paints above the
+      // in-flow route overlay (for example the new-session workspace picker),
+      // so the host itself must stay transparent to pointer input. Each mounted
+      // slot re-enables pointer events for its own timeline.
+      <div class="absolute inset-0 pointer-events-none" data-slot="session-views">
         <For each={directories()}>
           {(directory) => (
             <SDKProvider directory={() => directory}>

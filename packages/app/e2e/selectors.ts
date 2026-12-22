@@ -18,6 +18,7 @@ export const sessionTodoFloatToggleSelector = '[data-component="session-todo-flo
 export const sessionStatusFloatSelector = '[data-component="session-status-float"]'
 export const sessionStatusFloatPanelSelector = '[data-slot="session-status-float-panel"]'
 export const sessionNewButtonSelector = '[data-action="session-new-button"]'
+export const sessionNewWorkspaceSelector = '[data-action="session-new-workspace"]'
 export const sessionNewProjectMenuSelector = '[data-action="session-new-project-menu"]'
 export const sessionNewProjectItemSelector = (slug: string) =>
   `[data-action="session-new-project-item"][data-project="${slug}"]`

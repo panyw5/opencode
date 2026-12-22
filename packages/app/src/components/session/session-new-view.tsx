@@ -446,6 +446,7 @@ export function NewSessionView(props: NewSessionViewProps) {
                       }}
                       variant="secondary"
                       size="normal"
+                      triggerProps={{ "data-action": "session-new-workspace" }}
                       class="session-workspace-select w-full"
                       valueClass="truncate text-left text-14-medium text-text-strong"
                       triggerStyle={{
