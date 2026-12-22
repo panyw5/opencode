@@ -98,10 +98,17 @@
   }
 }
 
+.quick-qa-badge [data-component="icon"] {
+  color: currentColor;
+}
+
 .quick-qa-badge[data-active="true"] {
-  background: var(--text-interactive-base);
-  color: var(--background-stronger);
+  background: var(--surface-interactive-weak, color-mix(in srgb, var(--text-interactive-base) 22%, var(--background-stronger)));
+  color: var(--text-strong);
   border-color: var(--text-interactive-base);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--text-interactive-base) 35%, transparent),
+    0 2px 10px rgb(0 0 0 / 24%);
 }
 
 .quick-qa-popover {
@@ -113,7 +120,7 @@
   max-height: min(700px, calc(100vh - 32px));
   display: flex;
   flex-direction: column;
-  border-radius: 16px;
+  border-radius: calc(var(--radius-4xl, 18px) + 10px);
   border: 1px solid var(--border-base);
   background: var(--surface-raised-stronger-non-alpha, var(--background-stronger));
   color: var(--text-strong);
@@ -128,8 +135,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 10px 8px 12px;
+  padding: 10px 16px 8px 18px;
   border-bottom: 1px solid var(--border-weak-base);
+  flex-shrink: 0;
   cursor: grab;
   user-select: none;
 
@@ -202,22 +210,30 @@
   gap: 10px;
 }
 
+.quick-qa-turns:empty {
+  padding: 0;
+}
+
 .quick-qa-turn {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 13px;
-  line-height: 1.5;
+  font-family: var(--font-family-sans);
+  font-size: var(--font-size-base);
+  font-weight: var(--font-weight-regular);
+  line-height: var(--line-height-x-large);
+  letter-spacing: var(--letter-spacing-normal);
   overflow-wrap: anywhere;
 }
 
 .quick-qa-turn[data-role="user"] {
   align-self: flex-end;
   max-width: 90%;
-  padding: 7px 11px;
-  border-radius: 12px 12px 4px 12px;
+  padding: 8px 13px;
+  border-radius: 14px 14px 4px 14px;
   background: color-mix(in srgb, var(--text-interactive-base) 14%, var(--surface-base));
   color: var(--text-strong);
+  white-space: pre-wrap;
 }
 
 .quick-qa-turn[data-role="assistant"] {
@@ -245,8 +261,7 @@
 }
 
 .quick-qa-composer-wrap {
-  padding: 10px 12px 12px;
-  border-top: 1px solid var(--border-weak-base);
+  padding: 8px 10px 10px;
   background: var(--surface-raised-stronger-non-alpha, var(--background-stronger));
   flex-shrink: 0;
 }
@@ -267,4 +282,8 @@
   align-items: center;
   gap: 6px;
   padding: 4px 8px 8px;
+}
+
+.quick-qa-composer-bar [data-action="quick-qa-submit"] {
+  border-radius: 9999px;
 }

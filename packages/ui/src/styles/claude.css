@@ -98,8 +98,9 @@ html[data-theme="claude"] [data-component="icon-button"] {
 }
 
 /* Same specificity as the rule above, but later — keeps the quick assistant
-   send button circular, mirroring the session prompt submit button. */
-html[data-theme="claude"] [data-action="quick-assistant-submit"] {
+   and quick Q&A send buttons circular, mirroring the session prompt submit button. */
+html[data-theme="claude"] [data-action="quick-assistant-submit"],
+html[data-theme="claude"] [data-action="quick-qa-submit"] {
   border-radius: 50%;
 }
 

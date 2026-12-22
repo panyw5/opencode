@@ -788,24 +788,22 @@ export function SessionQuickQA(props: {
                 <Markdown text={anchor().selectedMarkdown || anchor().selectedText} />
               </div>
 
-              <Show when={activeItem()?.turns.length || activeBusy()}>
-                <div ref={turnsEl} class="quick-qa-turns" onScroll={handleTurnsScroll}>
-                  <For each={activeItem()?.turns ?? []}>
-                    {(turn) => (
-                      <div class="quick-qa-turn" data-role={turn.role}>
-                        <Show when={turn.role === "assistant"} fallback={<span>{turn.text}</span>}>
-                          <Markdown text={turn.text} />
-                        </Show>
-                      </div>
-                    )}
-                  </For>
-                  <Show when={activeBusy()}>
-                    <div class="quick-qa-status">
-                      <span>{language.t("sessionGraph.quickQAThinking")}</span>
+              <div ref={turnsEl} class="quick-qa-turns" onScroll={handleTurnsScroll}>
+                <For each={activeItem()?.turns ?? []}>
+                  {(turn) => (
+                    <div class="quick-qa-turn" data-role={turn.role}>
+                      <Show when={turn.role === "assistant"} fallback={<span>{turn.text}</span>}>
+                        <Markdown text={turn.text} />
+                      </Show>
                     </div>
-                  </Show>
-                </div>
-              </Show>
+                  )}
+                </For>
+                <Show when={activeBusy()}>
+                  <div class="quick-qa-status">
+                    <span>{language.t("sessionGraph.quickQAThinking")}</span>
+                  </div>
+                </Show>
+              </div>
 
               <Show when={activeError()}>
                 {(err) => (
