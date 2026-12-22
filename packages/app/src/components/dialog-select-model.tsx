@@ -74,7 +74,10 @@ function rect(el: HTMLElement | undefined) {
 const isFree = (provider: string, cost: { input: number } | undefined) =>
   provider === "opencode" && (!cost || cost.input === 0)
 
-export type ModelState = ReturnType<typeof useLocal>["model"]
+export type ModelState = ReturnType<typeof useLocal>["model"] & {
+  /** When false, this bound state does not persist variant selections and hides the thinking-effort submenu by default. */
+  supportsVariants?: boolean
+}
 
 /** Parse `provider/model` config refs (first slash separates provider from model id). */
 export function parseModelRef(raw: string): ModelKey | undefined {
@@ -93,6 +96,8 @@ export function parseModelRef(raw: string): ModelKey | undefined {
 export function useBoundModelState(input: {
   value: () => string
   onChange: (next: string) => void
+  variant?: () => string | undefined
+  onVariantChange?: (next: string | undefined) => void
   trackRecent?: boolean
 }): ModelState {
   const models = useModels()
@@ -104,6 +109,17 @@ export function useBoundModelState(input: {
     return models.find(item)
   }
   const recent = createMemo(() => models.recent.list().map(models.find).filter(Boolean))
+  const variantList = () => Object.keys(current()?.variants ?? {})
+  const variantSelected = () => {
+    const raw = input.variant?.()
+    const trimmed = raw?.trim()
+    return trimmed ? trimmed : undefined
+  }
+  const variantCurrent = () => {
+    const selected = variantSelected()
+    if (!selected) return undefined
+    return variantList().includes(selected) ? selected : undefined
+  }
 
   const set = (item: ModelKey | undefined, options?: { recent?: boolean }) => {
     if (!item) {
@@ -120,6 +136,7 @@ export function useBoundModelState(input: {
     current,
     recent,
     list: models.list,
+    supportsVariants: Boolean(input.onVariantChange),
     cycle(direction) {
       const items = recent()
       const item = current()
@@ -142,11 +159,27 @@ export function useBoundModelState(input: {
     },
     variant: {
       configured: () => undefined,
-      selected: () => undefined,
-      current: () => undefined,
-      list: () => [],
-      set() {},
-      cycle() {},
+      selected: variantSelected,
+      current: variantCurrent,
+      list: variantList,
+      set(value) {
+        input.onVariantChange?.(value)
+      },
+      cycle() {
+        const list = variantList()
+        if (list.length === 0) return
+        const currentValue = variantCurrent()
+        if (!currentValue) {
+          input.onVariantChange?.(list[0])
+          return
+        }
+        const index = list.indexOf(currentValue)
+        if (index === -1 || index === list.length - 1) {
+          input.onVariantChange?.(undefined)
+          return
+        }
+        input.onVariantChange?.(list[index + 1])
+      },
     },
   }
 }
@@ -176,7 +209,12 @@ const CurrentModelSummary: Component<{ model: ModelState; class?: string }> = (p
             />
             <div class="min-w-0 flex-1">
               <div class="truncate text-16-medium font-semibold text-text-strong">{item().name}</div>
-              <div class="mt-0.5 truncate text-12-regular text-text-weak">{item().provider.name}</div>
+              <div class="mt-0.5 flex items-center gap-1.5 text-12-regular text-text-weak">
+                <span class="truncate">{item().provider.name}</span>
+                <Show when={props.model.variant.current()}>
+                  {(variant) => <span class="shrink-0 capitalize">· {variant()}</span>}
+                </Show>
+              </div>
             </div>
           </div>
         )}
@@ -427,7 +465,7 @@ const ModelList: Component<{
   variants?: boolean
 }> = (props) => {
   const owner = getOwner()
-  const model = props.model ?? useLocal().model
+  const model: ModelState = props.model ?? useLocal().model
   const language = useLanguage()
   const providers = useProviders()
   const providerOrder = createMemo(() => providers.order())
@@ -439,7 +477,7 @@ const ModelList: Component<{
       .filter((m) => (props.provider ? m.provider.id === props.provider : true)),
   )
 
-  const variantsOn = () => props.variants === true
+  const variantsOn = () => props.variants ?? model.supportsVariants !== false
   const rows = new Map<string, HTMLElement>()
   const [menu, setMenu] = createStore<{
     key?: string
@@ -701,7 +739,7 @@ export function ModelSelectorPopover(props: {
   fitViewport?: boolean
   style?: JSX.CSSProperties
   showSummary?: boolean
-  /** Per-model thinking-effort submenu. Only the session composer enables it. */
+  /** Per-model thinking-effort submenu. Enabled by default whenever the model state supports variants. */
   variants?: boolean
   /** Rendered between the summary and the model list; `close` dismisses the popover for picks that bypass the list. */
   header?: (ctx: { close: () => void }) => JSX.Element
@@ -1134,7 +1172,7 @@ export function ModelSelectorPopover(props: {
   )
 }
 
-export const DialogSelectModel: Component<{ provider?: string; model?: ModelState }> = (props) => {
+export const DialogSelectModel: Component<{ provider?: string; model?: ModelState; variants?: boolean }> = (props) => {
   const dialog = useDialog()
   const language = useLanguage()
   const model = props.model ?? useLocal().model
@@ -1155,7 +1193,12 @@ export const DialogSelectModel: Component<{ provider?: string; model?: ModelStat
       }
     >
       <CurrentModelSummary model={model} class="mx-4" />
-      <ModelList provider={props.provider} model={props.model} onSelect={() => dialog.close()} />
+      <ModelList
+        provider={props.provider}
+        model={props.model}
+        variants={props.variants}
+        onSelect={() => dialog.close()}
+      />
       <Button
         variant="ghost"
         class="ml-3 mt-5 mb-6 text-text-base self-start"

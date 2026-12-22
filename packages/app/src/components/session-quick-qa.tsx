@@ -202,24 +202,13 @@ export function SessionQuickQA(props: {
       if (!parsed) return
       setPopover({ selectedModel: parsed, selectedVariant: undefined })
     },
+    variant: () => popover.selectedVariant,
+    onVariantChange: (next) => setPopover("selectedVariant", next),
   })
   const modelLabel = createMemo(() => {
     const m = effectiveModel()
     if (!m) return language.t("command.model.choose")
     return boundModel.current()?.name ?? `${m.providerID}/${m.modelID}`
-  })
-  const modelVariants = createMemo(() => {
-    const m = effectiveModel()
-    if (!m) return []
-    const providers = quickQA.providers() ?? sync.data.provider
-    const provider = providers?.all.find((p) => p.id === m.providerID)
-    const info = provider?.models[m.modelID]
-    return info?.variants ? Object.keys(info.variants) : []
-  })
-  const variantOptions = createMemo(() => ["default", ...modelVariants()])
-  const variantLabel = createMemo(() => {
-    const defaultText = language.t("common.default")
-    return (x: string) => (x === "default" ? defaultText : x)
   })
 
   const activeAnchor = createMemo(() => activeItem()?.anchor ?? popover.draftAnchor)
@@ -907,35 +896,17 @@ export function SessionQuickQA(props: {
                           variant: "ghost",
                           size: "normal",
                           style: { height: "28px" },
-                          class: "prompt-pick min-w-0 max-w-[min(240px,42%)] shrink group",
+                          class: "prompt-pick min-w-0 max-w-[min(280px,52%)] shrink group",
                           "data-action": "quick-qa-model-select",
                           "aria-label": language.t("command.model.choose"),
                         }}
                       >
                         <span class="truncate">{modelLabel()}</span>
-                        <Show when={modelVariants().length === 0}>
-                          <Icon name="chevron-down" size="small" class="shrink-0" />
+                        <Show when={boundModel.variant.current()}>
+                          {(v) => <span class="shrink-0 text-text-weaker capitalize">· {v()}</span>}
                         </Show>
+                        <Icon name="chevron-down" size="small" class="shrink-0" />
                       </ModelSelectorPopover>
-                      <Show when={modelVariants().length > 0}>
-                        <div class="min-w-0 max-w-[120px] shrink-0">
-                          <Select
-                            size="normal"
-                            options={variantOptions()}
-                            current={popover.selectedVariant ?? "default"}
-                            label={variantLabel()}
-                            onSelect={(x) => setPopover("selectedVariant", x === "default" ? undefined : x)}
-                            class="prompt-pick prompt-variant min-w-0 max-w-[120px] [&_[data-slot=select-select-trigger-icon]]:text-text-weaker"
-                            valueClass="truncate text-text-weaker"
-                            triggerStyle={{ height: "28px", "max-width": "100%" }}
-                            variant="ghost"
-                            triggerProps={{
-                              "data-action": "quick-qa-variant-select",
-                              "aria-label": language.t("command.model.variant.cycle"),
-                            }}
-                          />
-                        </div>
-                      </Show>
                     </Show>
                     <div class="min-w-0 flex-1" />
                     <Tooltip

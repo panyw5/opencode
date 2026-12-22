@@ -1,7 +1,6 @@
 import { Button } from "@opencode-ai/ui/button"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
-import { Select } from "@opencode-ai/ui/select"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { useTheme } from "@opencode-ai/ui/theme/context"
 import { createEffect, createMemo, createUniqueId, Show } from "solid-js"
@@ -73,6 +72,8 @@ export function QuickAssistantInput(props: Props) {
       if (!parsed) return
       settings.assistant.setModel(parsed)
     },
+    variant: () => props.variant,
+    onVariantChange: (next) => props.onVariant(next),
   })
 
   const modelLabel = createMemo(() => {
@@ -82,12 +83,6 @@ export function QuickAssistantInput(props: Props) {
     return model.current()?.name ?? `${value.providerID}/${value.modelID}`
   })
 
-  const variantLabel = createMemo(() => {
-    const defaultText = language.t("common.default")
-    return (x: string) => (x === "default" ? defaultText : x)
-  })
-
-  const variantOptions = createMemo(() => ["default", ...props.variants])
   const contextTitle = () => (props.context && props.contextAvailable ? props.contextTitle?.trim() : undefined)
   const contextAction = () =>
     language.t(props.context ? "quickAssistant.context.disable" : "quickAssistant.context.enable")
@@ -216,31 +211,16 @@ export function QuickAssistantInput(props: Props) {
               variant: "ghost",
               size: "normal",
               style: control,
-              class: "prompt-pick min-w-0 max-w-[min(240px,28%)] shrink group",
+              class: "prompt-pick min-w-0 max-w-[min(280px,42%)] shrink group",
               "aria-label": language.t("command.model.choose"),
             }}
           >
             <span class="truncate">{modelLabel()}</span>
-            <Show when={props.variants.length === 0}>
-              <Icon name="chevron-down" size="small" class="shrink-0" />
+            <Show when={props.variant}>
+              {(v) => <span class="shrink-0 text-text-weaker capitalize">· {v()}</span>}
             </Show>
+            <Icon name="chevron-down" size="small" class="shrink-0" />
           </ModelSelectorPopover>
-          <Show when={props.variants.length > 0}>
-            <div class="min-w-0 max-w-[20%] shrink-0">
-              <Select
-                size="normal"
-                options={variantOptions()}
-                current={props.variant ?? "default"}
-                label={variantLabel()}
-                onSelect={(x) => props.onVariant(x === "default" ? undefined : x)}
-                class="prompt-pick prompt-variant min-w-0 max-w-[140px] [&_[data-slot=select-select-trigger-icon]]:text-text-weaker"
-                valueClass="truncate text-text-weaker"
-                triggerStyle={{ ...control, "max-width": "100%" }}
-                variant="ghost"
-                triggerProps={{ "aria-label": language.t("command.model.variant.cycle") }}
-              />
-            </div>
-          </Show>
           <Tooltip
             placement="top"
             value={props.busy ? language.t("prompt.action.stop") : language.t("prompt.action.send")}

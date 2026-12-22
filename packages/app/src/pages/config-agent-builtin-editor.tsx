@@ -13,12 +13,14 @@ import { permissionCapsuleStyle, permissionCapsuleTone } from "./config-agent-ma
 
 export type BuiltInAgentForm = {
   model: string
+  variant: string
   permission: Record<string, unknown>
 }
 
 export function builtinAgentForm(config: NonNullable<Config["agent"]>[string] | undefined): BuiltInAgentForm {
   return {
     model: typeof config?.model === "string" ? config.model : "",
+    variant: typeof config?.variant === "string" ? config.variant : "",
     permission: normalizePermissionOverride(config?.permission),
   }
 }
@@ -136,7 +138,12 @@ export function BuiltInAgentEditor(props: {
 
   const formModel = useBoundModelState({
     value: () => form.model,
-    onChange: (next) => setForm("model", next),
+    onChange: (next) => {
+      setForm("model", next)
+      if (!next) setForm("variant", "")
+    },
+    variant: () => form.variant || undefined,
+    onVariantChange: (next) => setForm("variant", next ?? ""),
   })
   const selectedModel = createMemo(() => formModel.current())
   const runtimeModelRef = createMemo(() => {
@@ -182,7 +189,7 @@ export function BuiltInAgentEditor(props: {
     setSaving(true)
     setError("")
     try {
-      await props.onSave({ model: form.model, permission: { ...form.permission } })
+      await props.onSave({ model: form.model, variant: form.variant, permission: { ...form.permission } })
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -245,6 +252,9 @@ export function BuiltInAgentEditor(props: {
                         ? `${selectedModel()!.provider.name} / ${selectedModel()!.name}`
                         : form.model.trim() || runtimeModelRef() || t("config.agents.field.default")}
                     </span>
+                    <Show when={form.variant.trim()}>
+                      <span class="shrink-0 text-text-weak capitalize">· {form.variant.trim()}</span>
+                    </Show>
                   </div>
                   <Icon name="chevron-down" size="small" class="shrink-0 text-text-weak" />
                 </ModelSelectorPopover>

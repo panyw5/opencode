@@ -21,6 +21,10 @@ export function ScheduledModelSelect(props: { value: Selection; onChange: (next:
       const variants = models.find(key)?.variants ?? {}
       props.onChange({ ...key, variant: Object.hasOwn(variants, props.value.variant) ? props.value.variant : "" })
     },
+    variant: () => props.value.variant || undefined,
+    onVariantChange(next) {
+      props.onChange({ ...props.value, variant: next ?? "" })
+    },
   })
 
   createEffect(() => {
@@ -48,6 +52,9 @@ export function ScheduledModelSelect(props: { value: Selection; onChange: (next:
             <span class="truncate">
               {item().provider.name} / {item().name}
             </span>
+            <Show when={model.variant.current()}>
+              {(v) => <span class="shrink-0 text-text-weak capitalize">· {v()}</span>}
+            </Show>
           </>
         )}
       </Show>

@@ -2,7 +2,6 @@ import { createMemo, For, Show } from "solid-js"
 import { Button } from "@opencode-ai/ui/button"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
-import { Select } from "@opencode-ai/ui/select"
 import { ProviderIcon } from "@opencode-ai/ui/provider-icon"
 import { ModelSelectorPopover, parseModelRef, useBoundModelState } from "@/components/dialog-select-model"
 import { useModels } from "@/context/models"
@@ -38,6 +37,8 @@ export function AgentMarkdownMeta(props: {
       const nextVariants = key ? modelVariants(models.find(key)) : []
       if (!key || !nextVariants.includes(stored)) props.onVariantChange(undefined)
     },
+    variant: () => parsed().variant,
+    onVariantChange: props.onVariantChange ? (next) => props.onVariantChange?.(next) : undefined,
   })
   const selectedModel = createMemo(() => formModel.current())
   const variant = createMemo(() => parsed().variant)
@@ -94,26 +95,12 @@ export function AgentMarkdownMeta(props: {
                     ? `${selectedModel()!.provider.name} / ${selectedModel()!.name}`
                     : model() || language.t("config.agents.field.default")}
                 </span>
+                <Show when={variantActive() && variantCurrent() !== "default"}>
+                  <span class="shrink-0 text-text-weak capitalize">· {variantCurrent()}</span>
+                </Show>
               </div>
               <Icon name="chevron-down" size="small" class="shrink-0 text-text-weak" />
             </ModelSelectorPopover>
-            <Show when={variantActive()}>
-              <Select
-                options={["default", ...variantOptions()]}
-                current={variantCurrent()}
-                label={(x) => (x === "default" ? language.t("config.agents.field.default") : x)}
-                onSelect={(x) => props.onVariantChange?.(x === "default" ? undefined : x)}
-                disabled={props.busy}
-                variant="ghost"
-                triggerClass="inset-control h-9 w-36 shrink-0 justify-between rounded-lg border border-border-weak-base bg-background-base px-3 text-13-regular text-text-strong hover:border-border-strong hover:bg-surface-base-hover capitalize"
-                valueClass="truncate"
-                triggerProps={{
-                  type: "button",
-                  "data-action": "agent-markdown-variant",
-                  "aria-label": language.t("config.agents.field.variant"),
-                }}
-              />
-            </Show>
             <Show when={model()}>
               <IconButton
                 icon="close"

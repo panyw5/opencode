@@ -307,8 +307,6 @@ export function ScheduledTaskFormDialog(props: {
     return names.length > 0 ? names : state.agent ? [state.agent] : ["build"]
   })
 
-  const variantOptions = createMemo(() => ["default", ...Object.keys(models.find(state)?.variants ?? {})])
-
   createEffect(() => {
     const agents = agentOptions()
     if (!agents.includes(state.agent) && agents[0]) setState("agent", agents[0])
@@ -663,17 +661,6 @@ export function ScheduledTaskFormDialog(props: {
                   <FieldLabel label={language.t("scheduled.model")}>
                     <ScheduledModelSelect value={state} onChange={(next) => setState(next)} />
                   </FieldLabel>
-                  <Show when={variantOptions().length > 1}>
-                    <FieldLabel label={language.t("scheduled.variant")}>
-                      <Select
-                        options={variantOptions()}
-                        current={state.variant || "default"}
-                        label={(item) => (item === "default" ? language.t("common.default") : item)}
-                        onSelect={(item) => item && setState("variant", item === "default" ? "" : item)}
-                        class="max-w-full"
-                      />
-                    </FieldLabel>
-                  </Show>
                 </div>
               </section>
 

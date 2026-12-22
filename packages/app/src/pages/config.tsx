@@ -130,7 +130,7 @@ import {
 import { configPluginKey, pluginKey, relativePluginSpecifier, updatePluginEntries } from "@/utils/config-plugin"
 import { CONFIG_PAGE_REFRESH_EVENT, refreshAfterConfigWrite } from "@/utils/config-reload"
 import type { Agent, Config, ProviderListResponse } from "@opencode-ai/sdk/v2/client"
-import { configAgentDisplayItems, configuredAgentsFromJsonc, jsoncAgentVariantOptions } from "./config-agent-display"
+import { configAgentDisplayItems, configuredAgentsFromJsonc } from "./config-agent-display"
 import { agentFilePath, agentNameIssue, agentTemplate } from "./config-agent-create"
 import { frontmatterData } from "./config-frontmatter"
 import { renameSkillDraft, skillDraftFromText, skillTemplate } from "./config-skill-create"
@@ -924,10 +924,17 @@ function JsoncAgentEditor(props: {
 
   const formModel = useBoundModelState({
     value: () => form.model,
-    onChange: (next) => setForm("model", next),
+    onChange: (next) => {
+      setForm("model", next)
+      if (!next) setForm("variant", "")
+    },
+    variant: () => form.variant || undefined,
+    onVariantChange: (next) => {
+      console.info("[config] jsonc agent variant selected", { name: props.name, variant: next ?? "" })
+      setForm("variant", next ?? "")
+    },
   })
   const selectedModel = createMemo(() => formModel.current())
-  const variantOptions = createMemo(() => jsoncAgentVariantOptions(selectedModel()?.variants, form.variant))
 
   createEffect(
     on(
@@ -998,6 +1005,9 @@ function JsoncAgentEditor(props: {
                         ? `${selectedModel()!.provider.name} / ${selectedModel()!.name}`
                         : form.model.trim() || language.t("config.agents.field.default")}
                     </span>
+                    <Show when={form.variant.trim()}>
+                      <span class="shrink-0 text-text-weak capitalize">· {form.variant.trim()}</span>
+                    </Show>
                   </div>
                   <Icon name="chevron-down" size="small" class="shrink-0 text-text-weak" />
                 </ModelSelectorPopover>
@@ -1012,22 +1022,6 @@ function JsoncAgentEditor(props: {
                   />
                 </Show>
               </div>
-            </div>
-            <div class="flex flex-col gap-2">
-              <label class="text-12-medium text-text-weak">{language.t("config.agents.field.variant")}</label>
-              <Select
-                options={variantOptions()}
-                current={variantOptions().find((value) => value === form.variant)}
-                onSelect={(value) => {
-                  console.info("[config] jsonc agent variant selected", { name: props.name, variant: value ?? "" })
-                  setForm("variant", value ?? "")
-                }}
-                variant="secondary"
-                size="large"
-                triggerStyle={{ width: "100%", "justify-content": "space-between", transform: "none" }}
-              >
-                {(value) => <span>{value || language.t("config.agents.field.default")}</span>}
-              </Select>
             </div>
             <TextField
               label={language.t("config.agents.field.temperature")}
@@ -6734,7 +6728,7 @@ export default function ConfigPage() {
       })
   }
 
-  let agentModelWrite = 0
+  let agentMetaWrite = 0
   async function applyAgentMarkdownModel(next: string) {
     const item = currentDoc()
     if (!item || !file(item.path)) {
@@ -6757,7 +6751,7 @@ export default function ConfigPage() {
       `[config] agent markdown model patch path=${item.path} from=${current} to=${next} changed=${String(updated !== state.text)}`,
     )
     if (updated === state.text) return
-    const run = ++agentModelWrite
+    const run = ++agentMetaWrite
     setState("text", updated)
     if (!platform.writeLocalFile) {
       console.info("[config] agent markdown model write skipped no writeLocalFile")
@@ -6765,7 +6759,7 @@ export default function ConfigPage() {
     }
     try {
       await platform.writeLocalFile(item.path, updated)
-      if (run !== agentModelWrite) {
+      if (run !== agentMetaWrite) {
         console.info(`[config] agent markdown model write superseded path=${item.path} run=${String(run)}`)
         return
       }
@@ -6777,7 +6771,7 @@ export default function ConfigPage() {
         refreshConfig: () => globalSync.refreshConfig(mainDomain),
         refresh: () => bump("agentRev"),
       })
-      if (run !== agentModelWrite) return
+      if (run !== agentMetaWrite) return
       showToast({
         variant: "success",
         title: t("config.agents.field.model"),
@@ -6794,7 +6788,6 @@ export default function ConfigPage() {
     }
   }
 
-  let agentVariantWrite = 0
   async function applyAgentMarkdownVariant(next: string | undefined) {
     const item = currentDoc()
     if (!item || !file(item.path)) {
@@ -6815,7 +6808,7 @@ export default function ConfigPage() {
       `[config] agent markdown variant patch path=${item.path} from=${current ?? ""} to=${next ?? ""} changed=${String(updated !== state.text)}`,
     )
     if (updated === state.text) return
-    const run = ++agentVariantWrite
+    const run = ++agentMetaWrite
     setState("text", updated)
     if (!platform.writeLocalFile) {
       console.info("[config] agent markdown variant write skipped no writeLocalFile")
@@ -6823,7 +6816,7 @@ export default function ConfigPage() {
     }
     try {
       await platform.writeLocalFile(item.path, updated)
-      if (run !== agentVariantWrite) {
+      if (run !== agentMetaWrite) {
         console.info(`[config] agent markdown variant write superseded path=${item.path} run=${String(run)}`)
         return
       }
@@ -6835,7 +6828,7 @@ export default function ConfigPage() {
         refreshConfig: () => globalSync.refreshConfig(mainDomain),
         refresh: () => bump("agentRev"),
       })
-      if (run !== agentVariantWrite) return
+      if (run !== agentMetaWrite) return
       showToast({
         variant: "success",
         title: t("config.agents.field.variant"),
@@ -6914,6 +6907,7 @@ export default function ConfigPage() {
 
     const fields: Record<string, unknown> = {
       model: form.model.trim() || undefined,
+      variant: form.variant.trim() || undefined,
       permission: Object.keys(form.permission).length > 0 ? form.permission : undefined,
     }
     let text = (await file.read(file.path)) ?? "{}"
