@@ -2,7 +2,7 @@ import { useFilteredList } from "@opencode-ai/ui/hooks"
 import { enabledCliAdvisors, type LocalAgentToggles } from "@opencode-ai/util/cli-capabilities"
 import { CliModePicker } from "./cli-mode-picker"
 import { useSpring } from "@opencode-ai/ui/motion-spring"
-import { Popper } from "@kobalte/core/popper"
+import { PromptFileHoverPreview } from "./prompt-input/file-hover-preview"
 import {
   createEffect,
   on,
@@ -19,7 +19,6 @@ import {
   untrack,
 } from "solid-js"
 import { createStore } from "solid-js/store"
-import { Portal } from "solid-js/web"
 import { useLocal } from "@/context/local"
 import { loadChannelOptions } from "@/context/channel-options-cache"
 import { selectionFromLines, type SelectedLineRange, useFile } from "@/context/file"
@@ -3058,32 +3057,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 />
                 {/* Keep tooltip content outside the contenteditable so it never enters the prompt. */}
                 <Show keyed when={store.hoveredFile}>
-                  {(pill) => {
-                    const [content, setContent] = createSignal<HTMLDivElement>()
-                    return (
-                      <Portal>
-                        <Popper anchorRef={() => pill} contentRef={content} placement="top-start" gutter={4}>
-                          <Popper.Positioner style={{ "pointer-events": "none" }}>
-                            <div
-                              ref={setContent}
-                              role="tooltip"
-                              data-component="tooltip"
-                              class="whitespace-pre-wrap"
-                              style={{
-                                "font-family": "var(--font-family-mono)",
-                                "font-size": "calc(var(--font-size-small) + 1px)",
-                                "border-radius": "var(--radius-lg)",
-                                "overflow-wrap": "anywhere",
-                                "max-width": "min(320px, calc(100vw - 16px))",
-                              }}
-                            >
-                              {pill.dataset.path}
-                            </div>
-                          </Popper.Positioner>
-                        </Popper>
-                      </Portal>
-                    )
-                  }}
+                  {(pill) => <PromptFileHoverPreview anchor={pill} path={pill.dataset.path ?? ""} />}
                 </Show>
                 <Show keyed when={!prompt.dirty() ? placeholder() : undefined}>
                   {(text) => (
