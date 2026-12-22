@@ -8,14 +8,7 @@
 
 ## ✨ 主要改进
 
-### OpenClaw、Hermes、GenericAgent、codex、claude、grok、dsh 集成
-
-<p align="center">
-  <img width="165" height="128" alt="image" src="https://github.com/user-attachments/assets/598d7347-39e0-4662-85da-84fc4263131e" />
-  <img width="450" height="128" alt="image" src="https://github.com/NousResearch/hermes-agent/raw/main/assets/banner.png" />
-</p>
-
-<img src="image/README/1794928404060.png" width="100%" />
+### OpenClaw、Hermes、GenericAgent、codex、claude、grok、dsh, ... 集成
 
 <img src="image/README/1794928541543.png" width="100%" />
 
@@ -30,9 +23,9 @@
 - **项目任务** 项目级会话任务管理，自动注入任务上下文以及关联会话信息，自动追踪和记录任务进度，会话级 Todo 层级系统，智能体可自主创建、修改、管理任务
 - **定时任务**: 支持定时任务功能，智能体可自主创建、修改、管理
 - **shell 和智能体后台运行**: 将 shell 命令和子智能体发送到后台背景运行，完成后自动注入到主智能体的对话流；异步、优雅停止会话；主智能体可随时暂停子智能体
-- **Code Mode**: 智能体可以通过代码批量组合调用工具，一次完成复杂的多步工具编排
+- 会话树结构：显示会话及分叉的有向图结构，支持会话中话词问答并加入到会话树中
 - **数学模式**: 内置了数学智能体框架 [Danus](https://github.com/frenzymath/Danus)，高效完成复杂、长程的数学任务
-- **外部参谋 & ACP 智能体**: 接入 codex、claude、grok、dsh 等外部智能体作为参谋；同时支持通过 ACP 协议与 codex、claude code、Pi 等智能体直接对话，或用 `@智能体` 临时调用；咨询记录支持作为独立会话查看
+- **外部参谋 & ACP 智能体**: 接入 codex、claude、grok、dsh 等外部智能体作为参谋；同时支持通过 ACP 协议与 codex、claude code、Pi 等智能体直接单独对话，或用 `@智能体` 临时调用；咨询记录支持作为独立会话查看
 - **GPT-pro**：智能体自主调用内置 ChatGPT 网页，充分利用网页对话额度
 - **扩展系统**: 应用内安装、更新和卸载扩展；扩展运行在独立进程中，强化故障隔离；内置 Mathematica Notebook 和 WolframScript REPL 扩展；为扩展开发者提供 create / validate / pack 命令与带类型的 RPC 辅助工具
 - **内置浏览器**: 集成内置浏览器，智能体可自主控制
@@ -40,6 +33,11 @@
 - **会话导出**: 一键将会话导出为文档或 PDF，方便保存和分享
 - **会话审阅**: 展示会话中的文件修改和指令来源，消息中实时显示待办进度
 - **远程访问**: 通过 OpenTunnel 在手机浏览器访问电脑的 OpenCode，手机扫码即可使用
+
+<p align="center">
+<img src="image/README/1797903801459.png" width="32%" />
+<img src="image/README/1797903838508.png" width="32%" />
+</p>
 
 #### 交互改进
 
