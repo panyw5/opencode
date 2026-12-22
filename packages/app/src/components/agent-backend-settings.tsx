@@ -20,6 +20,7 @@ import { parseAcpCommand, parseAcpEnvironment } from "./agent-backend-config"
 import { createAgentBackendStatus, managedAcpLatest, managedAcpSelection, managedAcpVersions } from "./agent-backend-status"
 import { AgentSettingsCard, AgentSettingsDetails, AgentSettingsField, AgentSettingsGrid } from "./agent-settings-layout"
 import { AgentToolsExposure } from "./agent-tools-exposure"
+import { AntigravityAuthCard } from "./antigravity-auth-card"
 import { Link } from "./link"
 import { ChannelModelSelect } from "./session-channel-picker"
 
@@ -758,6 +759,21 @@ export function AgentBackendSettings(props: {
               </Show>
             </AgentSettingsDetails>
           </AgentSettingsCard>
+          <Show when={props.advisor === "antigravity"}>
+            <AntigravityAuthCard
+              client={props.client}
+              command={() => {
+                try {
+                  return parseAcpCommand(state.command)
+                } catch {
+                  return undefined
+                }
+              }}
+              onAuthenticated={() => {
+                void status.refresh()
+              }}
+            />
+          </Show>
         </Show>
         <Show when={state.confirmation}>
           {(confirmation) => (

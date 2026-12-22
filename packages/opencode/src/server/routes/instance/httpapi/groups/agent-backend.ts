@@ -1,5 +1,10 @@
 import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/unstable/httpapi"
+import {
+  AntigravityAuthStatusSchema,
+  AntigravityProfileCreateSchema,
+  AntigravityProfileUpdateSchema,
+} from "@/agent-backend/antigravity-auth"
 import { InstallStatus, PrepareInput, PreparedInstall, ProbeInput, ProbeResult } from "@/agent-backend/install-schema"
 import { BackendConfig } from "@/agent-backend/schema"
 import { TOOL_GROUPS } from "@/agent-backend/tool-exposure"
@@ -101,6 +106,7 @@ export const AgentBackendApi = HttpApi.make("agent-backend").add(
         query: WorkspaceRoutingQuery,
         payload: Schema.Struct({
           advisor: Advisor,
+          profileID: Schema.optional(Schema.String),
           force: Schema.optional(Schema.Boolean),
         }),
         success: AgentQuota,
@@ -172,6 +178,105 @@ export const AgentBackendApi = HttpApi.make("agent-backend").add(
         OpenApi.annotations({
           identifier: "agentBackend.bridgeCall",
           summary: "Run an exposed OpenCode tool on behalf of an external agent",
+        }),
+      ),
+      HttpApiEndpoint.get("antigravityAuthStatus", "/agent-backend/antigravity/auth", {
+        query: WorkspaceRoutingQuery,
+        success: AntigravityAuthStatusSchema,
+        error: errors,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "agentBackend.antigravityAuthStatus",
+          summary: "List Antigravity profiles and current sign-in status",
+        }),
+      ),
+      HttpApiEndpoint.post("antigravityProfileCreate", "/agent-backend/antigravity/profiles", {
+        query: WorkspaceRoutingQuery,
+        payload: AntigravityProfileCreateSchema,
+        success: AntigravityAuthStatusSchema,
+        error: errors,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "agentBackend.antigravityProfileCreate",
+          summary: "Create a new isolated Antigravity account profile",
+        }),
+      ),
+      HttpApiEndpoint.put("antigravityProfileUpdate", "/agent-backend/antigravity/profiles/update", {
+        query: WorkspaceRoutingQuery,
+        payload: AntigravityProfileUpdateSchema,
+        success: AntigravityAuthStatusSchema,
+        error: errors,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "agentBackend.antigravityProfileUpdate",
+          summary: "Update an Antigravity profile's settings, credentials, or default status",
+        }),
+      ),
+      HttpApiEndpoint.post("antigravityProfileDelete", "/agent-backend/antigravity/profiles/delete", {
+        query: WorkspaceRoutingQuery,
+        payload: Schema.Struct({ profileID: Schema.String }),
+        success: AntigravityAuthStatusSchema,
+        error: errors,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "agentBackend.antigravityProfileDelete",
+          summary: "Delete an Antigravity account profile and its isolated data",
+        }),
+      ),
+      HttpApiEndpoint.post("antigravityAuthStart", "/agent-backend/antigravity/auth/start", {
+        query: WorkspaceRoutingQuery,
+        payload: Schema.Struct({
+          profileID: Schema.optional(Schema.String),
+          command: Schema.optional(Schema.Array(Schema.String)),
+          verifyOnly: Schema.optional(Schema.Boolean),
+        }),
+        success: AntigravityAuthStatusSchema,
+        error: errors,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "agentBackend.antigravityAuthStart",
+          summary: "Start Antigravity sign-in flow for a profile",
+        }),
+      ),
+      HttpApiEndpoint.post("antigravityAuthRespond", "/agent-backend/antigravity/auth/respond", {
+        query: WorkspaceRoutingQuery,
+        payload: Schema.Struct({
+          flowID: Schema.String,
+          value: Schema.String,
+        }),
+        success: AntigravityAuthStatusSchema,
+        error: errors,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "agentBackend.antigravityAuthRespond",
+          summary: "Submit an authorization code or loopback callback URL for Antigravity sign-in",
+        }),
+      ),
+      HttpApiEndpoint.post("antigravityAuthCancel", "/agent-backend/antigravity/auth/cancel", {
+        query: WorkspaceRoutingQuery,
+        payload: Schema.Struct({
+          flowID: Schema.optional(Schema.String),
+        }),
+        success: AntigravityAuthStatusSchema,
+        error: errors,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "agentBackend.antigravityAuthCancel",
+          summary: "Cancel an active Antigravity sign-in flow",
+        }),
+      ),
+      HttpApiEndpoint.post("antigravityAuthLogout", "/agent-backend/antigravity/auth/logout", {
+        query: WorkspaceRoutingQuery,
+        payload: Schema.Struct({
+          profileID: Schema.optional(Schema.String),
+          command: Schema.optional(Schema.Array(Schema.String)),
+        }),
+        success: AntigravityAuthStatusSchema,
+        error: errors,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "agentBackend.antigravityAuthLogout",
+          summary: "Sign out of an Antigravity profile and clear its saved credentials",
         }),
       ),
     )

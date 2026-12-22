@@ -1,6 +1,7 @@
 import { Button } from "@opencode-ai/ui/button"
 import { Spinner } from "@opencode-ai/ui/spinner"
-import { createMemo, createResource, For, Show } from "solid-js"
+import { createEffect, createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js"
+import { getRawOpencodeClient, type AntigravityProfilePublic } from "@/components/antigravity-auth-card"
 import { formatResetLabel, QUOTA_ADVISORS, useChannelQuotas } from "@/components/channel-quota"
 import { ChannelIcon, loadLocalAgentToggles, readyChannels } from "@/components/session-channel-picker"
 import { usePlatform } from "@/context/platform"
@@ -14,24 +15,82 @@ function barColor(percent: number) {
   return "var(--border-success-selected)"
 }
 
+type HomeQuotaCardItem = {
+  key: string
+  advisor: string
+  label: string
+  profileID?: string
+  profileName?: string
+}
+
 export default function HomeAgentQuota() {
   const language = useLanguage()
   const sync = useGlobalSync()
   const sdk = useGlobalSDK()
   const platform = usePlatform()
   const [local] = createResource(() => loadLocalAgentToggles(platform.cliAgents))
+  const [agyProfiles, setAgyProfiles] = createSignal<AntigravityProfilePublic[]>([])
+
   const channels = createMemo(() =>
     readyChannels(sync.data.config, local.latest).filter((item) => QUOTA_ADVISORS.has(item.id)),
   )
-  const quotas = useChannelQuotas(() => channels().map((item) => item.id), sdk)
+
+  const hasAntigravity = createMemo(() => channels().some((item) => item.id === "antigravity"))
+
+  createEffect(() => {
+    if (!hasAntigravity()) {
+      setAgyProfiles([])
+      return
+    }
+    let alive = true
+    void getRawOpencodeClient(sdk.client)
+      .get({ url: "/agent-backend/antigravity/auth" })
+      .then((res) => {
+        if (!alive || !res.data) return
+        setAgyProfiles(res.data.profiles)
+      })
+      .catch(() => {})
+    onCleanup(() => {
+      alive = false
+    })
+  })
+
+  const items = createMemo((): HomeQuotaCardItem[] => {
+    const result: HomeQuotaCardItem[] = []
+    for (const ch of channels()) {
+      if (ch.id === "antigravity" && agyProfiles().length > 1) {
+        for (const profile of agyProfiles()) {
+          if (!profile.hasToken && !profile.hasApiKey) continue
+          result.push({
+            key: `antigravity:${profile.id}`,
+            advisor: "antigravity",
+            label: ch.label,
+            profileID: profile.id,
+            profileName: profile.displayName,
+          })
+        }
+        if (!result.some((r) => r.advisor === "antigravity")) {
+          result.push({ key: ch.id, advisor: ch.id, label: ch.label })
+        }
+      } else {
+        result.push({ key: ch.id, advisor: ch.id, label: ch.label })
+      }
+    }
+    return result
+  })
+
+  const quotas = useChannelQuotas(
+    () => items().map((item) => ({ advisor: item.advisor, profileID: item.profileID })),
+    sdk,
+  )
   // Agents with live quota first; unavailable ones follow so their short cards stack together.
   const ordered = createMemo(() => {
-    const live = (id: string) => (quotas.quota(id)?.available ? 0 : 1)
-    return channels().slice().sort((a, b) => live(a.id) - live(b.id))
+    const live = (item: HomeQuotaCardItem) => (quotas.quota(item.advisor, item.profileID)?.available ? 0 : 1)
+    return items().slice().sort((a, b) => live(a) - live(b))
   })
 
   return (
-    <Show when={channels().length > 0}>
+    <Show when={items().length > 0}>
       <section class="home-section min-w-0" aria-labelledby="home-agent-quota">
         <div class="home-section-header flex min-h-8 items-center justify-between gap-3 pb-2">
           <h2 id="home-agent-quota" class="text-13-medium text-text-strong">
@@ -43,8 +102,8 @@ export default function HomeAgentQuota() {
             icon="refresh"
             class="px-2 text-11-regular text-text-weak"
             onClick={() => {
-              console.debug(`[home-agent-quota] refresh all count=${channels().length}`)
-              for (const item of channels()) void quotas.refresh(item.id)
+              console.debug(`[home-agent-quota] refresh all count=${items().length}`)
+              for (const item of items()) void quotas.refresh(item.advisor, item.profileID)
             }}
           >
             {language.t("home.agentQuota.refresh")}
@@ -53,14 +112,15 @@ export default function HomeAgentQuota() {
         <ul class="home-agent-quota-grid">
           <For each={ordered()}>
             {(item) => {
-              const quota = () => quotas.quota(item.id)
+              const quota = () => quotas.quota(item.advisor, item.profileID)
+              const subtitle = () => item.profileName || quota()?.plan
               return (
-                <li class="home-agent-quota-card" data-agent-quota={item.id}>
+                <li class="home-agent-quota-card" data-agent-quota={item.key}>
                   <div class="flex items-center justify-between gap-2">
                     <span class="flex min-w-0 items-center gap-2">
-                      <ChannelIcon id={item.id} class="size-4 shrink-0" />
+                      <ChannelIcon id={item.advisor} class="size-4 shrink-0" />
                       <span class="truncate text-12-regular text-text-strong">{item.label}</span>
-                      <Show when={quota()?.plan}>
+                      <Show when={subtitle()}>
                         {(plan) => <span class="truncate text-11-regular text-text-weak">{plan()}</span>}
                       </Show>
                     </span>
@@ -68,7 +128,7 @@ export default function HomeAgentQuota() {
                       when={quota()?.available}
                       fallback={
                         <Show
-                          when={quotas.loading(item.id)}
+                          when={quotas.loading(item.advisor, item.profileID)}
                           fallback={
                             <span class="text-11-regular text-text-weak">
                               {language.t("home.agentQuota.unavailable")}

@@ -3,6 +3,16 @@ import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { Config } from "@/config/config"
 import { InstanceState } from "@/effect/instance-state"
 import { RuntimeFlags } from "@/effect/runtime-flags"
+import {
+  cancelAntigravitySignIn,
+  createAntigravityProfileAndStatus,
+  deleteAntigravityProfileAndStatus,
+  getAntigravityAuthStatus,
+  logoutAntigravity,
+  respondAntigravitySignIn,
+  startAntigravitySignIn,
+  updateAntigravityProfileAndStatus,
+} from "@/agent-backend/antigravity-auth"
 import { AgentInstallError, managedAgents } from "@/agent-backend/install"
 import { probeAdapter, probeAgentSessionPreview, probeAgentSessions, probeChannelOptions } from "@/agent-backend/probe"
 import { probeAgentQuota } from "@/agent-backend/quota"
@@ -23,6 +33,12 @@ const AGENT_QUOTA_TTL_MS = 2 * 60 * 1000
 const AGENT_QUOTA_UNAVAILABLE_TTL_MS = 30 * 1000
 const agentQuotaCache = new Map<string, { at: number; value: AgentQuota }>()
 const agentQuotaInFlight = new Map<string, Promise<AgentQuota>>()
+
+function clearAntigravityQuotaCache() {
+  for (const key of agentQuotaCache.keys()) {
+    if (key === "antigravity" || key.startsWith("antigravity\n")) agentQuotaCache.delete(key)
+  }
+}
 
 const mapped = (error: unknown) =>
   error instanceof AgentInstallError
@@ -88,7 +104,8 @@ export const agentBackendHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent
       .handle("quota", (ctx) =>
         Effect.gen(function* () {
           const info = yield* config.get()
-          const key = ctx.payload.advisor
+          const profileID = ctx.payload.profileID?.trim() || undefined
+          const key = profileID ? `${ctx.payload.advisor}\n${profileID}` : ctx.payload.advisor
           if (!ctx.payload.force) {
             const cached = agentQuotaCache.get(key)
             if (cached) {
@@ -101,6 +118,7 @@ export const agentBackendHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent
           return yield* run(async (signal) => {
             const work = probeAgentQuota({
               advisor: ctx.payload.advisor,
+              profileID,
               config: info,
               signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
             }).then((value) => {
@@ -189,6 +207,79 @@ export const agentBackendHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent
           connection: ctx.payload.connection,
           startedAt: ctx.payload.startedAt,
         }).pipe(Effect.mapError(mapped)),
+      )
+      .handle("antigravityAuthStatus", () => run(() => getAntigravityAuthStatus()))
+      .handle("antigravityProfileCreate", (ctx) =>
+        run(async () => {
+          const status = await createAntigravityProfileAndStatus(ctx.payload)
+          clearAntigravityQuotaCache()
+          for (const key of channelOptionsCache.keys()) {
+            if (key.endsWith("\nantigravity")) channelOptionsCache.delete(key)
+          }
+          return status
+        }),
+      )
+      .handle("antigravityProfileUpdate", (ctx) =>
+        run(async () => {
+          const status = await updateAntigravityProfileAndStatus(ctx.payload)
+          clearAntigravityQuotaCache()
+          for (const key of channelOptionsCache.keys()) {
+            if (key.endsWith("\nantigravity")) channelOptionsCache.delete(key)
+          }
+          return status
+        }),
+      )
+      .handle("antigravityProfileDelete", (ctx) =>
+        run(async () => {
+          const status = await deleteAntigravityProfileAndStatus(ctx.payload.profileID)
+          clearAntigravityQuotaCache()
+          for (const key of channelOptionsCache.keys()) {
+            if (key.endsWith("\nantigravity")) channelOptionsCache.delete(key)
+          }
+          return status
+        }),
+      )
+      .handle("antigravityAuthStart", (ctx) =>
+        Effect.gen(function* () {
+          const cwd = yield* InstanceState.directory
+          const saved = (yield* config.get()).agent_backends?.antigravity
+          const command = ctx.payload.command ?? (saved?.type === "acp" ? saved.command : undefined)
+          clearAntigravityQuotaCache()
+          for (const key of channelOptionsCache.keys()) {
+            if (key.endsWith("\nantigravity")) channelOptionsCache.delete(key)
+          }
+          return yield* run(() =>
+            startAntigravitySignIn({
+              profileID: ctx.payload.profileID,
+              command,
+              cwd,
+              verifyOnly: ctx.payload.verifyOnly,
+            }),
+          )
+        }),
+      )
+      .handle("antigravityAuthRespond", (ctx) =>
+        run(async () => {
+          const status = await respondAntigravitySignIn(ctx.payload)
+          clearAntigravityQuotaCache()
+          for (const key of channelOptionsCache.keys()) {
+            if (key.endsWith("\nantigravity")) channelOptionsCache.delete(key)
+          }
+          return status
+        }),
+      )
+      .handle("antigravityAuthCancel", (ctx) => run(() => cancelAntigravitySignIn(ctx.payload)))
+      .handle("antigravityAuthLogout", (ctx) =>
+        Effect.gen(function* () {
+          const cwd = yield* InstanceState.directory
+          const saved = (yield* config.get()).agent_backends?.antigravity
+          const command = ctx.payload.command ?? (saved?.type === "acp" ? saved.command : undefined)
+          clearAntigravityQuotaCache()
+          for (const key of channelOptionsCache.keys()) {
+            if (key.endsWith("\nantigravity")) channelOptionsCache.delete(key)
+          }
+          return yield* run(() => logoutAntigravity({ profileID: ctx.payload.profileID, command, cwd }))
+        }),
       )
   }),
 )

@@ -1083,6 +1083,7 @@ export type ExternalSession = {
 export type SessionChannel = {
   kind: "acp" | "cli"
   advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
+  profileID?: string
   model?: string
   mode?: string
   acpSessionID?: string
@@ -7767,6 +7768,7 @@ export type AgentBackendChannelOptionsResponse =
 export type AgentBackendQuotaData = {
   body?: {
     advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro"
+    profileID?: string
     force?: boolean
   }
   path?: never

@@ -20,6 +20,7 @@ import { Identifier } from "@/utils/id"
 import { useNavigate } from "@solidjs/router"
 import type { AgentBackendChannelOptionsResponse, AgentSession, Session } from "@opencode-ai/sdk/v2/client"
 import { ChannelQuotaRing, ChannelQuotaTooltipContent, useChannelQuotas } from "@/components/channel-quota"
+import { getRawOpencodeClient, type AntigravityProfilePublic } from "@/components/antigravity-auth-card"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { useSessionTabs } from "@/context/session-tabs"
@@ -157,6 +158,7 @@ export function ChannelToggles(props: {
   options: SessionChoice[]
   kind?: "acp" | "cli"
   current?: string
+  antigravityProfileID?: string
   onSelect: (advisor: string | undefined, kind?: "acp" | "cli") => void
 }) {
   const language = useLanguage()
@@ -164,7 +166,15 @@ export function ChannelToggles(props: {
     { id: "opencode", label: language.t("prompt.channel.native"), kind: "acp" },
     ...props.options,
   ])
-  const quotas = useChannelQuotas(() => props.options.filter((item) => item.kind === "acp").map((item) => item.id))
+  const quotas = useChannelQuotas(() =>
+    props.options
+      .filter((item) => item.kind === "acp")
+      .map((item) =>
+        item.id === "antigravity" && props.antigravityProfileID
+          ? { advisor: item.id, profileID: props.antigravityProfileID }
+          : item.id,
+      ),
+  )
   return (
     <Show when={choices().length > 0}>
       <div data-slot="prompt-channels" class="flex flex-wrap items-center justify-center gap-2">
@@ -175,8 +185,11 @@ export function ChannelToggles(props: {
                 ? !props.current
                 : item.id === props.current && (props.kind ?? "acp") === item.kind
             const label = () => `${item.label}${item.kind === "cli" ? " · CLI" : ""}`
-            const quota = () => (item.id === "opencode" || item.kind === "cli" ? undefined : quotas.quota(item.id))
-            const loading = () => (item.id === "opencode" || item.kind === "cli" ? false : quotas.loading(item.id))
+            const profileID = () => (item.id === "antigravity" ? props.antigravityProfileID : undefined)
+            const quota = () =>
+              item.id === "opencode" || item.kind === "cli" ? undefined : quotas.quota(item.id, profileID())
+            const loading = () =>
+              item.id === "opencode" || item.kind === "cli" ? false : quotas.loading(item.id, profileID())
             const hasQuota = () => Boolean(quota()?.available)
             return (
               <Tooltip
@@ -227,22 +240,26 @@ export function ChannelToggles(props: {
 }
 
 /** Read-only channel type hint for a session whose channel can no longer change. */
-export function ChannelBadge(props: { id: string; cli?: boolean; working?: boolean }) {
+export function ChannelBadge(props: { id: string; cli?: boolean; working?: boolean; profileID?: string }) {
   const language = useLanguage()
-  const quotas = useChannelQuotas(() => (props.cli ? [] : [props.id]))
+  const profileID = () => (props.id === "antigravity" ? props.profileID : undefined)
+  const quotas = useChannelQuotas(() =>
+    props.cli ? [] : [{ advisor: props.id, profileID: profileID() }],
+  )
   let wasWorking = false
   createEffect(() => {
     const cli = props.cli
     const busy = !cli && Boolean(props.working)
     if (!cli && wasWorking && !busy) {
       const advisor = props.id
-      const timer = window.setTimeout(() => void quotas.refresh(advisor), 1500)
+      const pid = profileID()
+      const timer = window.setTimeout(() => void quotas.refresh(advisor, pid), 1500)
       onCleanup(() => window.clearTimeout(timer))
     }
     wasWorking = busy
   })
-  const quota = () => (props.cli ? undefined : quotas.quota(props.id))
-  const loading = () => !props.cli && quotas.loading(props.id)
+  const quota = () => (props.cli ? undefined : quotas.quota(props.id, profileID()))
+  const loading = () => !props.cli && quotas.loading(props.id, profileID())
   const hasQuota = () => Boolean(quota()?.available)
   const label = () => `${CHANNEL_LABELS[props.id] ?? props.id}${props.cli ? " · CLI" : ""}`
   return (
@@ -265,7 +282,7 @@ export function ChannelBadge(props: { id: string; cli?: boolean; working?: boole
         }}
         title={hasQuota() ? undefined : language.t("prompt.channel.locked")}
         onClick={() => {
-          if (hasQuota()) void quotas.refresh(props.id)
+          if (hasQuota()) void quotas.refresh(props.id, profileID())
         }}
       >
         <ChannelIcon id={props.id} class="size-5 shrink-0" />
@@ -623,10 +640,86 @@ export function ChannelModelSelect(props: {
 
 type AgentSessionItem = { id: string; name: string; updated?: string }
 
+/** Account selector shown for Antigravity when multiple profiles exist. */
+function AntigravityAccountPicker(props: {
+  sessionID?: string
+  profileID?: string
+  onSelectProfile?: (profileID: string) => void
+  compact?: boolean
+  triggerStyle?: JSX.CSSProperties
+}) {
+  const sdk = useSDK()
+  const [profiles, setProfiles] = createSignal<AntigravityProfilePublic[]>([])
+  const [defaultID, setDefaultID] = createSignal<string>("")
+
+  createEffect(() => {
+    let alive = true
+    void getRawOpencodeClient(sdk.client)
+      .get({ url: "/agent-backend/antigravity/auth" })
+      .then((res) => {
+        if (!alive || !res.data) return
+        setProfiles(res.data.profiles)
+        setDefaultID(res.data.defaultProfileID)
+      })
+      .catch(() => {})
+    onCleanup(() => {
+      alive = false
+    })
+  })
+
+  const currentProfile = createMemo(() => {
+    const list = profiles()
+    const targetID = props.profileID || defaultID()
+    return list.find((p) => p.id === targetID) ?? list[0]
+  })
+
+  return (
+    <Show when={profiles().length > 1}>
+      <Show
+        when={!props.sessionID}
+        fallback={
+          <Show when={currentProfile()}>
+            {(profile) => (
+              <span
+                data-slot="antigravity-account-badge"
+                class="inline-flex h-8 items-center gap-1.5 rounded-full border border-border-weak-base bg-surface-raised-base px-2.5 text-12-medium text-text-weak shrink-0"
+              >
+                <span
+                  class="size-1.5 rounded-full shrink-0"
+                  classList={{
+                    "bg-icon-success-base": profile().hasToken || profile().hasApiKey,
+                    "bg-border-strong-base": !profile().hasToken && !profile().hasApiKey,
+                  }}
+                />
+                <span class="max-w-28 truncate">{profile().displayName}</span>
+              </span>
+            )}
+          </Show>
+        }
+      >
+        <Select<AntigravityProfilePublic>
+          size="small"
+          variant="ghost"
+          options={profiles()}
+          current={currentProfile()}
+          value={(item) => item.id}
+          label={(item) => item.displayName}
+          triggerStyle={props.compact ? undefined : props.triggerStyle}
+          onSelect={(item) => {
+            if (item) props.onSelectProfile?.(item.id)
+          }}
+        />
+      </Show>
+    </Show>
+  )
+}
+
 /** One channel toolbar for every client size; the ACP agent owns its capabilities. */
 export function ChannelControls(props: {
   advisor: string
   sessionID?: string
+  profileID?: string
+  onSelectProfile?: (profileID: string) => void
   model?: string
   mode?: string
   onSelectModel: (model: string) => void
@@ -638,6 +731,15 @@ export function ChannelControls(props: {
   const [state, setState] = createStore<{ sessionImport?: boolean }>({})
   return (
     <>
+      <Show when={props.advisor === "antigravity"}>
+        <AntigravityAccountPicker
+          sessionID={props.sessionID}
+          profileID={props.profileID}
+          onSelectProfile={props.onSelectProfile}
+          compact={props.compact}
+          triggerStyle={props.triggerStyle}
+        />
+      </Show>
       <ChannelModelSelect
         advisor={props.advisor}
         sessionID={props.sessionID}

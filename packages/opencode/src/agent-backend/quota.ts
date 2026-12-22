@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process"
+import * as fs from "node:fs/promises"
 import { readFile } from "node:fs/promises"
-import { homedir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import { promisify } from "node:util"
 import * as Log from "@opencode-ai/core/util/log"
@@ -9,6 +10,11 @@ import type { Config } from "@/config/config"
 import type { AgentQuota, AgentQuotaWindow } from "@/session/channel-schema"
 import type { Advisor } from "@/session/external-schema"
 import { resolveExternalCli, type ExternalCliID } from "@/tool/external-cli"
+import {
+  ANTIGRAVITY_TOKEN_FILES,
+  antigravityAcpDir,
+  resolveAntigravityAuthConfig,
+} from "./antigravity-profile"
 import type { AcpConfig } from "./schema"
 
 const execFileAsync = promisify(execFile)
@@ -854,21 +860,68 @@ async function fetchAntigravityQuota(
   info: Pick<Config.Info, "external_agents"> | undefined,
   backend: AcpConfig | undefined,
   signal: AbortSignal,
+  profileID?: string,
 ): Promise<AgentQuota> {
   const checkedAt = Date.now()
   const resolved = resolveCliSafe("antigravity", info, backend?.env)
   if (!resolved) return unavailableQuota("antigravity", "Antigravity CLI (agy) not found", checkedAt)
 
-  const env = { ...resolved.env }
-  const configuredGemini = flagValue(backend?.command, "gemini-dir")
-  if (configuredGemini) {
-    env.ANTIGRAVITY_GEMINI_DIR = path.isAbsolute(configuredGemini)
-      ? configuredGemini
-      : path.join(homedir(), configuredGemini)
-  }
+  const auth = await resolveAntigravityAuthConfig(profileID)
+  const planLabel = auth.displayName ? `Antigravity · ${auth.displayName}` : "Antigravity"
+  let env: Record<string, string | undefined> = { ...resolved.env }
+  let tempHome: string | undefined
 
-  log.debug(`fetch antigravity quota binary=${resolved.binary}`)
   try {
+    const configuredGemini = flagValue(backend?.command, "gemini-dir")
+    if (configuredGemini && !profileID) {
+      env.ANTIGRAVITY_GEMINI_DIR = path.isAbsolute(configuredGemini)
+        ? configuredGemini
+        : path.join(homedir(), configuredGemini)
+    } else if (auth.isolated) {
+      const acpDir = antigravityAcpDir(auth.id)
+      let tokenSource: { name: string; fullPath: string } | undefined
+      for (const name of ANTIGRAVITY_TOKEN_FILES) {
+        const candidate = path.join(acpDir, name)
+        const ok = await fs
+          .stat(candidate)
+          .then((s) => s.isFile() && s.size > 2)
+          .catch(() => false)
+        if (ok) {
+          tokenSource = { name, fullPath: candidate }
+          break
+        }
+      }
+      if (!tokenSource) {
+        return unavailableQuota(
+          "antigravity",
+          `Antigravity profile ${auth.displayName} is not signed in`,
+          Date.now(),
+        )
+      }
+      // `agy usage --json` reads file-backed OAuth tokens from `$HOME/.gemini/antigravity-cli/`.
+      tempHome = await fs.mkdtemp(path.join(tmpdir(), "opencode-agy-quota-"))
+      if (process.platform !== "win32") {
+        await fs.chmod(tempHome, 0o700).catch(() => {})
+      }
+      const cliDir = path.join(tempHome, ".gemini", "antigravity-cli")
+      await fs.mkdir(cliDir, { recursive: true, mode: 0o700 })
+      const target = path.join(cliDir, tokenSource.name)
+      if (process.platform === "win32") {
+        await fs.copyFile(tokenSource.fullPath, target)
+      } else {
+        await fs.symlink(tokenSource.fullPath, target)
+      }
+      env = {
+        ...resolved.env,
+        HOME: tempHome,
+        USERPROFILE: tempHome,
+        AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
+        AGY_ACP_FORCE_FILE_STORAGE: "1",
+        AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+      }
+    }
+
+    log.debug(`fetch antigravity quota binary=${resolved.binary} profile=${auth.id} isolated=${auth.isolated}`)
     const { stdout } = await execFileAsync(resolved.binary, ["usage", "--json"], {
       env,
       timeout: 15_000,
@@ -876,9 +929,14 @@ async function fetchAntigravityQuota(
       windowsHide: true,
       signal,
     })
-    return parseAntigravityUsageOutput(stdout, Date.now())
+    const parsed = parseAntigravityUsageOutput(stdout, Date.now())
+    return parsed.available ? { ...parsed, plan: planLabel } : parsed
   } catch (error) {
     return unavailableQuota("antigravity", `Antigravity usage command failed: ${String(error)}`, Date.now())
+  } finally {
+    if (tempHome) {
+      await fs.rm(tempHome, { recursive: true, force: true }).catch(() => {})
+    }
   }
 }
 
@@ -971,6 +1029,7 @@ async function fetchGrokQuota(
 /** Collect live account quota or balance for an external ACP advisor. */
 export async function probeAgentQuota(input: {
   advisor: Advisor
+  profileID?: string
   config?: Pick<Config.Info, "external_agents" | "agent_backends">
   signal: AbortSignal
 }): Promise<AgentQuota> {
@@ -990,7 +1049,7 @@ export async function probeAgentQuota(input: {
       result = await fetchKiroQuota(input.config, backend, input.signal)
       break
     case "antigravity":
-      result = await fetchAntigravityQuota(input.config, backend, input.signal)
+      result = await fetchAntigravityQuota(input.config, backend, input.signal, input.profileID)
       break
     case "dsh":
       result = await fetchDshQuota(input.config, backend, input.signal)

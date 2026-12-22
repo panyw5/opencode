@@ -1665,6 +1665,7 @@ export class AgentBackend extends HeyApiClient {
         | "antigravity"
         | "devin"
         | "kiro"
+      profileID?: string
       force?: boolean
     },
     options?: Options<never, ThrowOnError>,
@@ -1677,6 +1678,7 @@ export class AgentBackend extends HeyApiClient {
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
             { in: "body", key: "advisor" },
+            { in: "body", key: "profileID" },
             { in: "body", key: "force" },
           ],
         },

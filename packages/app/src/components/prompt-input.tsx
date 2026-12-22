@@ -689,6 +689,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     const advisor = draftChannel()
     if (advisor) local.channel.set({ ...local.channel.current(), advisor, mode })
   }
+  const setChannelProfile = (profileID: string) => {
+    const advisor = draftChannel()
+    if (advisor) local.channel.set({ ...local.channel.current(), advisor, profileID })
+  }
   const status = createMemo(() => (params.id ? sync.session.status.get(params.id) : undefined))
   const messages = createMemo(() => {
     const id = params.id
@@ -2906,6 +2910,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 options={sessionOptions()}
                 kind={channelKind()}
                 current={currentChannel()}
+                antigravityProfileID={local.channel.current()?.profileID}
                 onSelect={setChannel}
               />
             </Show>
@@ -3395,6 +3400,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                           <ChannelControls
                             sessionID={params.id}
                             advisor={advisor}
+                            profileID={params.id ? info()?.channel?.profileID : local.channel.current()?.profileID}
+                            onSelectProfile={setChannelProfile}
                             model={draftChannelModel()}
                             onSelectModel={setChannelModel}
                             mode={draftChannelMode()}
@@ -3470,7 +3477,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
             </div>
             <div data-slot="prompt-send-actions" class="flex items-center gap-2.5 shrink-0">
               <Show when={(controls().channelBadge || channelKind() === "cli") && currentChannel()}>
-                {(channel) => <ChannelBadge id={channel()} cli={channelKind() === "cli"} working={working()} />}
+                {(channel) => (
+                  <ChannelBadge
+                    id={channel()}
+                    cli={channelKind() === "cli"}
+                    working={working()}
+                    profileID={params.id ? info()?.channel?.profileID : local.channel.current()?.profileID}
+                  />
+                )}
               </Show>
               <Show when={working() && prompt.dirty() && (props.canIntervene?.() ?? true)}>
                 <Tooltip {...hover} placement="top" value={language.t("prompt.action.intervene")}>

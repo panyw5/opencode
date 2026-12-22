@@ -7,6 +7,8 @@ import { Advisor } from "./external-schema"
 export const SessionChannel = Schema.Struct({
   kind: Schema.Literals(["acp", "cli"]),
   advisor: Advisor,
+  /** Optional account/profile identifier (e.g. Antigravity multi-account profile id). */
+  profileID: Schema.optional(Schema.String),
   /** ACP-side model id. The external agent owns model selection. */
   model: Schema.optional(Schema.String),
   /** ACP session mode or the explicit CLI permission mode. Legacy CLI sessions are restricted. */

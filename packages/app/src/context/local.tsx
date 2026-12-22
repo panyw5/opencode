@@ -19,7 +19,13 @@ import { acpConfigFingerprint, syncChannelOptionsConfig } from "./channel-option
 
 export type ModelKey = { providerID: string; modelID: string }
 
-export type ChannelChoice = { kind?: "acp" | "cli"; advisor: string; model?: string; mode?: string }
+export type ChannelChoice = {
+  kind?: "acp" | "cli"
+  advisor: string
+  profileID?: string
+  model?: string
+  mode?: string
+}
 
 type State = {
   agent?: string

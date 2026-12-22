@@ -305,6 +305,7 @@ export const layer = Layer.effect(
       const client = new AcpAgentClient({
         config: acpConfig,
         cwd: session.directory,
+        profileID: channel.profileID,
         model: pickModel(channel.model, selection.model, local?.model),
         keepAlive: true,
         mcpServers: (capabilities) => {

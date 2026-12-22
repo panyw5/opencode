@@ -55,15 +55,29 @@ function persistStore() {
   }
 }
 
-function storeKey(url: string, advisor: string) {
-  return `${url}\n${advisor}`
+function storeKey(url: string, advisor: string, profileID?: string) {
+  const pid = profileID?.trim()
+  return pid ? `${url}\n${advisor}\n${pid}` : `${url}\n${advisor}`
 }
 
 type QuotaClient = Pick<ReturnType<typeof useSDK>, "url" | "client">
 
-export function fetchChannelQuota(sdk: QuotaClient, advisor: string, options?: { force?: boolean }): Promise<void> {
+export type QuotaTarget = string | { advisor: string; profileID?: string }
+
+function normalizeTarget(target: QuotaTarget): { advisor: string; profileID?: string } {
+  if (typeof target === "string") return { advisor: target }
+  const profileID = target.profileID?.trim() || undefined
+  return { advisor: target.advisor, profileID }
+}
+
+export function fetchChannelQuota(
+  sdk: QuotaClient,
+  advisor: string,
+  options?: { force?: boolean; profileID?: string },
+): Promise<void> {
   if (!QUOTA_ADVISORS.has(advisor)) return Promise.resolve()
-  const key = storeKey(sdk.url, advisor)
+  const profileID = options?.profileID?.trim() || undefined
+  const key = storeKey(sdk.url, advisor, profileID)
   const existing = quotaStore[key]
   const now = Date.now()
   if (!options?.force && existing?.fetchedAt) {
@@ -78,13 +92,16 @@ export function fetchChannelQuota(sdk: QuotaClient, advisor: string, options?: {
     loading: true,
     fetchedAt: existing?.fetchedAt,
   })
-  console.debug(`[channel-quota] fetching advisor=${advisor} force=${Boolean(options?.force)}`)
+  console.debug(
+    `[channel-quota] fetching advisor=${advisor}${profileID ? ` profileID=${profileID}` : ""} force=${Boolean(options?.force)}`,
+  )
 
   let promise: Promise<void> | undefined
   promise = (async () => {
     try {
       const result = await sdk.client.agentBackend.quota({
         advisor: advisor as AgentQuota["advisor"],
+        ...(profileID ? { profileID } : {}),
         ...(options?.force ? { force: true } : {}),
       })
       const data = result.data
@@ -96,7 +113,7 @@ export function fetchChannelQuota(sdk: QuotaClient, advisor: string, options?: {
         })
         persistStore()
         console.debug(
-          `[channel-quota] loaded advisor=${advisor} available=${data.available} status=${data.status} remaining=${data.remainingPercent ?? "none"}`,
+          `[channel-quota] loaded advisor=${advisor}${profileID ? ` profileID=${profileID}` : ""} available=${data.available} status=${data.status} remaining=${data.remainingPercent ?? "none"}`,
         )
       } else {
         setQuotaStore(key, {
@@ -106,7 +123,9 @@ export function fetchChannelQuota(sdk: QuotaClient, advisor: string, options?: {
         })
       }
     } catch (error) {
-      console.warn(`[channel-quota] failed advisor=${advisor} error=${String(error)}`)
+      console.warn(
+        `[channel-quota] failed advisor=${advisor}${profileID ? ` profileID=${profileID}` : ""} error=${String(error)}`,
+      )
       setQuotaStore(key, {
         data: existing?.data,
         loading: false,
@@ -122,16 +141,19 @@ export function fetchChannelQuota(sdk: QuotaClient, advisor: string, options?: {
 }
 
 /** Reactive access + background polling for one or more ACP advisors' account quota. */
-export function useChannelQuotas(advisors: () => readonly string[], source?: QuotaClient) {
+export function useChannelQuotas(targets: () => readonly QuotaTarget[], source?: QuotaClient) {
   const sdk = source ?? useSDK()
 
   const supported = createMemo(() => {
     const seen = new Set<string>()
-    const list: string[] = []
-    for (const id of advisors()) {
-      if (QUOTA_ADVISORS.has(id) && !seen.has(id)) {
-        seen.add(id)
-        list.push(id)
+    const list: Array<{ advisor: string; profileID?: string }> = []
+    for (const raw of targets()) {
+      const item = normalizeTarget(raw)
+      if (!QUOTA_ADVISORS.has(item.advisor)) continue
+      const dedupeKey = `${item.advisor}\n${item.profileID ?? ""}`
+      if (!seen.has(dedupeKey)) {
+        seen.add(dedupeKey)
+        list.push(item)
       }
     }
     return list
@@ -140,20 +162,23 @@ export function useChannelQuotas(advisors: () => readonly string[], source?: Quo
   createEffect(() => {
     const list = supported()
     if (list.length === 0) return
-    for (const id of list) void fetchChannelQuota(sdk, id)
+    for (const item of list) void fetchChannelQuota(sdk, item.advisor, { profileID: item.profileID })
 
     const timer = window.setInterval(() => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return
-      for (const id of list) void fetchChannelQuota(sdk, id)
+      for (const item of list) void fetchChannelQuota(sdk, item.advisor, { profileID: item.profileID })
     }, REFRESH_INTERVAL_MS)
     onCleanup(() => window.clearInterval(timer))
   })
 
   return {
-    entry: (advisor: string): QuotaEntry | undefined => quotaStore[storeKey(sdk.url, advisor)],
-    quota: (advisor: string): AgentQuota | undefined => quotaStore[storeKey(sdk.url, advisor)]?.data,
-    loading: (advisor: string): boolean => Boolean(quotaStore[storeKey(sdk.url, advisor)]?.loading),
-    refresh: (advisor: string) => fetchChannelQuota(sdk, advisor, { force: true }),
+    entry: (advisor: string, profileID?: string): QuotaEntry | undefined =>
+      quotaStore[storeKey(sdk.url, advisor, profileID)],
+    quota: (advisor: string, profileID?: string): AgentQuota | undefined =>
+      quotaStore[storeKey(sdk.url, advisor, profileID)]?.data,
+    loading: (advisor: string, profileID?: string): boolean =>
+      Boolean(quotaStore[storeKey(sdk.url, advisor, profileID)]?.loading),
+    refresh: (advisor: string, profileID?: string) => fetchChannelQuota(sdk, advisor, { force: true, profileID }),
   }
 }
 

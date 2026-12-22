@@ -663,6 +663,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     const createChannel = activeChannel && {
       kind: activeChannel.kind ?? ("acp" as const),
       advisor: activeChannel.advisor,
+      ...(activeChannel.profileID ? { profileID: activeChannel.profileID } : {}),
       ...(activeChannel.model ? { model: activeChannel.model } : {}),
       ...(activeChannel.mode && (activeChannel.kind !== "cli" || activeChannel.mode !== "restricted")
         ? { mode: activeChannel.mode }
