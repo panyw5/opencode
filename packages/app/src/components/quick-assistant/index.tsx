@@ -59,7 +59,12 @@ import { buildRequestParts } from "../prompt-input/build-request-parts"
 import { promptText } from "../prompt-input/prompt-text"
 import { clonePromptParts } from "../prompt-input/history"
 import { QUICK_ASSISTANT_SELECTION_EVENT, appendSelectionToPrompt } from "@/utils/selection-prompt"
-import { QUICK_ASSISTANT_NOTIFICATION_EVENT, type AssistantNotificationTarget } from "@/utils/notification-click"
+import {
+  QUICK_ASSISTANT_NOTIFICATION_EVENT,
+  flashMessageElement,
+  scrollAndHighlightQueryInElement,
+  type AssistantNotificationTarget,
+} from "@/utils/notification-click"
 import {
   activeAfterClose,
   assistantWindowTitle,
@@ -271,6 +276,7 @@ export function QuickAssistant() {
     sliding: false,
     tabScroll: 0,
     pendingSession: undefined as string | undefined,
+    pendingMessage: undefined as { session: string; message: string; query?: string } | undefined,
   })
   let slideStartAt = 0
   let settleSlideTimer: ReturnType<typeof setTimeout> | undefined
@@ -323,14 +329,17 @@ export function QuickAssistant() {
   const controls = new Map<string, WindowControls>()
   const enabled = () => settings.assistant.model() !== "disabled"
   const onNotification = (event: Event) => {
-    const { directory, session } = (event as CustomEvent<AssistantNotificationTarget>).detail
+    const { directory, session, message, query } = (event as CustomEvent<AssistantNotificationTarget>).detail
     const config = globalSync.data.path.config
     if (!enabled() || !config || !same(directory, join(config, "quick-assistant"), platform.os === "windows")) return
     event.preventDefault()
     console.debug(
-      `[quick-assistant] notification accepted directory=${directory} session=${session} ready=${ready() ? 1 : 0}`,
+      `[quick-assistant] notification accepted directory=${directory} session=${session} message=${message ?? "none"} query=${query ?? "none"} ready=${ready() ? 1 : 0}`,
     )
-    setPanel("pendingSession", session)
+    batch(() => {
+      setPanel("pendingSession", session)
+      setPanel("pendingMessage", message ? { session, message, query } : undefined)
+    })
   }
   window.addEventListener(QUICK_ASSISTANT_NOTIFICATION_EVENT, onNotification)
   onCleanup(() => window.removeEventListener(QUICK_ASSISTANT_NOTIFICATION_EVENT, onNotification))
@@ -347,6 +356,38 @@ export function QuickAssistant() {
       console.debug(
         `[quick-assistant] notification opened session=${session} window=${next.active} reused=${existing ? 1 : 0}`,
       )
+    })
+  })
+  // Scroll and flash-highlight the target message once it renders in the active quick-assistant panel.
+  createEffect(() => {
+    const target = panel.pendingMessage
+    if (!target || !saved.open || !panel.present) return
+    const activeWindow = saved.windows.find((item) => item.id === saved.active)
+    if (activeWindow?.session !== target.session) return
+    const currentMessages = globalSync.child(join(globalSync.data.path.config ?? "", "quick-assistant"), {
+      bootstrap: false,
+    })[0].message[target.session]
+    // Re-run whenever the session's message list updates until the target element mounts.
+    void currentMessages?.length
+    let cancelled = false
+    const frame = requestAnimationFrame(() => {
+      if (cancelled) return
+      const container = document.querySelector<HTMLElement>('[data-component="quick-assistant-panel"]:not([hidden])')
+      const el = container?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(target.message)}"]`)
+      if (!el) return
+      const highlightedText = target.query ? scrollAndHighlightQueryInElement(el, target.query) : false
+      if (!highlightedText) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" })
+      }
+      flashMessageElement(el.querySelector<HTMLElement>('[data-slot="quick-assistant-bubble"]') ?? el)
+      setPanel("pendingMessage", undefined)
+      console.debug(
+        `[quick-assistant] scrolled to searched message session=${target.session} message=${target.message} textHighlight=${highlightedText ? 1 : 0}`,
+      )
+    })
+    onCleanup(() => {
+      cancelled = true
+      cancelAnimationFrame(frame)
     })
   })
   const add = () => {

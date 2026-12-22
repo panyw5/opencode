@@ -20,6 +20,11 @@ import { useLanguage } from "@/context/language"
 import { useSessionLayout } from "@/pages/session/session-layout"
 import { createSessionTabs } from "@/pages/session/helpers"
 import { decode64 } from "@/utils/base64"
+import {
+  QUICK_ASSISTANT_NOTIFICATION_EVENT,
+  setPendingSearchJump,
+  type AssistantNotificationTarget,
+} from "@/utils/notification-click"
 import { getRelativeTime } from "@/utils/time"
 import { COMMON_COMMAND_IDS, ENTRY_LIMIT, pickCommandOptions } from "./dialog-select-file-utils"
 
@@ -39,11 +44,55 @@ type Entry = {
   path?: string
   directory?: string
   sessionID?: string
+  messageID?: string
+  partID?: string
+  searchQuery?: string
   archived?: number
   updated?: number
+  role?: string
+  hits?: number
+  matchSource?: "title" | "content"
 }
 
 type DialogSelectFileMode = "all" | "files" | "commands"
+
+const openSessionTarget = (
+  navigate: (href: string) => void,
+  directory: string,
+  sessionID: string,
+  messageID?: string,
+  partID?: string,
+  searchQuery?: string,
+) => {
+  const targetMessage = messageID?.trim() || undefined
+  const targetPart = partID?.trim() || undefined
+  const targetQuery = searchQuery?.trim() || undefined
+  const event = new CustomEvent<AssistantNotificationTarget>(QUICK_ASSISTANT_NOTIFICATION_EVENT, {
+    detail: {
+      directory,
+      session: sessionID,
+      ...(targetMessage ? { message: targetMessage } : {}),
+      ...(targetQuery ? { query: targetQuery } : {}),
+    },
+    cancelable: true,
+  })
+  window.dispatchEvent(event)
+  console.debug(
+    `[dialog-content-search] open session=${sessionID} message=${targetMessage ?? "none"} part=${targetPart ?? "none"} query=${targetQuery ?? "none"} target=${event.defaultPrevented ? "quick-assistant" : "page"}`,
+  )
+  if (event.defaultPrevented) return
+  if (targetQuery && (targetPart || targetMessage)) {
+    setPendingSearchJump({
+      sessionID,
+      messageID: targetMessage,
+      partID: targetPart,
+      query: targetQuery,
+      createdAt: Date.now(),
+    })
+  }
+  const hash = targetMessage ? `#message-${encodeURIComponent(targetMessage)}` : ""
+  navigate(`/${base64Encode(directory)}/session/${sessionID}${hash}`)
+}
 
 const uniqueEntries = (items: Entry[]) => {
   const seen = new Set<string>()
@@ -363,7 +412,7 @@ function createContentSearchEntries(props: {
               const directory = item.directory
               const project = directory ? getFilename(directory) || directory : ""
               return {
-                id: `content:${item.directory}:${item.partID}`,
+                id: `content:${item.directory}:${item.sessionID}:${item.partID || "title"}`,
                 type: "content" as const,
                 title: item.sessionTitle || props.language.t("command.session.new"),
                 project,
@@ -372,7 +421,13 @@ function createContentSearchEntries(props: {
                 category: data?.index.complete ? "Content matches" : "Content matches (indexing)",
                 directory: item.directory,
                 sessionID: item.sessionID,
+                messageID: item.messageID || undefined,
+                partID: item.partID || undefined,
+                searchQuery: query,
                 updated: typeof item.time === "number" ? item.time : undefined,
+                role: item.role,
+                hits: typeof item.hits === "number" ? item.hits : undefined,
+                matchSource: item.matchSource,
               }
             })
             setResults(next)
@@ -617,7 +672,7 @@ function DialogSelectFileWithSessionContext(props: {
 
     if (item.type === "session" || item.type === "content") {
       if (!item.directory || !item.sessionID) return
-      navigate(`/${base64Encode(item.directory)}/session/${item.sessionID}`)
+      openSessionTarget(navigate, item.directory, item.sessionID, item.messageID, item.partID, item.searchQuery)
       return
     }
 
@@ -764,7 +819,7 @@ export function DialogSessionContentSearch() {
   const handleSelect = (item: Entry | undefined) => {
     if (!item?.directory || !item.sessionID) return
     dialog.close()
-    navigate(`/${base64Encode(item.directory)}/session/${item.sessionID}`)
+    openSessionTarget(navigate, item.directory, item.sessionID, item.messageID, item.partID, item.searchQuery)
   }
 
   const handleKeyDown = (event: KeyboardEvent) => {
@@ -868,6 +923,26 @@ export function DialogSessionContentSearch() {
                           <span class="text-12-regular text-text-weak shrink-0">·</span>
                         </Show>
                         <span class="text-12-regular text-text-strong truncate min-w-0">{item.title}</span>
+                        <Show when={item.matchSource === "title" || item.role === "user" || item.role === "assistant"}>
+                          <span class="text-11-regular text-text-weak bg-surface-raised-base border border-border-weak-base rounded px-1.5 py-0.25 shrink-0 whitespace-nowrap">
+                            {item.matchSource === "title"
+                              ? language.locale().startsWith("zh")
+                                ? "标题"
+                                : "Title"
+                              : item.role === "user"
+                                ? language.locale().startsWith("zh")
+                                  ? "你"
+                                  : "You"
+                                : language.locale().startsWith("zh")
+                                  ? "助手"
+                                  : "Assistant"}
+                          </span>
+                        </Show>
+                        <Show when={(item.hits ?? 0) > 1}>
+                          <span class="text-11-regular text-text-weak shrink-0 whitespace-nowrap">
+                            {language.locale().startsWith("zh") ? `${item.hits} 处` : `${item.hits} hits`}
+                          </span>
+                        </Show>
                         <Show when={item.updated}>
                           <span class="text-12-regular text-text-weak whitespace-nowrap ml-auto shrink-0">
                             {getRelativeTime(new Date(item.updated!).toISOString(), language.t)}

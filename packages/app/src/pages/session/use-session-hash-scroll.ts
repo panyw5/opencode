@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "@solidjs/router"
 import { batch, createEffect, createMemo, on, onCleanup, onMount, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
 import { messageIdFromHash } from "./message-id-from-hash"
+import { flashMessageElement } from "@/utils/notification-click"
 import {
   createMessageNavigation,
   type MessageNavigationSnapshot,
@@ -273,12 +274,22 @@ export const useSessionHashScroll = (input: {
     navigationState,
     restoreViewport,
     finishNavigation: (token: MessageNavigationToken, success: boolean) => {
+      const targetId = navigationTargetId()
+      const domId = targetTurn()?.id ?? targetId
       const finished = navigation.finishSeek(token, success)
       trace(
         finished ? "seek-finish" : "seek-deferred",
-        navigationTargetId(),
+        targetId,
         `success=${success} generation=${token.generation}`,
       )
+      if (finished && success && domId) {
+        requestAnimationFrame(() => {
+          const el = document.querySelector<HTMLElement>(
+            `[data-message-id="${CSS.escape(domId)}"]`,
+          )
+          flashMessageElement(el)
+        })
+      }
       return finished
     },
     failNavigation: (token: MessageNavigationToken) => {

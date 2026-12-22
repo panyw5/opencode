@@ -101,6 +101,11 @@ import { MessageComment, type SummaryDiff, TimelineRow, TimelineRowMap } from ".
 import { rowLayoutVersion, timelineRowCache } from "./row-cache"
 import { DEFAULT_TIMELINE_OVERSCAN, timelineOverscan } from "./windows-performance"
 import { createSessionFind } from "./session-find"
+import {
+  SESSION_SEARCH_JUMP_EVENT,
+  consumePendingSearchJump,
+  peekPendingSearchJump,
+} from "@/utils/notification-click"
 import { createViewportCoordinator } from "./viewport-coordinator"
 import { createBottomElasticity } from "./bottom-elasticity"
 import { isLongMathText, pickIdlePrewarmRow } from "./idle-prewarm"
@@ -1586,6 +1591,43 @@ export function MessageTimeline(props: {
     onRelease: (reason) => {
       if (canLayout()) props.onFindRelease?.(reason)
     },
+  })
+
+  // Trigger exact text-level find + center-scroll + highlight when arriving from global content search.
+  const [searchJumpTick, setSearchJumpTick] = createSignal(0)
+  if (typeof window !== "undefined") {
+    const onSearchJump = () => setSearchJumpTick((tick) => tick + 1)
+    window.addEventListener(SESSION_SEARCH_JUMP_EVENT, onSearchJump)
+    onCleanup(() => window.removeEventListener(SESSION_SEARCH_JUMP_EVENT, onSearchJump))
+  }
+  createEffect(() => {
+    searchJumpTick()
+    if (!canLayout()) return
+    const sid = sessionID()
+    const jump = peekPendingSearchJump(sid)
+    if (!jump) return
+    const rows = timelineRows()
+    if (rows.length === 0) return
+    const hasTarget = rows.some((row) => {
+      if (row._tag === "UserMessage") {
+        if (jump.messageID && row.userMessageID === jump.messageID) return true
+        if (jump.partID) return getMessageParts(row.userMessageID).some((p) => p.id === jump.partID)
+        return false
+      }
+      if (row._tag === "AssistantPart") {
+        const refs = row.group.type === "part" ? [row.group.ref] : row.group.refs
+        return refs.some(
+          (ref) => (jump.partID && ref.partID === jump.partID) || (jump.messageID && ref.messageID === jump.messageID),
+        )
+      }
+      return false
+    })
+    if (!hasTarget) return
+    const consumed = consumePendingSearchJump(sid)
+    if (!consumed) return
+    requestAnimationFrame(() => {
+      sessionFind.openFind(consumed.query, { messageID: consumed.messageID, partID: consumed.partID })
+    })
   })
   createEffect(() => {
     virtualRowKeys()

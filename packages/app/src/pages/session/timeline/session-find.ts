@@ -28,8 +28,13 @@ export type SessionFindState = {
   pos: () => { top: number; right: number }
 }
 
+export type SessionFindTarget = {
+  messageID?: string
+  partID?: string
+}
+
 export type SessionFindController = SessionFindState & {
-  openFind: (query?: string) => void
+  openFind: (query?: string, target?: SessionFindTarget) => void
   close: () => void
   next: (dir: 1 | -1) => void
   setQuery: (value: string) => void
@@ -357,20 +362,45 @@ export function createSessionFind(opts: {
     })
   }
 
-  const focus = (query?: string) => {
+  const focus = (query?: string, target?: SessionFindTarget) => {
     if (!active()) return
     opts.onRelease?.("open")
     if (!state.open) setState("open", true)
 
     if (query !== undefined) {
-      queryVersion++
-      setState("query", query)
-      setState("index", 0)
-      setState("count", allMatches().length)
+      const cleaned = query.trim().replace(/^"(.*)"$/, "$1").trim()
+      const candidates = cleaned
+        ? [cleaned, ...cleaned.split(/\s+/).filter(Boolean).sort((a, b) => b.length - a.length)]
+        : [""]
+      let chosenQuery = cleaned
+      let matches: FindMatch[] = []
+      for (const candidate of candidates) {
+        queryVersion++
+        setState("query", candidate)
+        const found = allMatches()
+        if (found.length > 0) {
+          chosenQuery = candidate
+          matches = found
+          break
+        }
+      }
+      if (matches.length === 0) {
+        setState("query", chosenQuery)
+      }
 
-      const matches = allMatches()
+      let preferredIndex = 0
+      if (target && matches.length > 0) {
+        const byPart = target.partID ? matches.findIndex((m) => m.partID === target.partID) : -1
+        const byMessage = byPart === -1 && target.messageID ? matches.findIndex((m) => m.messageID === target.messageID) : -1
+        if (byPart >= 0) preferredIndex = byPart
+        else if (byMessage >= 0) preferredIndex = byMessage
+      }
+
+      setState("index", preferredIndex)
+      setState("count", matches.length)
+
       if (matches.length > 0) {
-        scrollToMatch(matches[0])
+        scrollToMatch(matches[preferredIndex]!)
       } else {
         opts.onRelease?.("empty")
       }
@@ -462,8 +492,8 @@ export function createSessionFind(opts: {
     count: () => state.count,
     index: () => state.index,
     pos: () => state.pos,
-    openFind: (query?: string) => {
-      focus(query)
+    openFind: (query?: string, target?: SessionFindTarget) => {
+      focus(query, target)
     },
     close,
     next,
