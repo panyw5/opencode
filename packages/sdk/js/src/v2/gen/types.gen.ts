@@ -8758,6 +8758,8 @@ export type ExperimentalSessionContentSearchResponses = {
       snippet: string
       time: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
       role?: string
+      hits?: number
+      matchSource?: "title" | "content"
     }>
     nextCursor?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
     index: {

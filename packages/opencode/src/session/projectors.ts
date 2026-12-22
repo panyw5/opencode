@@ -239,7 +239,7 @@ export default [
       const previous = usage(row.data)
       if (previous) applyUsage(db, data.sessionID, previous, -1)
     }
-    db.run(sql`DELETE FROM session_content_fts WHERE message_id = ${data.messageID}`)
+    SessionContentSearch.clearMessage(db, data.messageID)
     db.delete(MessageTable)
       .where(and(eq(MessageTable.id, data.messageID), eq(MessageTable.session_id, data.sessionID)))
       .run()

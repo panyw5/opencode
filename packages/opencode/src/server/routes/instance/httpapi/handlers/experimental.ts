@@ -197,6 +197,10 @@ export const experimentalHandlers = HttpApiBuilder.group(InstanceHttpApi, "exper
     const sessionContentSearch = Effect.fn("ExperimentalHttpApi.sessionContentSearch")(function* (ctx: {
       query: typeof SessionContentSearchQuery.Type
     }) {
+      const auto = Database.transaction(SessionContentSearch.ensureAutoEnabled)
+      if (auto.enabled && auto.state === "running" && !auto.complete) {
+        yield* startContentBackfill()
+      }
       const started = Date.now()
       log.info("session-content-search:enter", {
         queryLength: ctx.query.q.length,
@@ -230,8 +234,8 @@ export const experimentalHandlers = HttpApiBuilder.group(InstanceHttpApi, "exper
     })
 
     const sessionContentSearchStatus = Effect.fn("ExperimentalHttpApi.sessionContentSearchStatus")(function* () {
-      const status = Database.use(SessionContentSearch.progress)
-      // Settings/status polling can restart a stalled worker after restart.
+      const status = Database.transaction(SessionContentSearch.ensureAutoEnabled)
+      // Auto-start or resume newest-first backfill whenever the index is enabled and incomplete.
       if (status.enabled && status.state === "running" && !status.complete) {
         yield* startContentBackfill()
       }

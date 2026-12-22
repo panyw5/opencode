@@ -298,8 +298,8 @@ describe("session content search index", () => {
           (db) =>
             db
               .select({ count: sql<number>`count(*)` })
-              .from(sql`session_content_fts`)
-              .where(sql`session_content_fts MATCH 'distinctive'`)
+              .from(sql`session_content_fts_trigram`)
+              .where(sql`session_content_fts_trigram MATCH '"distinctive"'`)
               .get()?.count,
         )
       expect(count()).toBe(0)

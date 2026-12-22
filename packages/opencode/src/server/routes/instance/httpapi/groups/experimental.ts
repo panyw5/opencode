@@ -104,6 +104,8 @@ const SessionContentSearchResult = Schema.Struct({
   snippet: Schema.String,
   time: Schema.Number,
   role: Schema.optionalKey(Schema.String),
+  hits: Schema.optionalKey(Schema.Number),
+  matchSource: Schema.optionalKey(Schema.Literals(["title", "content"])),
 })
 const SessionContentSearchResponse = Schema.Struct({
   results: Schema.Array(SessionContentSearchResult),

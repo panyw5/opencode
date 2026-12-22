@@ -1,17 +1,40 @@
 import { Effect } from "effect"
 import * as Log from "@opencode-ai/core/util/log"
-import { and, asc, gt } from "drizzle-orm"
-import { sql } from "drizzle-orm"
+import { and, desc, lt, sql } from "drizzle-orm"
 import { Database, type TxOrDb } from "@/storage/db"
 import { PartTable } from "./session.sql"
 import { SessionContentSearchProgressTable } from "./content-search.sql"
+import {
+  buildHighlightedSnippet,
+  buildQueryPlan,
+  cjkSearchPairs,
+  createMessageMatcher,
+  foldIndexText,
+  normalizeReadableText,
+  type MatchRange,
+  type QueryPlan,
+} from "./content-search-text"
 import type { MessageV2 } from "./message-v2"
 import type { PartID } from "./schema"
 
-const pageSize = 50
+const pageSize = 500
 const defaultLimit = 30
 const maxLimit = 100
+const TRIGRAM_CANDIDATE_LIMIT = 5_000
+const CJK_CANDIDATE_LIMIT = 8_000
+const SCAN_CANDIDATE_LIMIT = 10_000
+const TITLE_CANDIDATE_LIMIT = 2_000
+const MAX_CANDIDATE_ROWS = 2_000
+const USER_ROLE_BOOST = 1.35
+const TITLE_MATCH_BONUS = 0.55
+const TITLE_ONLY_WEIGHT = 1.65
+const RECENCY_HALF_LIFE_DAYS = 14
+const RECENCY_MAX_BONUS = 0.25
+const MS_PER_DAY = 86_400_000
+
 const log = Log.create({ service: "session.content-search" })
+
+export type SearchMatchSource = "title" | "content"
 
 export type SearchResult = {
   sessionID: string
@@ -23,6 +46,8 @@ export type SearchResult = {
   snippet: string
   time: number
   role?: string
+  hits?: number
+  matchSource?: SearchMatchSource
 }
 
 export type SearchResponse = {
@@ -50,15 +75,32 @@ type BackfillPart = {
 }
 type ProgressRow = typeof SessionContentSearchProgressTable.$inferSelect
 
-// Treat every whitespace-separated term as a literal FTS phrase. This avoids
-// exposing MATCH syntax (operators, column selectors, and quotes) to callers.
-function matchQuery(query: string) {
-  return query
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((term) => `"${term.replaceAll('"', '""')}"`)
-    .join(" AND ")
+type DocRow = {
+  rowID: number
+  partID: string
+  hasCjk: number
+}
+
+type CandidateRow = {
+  rowID: number
+  partID: string
+  messageID: string
+  sessionID: string
+  projectID: string
+  directory: string
+  sessionTitle: string
+  text: string
+  time: number
+  partTime: number
+  role: string | null
+}
+
+type TitleCandidateRow = {
+  sessionID: string
+  projectID: string
+  directory: string
+  sessionTitle: string
+  time: number
 }
 
 function searchableText(part: MessageV2.Part | (typeof PartTable.$inferSelect)["data"]) {
@@ -117,53 +159,96 @@ export function progress(db: TxOrDb): IndexProgress {
   return toStatus(readProgressRow(db))
 }
 
-const ensuredRowMap = new WeakSet<object>()
+const ensuredSchema = new WeakSet<object>()
 
-function ensureRowMap(db: TxOrDb) {
+function ensureSearchTables(db: TxOrDb) {
   const client = (db as { $client?: object }).$client ?? (db as object)
-  if (ensuredRowMap.has(client)) return
+  if (ensuredSchema.has(client)) return
   db.run(sql`
-    CREATE TABLE IF NOT EXISTS session_content_fts_row (
-      part_id text PRIMARY KEY,
-      row_id integer NOT NULL
+    CREATE TABLE IF NOT EXISTS session_content_search_doc (
+      row_id integer PRIMARY KEY AUTOINCREMENT,
+      part_id text NOT NULL UNIQUE,
+      message_id text NOT NULL,
+      session_id text NOT NULL,
+      has_cjk integer NOT NULL DEFAULT 0
     )
   `)
-  ensuredRowMap.add(client)
+  db.run(sql`
+    CREATE INDEX IF NOT EXISTS session_content_search_doc_session_idx
+    ON session_content_search_doc (session_id)
+  `)
+  db.run(sql`
+    CREATE INDEX IF NOT EXISTS session_content_search_doc_message_idx
+    ON session_content_search_doc (message_id)
+  `)
+  db.run(sql`
+    CREATE VIRTUAL TABLE IF NOT EXISTS session_content_fts_trigram USING fts5(
+      text,
+      content = '',
+      contentless_delete = 1,
+      tokenize = 'trigram'
+    )
+  `)
+  db.run(sql`
+    CREATE VIRTUAL TABLE IF NOT EXISTS session_content_fts_cjk USING fts5(
+      text,
+      content = '',
+      contentless_delete = 1,
+      tokenize = 'unicode61'
+    )
+  `)
+  ensuredSchema.add(client)
+}
+
+function deleteDocRow(db: TxOrDb, doc: { rowID: number; hasCjk: number }) {
+  db.run(sql`DELETE FROM session_content_fts_trigram WHERE rowid = ${doc.rowID}`)
+  if (doc.hasCjk === 1) {
+    db.run(sql`DELETE FROM session_content_fts_cjk WHERE rowid = ${doc.rowID}`)
+  }
+  db.run(sql`DELETE FROM session_content_search_doc WHERE row_id = ${doc.rowID}`)
 }
 
 function deletePartFromFTS(db: TxOrDb, partID: string): boolean {
-  ensureRowMap(db)
-  const mapped = db.all(sql`SELECT row_id AS rowID FROM session_content_fts_row WHERE part_id = ${partID} LIMIT 1`)[0] as
-    | { rowID: number }
-    | undefined
-  if (mapped) {
-    db.run(sql`DELETE FROM session_content_fts WHERE rowid = ${mapped.rowID}`)
-    db.run(sql`DELETE FROM session_content_fts_row WHERE part_id = ${partID}`)
-    return true
-  }
-  const legacy = db.all(sql`SELECT rowid AS rowID FROM session_content_fts WHERE part_id = ${partID} LIMIT 1`)[0] as
-    | { rowID: number }
-    | undefined
-  if (!legacy) return false
-  db.run(sql`DELETE FROM session_content_fts WHERE rowid = ${legacy.rowID}`)
+  ensureSearchTables(db)
+  const doc = db.all(sql`
+    SELECT row_id AS rowID, part_id AS partID, has_cjk AS hasCjk
+    FROM session_content_search_doc
+    WHERE part_id = ${partID}
+    LIMIT 1
+  `)[0] as DocRow | undefined
+  if (!doc) return false
+  deleteDocRow(db, doc)
   return true
 }
 
 function insertPartIntoFTS(db: TxOrDb, input: { partID: string; messageID: string; sessionID: string; text: string }) {
-  ensureRowMap(db)
+  ensureSearchTables(db)
+  const readable = normalizeReadableText(input.text)
+  const folded = foldIndexText(readable)
+  const pairs = cjkSearchPairs(readable)
+  const hasCjk = pairs !== null ? 1 : 0
+
+  const rowID = (
+    db.all(sql`
+      INSERT INTO session_content_search_doc (part_id, message_id, session_id, has_cjk)
+      VALUES (${input.partID}, ${input.messageID}, ${input.sessionID}, ${hasCjk})
+      RETURNING row_id AS rowID
+    `)[0] as { rowID: number }
+  ).rowID
   db.run(sql`
-    INSERT INTO session_content_fts (part_id, message_id, session_id, text)
-    VALUES (${input.partID}, ${input.messageID}, ${input.sessionID}, ${input.text})
+    INSERT INTO session_content_fts_trigram (rowid, text)
+    VALUES (${rowID}, ${folded})
   `)
-  db.run(sql`
-    INSERT OR REPLACE INTO session_content_fts_row (part_id, row_id)
-    VALUES (${input.partID}, last_insert_rowid())
-  `)
+  if (pairs !== null) {
+    db.run(sql`
+      INSERT INTO session_content_fts_cjk (rowid, text)
+      VALUES (${rowID}, ${pairs})
+    `)
+  }
 }
 
 export function upsert(db: TxOrDb, part: MessageV2.Part) {
-  // Only text parts are ever indexed in session_content_fts; tool/reasoning/step
-  // updates must short-circuit without touching FTS.
+  // Only text parts are ever indexed; tool/reasoning/step updates short-circuit.
   if (part.type !== "text") return
   const row = readProgressRow(db)
   if (!row || row.enabled !== 1) return
@@ -194,7 +279,7 @@ export function upsert(db: TxOrDb, part: MessageV2.Part) {
   }
 }
 
-// Fresh part IDs cannot have FTS rows, so do not scan the UNINDEXED part_id column.
+// Fresh part IDs cannot have FTS rows, so skip the lookup on insert.
 export function insertNew(db: TxOrDb, part: MessageV2.Part) {
   if (part.type !== "text") return
   const row = readProgressRow(db)
@@ -228,6 +313,7 @@ export function remove(db: TxOrDb, partID: PartID) {
 }
 
 export function enable(db: TxOrDb) {
+  ensureSearchTables(db)
   const current = readProgressRow(db)
   const total = current && current.total > 0 ? current.total : countSearchableParts(db)
   db.run(sql`
@@ -244,16 +330,32 @@ export function enable(db: TxOrDb) {
   return progress(db)
 }
 
+/**
+ * Enable the global index automatically when the user has never explicitly configured
+ * or disabled it (no row in `session_content_search_progress`). Respects an explicit
+ * `clear()` (`enabled = 0`) or `pause()`.
+ */
+export function ensureAutoEnabled(db: TxOrDb) {
+  const current = readProgressRow(db)
+  if (current) return toStatus(current)
+  return enable(db)
+}
+
 export function pause(db: TxOrDb) {
   db.run(sql`UPDATE session_content_search_progress SET state = 'paused' WHERE id = 1 AND enabled = 1 AND complete = 0`)
   return progress(db)
 }
 
+function clearAllIndexTables(db: TxOrDb) {
+  ensureSearchTables(db)
+  db.run(sql`INSERT INTO session_content_fts_trigram (session_content_fts_trigram) VALUES ('delete-all')`)
+  db.run(sql`INSERT INTO session_content_fts_cjk (session_content_fts_cjk) VALUES ('delete-all')`)
+  db.run(sql`DELETE FROM session_content_search_doc`)
+}
+
 export function rebuild(db: TxOrDb) {
   const total = countSearchableParts(db)
-  ensureRowMap(db)
-  db.run(sql`DELETE FROM session_content_fts`)
-  db.run(sql`DELETE FROM session_content_fts_row`)
+  clearAllIndexTables(db)
   db.run(sql`
     INSERT INTO session_content_search_progress (id, enabled, state, indexed, total, cursor, complete, generation)
     VALUES (1, 1, 'running', 0, ${total}, NULL, 0, 1)
@@ -270,9 +372,7 @@ export function rebuild(db: TxOrDb) {
 }
 
 export function clear(db: TxOrDb) {
-  ensureRowMap(db)
-  db.run(sql`DELETE FROM session_content_fts`)
-  db.run(sql`DELETE FROM session_content_fts_row`)
+  clearAllIndexTables(db)
   db.run(sql`
     INSERT INTO session_content_search_progress (id, enabled, state, indexed, total, cursor, complete, generation)
     VALUES (1, 0, 'disabled', 0, 0, NULL, 0, 1)
@@ -297,25 +397,24 @@ export function writeBackfillBatch(db: TxOrDb, generation: number, parts: Backfi
   if (!active(row, generation) || parts.length === 0) return progress(db)
 
   const started = Date.now()
-  // part_id is UNINDEXED in FTS5. Scan once per batch, then delete by rowid,
-  // rather than scanning the entire growing index twice for every part.
+  ensureSearchTables(db)
+  // Look up existing doc rows once per batch via the UNIQUE index on part_id.
   const existing = db.all(sql`
-    SELECT rowid AS rowID, part_id AS partID FROM session_content_fts
+    SELECT row_id AS rowID, part_id AS partID, has_cjk AS hasCjk
+    FROM session_content_search_doc
     WHERE part_id IN (${sql.join(
       parts.map((part) => sql`${part.id}`),
       sql`, `,
     )})
-  `) as { rowID: number; partID: string }[]
+  `) as DocRow[]
   const indexed = new Set(existing.map((part) => part.partID))
-  log.info("session-content-search:backfill-lookup-completed", {
+  log.debug("session-content-search:backfill-lookup-completed", {
     batchSize: parts.length,
     existing: existing.length,
     durationMs: Date.now() - started,
   })
-  ensureRowMap(db)
-  for (const part of existing) {
-    db.run(sql`DELETE FROM session_content_fts WHERE rowid = ${part.rowID}`)
-    db.run(sql`DELETE FROM session_content_fts_row WHERE part_id = ${part.partID}`)
+  for (const doc of existing) {
+    deleteDocRow(db, doc)
   }
 
   let added = 0
@@ -345,7 +444,7 @@ export function writeBackfillBatch(db: TxOrDb, generation: number, parts: Backfi
       cursor = ${nextCursor}
     WHERE id = 1 AND enabled = 1 AND state = 'running' AND complete = 0 AND generation = ${generation}
   `)
-  log.info("session-content-search:backfill-write-completed", {
+  log.debug("session-content-search:backfill-write-completed", {
     batchSize: parts.length,
     added,
     durationMs: Date.now() - started,
@@ -375,7 +474,21 @@ export const backfill = Effect.fn("SessionContentSearch.backfill")(function* () 
     return
   }
   const generation = state.generation
+  if (state.total === 0) {
+    state = yield* Effect.sync(() =>
+      Database.transaction((db) => {
+        const total = countSearchableParts(db)
+        db.run(sql`
+          UPDATE session_content_search_progress
+          SET total = ${total}
+          WHERE id = 1 AND enabled = 1 AND state = 'running' AND complete = 0 AND generation = ${generation} AND total = 0
+        `)
+        return progress(db)
+      }),
+    )
+  }
 
+  let batchNumber = 0
   try {
     for (;;) {
       const started = Date.now()
@@ -383,7 +496,8 @@ export const backfill = Effect.fn("SessionContentSearch.backfill")(function* () 
       if (!state.enabled || state.state !== "running" || state.complete || state.generation !== generation) return
 
       const cursor = state.cursor
-      log.info("session-content-search:backfill-batch-started", { indexed: state.indexed, pageSize })
+      log.debug("session-content-search:backfill-batch-started", { indexed: state.indexed, pageSize })
+      // Backfill newest parts first so recent sessions become searchable within the first second.
       const parts = yield* Effect.sync(() =>
         Database.use((db) =>
           db
@@ -394,8 +508,8 @@ export const backfill = Effect.fn("SessionContentSearch.backfill")(function* () 
               data: PartTable.data,
             })
             .from(PartTable)
-            .where(and(isSearchablePart(), cursor ? gt(PartTable.id, cursor) : undefined))
-            .orderBy(asc(PartTable.id))
+            .where(and(isSearchablePart(), cursor ? lt(PartTable.id, cursor) : undefined))
+            .orderBy(desc(PartTable.id))
             .limit(pageSize)
             .all(),
         ),
@@ -414,15 +528,18 @@ export const backfill = Effect.fn("SessionContentSearch.backfill")(function* () 
 
       state = yield* Effect.sync(() => Database.transaction((db) => writeBackfillBatch(db, generation, parts)))
       if (!state.enabled || state.generation !== generation || state.state !== "running") return
-      log.info("session-content-search:backfill-batch-completed", {
-        batchSize: parts.length,
-        indexed: state.indexed,
-        total: state.total,
-        cursorPresent: state.cursor !== undefined,
-        durationMs: Date.now() - started,
-      })
+      batchNumber += 1
+      if (batchNumber === 1 || batchNumber % 10 === 0) {
+        log.info("session-content-search:backfill-progress", {
+          batchNumber,
+          batchSize: parts.length,
+          indexed: state.indexed,
+          total: state.total,
+          durationMs: Date.now() - started,
+        })
+      }
       // Yield briefly so live chat writes are not starved.
-      yield* Effect.sleep("10 millis")
+      yield* Effect.sleep("2 millis")
     }
   } catch (error) {
     log.error("session-content-search:backfill-failed", {
@@ -432,24 +549,176 @@ export const backfill = Effect.fn("SessionContentSearch.backfill")(function* () 
   }
 })
 
-export const clearSession = (db: TxOrDb, sessionID: string) => {
+export const clearMessage = (db: TxOrDb, messageID: string) => {
   const row = readProgressRow(db)
   if (!row || row.enabled !== 1) return
-  ensureRowMap(db)
-  const rows = db.all(sql`SELECT rowid AS rowID, part_id AS partID FROM session_content_fts WHERE session_id = ${sessionID}`) as {
-    rowID: number
-    partID: string
-  }[]
-  if (rows.length === 0) return
-  for (const item of rows) {
-    db.run(sql`DELETE FROM session_content_fts WHERE rowid = ${item.rowID}`)
-    db.run(sql`DELETE FROM session_content_fts_row WHERE part_id = ${item.partID}`)
+  ensureSearchTables(db)
+  const docs = db.all(sql`
+    SELECT row_id AS rowID, part_id AS partID, has_cjk AS hasCjk
+    FROM session_content_search_doc
+    WHERE message_id = ${messageID}
+  `) as DocRow[]
+  if (docs.length === 0) return
+  for (const doc of docs) {
+    deleteDocRow(db, doc)
   }
   db.run(sql`
     UPDATE session_content_search_progress
-    SET indexed = max(indexed - ${rows.length}, 0)
+    SET indexed = max(indexed - ${docs.length}, 0)
     WHERE id = 1 AND enabled = 1
   `)
+}
+
+export const clearSession = (db: TxOrDb, sessionID: string) => {
+  const row = readProgressRow(db)
+  if (!row || row.enabled !== 1) return
+  ensureSearchTables(db)
+  const docs = db.all(sql`
+    SELECT row_id AS rowID, part_id AS partID, has_cjk AS hasCjk
+    FROM session_content_search_doc
+    WHERE session_id = ${sessionID}
+  `) as DocRow[]
+  if (docs.length === 0) return
+  for (const doc of docs) {
+    deleteDocRow(db, doc)
+  }
+  db.run(sql`
+    UPDATE session_content_search_progress
+    SET indexed = max(indexed - ${docs.length}, 0)
+    WHERE id = 1 AND enabled = 1
+  `)
+}
+
+function fetchCandidates(
+  db: TxOrDb,
+  plan: QueryPlan,
+  filters: { directory: string | null; archived: number; cursor: number | null },
+): CandidateRow[] {
+  ensureSearchTables(db)
+  const { directory, archived, cursor } = filters
+
+  if (plan.route === "trigram" && plan.trigramMatch) {
+    return db.all(sql<CandidateRow>`
+      WITH fts_hits AS (
+        SELECT rowid
+        FROM session_content_fts_trigram
+        WHERE session_content_fts_trigram MATCH ${plan.trigramMatch}
+        ORDER BY rowid DESC
+        LIMIT ${TRIGRAM_CANDIDATE_LIMIT}
+      )
+      SELECT
+        d.row_id AS rowID,
+        d.part_id AS partID,
+        d.message_id AS messageID,
+        d.session_id AS sessionID,
+        s.project_id AS projectID,
+        s.directory AS directory,
+        s.title AS sessionTitle,
+        COALESCE(json_extract(p.data, '$.text'), '') AS text,
+        s.time_updated AS time,
+        p.time_created AS partTime,
+        json_extract(m.data, '$.role') AS role
+      FROM fts_hits
+      JOIN session_content_search_doc d ON d.row_id = fts_hits.rowid
+      JOIN part p ON p.id = d.part_id
+      JOIN message m ON m.id = d.message_id
+      JOIN session s ON s.id = d.session_id
+      WHERE (${directory} IS NULL OR s.directory = ${directory})
+        AND (${archived} = 1 OR s.time_archived IS NULL)
+        AND (${cursor} IS NULL OR s.time_updated < ${cursor})
+      ORDER BY fts_hits.rowid DESC
+      LIMIT ${MAX_CANDIDATE_ROWS}
+    `) as CandidateRow[]
+  }
+
+  if (plan.route === "cjk" && plan.cjkMatch) {
+    return db.all(sql<CandidateRow>`
+      WITH fts_hits AS (
+        SELECT rowid
+        FROM session_content_fts_cjk
+        WHERE session_content_fts_cjk MATCH ${plan.cjkMatch}
+        ORDER BY rowid DESC
+        LIMIT ${CJK_CANDIDATE_LIMIT}
+      )
+      SELECT
+        d.row_id AS rowID,
+        d.part_id AS partID,
+        d.message_id AS messageID,
+        d.session_id AS sessionID,
+        s.project_id AS projectID,
+        s.directory AS directory,
+        s.title AS sessionTitle,
+        COALESCE(json_extract(p.data, '$.text'), '') AS text,
+        s.time_updated AS time,
+        p.time_created AS partTime,
+        json_extract(m.data, '$.role') AS role
+      FROM fts_hits
+      JOIN session_content_search_doc d ON d.row_id = fts_hits.rowid
+      JOIN part p ON p.id = d.part_id
+      JOIN message m ON m.id = d.message_id
+      JOIN session s ON s.id = d.session_id
+      WHERE (${directory} IS NULL OR s.directory = ${directory})
+        AND (${archived} = 1 OR s.time_archived IS NULL)
+        AND (${cursor} IS NULL OR s.time_updated < ${cursor})
+      ORDER BY fts_hits.rowid DESC
+      LIMIT ${MAX_CANDIDATE_ROWS}
+    `) as CandidateRow[]
+  }
+
+  // Bounded recent scan for very short (1-2 char non-CJK or 1-char CJK) queries.
+  const firstNeedle = plan.sqlSubstrings[0] ?? ""
+  return db.all(sql<CandidateRow>`
+    WITH recent_docs AS (
+      SELECT row_id, part_id, message_id, session_id
+      FROM session_content_search_doc
+      ORDER BY row_id DESC
+      LIMIT ${SCAN_CANDIDATE_LIMIT}
+    )
+    SELECT
+      d.row_id AS rowID,
+      d.part_id AS partID,
+      d.message_id AS messageID,
+      d.session_id AS sessionID,
+      s.project_id AS projectID,
+      s.directory AS directory,
+      s.title AS sessionTitle,
+      COALESCE(json_extract(p.data, '$.text'), '') AS text,
+      s.time_updated AS time,
+      p.time_created AS partTime,
+      json_extract(m.data, '$.role') AS role
+    FROM recent_docs d
+    JOIN part p ON p.id = d.part_id
+    JOIN message m ON m.id = d.message_id
+    JOIN session s ON s.id = d.session_id
+    WHERE (${directory} IS NULL OR s.directory = ${directory})
+      AND (${archived} = 1 OR s.time_archived IS NULL)
+      AND (${cursor} IS NULL OR s.time_updated < ${cursor})
+      AND instr(lower(COALESCE(json_extract(p.data, '$.text'), '')), ${firstNeedle}) > 0
+    ORDER BY d.row_id DESC
+    LIMIT ${MAX_CANDIDATE_ROWS}
+  `) as CandidateRow[]
+}
+
+function fetchTitleCandidates(
+  db: TxOrDb,
+  filters: { directory: string | null; archived: number; cursor: number | null },
+): TitleCandidateRow[] {
+  const { directory, archived, cursor } = filters
+  return db.all(sql<TitleCandidateRow>`
+    SELECT
+      s.id AS sessionID,
+      s.project_id AS projectID,
+      s.directory AS directory,
+      s.title AS sessionTitle,
+      s.time_updated AS time
+    FROM session s
+    WHERE trim(COALESCE(s.title, '')) != ''
+      AND (${directory} IS NULL OR s.directory = ${directory})
+      AND (${archived} = 1 OR s.time_archived IS NULL)
+      AND (${cursor} IS NULL OR s.time_updated < ${cursor})
+    ORDER BY s.time_updated DESC
+    LIMIT ${TITLE_CANDIDATE_LIMIT}
+  `) as TitleCandidateRow[]
 }
 
 export function search(input: {
@@ -460,46 +729,154 @@ export function search(input: {
   cursor?: number
 }): SearchResponse {
   const started = Date.now()
-  const query = matchQuery(input.query)
+  const plan = buildQueryPlan(input.query)
   const limit = Math.min(Math.max(input.limit ?? defaultLimit, 1), maxLimit)
   try {
     // Single-row progress read only — never recompute totals on the hot path.
     const status = Database.use(progress)
-    if (!query || !status.enabled) {
+    if (!plan || !status.enabled) {
       return { results: [], index: status }
     }
 
+    const filters = {
+      directory: input.directory ?? null,
+      archived: input.archived ? 1 : 0,
+      cursor: input.cursor ?? null,
+    }
     const ftsStarted = Date.now()
-    const results = Database.use(
-      (db) =>
-        db.all(sql<SearchResult>`
-        SELECT
-          session_content_fts.session_id AS sessionID,
-          session_content_fts.message_id AS messageID,
-          session_content_fts.part_id AS partID,
-          s.project_id AS projectID,
-          s.directory AS directory,
-          s.title AS sessionTitle,
-          snippet(session_content_fts, 3, '<mark>', '</mark>', '…', 16) AS snippet,
-          s.time_updated AS time,
-          json_extract(m.data, '$.role') AS role
-        FROM session_content_fts
-        JOIN session s ON s.id = session_content_fts.session_id
-        JOIN message m ON m.id = session_content_fts.message_id
-        WHERE session_content_fts MATCH ${query}
-          AND (${input.directory ?? null} IS NULL OR s.directory = ${input.directory ?? null})
-          AND (${input.archived ? 1 : 0} = 1 OR s.time_archived IS NULL)
-          AND (${input.cursor ?? null} IS NULL OR s.time_updated < ${input.cursor ?? null})
-        ORDER BY s.time_updated DESC, session_content_fts.rowid DESC
-        LIMIT ${limit + 1}
-        `) as SearchResult[],
+    const { candidates, titleCandidates } = Database.use((db) => ({
+      candidates: fetchCandidates(db, plan, filters),
+      titleCandidates: fetchTitleCandidates(db, filters),
+    }))
+    const ftsDurationMs = Date.now() - ftsStarted
+
+    const matcher = createMessageMatcher(plan)
+    type SessionBest = {
+      row: CandidateRow
+      readable: string
+      quality: number
+      offset: number
+      ranges: MatchRange[]
+      hits: number
+    }
+    const bestBySession = new Map<string, SessionBest>()
+
+    for (const row of candidates) {
+      if (!row.text) continue
+      const readable = normalizeReadableText(row.text)
+      const match = matcher(readable)
+      if (!match) continue
+
+      const existing = bestBySession.get(row.sessionID)
+      if (!existing || match.quality > existing.quality) {
+        bestBySession.set(row.sessionID, {
+          row,
+          readable,
+          quality: match.quality,
+          offset: match.offset,
+          ranges: match.ranges,
+          hits: 1,
+        })
+      } else if (match.quality === existing.quality) {
+        existing.hits += 1
+        const hitIsUser = row.role === "user"
+        const currentIsUser = existing.row.role === "user"
+        if ((hitIsUser && !currentIsUser) || (hitIsUser === currentIsUser && row.partTime > existing.row.partTime)) {
+          existing.row = row
+          existing.readable = readable
+          existing.offset = match.offset
+          existing.ranges = match.ranges
+        }
+      }
+    }
+
+    const now = Date.now()
+    type RankedResult = {
+      score: number
+      time: number
+      result: SearchResult
+    }
+
+    const contentRanked: RankedResult[] = Array.from(bestBySession.values())
+      .map((entry) => {
+        const titleMatched = entry.row.sessionTitle
+          ? matcher(normalizeReadableText(entry.row.sessionTitle)) !== null
+          : false
+        const hitsWeight = 1 + Math.log2(1 + entry.hits)
+        const roleBoost = entry.row.role === "user" ? USER_ROLE_BOOST : 1.0
+        const ageDays = Math.max(0, (now - entry.row.time) / MS_PER_DAY)
+        const recencyBonus = RECENCY_MAX_BONUS / (1 + ageDays / RECENCY_HALF_LIFE_DAYS)
+        const score =
+          entry.quality * hitsWeight * roleBoost + (titleMatched ? TITLE_MATCH_BONUS : 0) + recencyBonus
+        return {
+          score,
+          time: entry.row.time,
+          result: {
+            sessionID: entry.row.sessionID,
+            messageID: entry.row.messageID,
+            partID: entry.row.partID,
+            projectID: entry.row.projectID,
+            directory: entry.row.directory,
+            sessionTitle: entry.row.sessionTitle,
+            snippet: buildHighlightedSnippet(entry.readable, entry.offset, entry.ranges),
+            time: entry.row.time,
+            ...(entry.row.role ? { role: entry.row.role } : {}),
+            hits: entry.hits,
+            matchSource: "content" as const,
+          },
+        }
+      })
+      .sort((a, b) => b.score - a.score || b.time - a.time)
+
+    const titleOnlyRanked: RankedResult[] = []
+    for (const row of titleCandidates) {
+      if (bestBySession.has(row.sessionID)) continue
+      const readableTitle = normalizeReadableText(row.sessionTitle)
+      const titleMatch = matcher(readableTitle)
+      if (!titleMatch) continue
+      const ageDays = Math.max(0, (now - row.time) / MS_PER_DAY)
+      const recencyBonus = RECENCY_MAX_BONUS / (1 + ageDays / RECENCY_HALF_LIFE_DAYS)
+      titleOnlyRanked.push({
+        score: titleMatch.quality * TITLE_ONLY_WEIGHT + recencyBonus,
+        time: row.time,
+        result: {
+          sessionID: row.sessionID,
+          messageID: "",
+          partID: "",
+          projectID: row.projectID,
+          directory: row.directory,
+          sessionTitle: row.sessionTitle,
+          snippet: buildHighlightedSnippet(readableTitle, titleMatch.offset, titleMatch.ranges),
+          time: row.time,
+          matchSource: "title",
+        },
+      })
+    }
+    titleOnlyRanked.sort((a, b) => b.score - a.score || b.time - a.time)
+
+    // Merge ranked title-only and content hits while reserving at least 1/3 of slots
+    // for content matches so broad titles cannot crowd out strong message hits.
+    const reservedContentSlots = Math.min(contentRanked.length, Math.max(1, Math.floor(limit / 3)))
+    const maxTitleOnlySlots = Math.max(0, limit - reservedContentSlots)
+    const combined = [...contentRanked, ...titleOnlyRanked.slice(0, maxTitleOnlySlots)].sort(
+      (a, b) => b.score - a.score || b.time - a.time,
     )
-    log.info("session-content-search:fts-complete", { durationMs: Date.now() - ftsStarted, rowCount: results.length })
-    const page = results.slice(0, limit)
-    log.info("session-content-search:return", { resultCount: page.length, durationMs: Date.now() - started })
+    const totalMatched = contentRanked.length + titleOnlyRanked.length
+    const page = combined.slice(0, limit).map((item) => item.result)
+
+    log.info("session-content-search:complete", {
+      route: plan.route,
+      ftsDurationMs,
+      totalDurationMs: Date.now() - started,
+      candidateCount: candidates.length,
+      sessionCount: bestBySession.size,
+      titleOnlyCount: titleOnlyRanked.length,
+      resultCount: page.length,
+    })
+
     return {
       results: page,
-      ...(results.length > limit && page.length > 0 ? { nextCursor: page.at(-1)!.time } : {}),
+      ...(totalMatched > limit && page.length > 0 ? { nextCursor: page.at(-1)!.time } : {}),
       index: status,
     }
   } catch (error) {
