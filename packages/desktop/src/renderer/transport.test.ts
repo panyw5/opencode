@@ -154,6 +154,30 @@ test("held reads settle on caller cancellation or failed restart without dispatc
   expect(calls).toBe(0)
 })
 
+test("stopping state aborts in-flight traffic and rejects new local requests without dispatching", async () => {
+  const origin = "http://127.0.0.1:3188"
+  let calls = 0
+  const transport = createLocalBackendTransport(async (input) => {
+    const request = input as Request
+    calls++
+    if (new URL(request.url).pathname === "/global/event") {
+      return new Promise((_, reject) => {
+        request.signal.addEventListener("abort", () => reject(request.signal.reason), { once: true })
+      })
+    }
+    return new Response("ok")
+  })
+  transport.setOrigin(origin)
+  const stream = transport.fetch(`${origin}/global/event`)
+  const rejected = stream.catch((error: unknown) => error)
+
+  transport.setState("stopping")
+  expect(await rejected).toBeInstanceOf(Error)
+  await expect(transport.fetch(`${origin}/global/event`)).rejects.toThrow("unavailable")
+  await expect(transport.fetch(`${origin}/global/health`)).rejects.toThrow("unavailable")
+  expect(calls).toBe(1)
+})
+
 test("canceling one legacy lookup consumer cannot dispatch its request or cancel another consumer", async () => {
   const port = deferredPort<void, Response>()
   const requests: Request[] = []

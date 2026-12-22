@@ -2,7 +2,7 @@ import type { DesktopMenuAction } from "@opencode-ai/app/desktop-menu"
 import type { RemoteAccessApi } from "@opencode-ai/app/remote/types"
 
 export type InitStep = { phase: "server_waiting" } | { phase: "sqlite_waiting" } | { phase: "done" }
-export type LocalBackendState = "restarting" | "ready" | "failed"
+export type LocalBackendState = "restarting" | "ready" | "failed" | "stopping"
 
 export type ServerReadyData = {
   url: string

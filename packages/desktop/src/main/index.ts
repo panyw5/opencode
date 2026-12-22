@@ -133,6 +133,7 @@ async function killSidecar() {
   remoteUpstream = undefined
   await remoteAccessController?.setUpstream(undefined)
   if (!server) return
+  if (localBackendState === "ready") setLocalBackendState("stopping")
   const current = server
   server = null
   await current.stop()

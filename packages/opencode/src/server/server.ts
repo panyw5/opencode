@@ -12,7 +12,7 @@ import { startGlobalConfigWatcher } from "./global-config-watcher"
 import { disposeMiddleware } from "./routes/instance/httpapi/lifecycle"
 import { WebSocketTracker } from "./routes/instance/httpapi/websocket-tracker"
 import { PublicApi } from "./routes/instance/httpapi/public"
-import type { CorsOptions } from "./cors"
+import { isAllowedCorsOrigin, type CorsOptions } from "./cors"
 import { lazy } from "@/util/lazy"
 
 // @ts-ignore This global is needed to prevent ai-sdk from logging warnings to stdout https://github.com/vercel/ai/blob/2dc67e0ef538307f21368db32d5a12345d98831b/packages/ai/src/logger/log-warnings.ts#L85
@@ -151,7 +151,7 @@ function listenerLayer(opts: ListenOptions, port: number) {
     disableListenLog: true,
   }).pipe(
     Layer.provideMerge(WebSocketTracker.layer),
-    Layer.provideMerge(serverLayer({ port, hostname: opts.hostname })),
+    Layer.provideMerge(serverLayer({ port, hostname: opts.hostname, cors: opts.cors })),
     // Install a fresh `ConfigProvider` per listener so `Config.string(...)`
     // reads reflect the current `process.env`. Effect's default
     // `ConfigProvider` snapshots `process.env` on first read and caches the
@@ -232,26 +232,61 @@ function forceClose(state: ListenerState) {
   return Effect.all([state.http.closeAll, state.websockets.closeAll], { concurrency: "unbounded", discard: true })
 }
 
-// NodeHttpServer binds the port before its serve layer attaches a handler.
-// A reconnect already queued in the OS can otherwise consume a browser
-// connection indefinitely, even after the new sidecar reports ready.
-export function createListenerServer() {
+// NodeHttpServer binds the port before its serve layer attaches a handler, and
+// detaches its request handler before server.close() drains active sockets.
+// A reconnect already queued in the OS (or sent over a keep-alive socket during
+// shutdown) can otherwise consume a browser connection indefinitely or fail a
+// CORS preflight with a non-OK 503 status.
+export function createListenerServer(corsOptions?: CorsOptions) {
   const server = createServer()
   let warned = false
-  server.on("request", (_request, response) => {
+  server.on("request", (request, response) => {
     if (server.listenerCount("request") > 1) return
+    const origin = request.headers.origin
+    const allowedOrigin = origin && isAllowedCorsOrigin(origin, corsOptions) ? origin : undefined
+    const details = {
+      method: request.method,
+      url: request.url,
+      origin: origin ?? null,
+      allowedOrigin: Boolean(allowedOrigin),
+    }
     if (!warned) {
       warned = true
-      log.warn("closing early HTTP request while routes are unavailable")
+      log.warn("closing HTTP request while routes are unavailable", details)
+    } else {
+      log.debug("closing HTTP request while routes are unavailable", details)
     }
-    response.writeHead(503, { Connection: "close", "Retry-After": "1" })
+    if (request.method === "OPTIONS" && allowedOrigin) {
+      const requestedHeaders = request.headers["access-control-request-headers"]
+      const allowHeaders = Array.isArray(requestedHeaders) ? requestedHeaders.join(", ") : requestedHeaders
+      const headers: Record<string, string> = {
+        Connection: "close",
+        "Access-Control-Allow-Origin": allowedOrigin,
+        "Access-Control-Allow-Methods": "GET, HEAD, PUT, PATCH, POST, DELETE",
+        "Access-Control-Max-Age": "0",
+        Vary: allowHeaders ? "Origin, Access-Control-Request-Headers" : "Origin",
+      }
+      if (allowHeaders) headers["Access-Control-Allow-Headers"] = allowHeaders
+      response.writeHead(204, headers)
+      response.end()
+      return
+    }
+    const headers: Record<string, string> = {
+      Connection: "close",
+      "Retry-After": "1",
+    }
+    if (allowedOrigin) {
+      headers["Access-Control-Allow-Origin"] = allowedOrigin
+      headers.Vary = "Origin"
+    }
+    response.writeHead(503, headers)
     response.end()
   })
   return server
 }
 
-function serverLayer(opts: { port: number; hostname: string }) {
-  const server = createListenerServer()
+function serverLayer(opts: { port: number; hostname: string } & CorsOptions) {
+  const server = createListenerServer(opts)
   const serverRef = { closeStarted: false, forceStop: false }
   const close = server.close.bind(server)
   // Keep shutdown owned by NodeHttpServer, but honor listener.stop(true) by

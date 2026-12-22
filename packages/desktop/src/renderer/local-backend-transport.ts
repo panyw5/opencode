@@ -18,6 +18,9 @@ export function createLocalBackendTransport(fetcher: FetchLike, log?: (line: str
       generation.abort(new LocalBackendUnavailableError("The local backend restarted during the request"))
       return
     }
+    if (next === "stopping") {
+      generation.abort(new LocalBackendUnavailableError("The local backend is stopping"))
+    }
     if (next === "ready") generation = new AbortController()
     recovery?.resolve()
     recovery = undefined

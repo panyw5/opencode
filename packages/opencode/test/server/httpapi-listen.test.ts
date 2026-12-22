@@ -35,6 +35,69 @@ test("reconnecting before routes are installed does not strand the HTTP connecti
   }
 })
 
+test("fallback listener answers CORS preflight and 503 with CORS headers for allowed origins only", async () => {
+  const server = Server.createListenerServer({ cors: ["https://allowed.example"] })
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject)
+      server.listen(0, "127.0.0.1", resolve)
+    })
+    const address = server.address()
+    if (!address || typeof address === "string") throw new Error("Expected TCP address")
+    const url = `http://127.0.0.1:${address.port}/global/event`
+
+    const preflight = await fetch(url, {
+      method: "OPTIONS",
+      headers: {
+        origin: "http://localhost:5199",
+        "access-control-request-method": "GET",
+        "access-control-request-headers": "authorization, x-opencode-directory",
+      },
+      signal: AbortSignal.timeout(2000),
+    })
+    expect(preflight.status).toBe(204)
+    expect(preflight.headers.get("connection")).toBe("close")
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("http://localhost:5199")
+    expect(preflight.headers.get("access-control-allow-headers")).toBe("authorization, x-opencode-directory")
+    expect(preflight.headers.get("access-control-max-age")).toBe("0")
+    expect(preflight.headers.get("vary")).toBe("Origin, Access-Control-Request-Headers")
+    await preflight.text()
+
+    const allowedGet = await fetch(url, {
+      headers: { origin: "https://allowed.example" },
+      signal: AbortSignal.timeout(2000),
+    })
+    expect(allowedGet.status).toBe(503)
+    expect(allowedGet.headers.get("connection")).toBe("close")
+    expect(allowedGet.headers.get("access-control-allow-origin")).toBe("https://allowed.example")
+    expect(allowedGet.headers.get("vary")).toBe("Origin")
+    await allowedGet.text()
+
+    const deniedPreflight = await fetch(url, {
+      method: "OPTIONS",
+      headers: {
+        origin: "https://evil.example",
+        "access-control-request-method": "GET",
+      },
+      signal: AbortSignal.timeout(2000),
+    })
+    expect(deniedPreflight.status).toBe(503)
+    expect(deniedPreflight.headers.get("access-control-allow-origin")).toBeNull()
+    await deniedPreflight.text()
+
+    const deniedGet = await fetch(url, {
+      headers: { origin: "https://evil.example" },
+      signal: AbortSignal.timeout(2000),
+    })
+    expect(deniedGet.status).toBe(503)
+    expect(deniedGet.headers.get("access-control-allow-origin")).toBeNull()
+    await deniedGet.text()
+  } finally {
+    server.close()
+    server.closeAllConnections()
+  }
+})
+
 const original = {
   OPENCODE_SERVER_PASSWORD: Flag.OPENCODE_SERVER_PASSWORD,
   OPENCODE_SERVER_USERNAME: Flag.OPENCODE_SERVER_USERNAME,

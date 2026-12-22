@@ -336,7 +336,7 @@ export type Platform = {
 
   /** Reload the local backend without relaunching the app (desktop only) */
   reloadBackend?(): Promise<void>
-  localBackendState?(): "restarting" | "ready" | "failed"
+  localBackendState?(): "restarting" | "ready" | "failed" | "stopping"
   onSystemWake?(listener: () => void): () => void
 
   /** Navigate back in history */
