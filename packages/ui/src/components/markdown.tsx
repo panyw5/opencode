@@ -1091,8 +1091,7 @@ const MARKDOWN_SECTION_TARGET_NODES = 700
 const MARKDOWN_SECTION_NEARBY_MARGIN = "1200px 0px"
 const MARKDOWN_SECTION_READING_LINE = 0.5
 
-function estimateMarkdownBlockHeight(node: ChildNode): number {
-  if (!(node instanceof HTMLElement)) return 0
+function estimateMarkdownBlockHeight(node: HTMLElement): number {
   const tag = node.tagName
   if (tag === "H1" || tag === "H2" || tag === "H3" || tag === "H4" || tag === "H5" || tag === "H6") return 64
   if (tag === "HR") return 80
