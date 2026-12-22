@@ -27,6 +27,7 @@ export type SelectProps<T> = Omit<ComponentProps<typeof Kobalte<T>>, "value" | "
   current?: T
   value?: (x: T) => string
   label?: (x: T) => string
+  renderValue?: (x: T) => JSX.Element
   groupBy?: (x: T) => string
   valueClass?: ComponentProps<"div">["class"]
   onSelect?: (value: T | undefined) => void
@@ -56,6 +57,7 @@ export function Select<T>(props: SelectProps<T> & Omit<ButtonProps, "children">)
     "current",
     "value",
     "label",
+    "renderValue",
     "groupBy",
     "valueClass",
     "onSelect",
@@ -270,6 +272,7 @@ export function Select<T>(props: SelectProps<T> & Omit<ButtonProps, "children">)
           {(state) => {
             const selected = state.selectedOption() ?? local.current
             if (!selected) return local.placeholder || ""
+            if (local.renderValue) return local.renderValue(selected)
             if (local.label) return local.label(selected)
             return selected as string
           }}

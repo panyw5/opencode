@@ -1,9 +1,17 @@
+import { Icon, type IconProps } from "@opencode-ai/ui/icon"
 import { Select } from "@opencode-ai/ui/select"
 import { useLanguage } from "@/context/language"
 import { APPROVAL_MODES, type ApprovalMode } from "@/context/permission-auto-respond"
 
 /** `auto-current-consultation` only exists on an external delegation's permission card. */
 export type ApprovalChoice = ApprovalMode | "auto-current-consultation"
+
+const CHOICE_META: Record<ApprovalChoice, { icon: IconProps["name"]; iconClass: string }> = {
+  user: { icon: "user", iconClass: "text-icon-base" },
+  "auto-internal": { icon: "shield-check", iconClass: "text-icon-success-base" },
+  "auto-all": { icon: "warning", iconClass: "text-icon-critical-base" },
+  "auto-current-consultation": { icon: "robot", iconClass: "text-icon-critical-base" },
+}
 
 export function approvalChoices(delegation: boolean): ApprovalChoice[] {
   return delegation ? [...APPROVAL_MODES, "auto-current-consultation"] : [...APPROVAL_MODES]
@@ -29,6 +37,12 @@ export function ApprovalModeSelect(props: {
       options={approvalChoices(props.advisor !== undefined)}
       current={props.current}
       label={label}
+      renderValue={(choice) => (
+        <span class="inline-flex min-w-0 items-center gap-1.5">
+          <Icon name={CHOICE_META[choice].icon} size="small" class={CHOICE_META[choice].iconClass} />
+          <span class="truncate">{label(choice)}</span>
+        </span>
+      )}
       onSelect={(choice) => {
         if (!choice || choice === props.current) return
         console.debug(`[permission-mode] selected choice=${choice} previous=${props.current}`)
@@ -49,14 +63,19 @@ export function ApprovalModeSelect(props: {
     >
       {(choice) =>
         choice && (
-          <span class="flex min-w-0 flex-col gap-0.5 py-0.5 text-left">
-            <span
-              class="text-13-medium"
-              classList={{ "text-text-critical-base": choice === "auto-all" || choice === "auto-current-consultation" }}
-            >
-              {label(choice)}
+          <span class="flex min-w-0 items-start gap-2.5 py-0.5 text-left">
+            <span class="mt-0.5 flex shrink-0">
+              <Icon name={CHOICE_META[choice].icon} size="small" class={CHOICE_META[choice].iconClass} />
             </span>
-            <span class="text-12-regular text-text-weak whitespace-normal">{description(choice)}</span>
+            <span class="flex min-w-0 flex-col gap-0.5">
+              <span
+                class="text-13-medium"
+                classList={{ "text-text-critical-base": choice === "auto-all" || choice === "auto-current-consultation" }}
+              >
+                {label(choice)}
+              </span>
+              <span class="text-12-regular text-text-weak whitespace-normal">{description(choice)}</span>
+            </span>
           </span>
         )
       }
