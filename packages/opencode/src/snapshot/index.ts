@@ -55,6 +55,7 @@ const maxGitOutputBytes = 8 * 1024 * 1024
 const maxPatchBytes = 10_000_000
 const maxTreeOutputBytes = 512 * 1024
 const gitTimeout = Duration.seconds(30)
+const captureTimeoutCooldownMs = 60_000
 const core = ["-c", "core.longpaths=true", "-c", "core.symlinks=true"]
 const cfg = ["-c", "core.autocrlf=false", ...core]
 const quote = [...cfg, "-c", "core.quotepath=false"]
@@ -115,11 +116,21 @@ interface GitResult {
   readonly text: string
   readonly stderr: string
   readonly outputLimited?: boolean
+  readonly timedOut?: boolean
 }
 
 class CaptureError extends Schema.TaggedErrorClass<CaptureError>()("SnapshotCaptureError", {
   operation: Schema.String,
 }) {}
+
+export interface RevertProgress {
+  readonly completed: number
+  readonly total: number
+}
+
+export interface RevertOptions {
+  readonly onProgress?: (progress: RevertProgress) => Effect.Effect<void>
+}
 
 type State = Omit<Interface, "init">
 
@@ -129,8 +140,8 @@ export interface Interface {
   readonly track: () => Effect.Effect<string | undefined>
   readonly patch: (hash: string) => Effect.Effect<Patch>
   readonly restore: (snapshot: string) => Effect.Effect<void>
-  readonly revert: (patches: Patch[]) => Effect.Effect<void>
-  readonly diff: (hash: string) => Effect.Effect<string>
+  readonly revert: (patches: Patch[], options?: RevertOptions) => Effect.Effect<void>
+  readonly diff: (hash: string, files?: ReadonlyArray<string>) => Effect.Effect<string>
   readonly diffFull: (from: string, to: string, files?: ReadonlySet<string>) => Effect.Effect<FileDiff[]>
 }
 
@@ -209,6 +220,27 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
 
           const args = (cmd: string[]) => ["--git-dir", state.gitdir, "--work-tree", state.worktree, ...cmd]
           let activeIndex: string | undefined
+          let captureCooldownUntil = 0
+
+          const armCaptureCooldown = (operation: string) => {
+            captureCooldownUntil = Date.now() + captureTimeoutCooldownMs
+            log.warn("snapshot capture cooldown armed", {
+              operation,
+              cwd: state.directory,
+              cooldownMs: captureTimeoutCooldownMs,
+            })
+          }
+
+          const isCaptureCoolingDown = () => {
+            const remainingMs = captureCooldownUntil - Date.now()
+            if (remainingMs <= 0) return false
+            log.warn("snapshot capture skipped", {
+              reason: "timeout-cooldown",
+              cwd: state.directory,
+              remainingMs,
+            })
+            return true
+          }
 
           const feed = (list: string[]) => list.join("\0") + "\0"
 
@@ -263,6 +295,7 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
                         ? "Git command timed out"
                         : "Git could not start or finish",
                   outputLimited: err.outputLimit !== undefined,
+                  timedOut: err.timedOut,
                 } satisfies GitResult
               }),
             ),
@@ -325,6 +358,7 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
               },
             )
             if (result.code === 0) return
+            if (result.timedOut) armCaptureCooldown("stage")
             log.warn("failed to add snapshot files", {
               exitCode: result.code,
               stderr: result.stderr,
@@ -435,6 +469,7 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
               { concurrency: 2 },
             )
             if (diff.code !== 0 || other.code !== 0) {
+              if (diff.timedOut || other.timedOut) armCaptureCooldown("list")
               log.warn("failed to list snapshot files", {
                 diffCode: diff.code,
                 diffStderr: diff.stderr,
@@ -484,6 +519,7 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
             yield* sync(Array.from(block))
             // Stage only the allowed candidate paths so snapshot updates stay scoped.
             yield* stage(allow.filter((item) => !block.has(item)))
+            captureCooldownUntil = 0
           })
 
           const cleanup = Effect.fnUntraced(function* () {
@@ -511,6 +547,7 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
             // Check before acquiring a lock or preparing the temporary index:
             // disabled/non-git snapshots must not touch snapshot storage at all.
             if (!(yield* enabled())) return
+            if (isCaptureCoolingDown()) return
             log.info(`snapshot capture starting cwd=${state.directory} gitdir=${state.gitdir}`)
             return yield* locked(
               Effect.gen(function* () {
@@ -608,22 +645,30 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
             )
           })
 
-          const revert = Effect.fnUntraced(function* (patches: Patch[]) {
+          const revert = Effect.fnUntraced(function* (patches: Patch[], options?: RevertOptions) {
+            const ops: { hash: string; file: string; rel: string }[] = []
+            const seen = new Set<string>()
+            for (const item of patches) {
+              for (const file of item.files) {
+                if (seen.has(file)) continue
+                seen.add(file)
+                ops.push({
+                  hash: item.hash,
+                  file,
+                  rel: path.relative(state.worktree, file).replaceAll("\\", "/"),
+                })
+              }
+            }
+            if (!ops.length) return
+
             return yield* locked(
               Effect.gen(function* () {
-                const ops: { hash: string; file: string; rel: string }[] = []
-                const seen = new Set<string>()
-                for (const item of patches) {
-                  for (const file of item.files) {
-                    if (seen.has(file)) continue
-                    seen.add(file)
-                    ops.push({
-                      hash: item.hash,
-                      file,
-                      rel: path.relative(state.worktree, file).replaceAll("\\", "/"),
-                    })
-                  }
-                }
+                const total = ops.length
+                let completed = 0
+                const reportProgress = () =>
+                  options?.onProgress ? options.onProgress({ completed, total }) : Effect.void
+
+                yield* reportProgress()
 
                 const single = Effect.fnUntraced(function* (op: (typeof ops)[number]) {
                   log.info("reverting", { file: op.file, hash: op.hash })
@@ -659,6 +704,8 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
 
                   if (run.length === 1) {
                     yield* single(first)
+                    completed += 1
+                    yield* reportProgress()
                     i = j
                     continue
                   }
@@ -677,6 +724,8 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
                     })
                     for (const op of run) {
                       yield* single(op)
+                      completed += 1
+                      yield* reportProgress()
                     }
                     i = j
                     continue
@@ -705,6 +754,8 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
                       })
                       for (const op of run) {
                         yield* single(op)
+                        completed += 1
+                        yield* reportProgress()
                       }
                       i = j
                       continue
@@ -717,18 +768,42 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
                     yield* remove(op.file)
                   }
 
+                  completed += run.length
+                  yield* reportProgress()
                   i = j
                 }
               }).pipe(withTemporaryIndex),
             )
           })
 
-          const diff = Effect.fnUntraced(function* (hash: string) {
+          const diff = Effect.fnUntraced(function* (hash: string, files?: ReadonlyArray<string>) {
+            const scoped =
+              files === undefined
+                ? undefined
+                : Array.from(
+                    new Set(
+                      files
+                        .map((file) =>
+                          path.isAbsolute(file)
+                            ? path.relative(state.worktree, file).replaceAll("\\", "/")
+                            : file.replaceAll("\\", "/"),
+                        )
+                        .filter((rel) => Boolean(rel) && !rel.startsWith("../") && rel !== ".."),
+                    ),
+                  )
+            if (scoped !== undefined && scoped.length === 0) return ""
+            if (scoped === undefined && isCaptureCoolingDown()) return ""
+
             return yield* locked(
               Effect.gen(function* () {
-                yield* add()
+                if (scoped !== undefined) {
+                  yield* stage(scoped)
+                } else {
+                  yield* add()
+                }
+                const pathspecs = scoped !== undefined ? scoped : ["."]
                 const result = yield* git(
-                  [...quote, ...args(["diff", "--cached", "--no-ext-diff", "--no-textconv", hash, "--", "."])],
+                  [...quote, ...args(["diff", "--cached", "--no-ext-diff", "--no-textconv", hash, "--", ...pathspecs])],
                   { cwd: state.worktree, maxOutputBytes: maxPatchBytes },
                 )
                 if (result.code !== 0) {
@@ -1067,11 +1142,11 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
         restore: Effect.fn("Snapshot.restore")(function* (snapshot: string) {
           return yield* InstanceState.useEffect(state, (s) => s.restore(snapshot))
         }),
-        revert: Effect.fn("Snapshot.revert")(function* (patches: Patch[]) {
-          return yield* InstanceState.useEffect(state, (s) => s.revert(patches))
+        revert: Effect.fn("Snapshot.revert")(function* (patches: Patch[], options?: RevertOptions) {
+          return yield* InstanceState.useEffect(state, (s) => s.revert(patches, options))
         }),
-        diff: Effect.fn("Snapshot.diff")(function* (hash: string) {
-          return yield* InstanceState.useEffect(state, (s) => s.diff(hash))
+        diff: Effect.fn("Snapshot.diff")(function* (hash: string, files?: ReadonlyArray<string>) {
+          return yield* InstanceState.useEffect(state, (s) => s.diff(hash, files))
         }),
         diffFull: Effect.fn("Snapshot.diffFull")(function* (from: string, to: string, files?: ReadonlySet<string>) {
           return yield* InstanceState.useEffect(state, (s) => s.diffFull(from, to, files))

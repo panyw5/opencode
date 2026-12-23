@@ -25,6 +25,7 @@ const env = Layer.mergeAll(
   Session.defaultLayer,
   SessionRevert.defaultLayer,
   Snapshot.defaultLayer,
+  Bus.layer,
   CrossSpawnSpawner.defaultLayer,
 )
 
@@ -790,6 +791,156 @@ describe("revert + compact workflow", () => {
           })
           expect((yield* session.get(sid)).revert).toBeUndefined()
           expect(yield* read(path.join(dir, "a.txt"))).toBe("a3")
+        }),
+      { git: true },
+    ),
+  )
+
+  it.live(
+    "skips snapshot git operations for metadata-only revert and unrevert while emitting progress",
+    provideTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          const calls = { track: 0, restore: 0, revert: 0, diff: 0 }
+          const stages: string[] = []
+
+          const spyLayer = Layer.mergeAll(
+            Session.defaultLayer,
+            Bus.layer,
+            SessionRevert.layer.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  Session.defaultLayer,
+                  Storage.defaultLayer,
+                  Bus.layer,
+                  SyncEvent.defaultLayer,
+                  SessionHistory.defaultLayer,
+                  SessionRunState.defaultLayer,
+                  SessionSummary.defaultLayer,
+                  Layer.mock(Snapshot.Service, {
+                    init: () => Effect.void,
+                    cleanup: () => Effect.void,
+                    track: () =>
+                      Effect.sync(() => {
+                        calls.track += 1
+                        return "fake-hash"
+                      }),
+                    patch: () => Effect.succeed({ hash: "fake-hash", files: [] }),
+                    restore: () =>
+                      Effect.sync(() => {
+                        calls.restore += 1
+                      }),
+                    revert: () =>
+                      Effect.sync(() => {
+                        calls.revert += 1
+                      }),
+                    diff: () =>
+                      Effect.sync(() => {
+                        calls.diff += 1
+                        return ""
+                      }),
+                    diffFull: () => Effect.succeed([]),
+                  }),
+                ),
+              ),
+            ),
+          )
+
+          yield* Effect.gen(function* () {
+            const session = yield* Session.Service
+            const revert = yield* SessionRevert.Service
+            const bus = yield* Bus.Service
+            const info = yield* session.create({})
+            const u1 = yield* user(info.id)
+            yield* text(info.id, u1.id, "hello")
+            const a1 = yield* assistant(info.id, u1.id, dir)
+            yield* text(info.id, a1.id, "world")
+
+            const unsub = yield* bus.subscribeCallback(SessionRevert.Event.Progress, (event) => {
+              if (event.properties.sessionID === info.id) {
+                stages.push(`${event.properties.action}:${event.properties.stage}`)
+              }
+            })
+
+            const reverted = yield* revert.revert({ sessionID: info.id, messageID: u1.id })
+            expect(reverted.revert?.messageID).toBe(u1.id)
+            expect(reverted.revert?.snapshot).toBeUndefined()
+
+            const restored = yield* revert.unrevert({ sessionID: info.id })
+            expect(restored.revert).toBeUndefined()
+            yield* Effect.sleep("20 millis")
+            unsub()
+          }).pipe(Effect.provide(spyLayer))
+
+          expect(calls).toEqual({ track: 0, restore: 0, revert: 0, diff: 0 })
+          expect(stages).toEqual([
+            "revert:preparing",
+            "revert:computing_diff",
+            "revert:committing",
+            "revert:completed",
+            "unrevert:preparing",
+            "unrevert:committing",
+            "unrevert:completed",
+          ])
+        }),
+      { git: true },
+    ),
+  )
+
+  it.live(
+    "emits file revert progress and scopes diff to touched files when patches exist",
+    provideTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          const session = yield* Session.Service
+          const snapshot = yield* Snapshot.Service
+          const revert = yield* SessionRevert.Service
+          const bus = yield* Bus.Service
+          const info = yield* session.create({})
+
+          const fileA = path.join(dir, "scoped-a.txt")
+          const fileB = path.join(dir, "scoped-b.txt")
+          yield* write(fileA, "a0")
+          yield* write(fileB, "b0")
+          const before = yield* snapshot.track()
+          if (!before) throw new Error("expected snapshot")
+
+          const u1 = yield* user(info.id)
+          yield* text(info.id, u1.id, "edit two files")
+          const a1 = yield* assistant(info.id, u1.id, dir)
+          yield* write(fileA, "a1")
+          yield* write(fileB, "b1")
+          const patch = yield* snapshot.patch(before)
+          yield* session.updatePart({
+            id: PartID.ascending(),
+            messageID: a1.id,
+            sessionID: info.id,
+            type: "patch",
+            hash: patch.hash,
+            files: patch.files,
+          })
+
+          const events: Array<{ stage: string; completed?: number; total?: number }> = []
+          const unsub = yield* bus.subscribeCallback(SessionRevert.Event.Progress, (event) => {
+            if (event.properties.sessionID === info.id) {
+              events.push({
+                stage: event.properties.stage,
+                completed: event.properties.filesCompleted,
+                total: event.properties.filesTotal,
+              })
+            }
+          })
+
+          yield* revert.revert({ sessionID: info.id, messageID: u1.id })
+          yield* Effect.sleep("20 millis")
+          unsub()
+
+          expect(yield* read(fileA)).toBe("a0")
+          expect(yield* read(fileB)).toBe("b0")
+          expect(events.map((e) => e.stage)).toContain("checkpoint")
+          expect(events.map((e) => e.stage)).toContain("reverting_files")
+          expect(events.some((e) => e.stage === "reverting_files" && e.total === 2 && e.completed === 2)).toBe(true)
+          expect(events.at(-1)?.stage).toBe("completed")
         }),
       { git: true },
     ),

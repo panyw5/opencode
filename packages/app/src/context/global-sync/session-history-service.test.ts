@@ -209,4 +209,34 @@ describe("session history controller", () => {
     expect(h.service.info.get("/project", "session")).toBeUndefined()
     expect(h.pins).toBe(0)
   })
+
+  test("tracks backend revert progress stages and file counts", async () => {
+    const h = setup()
+    const revert = deferred<{ data: Session }>()
+    h.session.revert = () => revert.promise
+    const pending = h.service.history.change("/project", { sessionID: "session", messageID: "target" })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    h.service.history.progress("/project", {
+      sessionID: "session",
+      action: "revert",
+      stage: "reverting_files",
+      messageID: "target",
+      filesCompleted: 1,
+      filesTotal: 3,
+    })
+
+    const op = h.service.history.operation("/project", "session")
+    expect(op?.action).toBe("revert")
+    expect(op?.phase).toBe("mutating")
+    expect(op?.stage).toBe("reverting_files")
+    expect(op?.filesCompleted).toBe(1)
+    expect(op?.filesTotal).toBe(3)
+
+    h.setServer({ ...sessionInfo("session", 2), revert: { messageID: "target" } })
+    revert.resolve({ data: { ...sessionInfo("session", 2), revert: { messageID: "target" } } })
+    await pending
+    expect(h.service.history.operation("/project", "session")).toBeUndefined()
+  })
 })

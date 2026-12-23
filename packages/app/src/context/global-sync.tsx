@@ -1230,6 +1230,38 @@ function createGlobalSync() {
     if (key !== directory) {
       globalSDK.eventFor(resolvedDomain).emit(key, event)
     }
+    if ((event.type as string) === "session.revert.progress") {
+      const progress = (
+        event as {
+          properties?: {
+            sessionID?: string
+            action?: "revert" | "unrevert"
+            stage?:
+              | "preparing"
+              | "checkpoint"
+              | "restoring"
+              | "reverting_files"
+              | "computing_diff"
+              | "committing"
+              | "completed"
+              | "failed"
+            messageID?: string
+            filesTotal?: number
+            filesCompleted?: number
+          }
+        }
+      ).properties
+      if (progress?.sessionID && progress.action && progress.stage) {
+        sessionService.api.history.progress(logical, {
+          sessionID: progress.sessionID,
+          action: progress.action,
+          stage: progress.stage,
+          messageID: progress.messageID,
+          filesTotal: progress.filesTotal,
+          filesCompleted: progress.filesCompleted,
+        })
+      }
+    }
     const mutation = sessionDataMutation(event, (messageID) => {
       const part = store.part[messageID]?.find((item) => item.sessionID)
       if (part?.sessionID) return part.sessionID

@@ -5,8 +5,38 @@ import type { createSessionInfoService } from "./session-info-service"
 import type { createSessionMessagesService } from "./session-messages-service"
 import type { createSessionStatusService } from "./session-status-service"
 
-type Phase = "stopping" | "mutating" | "reconciling" | "uncertain"
-type Operation = { messageID?: string; phase: Phase }
+export type SessionHistoryPhase = "stopping" | "mutating" | "reconciling" | "uncertain"
+export type SessionRevertBackendStage =
+  | "preparing"
+  | "checkpoint"
+  | "restoring"
+  | "reverting_files"
+  | "computing_diff"
+  | "committing"
+  | "completed"
+  | "failed"
+
+export type SessionHistoryOperation = {
+  action: "revert" | "unrevert"
+  messageID?: string
+  phase: SessionHistoryPhase
+  stage?: SessionRevertBackendStage
+  filesTotal?: number
+  filesCompleted?: number
+  startedAt: number
+}
+
+export type SessionRevertProgressPayload = {
+  sessionID: string
+  action: "revert" | "unrevert"
+  stage: SessionRevertBackendStage
+  messageID?: string
+  filesTotal?: number
+  filesCompleted?: number
+}
+
+type Phase = SessionHistoryPhase
+type Operation = SessionHistoryOperation
 const missing = (error: unknown) => {
   if (!error || typeof error !== "object") return false
   if ("name" in error && error.name === "NotFoundError") return true
@@ -76,14 +106,24 @@ export function createSessionHistoryService(
     }
     const child = deps.child(directory)
     const revision = deps.revision(directory)
+    const action: "revert" | "unrevert" = input.messageID ? "revert" : "unrevert"
+    const startedAt = Date.now()
     const current = () => deps.current(directory, child, revision) && inflight.get(key) === promise
     const phase = (phase: Phase) => {
       if (!current()) throw new Error("Session history operation belongs to a previous backend")
-      setState("operations", key, { messageID: input.messageID, phase })
+      setState("operations", key, (prev) => ({
+        action,
+        messageID: input.messageID,
+        phase,
+        stage: phase === "mutating" ? prev?.stage : undefined,
+        filesTotal: phase === "mutating" ? prev?.filesTotal : undefined,
+        filesCompleted: phase === "mutating" ? prev?.filesCompleted : undefined,
+        startedAt: prev?.startedAt ?? startedAt,
+      }))
       log(directory, input.sessionID, phase)
     }
     deps.pin(directory)
-    setState("operations", key, { messageID: input.messageID, phase: "stopping" })
+    setState("operations", key, { action, messageID: input.messageID, phase: "stopping", startedAt })
     const stop = async () => {
       if (checked(await deps.sdk(directory).session.abort({ sessionID: input.sessionID })) !== true) {
         throw new Error("Sidecar did not confirm stopping the session")
@@ -178,7 +218,13 @@ export function createSessionHistoryService(
                 delete draft[key]
               }),
             )
-          else setState("operations", key, { messageID: input.messageID, phase: "uncertain" })
+          else
+            setState("operations", key, {
+              action,
+              messageID: input.messageID,
+              phase: "uncertain",
+              startedAt,
+            })
         }
         deps.unpin(directory)
       }
@@ -189,6 +235,44 @@ export function createSessionHistoryService(
 
   return {
     change,
+    progress(directory: string, payload: SessionRevertProgressPayload) {
+      const key = keyFor(directory, payload.sessionID)
+      const existing = state.operations[key]
+      const hasLocal = inflight.has(key)
+      if (payload.stage === "completed" || payload.stage === "failed") {
+        if (!hasLocal && existing) {
+          setState(
+            "operations",
+            produce((draft) => {
+              delete draft[key]
+            }),
+          )
+        } else if (existing && existing.phase !== "uncertain") {
+          setState("operations", key, {
+            ...existing,
+            stage: payload.stage,
+            filesTotal: payload.filesTotal ?? existing.filesTotal,
+            filesCompleted: payload.filesCompleted ?? existing.filesCompleted,
+          })
+        }
+        return
+      }
+      if (existing && existing.phase === "uncertain") return
+      setState("operations", key, {
+        action: existing?.action ?? payload.action,
+        messageID: existing?.messageID ?? payload.messageID,
+        phase: existing?.phase === "reconciling" ? "reconciling" : "mutating",
+        stage: payload.stage,
+        filesTotal: payload.filesTotal ?? existing?.filesTotal,
+        filesCompleted: payload.filesCompleted ?? existing?.filesCompleted,
+        startedAt: existing?.startedAt ?? Date.now(),
+      })
+      log(
+        directory,
+        payload.sessionID,
+        `progress stage=${payload.stage}${payload.filesTotal ? ` files=${payload.filesCompleted ?? 0}/${payload.filesTotal}` : ""}`,
+      )
+    },
     pending(directory: string, sessionID: string) {
       const operation = state.operations[keyFor(directory, sessionID)]
       return !!operation && operation.phase !== "uncertain"

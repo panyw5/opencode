@@ -16,6 +16,7 @@ import { AgentBrandChip } from "@/components/agent-brand-chip"
 import { permissionPerf } from "@/utils/permission-perf"
 import { ProviderIcon } from "@opencode-ai/ui/provider-icon"
 import { ExternalSessionComposer } from "./external-session-composer"
+import { useGlobalSync } from "@/context/global-sync"
 import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
 import { usePrompt } from "@/context/prompt"
@@ -43,6 +44,7 @@ import { SessionSkippedQuestionsDialog } from "@/pages/session/composer/session-
 import { SessionFollowupDock } from "@/pages/session/composer/session-followup-dock"
 import { sessionComposerPillClass } from "@/pages/session/composer/session-composer-pill"
 import { SessionRevertDock } from "@/pages/session/composer/session-revert-dock"
+import { SessionRevertProgress } from "@/pages/session/composer/session-revert-progress"
 import type { SessionComposerState } from "@/pages/session/composer/session-composer-state"
 import { SessionTodoDock } from "@/pages/session/composer/session-todo-dock"
 import { SessionTodoHover } from "@/pages/session/composer/session-todo-hover"
@@ -715,6 +717,7 @@ export function SessionComposerRegion(props: {
 }) {
   const prompt = usePrompt()
   const attachments = useComposerAttachments()
+  const globalSync = useGlobalSync()
   const language = useLanguage()
   const dialog = useDialog()
   const sdk = useSDK()
@@ -812,8 +815,15 @@ export function SessionComposerRegion(props: {
   const progress = useSpring(() => (open() ? 1 : 0), { visualDuration: 0.3, bounce: 0 })
   const value = createMemo(() => Math.max(0, Math.min(1, progress())))
   const dock = createMemo(() => (store.ready && props.state.dock()) || value() > 0.001)
-  const rolled = createMemo(() => (props.revert?.items.length ? props.revert : undefined))
-  const lift = createMemo(() => (rolled() ? 18 : 36 * value()))
+  const historyOperation = createMemo(() => {
+    const id = route.params.id
+    if (!id) return undefined
+    const op = globalSync.session.history.operation(sdk.directory, id)
+    if (!op || op.phase === "uncertain") return undefined
+    return op
+  })
+  const rolled = createMemo(() => (!historyOperation() && props.revert?.items.length ? props.revert : undefined))
+  const lift = createMemo(() => (historyOperation() || rolled() ? 18 : 36 * value()))
   const full = createMemo(() => Math.max(78, store.height))
   const skippedQuestionCount = createMemo(() => props.state.skippedQuestionRequests().length)
   const childAgentMenu = createMemo(() => {
@@ -1271,6 +1281,17 @@ export function SessionComposerRegion(props: {
                 />
               </div>
             </div>
+          </Show>
+          <Show when={historyOperation()} keyed>
+            {(operation) => (
+              <div
+                style={{
+                  "margin-top": `${-36 * value()}px`,
+                }}
+              >
+                <SessionRevertProgress operation={operation} />
+              </div>
+            )}
           </Show>
           <Show when={rolled()} keyed>
             {(revert) => (
