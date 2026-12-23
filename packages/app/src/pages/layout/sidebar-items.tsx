@@ -3,9 +3,11 @@ import { Avatar } from "@opencode-ai/ui/avatar"
 import { ContextMenu } from "@opencode-ai/ui/context-menu"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { SessionShareDialog } from "@/components/session/session-share-dialog"
+import { SessionInfoCard } from "@/components/session/session-info-card"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Keybind } from "@opencode-ai/ui/keybind"
+import { Popover } from "@opencode-ai/ui/popover"
 import { Spinner } from "@opencode-ai/ui/spinner"
 import { showToast } from "@opencode-ai/ui/toast"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
@@ -43,6 +45,7 @@ import { working } from "@opencode-ai/ui/session-activity"
 import {
   hasProjectPermissions,
   isScheduledSessionTitle,
+  projectOwner,
   stripScheduledSessionTitle,
   workingSessionTreeIDs,
   workspaceKey,
@@ -71,6 +74,7 @@ const titleShimmerTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const [titleShimmerById, setTitleShimmerById] = createSignal<Record<string, boolean>>({})
 const [userMessageCountByKey, setUserMessageCountByKey] = createSignal<Record<string, number>>({})
 const userMessageCountInflight = new Set<string>()
+let activeSidebarSessionHoverClose: (() => void) | undefined
 
 const userMessageCountKey = (directory: string, sessionID: string) => `${directory}\n${sessionID}`
 
@@ -572,8 +576,79 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
   })
 
   const hoverAllowed = createMemo(() => !props.mobile && props.sidebarExpanded())
-  const hoverEnabled = createMemo(() => hoverAllowed())
+  const hoverCardEnabled = createMemo(() => !props.mobile && !props.reduced && props.sidebarExpanded())
   const tooltip = createMemo(() => !props.reduced && props.mobile)
+  const projectName = createMemo(() => {
+    const owner = projectOwner(props.session.directory, layout.projects.list())
+    return owner?.project.name || getFilename(owner?.project.worktree ?? props.session.directory) || props.session.directory
+  })
+
+  const hoverOpenDelay = 200
+  const hoverCloseDelay = 150
+  const [hoverCard, setHoverCard] = createStore({ open: false })
+  let hoverOpenTimer: ReturnType<typeof setTimeout> | undefined
+  let hoverCloseTimer: ReturnType<typeof setTimeout> | undefined
+  let contextMenuOpen = false
+
+  const cancelHoverOpen = () => {
+    if (hoverOpenTimer === undefined) return
+    clearTimeout(hoverOpenTimer)
+    hoverOpenTimer = undefined
+  }
+  const cancelHoverClose = () => {
+    if (hoverCloseTimer === undefined) return
+    clearTimeout(hoverCloseTimer)
+    hoverCloseTimer = undefined
+  }
+  const closeHoverNow = () => {
+    cancelHoverOpen()
+    cancelHoverClose()
+    if (activeSidebarSessionHoverClose === closeHoverNow) {
+      activeSidebarSessionHoverClose = undefined
+    }
+    if (!hoverCard.open) return
+    console.debug(`[sidebar-session] hover card close id=${props.session.id}`)
+    setHoverCard("open", false)
+  }
+  const openHoverNow = () => {
+    if (!hoverCardEnabled() || contextMenuOpen || editingTitle()) return
+    cancelHoverOpen()
+    cancelHoverClose()
+    if (activeSidebarSessionHoverClose && activeSidebarSessionHoverClose !== closeHoverNow) {
+      activeSidebarSessionHoverClose()
+    }
+    activeSidebarSessionHoverClose = closeHoverNow
+    if (hoverCard.open) return
+    console.debug(`[sidebar-session] hover card open id=${props.session.id} dir=${props.session.directory}`)
+    setHoverCard("open", true)
+  }
+  const scheduleHoverOpen = () => {
+    if (!hoverCardEnabled() || contextMenuOpen || editingTitle()) return
+    if (hoverCard.open) {
+      cancelHoverClose()
+      return
+    }
+    cancelHoverOpen()
+    hoverOpenTimer = setTimeout(() => {
+      hoverOpenTimer = undefined
+      openHoverNow()
+    }, hoverOpenDelay)
+  }
+  const scheduleHoverClose = () => {
+    cancelHoverOpen()
+    cancelHoverClose()
+    if (!hoverCard.open) return
+    hoverCloseTimer = setTimeout(() => {
+      hoverCloseTimer = undefined
+      closeHoverNow()
+    }, hoverCloseDelay)
+  }
+
+  createEffect(() => {
+    if (!hoverCardEnabled() || editingTitle()) {
+      closeHoverNow()
+    }
+  })
   const jumpIndex = createMemo(() => {
     const nav = props.navList?.()
     const list = nav?.some((item) => item.id === props.session.id && item.directory === props.session.directory)
@@ -804,6 +879,7 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
 
   onCleanup(() => {
     cancelHoverPrefetch()
+    closeHoverNow()
     if (copiedTimer) clearTimeout(copiedTimer)
   })
   const item = (
@@ -818,7 +894,10 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
       hasError={hasError}
       unseenCount={unseenCount}
       sidebarOpened={layout.sidebar.opened}
-      select={() => props.selectSession(props.session)}
+      select={() => {
+        closeHoverNow()
+        props.selectSession(props.session)
+      }}
       warmHover={() => undefined}
       warmPress={() => warm("high")}
       warmFocus={() => warm("high")}
@@ -833,17 +912,35 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
   )
 
   return (
-    <ContextMenu modal>
-      <ContextMenu.Trigger
-        as="div"
-        data-session-id={props.session.id}
-        data-component="sidebar-session"
-        data-active={isSelected() ? "true" : "false"}
-        classList={{
-          "group/session relative flex items-center w-full min-w-0 rounded-[22px] cursor-default pl-4 pr-3 border border-transparent": true,
-          "transition-[background-color,border-color,box-shadow]": !props.reduced,
+    <ContextMenu
+      modal
+      onOpenChange={(open) => {
+        contextMenuOpen = open
+        if (open) closeHoverNow()
+      }}
+    >
+      <Popover
+        open={hoverCard.open}
+        onOpenChange={(open) => {
+          if (!open) closeHoverNow()
         }}
-      >
+        placement="right-start"
+        gutter={20}
+        class="session-tab-children-popover"
+        triggerProps={{ role: "presentation", tabIndex: -1, class: "w-full min-w-0" }}
+        trigger={
+          <ContextMenu.Trigger
+            as="div"
+            data-session-id={props.session.id}
+            data-component="sidebar-session"
+            data-active={isSelected() ? "true" : "false"}
+            onMouseEnter={scheduleHoverOpen}
+            onMouseLeave={scheduleHoverClose}
+            classList={{
+              "group/session relative flex items-center w-full min-w-0 rounded-[22px] cursor-default pl-4 pr-3 border border-transparent": true,
+              "transition-[background-color,border-color,box-shadow]": !props.reduced,
+            }}
+          >
         <div class="min-w-0 grow">
           <Show
             when={!tooltip()}
@@ -887,7 +984,7 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
 
             <div
               data-slot="session-actions"
-              class="absolute inset-0 flex items-center justify-end gap-1 bg-[var(--sidebar-session-hover-bg)] transition-opacity duration-150"
+              class="absolute inset-0 flex items-center justify-end gap-1 bg-transparent transition-opacity duration-150"
               classList={{
                 "opacity-100 pointer-events-auto": !!props.mobile,
                 "opacity-0 pointer-events-none group-hover/session:opacity-100 group-hover/session:pointer-events-auto":
@@ -959,7 +1056,25 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
             <Icon name="branch" size="normal" class="text-icon-success-base" />
           </div>
         </Show>
-      </ContextMenu.Trigger>
+          </ContextMenu.Trigger>
+        }
+      >
+        <div
+          data-component="sidebar-session-hover-card"
+          data-session-id={props.session.id}
+          class="flex w-full flex-col gap-2 outline-none"
+          onMouseEnter={cancelHoverClose}
+          onMouseLeave={scheduleHoverClose}
+        >
+          <SessionInfoCard
+            sessionID={props.session.id}
+            directory={props.session.directory}
+            title={props.session.title}
+            summary={props.session.summary}
+            projectName={projectName()}
+          />
+        </div>
+      </Popover>
       <ContextMenu.Portal>
         <ContextMenu.Content
           onCloseAutoFocus={(event) => {

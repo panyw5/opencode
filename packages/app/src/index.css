@@ -875,6 +875,40 @@
     color: var(--sidebar-session-hover-icon);
   }
 
+  [data-component="sidebar-session"] [data-slot="session-actions"] [data-component="icon-button"]:hover:not(:disabled),
+  [data-component="sidebar-session"] [data-slot="session-actions"] [data-component="icon-button"]:focus-visible:not(:disabled) {
+    background-color: color-mix(in srgb, var(--text-strong) 12%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-strong) 10%, transparent);
+  }
+
+  [data-component="sidebar-session"] [data-slot="session-actions"] [data-component="icon-button"]:active:not(:disabled) {
+    background-color: color-mix(in srgb, var(--text-strong) 18%, transparent);
+  }
+
+  [data-component="sidebar-session"] [data-slot="session-actions"] [data-component="icon-button"]:hover:not(:disabled) [data-slot="icon-svg"],
+  [data-component="sidebar-session"] [data-slot="session-actions"] [data-component="icon-button"]:focus-visible:not(:disabled) [data-slot="icon-svg"] {
+    color: var(--text-strong);
+  }
+
+  [data-component="sidebar-session"][data-active="true"] [data-slot="session-actions"] [data-component="icon-button"]:hover:not(:disabled),
+  [data-component="sidebar-session"][data-active="true"] [data-slot="session-actions"] [data-component="icon-button"]:focus-visible:not(:disabled) {
+    background-color: color-mix(in srgb, var(--text-strong) 16%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-strong) 14%, transparent);
+  }
+
+  [data-component="sidebar-session"][data-active="true"] [data-slot="session-actions"] [data-component="icon-button"]:active:not(:disabled) {
+    background-color: color-mix(in srgb, var(--text-strong) 22%, transparent);
+  }
+
+  [data-component="sidebar-session"][data-active="true"] [data-slot="session-actions"] [data-component="icon-button"]:hover:not(:disabled) [data-slot="icon-svg"],
+  [data-component="sidebar-session"][data-active="true"] [data-slot="session-actions"] [data-component="icon-button"]:focus-visible:not(:disabled) [data-slot="icon-svg"] {
+    color: var(--sidebar-session-accent);
+  }
+
+  [data-component="sidebar-session"] [data-slot="session-actions"] [data-action="session-favorite"][aria-pressed="true"] [data-slot="icon-svg"] {
+    color: var(--icon-warning-base);
+  }
+
   [data-component="sidebar-session"][data-active="true"] {
     background: linear-gradient(180deg, var(--sidebar-session-active-bg-top), var(--sidebar-session-active-bg-bottom));
     border-color: var(--sidebar-session-active-border);

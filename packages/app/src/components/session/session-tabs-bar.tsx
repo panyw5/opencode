@@ -18,7 +18,6 @@ import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
-import { DiffChanges } from "@opencode-ai/ui/diff-changes"
 import { Popover } from "@opencode-ai/ui/popover"
 import { TextField } from "@opencode-ai/ui/text-field"
 import { showToast } from "@opencode-ai/ui/toast"
@@ -69,6 +68,7 @@ import {
 import { pickWarmDirectories, shouldFetchTabMeta } from "./session-tab-warm"
 import { useNewSessionWithReference } from "./use-new-session-with-reference"
 import { SessionShareDialog } from "./session-share-dialog"
+import { SessionInfoCard, cleanSessionTitle } from "./session-info-card"
 
 const SESSION_TAB_PERMISSION_EXIT_MS = 160
 
@@ -953,11 +953,7 @@ export function SessionTabsBar() {
   )
 }
 
-/** Drop internal routing markers (`[im:name]`, `[scheduled]`) from session titles for display. */
-const cleanTitle = (value: string) => {
-  const stripped = value.replace(/^\[im:[^\]]*\]\s*/, "").replace(/^\[scheduled\]\s*/, "")
-  return stripped || value
-}
+const cleanTitle = cleanSessionTitle
 
 const sessionTabPermissionLayoutEvent = "opencode:session-tab-permission-layout"
 
@@ -1209,8 +1205,10 @@ function SessionTabGroup(props: {
           onFocusIn={open}
           onFocusOut={close}
         >
-          <SessionTabInfo
-            tab={group()?.tab ?? MISSING_SESSION_TAB}
+          <SessionInfoCard
+            sessionID={(group()?.tab ?? MISSING_SESSION_TAB).id}
+            directory={(group()?.tab ?? MISSING_SESSION_TAB).directory}
+            title={(group()?.tab ?? MISSING_SESSION_TAB).title}
             projectName={props.projectName(group()?.tab.directory ?? "")}
           />
           <Show when={childKeys().length}>
@@ -1266,87 +1264,6 @@ function SessionTabGroup(props: {
           </Show>
         </div>
       </Popover>
-    </div>
-  )
-}
-
-// Overview card shown at the top of the hover popover: full (wrapped) title and
-// owning project of the hovered session tab.
-function SessionTabInfo(props: { tab: SessionBarTab; projectName: string }) {
-  const globalSync = useGlobalSync()
-  const language = useLanguage()
-  const [child] = globalSync.child(props.tab.directory, { bootstrap: false })
-  const session = createMemo(() => (child.session ?? []).find((item) => item.id === props.tab.id))
-  const title = createMemo(() => {
-    const raw = session()?.title || props.tab.title
-    return raw ? cleanTitle(raw) : language.t("session.tab.session")
-  })
-  // Cold background tabs are not in the directory's session list, so the summary
-  // (line changes) is fetched on demand when the card opens.
-  onMount(() => {
-    if (session()) return
-    console.debug(`[session-tab-info] ensure session id=${props.tab.id} dir=${props.tab.directory}`)
-    void globalSync.session.info
-      .ensure(props.tab.directory, props.tab.id)
-      .then((value) =>
-        console.debug(
-          `[session-tab-info] ensure done id=${props.tab.id} found=${!!value} summary=${value?.summary ? `${value.summary.additions}/${value.summary.deletions}` : "none"}`,
-        ),
-      )
-      .catch((err: unknown) =>
-        console.debug(`[session-tab-info] ensure failed id=${props.tab.id} err=${err instanceof Error ? err.message : String(err)}`),
-      )
-  })
-  // `vcs` is only populated for git repositories, so a branch implies git.
-  const branch = createMemo(() => child.vcs?.branch)
-  const changes = createMemo(() => {
-    const summary = session()?.summary
-    if (!summary || summary.additions + summary.deletions <= 0) return undefined
-    return { additions: summary.additions, deletions: summary.deletions, files: summary.files }
-  })
-  return (
-    <div
-      data-component="session-tab-info"
-      data-session-id={props.tab.id}
-      class="flex flex-col gap-2 px-1.5 pb-0.5 pt-1"
-    >
-      <div class="line-clamp-3 break-words text-13-medium text-text-strong" title={title()}>
-        {title()}
-      </div>
-      <div class="flex min-w-0 flex-wrap items-center gap-1.5">
-        <span
-          data-slot="session-tab-info-project"
-          class="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full py-0.5 pl-1.5 pr-2.5 text-11-medium text-text-base"
-          title={props.tab.directory}
-        >
-          <Icon name="folder" size="small" class="shrink-0" />
-          <span class="min-w-0 truncate">{props.projectName}</span>
-        </span>
-        <Show when={branch()}>
-          {(name) => (
-            <span
-              data-slot="session-tab-info-branch"
-              class="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full py-0.5 pl-1.5 pr-2.5 text-11-medium text-text-base"
-              title={name()}
-            >
-              <Icon name="branch" size="small" class="shrink-0" />
-              <span class="min-w-0 truncate">{name()}</span>
-            </span>
-          )}
-        </Show>
-        <Show when={changes()}>
-          {(value) => (
-            <span
-              data-slot="session-tab-info-changes"
-              class="inline-flex items-center gap-1 rounded-full py-0.5 pl-1.5 pr-2.5 text-11-medium text-text-base"
-              title={language.t("session.tab.info.files", { count: String(value().files) })}
-            >
-              <Icon name="review" size="small" class="shrink-0" />
-              <DiffChanges changes={value()} />
-            </span>
-          )}
-        </Show>
-      </div>
     </div>
   )
 }
