@@ -6,6 +6,7 @@ import { Icon } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Markdown } from "@opencode-ai/ui/markdown"
 import { Select } from "@opencode-ai/ui/select"
+import { TextShimmer } from "@opencode-ai/ui/text-shimmer"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { useTheme } from "@opencode-ai/ui/theme/context"
 import { showToast } from "@opencode-ai/ui/toast"
@@ -799,8 +800,9 @@ export function SessionQuickQA(props: {
                   )}
                 </For>
                 <Show when={activeBusy()}>
-                  <div class="quick-qa-status">
-                    <span>{language.t("sessionGraph.quickQAThinking")}</span>
+                  <div class="quick-qa-status" data-slot="session-turn-thinking">
+                    <Icon name="lightbulb" size="small" />
+                    <TextShimmer text={language.t("sessionGraph.quickQAThinking")} active />
                   </div>
                 </Show>
               </div>
