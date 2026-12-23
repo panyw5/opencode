@@ -20,7 +20,11 @@ import { Identifier } from "@/utils/id"
 import { useNavigate } from "@solidjs/router"
 import type { AgentBackendChannelOptionsResponse, AgentSession, Session } from "@opencode-ai/sdk/v2/client"
 import { ChannelQuotaRing, ChannelQuotaTooltipContent, useChannelQuotas } from "@/components/channel-quota"
-import { getRawOpencodeClient, type AntigravityProfilePublic } from "@/components/antigravity-auth-card"
+import {
+  fetchAgentProfilesSummary,
+  isMultiAccountAdvisor,
+  type ProfileSummaryItem,
+} from "@/components/external-agent-profiles-card"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { useSessionTabs } from "@/context/session-tabs"
@@ -158,7 +162,7 @@ export function ChannelToggles(props: {
   options: SessionChoice[]
   kind?: "acp" | "cli"
   current?: string
-  antigravityProfileID?: string
+  profileID?: string
   onSelect: (advisor: string | undefined, kind?: "acp" | "cli") => void
 }) {
   const language = useLanguage()
@@ -170,8 +174,8 @@ export function ChannelToggles(props: {
     props.options
       .filter((item) => item.kind === "acp")
       .map((item) =>
-        item.id === "antigravity" && props.antigravityProfileID
-          ? { advisor: item.id, profileID: props.antigravityProfileID }
+        item.id === props.current && isMultiAccountAdvisor(item.id) && props.profileID
+          ? { advisor: item.id, profileID: props.profileID }
           : item.id,
       ),
   )
@@ -185,7 +189,8 @@ export function ChannelToggles(props: {
                 ? !props.current
                 : item.id === props.current && (props.kind ?? "acp") === item.kind
             const label = () => `${item.label}${item.kind === "cli" ? " · CLI" : ""}`
-            const profileID = () => (item.id === "antigravity" ? props.antigravityProfileID : undefined)
+            const profileID = () =>
+              item.id === props.current && isMultiAccountAdvisor(item.id) ? props.profileID : undefined
             const quota = () =>
               item.id === "opencode" || item.kind === "cli" ? undefined : quotas.quota(item.id, profileID())
             const loading = () =>
@@ -523,8 +528,9 @@ export function ChannelModelSelect(props: {
             type="button"
             variant={props.settings ? "secondary" : "ghost"}
             size={props.settings ? "large" : props.compact ? "small" : "normal"}
-            class={props.settings ? "config-field-select-trigger" : (props.class ?? "prompt-pick")}
+            class={props.settings ? undefined : (props.class ?? "prompt-pick")}
             data-slot={props.settings ? "select-select-trigger" : undefined}
+            data-select-trigger={props.settings ? "field" : undefined}
             data-config-model-trigger={props.settings ? "" : undefined}
             style={props.triggerStyle}
             disabled={props.settings?.disabled}
@@ -640,8 +646,9 @@ export function ChannelModelSelect(props: {
 
 type AgentSessionItem = { id: string; name: string; updated?: string }
 
-/** Account selector shown for Antigravity when multiple profiles exist. */
-function AntigravityAccountPicker(props: {
+/** Account selector shown for multi-account external agents (Antigravity, Codex, Claude) when >= 2 profiles exist. */
+export function ExternalAgentAccountPicker(props: {
+  advisor: string
   sessionID?: string
   profileID?: string
   onSelectProfile?: (profileID: string) => void
@@ -649,17 +656,22 @@ function AntigravityAccountPicker(props: {
   triggerStyle?: JSX.CSSProperties
 }) {
   const sdk = useSDK()
-  const [profiles, setProfiles] = createSignal<AntigravityProfilePublic[]>([])
+  const [profiles, setProfiles] = createSignal<ProfileSummaryItem[]>([])
   const [defaultID, setDefaultID] = createSignal<string>("")
 
   createEffect(() => {
+    const advisor = props.advisor
+    if (!isMultiAccountAdvisor(advisor)) {
+      setProfiles([])
+      setDefaultID("")
+      return
+    }
     let alive = true
-    void getRawOpencodeClient(sdk.client)
-      .get({ url: "/agent-backend/antigravity/auth" })
+    void fetchAgentProfilesSummary(sdk.client, advisor)
       .then((res) => {
-        if (!alive || !res.data) return
-        setProfiles(res.data.profiles)
-        setDefaultID(res.data.defaultProfileID)
+        if (!alive || !res) return
+        setProfiles(res.profiles)
+        setDefaultID(res.defaultProfileID)
       })
       .catch(() => {})
     onCleanup(() => {
@@ -681,14 +693,15 @@ function AntigravityAccountPicker(props: {
           <Show when={currentProfile()}>
             {(profile) => (
               <span
-                data-slot="antigravity-account-badge"
+                data-slot="external-agent-account-badge"
+                data-advisor={props.advisor}
                 class="inline-flex h-8 items-center gap-1.5 rounded-full border border-border-weak-base bg-surface-raised-base px-2.5 text-12-medium text-text-weak shrink-0"
               >
                 <span
                   class="size-1.5 rounded-full shrink-0"
                   classList={{
-                    "bg-icon-success-base": profile().hasToken || profile().hasApiKey,
-                    "bg-border-strong-base": !profile().hasToken && !profile().hasApiKey,
+                    "bg-icon-success-base": profile().ready,
+                    "bg-border-strong-base": !profile().ready,
                   }}
                 />
                 <span class="max-w-28 truncate">{profile().displayName}</span>
@@ -697,7 +710,7 @@ function AntigravityAccountPicker(props: {
           </Show>
         }
       >
-        <Select<AntigravityProfilePublic>
+        <Select<ProfileSummaryItem>
           size="small"
           variant="ghost"
           options={profiles()}
@@ -731,8 +744,9 @@ export function ChannelControls(props: {
   const [state, setState] = createStore<{ sessionImport?: boolean }>({})
   return (
     <>
-      <Show when={props.advisor === "antigravity"}>
-        <AntigravityAccountPicker
+      <Show when={isMultiAccountAdvisor(props.advisor)}>
+        <ExternalAgentAccountPicker
+          advisor={props.advisor}
           sessionID={props.sessionID}
           profileID={props.profileID}
           onSelectProfile={props.onSelectProfile}

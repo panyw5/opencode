@@ -21,6 +21,7 @@ import { createAgentBackendStatus, managedAcpLatest, managedAcpSelection, manage
 import { AgentSettingsCard, AgentSettingsDetails, AgentSettingsField, AgentSettingsGrid } from "./agent-settings-layout"
 import { AgentToolsExposure } from "./agent-tools-exposure"
 import { AntigravityAuthCard } from "./antigravity-auth-card"
+import { ExternalAgentProfilesCard, isManagedProfileAdvisor } from "./external-agent-profiles-card"
 import { Link } from "./link"
 import { ChannelModelSelect } from "./session-channel-picker"
 
@@ -712,9 +713,7 @@ export function AgentBackendSettings(props: {
                     label={(o) => o.label}
                     onSelect={(o) => o && change("permission", o.value)}
                     disabled={!!state.busy}
-                    variant="secondary"
-                    size="large"
-                    triggerClass="config-field-select-trigger"
+                    triggerVariant="field"
                   />
                 </div>
               </AgentSettingsGrid>
@@ -774,6 +773,15 @@ export function AgentBackendSettings(props: {
               }}
             />
           </Show>
+        </Show>
+        <Show when={isManagedProfileAdvisor(props.advisor)}>
+          <ExternalAgentProfilesCard
+            advisor={props.advisor as "codex" | "claude"}
+            client={props.client}
+            onChanged={() => {
+              void status.refresh()
+            }}
+          />
         </Show>
         <Show when={state.confirmation}>
           {(confirmation) => (

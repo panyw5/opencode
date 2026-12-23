@@ -56,11 +56,13 @@ import {
   ChannelBadge,
   ChannelControls,
   ChannelToggles,
+  ExternalAgentAccountPicker,
   loadLocalAgentToggles,
   readyChannels,
   sessionChoices,
   type ChannelID,
 } from "@/components/session-channel-picker"
+import { isMultiAccountAdvisor } from "@/components/external-agent-profiles-card"
 import { createChannelBrandIconElement } from "@/components/channel-brand-icon"
 import { composerControls } from "./prompt-input/composer-controls"
 import { DialogSelectModelUnpaid } from "@/components/dialog-select-model-unpaid"
@@ -2953,7 +2955,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 options={sessionOptions()}
                 kind={channelKind()}
                 current={currentChannel()}
-                antigravityProfileID={local.channel.current()?.profileID}
+                profileID={local.channel.current()?.profileID}
                 onSelect={setChannel}
               />
             </Show>
@@ -3402,15 +3404,27 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                       </Show>
                       <Show when={channelKind() === "cli" && currentChannel()} keyed>
                         {(advisor) => (
-                          <CliModePicker
-                            advisor={advisor}
-                            sessionID={params.id}
-                            draftID={params.draftID}
-                            mode={params.id ? info()?.channel?.mode : draftChannelMode()}
-                            onSelectMode={setChannelMode}
-                            compact={compactComposer()}
-                            triggerStyle={control()}
-                          />
+                          <>
+                            <Show when={isMultiAccountAdvisor(advisor)}>
+                              <ExternalAgentAccountPicker
+                                advisor={advisor}
+                                sessionID={params.id}
+                                profileID={params.id ? info()?.channel?.profileID : local.channel.current()?.profileID}
+                                onSelectProfile={setChannelProfile}
+                                compact={compactComposer()}
+                                triggerStyle={control()}
+                              />
+                            </Show>
+                            <CliModePicker
+                              advisor={advisor}
+                              sessionID={params.id}
+                              draftID={params.draftID}
+                              mode={params.id ? info()?.channel?.mode : draftChannelMode()}
+                              onSelectMode={setChannelMode}
+                              compact={compactComposer()}
+                              triggerStyle={control()}
+                            />
+                          </>
                         )}
                       </Show>
                       <Show when={channelKind() !== "cli" && currentChannel()} keyed>

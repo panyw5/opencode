@@ -1,7 +1,11 @@
 import { Button } from "@opencode-ai/ui/button"
 import { Spinner } from "@opencode-ai/ui/spinner"
 import { createEffect, createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js"
-import { getRawOpencodeClient, type AntigravityProfilePublic } from "@/components/antigravity-auth-card"
+import {
+  fetchAgentProfilesSummary,
+  isMultiAccountAdvisor,
+  type ProfileSummaryItem,
+} from "@/components/external-agent-profiles-card"
 import { formatResetLabel, QUOTA_ADVISORS, useChannelQuotas } from "@/components/channel-quota"
 import { ChannelIcon, loadLocalAgentToggles, readyChannels } from "@/components/session-channel-picker"
 import { usePlatform } from "@/context/platform"
@@ -29,27 +33,36 @@ export default function HomeAgentQuota() {
   const sdk = useGlobalSDK()
   const platform = usePlatform()
   const [local] = createResource(() => loadLocalAgentToggles(platform.cliAgents))
-  const [agyProfiles, setAgyProfiles] = createSignal<AntigravityProfilePublic[]>([])
+  const [profilesByAdvisor, setProfilesByAdvisor] = createSignal<Record<string, ProfileSummaryItem[]>>({})
 
   const channels = createMemo(() =>
     readyChannels(sync.data.config, local.latest).filter((item) => QUOTA_ADVISORS.has(item.id)),
   )
 
-  const hasAntigravity = createMemo(() => channels().some((item) => item.id === "antigravity"))
+  const multiAccountChannelIDs = createMemo(() =>
+    channels()
+      .map((item) => item.id)
+      .filter((id) => isMultiAccountAdvisor(id)),
+  )
 
   createEffect(() => {
-    if (!hasAntigravity()) {
-      setAgyProfiles([])
+    const ids = multiAccountChannelIDs()
+    if (ids.length === 0) {
+      setProfilesByAdvisor({})
       return
     }
     let alive = true
-    void getRawOpencodeClient(sdk.client)
-      .get({ url: "/agent-backend/antigravity/auth" })
-      .then((res) => {
-        if (!alive || !res.data) return
-        setAgyProfiles(res.data.profiles)
-      })
-      .catch(() => {})
+    void Promise.all(
+      ids.map(async (advisor) => {
+        const res = await fetchAgentProfilesSummary(sdk.client, advisor).catch(() => undefined)
+        return [advisor, res?.profiles ?? []] as const
+      }),
+    ).then((entries) => {
+      if (!alive) return
+      const next: Record<string, ProfileSummaryItem[]> = {}
+      for (const [advisor, profiles] of entries) next[advisor] = profiles
+      setProfilesByAdvisor(next)
+    })
     onCleanup(() => {
       alive = false
     })
@@ -57,19 +70,23 @@ export default function HomeAgentQuota() {
 
   const items = createMemo((): HomeQuotaCardItem[] => {
     const result: HomeQuotaCardItem[] = []
+    const byAdvisor = profilesByAdvisor()
     for (const ch of channels()) {
-      if (ch.id === "antigravity" && agyProfiles().length > 1) {
-        for (const profile of agyProfiles()) {
-          if (!profile.hasToken && !profile.hasApiKey) continue
+      const profiles = byAdvisor[ch.id] ?? []
+      if (isMultiAccountAdvisor(ch.id) && profiles.length > 1) {
+        let added = 0
+        for (const profile of profiles) {
+          if (!profile.ready) continue
+          added += 1
           result.push({
-            key: `antigravity:${profile.id}`,
-            advisor: "antigravity",
+            key: `${ch.id}:${profile.id}`,
+            advisor: ch.id,
             label: ch.label,
             profileID: profile.id,
             profileName: profile.displayName,
           })
         }
-        if (!result.some((r) => r.advisor === "antigravity")) {
+        if (added === 0) {
           result.push({ key: ch.id, advisor: ch.id, label: ch.label })
         }
       } else {
