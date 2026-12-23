@@ -27,6 +27,37 @@ export function createTextFragment(content: string): DocumentFragment {
   return fragment
 }
 
+const PILL_TYPES = new Set(["file", "agent", "im", "skill", "session"])
+
+export function isPillNode(node: Node | null | undefined): node is HTMLElement {
+  return !!node && node.nodeType === Node.ELEMENT_NODE && PILL_TYPES.has((node as HTMLElement).dataset.type ?? "")
+}
+
+export function isBreakNode(node: Node | null | undefined): node is HTMLElement {
+  return !!node && node.nodeType === Node.ELEMENT_NODE && (node as HTMLElement).tagName === "BR"
+}
+
+export function needsBreakAnchor(next: Node | null | undefined): boolean {
+  return !next || isPillNode(next)
+}
+
+export function isBreakAnchorNode(node: Node | null | undefined): node is Text {
+  if (!node || node.nodeType !== Node.TEXT_NODE) return false
+  if (node.textContent !== "\u200B") return false
+  return isBreakNode(node.previousSibling) && needsBreakAnchor(node.nextSibling)
+}
+
+export function normalizeBreakAnchors(parent: HTMLElement): void {
+  let node = parent.firstChild
+  while (node) {
+    const next = node.nextSibling
+    if (isBreakNode(node) && needsBreakAnchor(next)) {
+      parent.insertBefore(document.createTextNode("\u200B"), next)
+    }
+    node = next
+  }
+}
+
 export function getNodeLength(node: Node): number {
   if (node.nodeType === Node.ELEMENT_NODE && (node as HTMLElement).tagName === "BR") return 1
   if (node.nodeType === Node.ELEMENT_NODE && (node as HTMLElement).dataset.type === "im")

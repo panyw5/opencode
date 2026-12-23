@@ -87,6 +87,11 @@ import { promptEnabled, promptProbe } from "@/testing/prompt"
 import {
   createTextFragment,
   getCursorPosition,
+  isBreakAnchorNode,
+  isBreakNode,
+  isPillNode,
+  needsBreakAnchor,
+  normalizeBreakAnchors,
   serialize,
   setCursorPosition,
   setRangeEdge,
@@ -1718,21 +1723,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       if (node.nodeType === Node.TEXT_NODE) {
         const text = node.textContent ?? ""
         if (!text.includes("\u200B")) return true
-        if (text !== "\u200B") return false
-
-        const prev = node.previousSibling
-        const next = node.nextSibling
-        const prevIsBr = prev?.nodeType === Node.ELEMENT_NODE && (prev as HTMLElement).tagName === "BR"
-        return !!prevIsBr && !next
+        return isBreakAnchorNode(node)
       }
       if (node.nodeType !== Node.ELEMENT_NODE) return false
-      const el = node as HTMLElement
-      if (el.dataset.type === "file") return true
-      if (el.dataset.type === "agent") return true
-      if (el.dataset.type === "im") return true
-      if (el.dataset.type === "skill") return true
-      if (el.dataset.type === "session") return true
-      return el.tagName === "BR"
+      if (isPillNode(node)) return true
+      if (isBreakNode(node)) return !needsBreakAnchor(node.nextSibling)
+      return false
     })
 
   const renderEditor = (parts: Prompt) => {
@@ -1753,10 +1749,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       }
     }
 
-    const last = editorRef.lastChild
-    if (last?.nodeType === Node.ELEMENT_NODE && (last as HTMLElement).tagName === "BR") {
-      editorRef.appendChild(document.createTextNode("\u200B"))
-    }
+    normalizeBreakAnchors(editorRef)
   }
 
   createEffect(
@@ -2580,20 +2573,70 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       return
     }
 
-    if (event.key === "Backspace") {
+    if (
+      (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
+      !event.shiftKey &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey
+    ) {
       const selection = window.getSelection()
       if (selection && selection.isCollapsed) {
         const node = selection.anchorNode
         const offset = selection.anchorOffset
         if (node && node.nodeType === Node.TEXT_NODE) {
           const text = node.textContent ?? ""
-          if (/^\u200B+$/.test(text) && offset > 0) {
-            const range = document.createRange()
-            range.setStart(node, 0)
-            range.collapse(true)
-            selection.removeAllRanges()
-            selection.addRange(range)
+          if (/^\u200B+$/.test(text)) {
+            if (event.key === "ArrowLeft" && offset > 0) {
+              const range = document.createRange()
+              range.setStart(node, 0)
+              range.collapse(true)
+              selection.removeAllRanges()
+              selection.addRange(range)
+            } else if (event.key === "ArrowRight" && offset < text.length) {
+              const range = document.createRange()
+              range.setStart(node, text.length)
+              range.collapse(true)
+              selection.removeAllRanges()
+              selection.addRange(range)
+            }
           }
+        }
+      }
+    }
+
+    if (event.key === "Backspace" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      const selection = window.getSelection()
+      if (selection && selection.isCollapsed) {
+        const node = selection.anchorNode
+        const offset = selection.anchorOffset
+        const isAnchor = node && node.nodeType === Node.TEXT_NODE && /^\u200B+$/.test(node.textContent ?? "")
+        const brBeforeAnchor = isAnchor && isBreakNode(node.previousSibling) ? node.previousSibling : undefined
+        const brBeforeEditorOffset =
+          !brBeforeAnchor && node === editorRef && offset > 0 && isBreakNode(editorRef.childNodes[offset - 1])
+            ? (editorRef.childNodes[offset - 1] as HTMLElement)
+            : undefined
+        const targetBr = brBeforeAnchor ?? brBeforeEditorOffset
+
+        if (targetBr) {
+          event.preventDefault()
+          const cursorBeforeBr = Math.max(0, getCursorPosition(editorRef) - 1)
+          const anchorToRemove = brBeforeAnchor ? (node as Text) : undefined
+          targetBr.remove()
+          if (anchorToRemove && !isBreakAnchorNode(anchorToRemove)) {
+            anchorToRemove.remove()
+          }
+          setCursorPosition(editorRef, cursorBeforeBr)
+          handleInput()
+          return
+        }
+
+        if (isAnchor && offset > 0) {
+          const range = document.createRange()
+          range.setStart(node, 0)
+          range.collapse(true)
+          selection.removeAllRanges()
+          selection.addRange(range)
         }
       }
     }

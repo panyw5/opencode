@@ -4,6 +4,9 @@ import {
   getCursorPosition,
   getNodeLength,
   getTextLength,
+  isBreakAnchorNode,
+  needsBreakAnchor,
+  normalizeBreakAnchors,
   serialize,
   setCursorPosition,
 } from "./editor-dom"
@@ -161,5 +164,33 @@ describe("prompt-input editor dom", () => {
 
     expect(serialize(container)).toBe("/review")
     expect(getTextLength(container)).toBe(7)
+  })
+
+  test("normalizeBreakAnchors adds ZWSP anchors before line-leading pills and trailing breaks", () => {
+    const container = document.createElement("div")
+    const pill1 = document.createElement("span")
+    pill1.dataset.type = "file"
+    pill1.dataset.content = "@a.tex"
+    pill1.textContent = "@a.tex"
+
+    const pill2 = document.createElement("span")
+    pill2.dataset.type = "file"
+    pill2.dataset.content = "@b.tex"
+    pill2.textContent = "@b.tex"
+
+    container.append(pill1, document.createElement("br"), pill2, document.createElement("br"))
+    normalizeBreakAnchors(container)
+
+    expect(container.childNodes.length).toBe(6)
+    expect(isBreakAnchorNode(container.childNodes[2])).toBe(true)
+    expect(isBreakAnchorNode(container.childNodes[5])).toBe(true)
+    expect(needsBreakAnchor(container.childNodes[1]?.nextSibling)).toBe(false)
+    expect(serialize(container)).toBe("@a.tex\n@b.tex\n")
+
+    document.body.append(container)
+    setCursorPosition(container, 7)
+    expect(window.getSelection()?.getRangeAt(0).startContainer).toBe(container.childNodes[2])
+    expect(getCursorPosition(container)).toBe(7)
+    container.remove()
   })
 })
