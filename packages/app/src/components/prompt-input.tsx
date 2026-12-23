@@ -2623,7 +2623,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
           const cursorBeforeBr = Math.max(0, getCursorPosition(editorRef) - 1)
           const anchorToRemove = brBeforeAnchor ? (node as Text) : undefined
           targetBr.remove()
-          if (anchorToRemove && !isBreakAnchorNode(anchorToRemove)) {
+          const keepAnchor = anchorToRemove ? isBreakAnchorNode(anchorToRemove) : false
+          if (anchorToRemove && !keepAnchor) {
             anchorToRemove.remove()
           }
           setCursorPosition(editorRef, cursorBeforeBr)
