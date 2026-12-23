@@ -56,21 +56,6 @@
   align-items: start;
   flex-direction: column;
 }
-.session-fork-form select {
-  min-width: 0;
-  max-width: 100%;
-  width: 100%;
-  border: 1px solid var(--border-weak-base);
-  border-radius: 6px;
-  color: var(--text-strong);
-  background: var(--surface-base);
-  padding: 6px 8px;
-  font: inherit;
-}
-.session-fork-form select:focus-visible {
-  outline: 2px solid var(--text-interactive-base, var(--text-strong));
-  outline-offset: 2px;
-}
 .session-fork-preview {
   padding: 12px;
   border: 1px solid var(--border-weak-base);

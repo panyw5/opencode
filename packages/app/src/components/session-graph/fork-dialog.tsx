@@ -6,6 +6,7 @@ import { usePlatform } from "@/context/platform"
 import type { Session, SessionFork, SessionForkCapabilities, SessionForkPreview } from "@opencode-ai/sdk/v2/client"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { Button } from "@opencode-ai/ui/button"
+import { Select } from "@opencode-ai/ui/select"
 import { showToast } from "@opencode-ai/ui/toast"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { useNavigate } from "@solidjs/router"
@@ -429,37 +430,42 @@ export function DialogForkBranch(props: ForkDialogProps) {
           <p role="status">{language.t("sessionGraph.automaticBusy")}</p>
         </Show>
         <fieldset style={{ display: state.advanced ? undefined : "none" }} disabled={locked() || !state.advanced}>
-          <label>
-            {language.t("sessionGraph.anchor.title")}
-            <select
-              value={anchorValue()}
-              onChange={(event) => {
+          <div class="flex flex-col gap-1.5">
+            <span class="text-12-medium text-text-weak">{language.t("sessionGraph.anchor.title")}</span>
+            <Select
+              triggerVariant="field"
+              options={choices()}
+              current={choices().find((choice) => choice.value === anchorValue())}
+              value={(choice) => choice.value}
+              label={(choice) => choice.label}
+              optionDisabled={(choice) => !!capability() && !supportsAnchor(capability()!, choice.anchor)}
+              disabled={locked() || !state.advanced}
+              onSelect={(choice) => {
+                if (!choice) return
                 resetPreview()
-                setState("anchor", choices().find((choice) => choice.value === event.currentTarget.value)!.anchor)
+                setState("anchor", choice.anchor)
               }}
-            >
-              <For each={choices()}>{(choice) => <option value={choice.value} disabled={!!capability() && !supportsAnchor(capability()!, choice.anchor)}>{choice.label}</option>}</For>
-            </select>
-          </label>
-          <label>
-            {language.t("sessionGraph.strategy.title")}
-            <select
-              value={state.strategy}
-              onChange={(event) => {
+              triggerProps={{ "aria-label": language.t("sessionGraph.anchor.title") }}
+            />
+          </div>
+          <div class="flex flex-col gap-1.5">
+            <span class="text-12-medium text-text-weak">{language.t("sessionGraph.strategy.title")}</span>
+            <Select
+              triggerVariant="field"
+              placeholder={language.t("sessionGraph.strategy.choose")}
+              options={state.capabilities?.strategies ?? []}
+              current={(state.capabilities?.strategies ?? []).find((item) => item.strategy === state.strategy)}
+              value={(item) => item.strategy}
+              label={(item) => language.t(`sessionGraph.strategy.${item.strategy}`)}
+              optionDisabled={(item) => item.availability === "unavailable"}
+              disabled={locked() || !state.advanced}
+              onSelect={(item) => {
                 resetPreview()
-                setState("strategy", event.currentTarget.value as ForkStrategy)
+                setState("strategy", (item?.strategy ?? "") as ForkStrategy)
               }}
-            >
-              <option value="">{language.t("sessionGraph.strategy.choose")}</option>
-              <For each={state.capabilities?.strategies}>
-                {(item) => (
-                  <option value={item.strategy} disabled={item.availability === "unavailable"}>
-                    {language.t(`sessionGraph.strategy.${item.strategy}`)}
-                  </option>
-                )}
-              </For>
-            </select>
-          </label>
+              triggerProps={{ "aria-label": language.t("sessionGraph.strategy.title") }}
+            />
+          </div>
           <Show when={capability()}>
             {(item) => (
               <p class="session-graph-muted">
@@ -473,36 +479,49 @@ export function DialogForkBranch(props: ForkDialogProps) {
           </Show>
           <Show when={state.strategy === "context-seed"}>
             <p>{language.t("sessionGraph.seedWarning")}</p>
-            <label>
-              {language.t("sessionGraph.target")}
-              <select
-                value={state.backend}
-                onChange={(event) => {
+            <div class="flex flex-col gap-1.5">
+              <span class="text-12-medium text-text-weak">{language.t("sessionGraph.target")}</span>
+              <Select
+                triggerVariant="field"
+                options={[
+                  { value: "native" as const, label: "OpenCode", disabled: false },
+                  { value: "acp" as const, label: "ACP", disabled: !targets("acp").length },
+                  { value: "cli" as const, label: "CLI", disabled: !targets("cli").length },
+                ]}
+                current={{
+                  value: state.backend,
+                  label: state.backend === "native" ? "OpenCode" : state.backend === "acp" ? "ACP" : "CLI",
+                  disabled: false,
+                }}
+                value={(item) => item.value}
+                label={(item) => item.label}
+                optionDisabled={(item) => item.disabled}
+                disabled={locked() || !state.advanced}
+                onSelect={(item) => {
+                  if (!item) return
                   resetPreview()
-                  const backend = event.currentTarget.value as ForkTarget["backend"]
+                  const backend = item.value as ForkTarget["backend"]
                   setState({ backend, advisor: targets(backend)[0] ?? "codex" })
                 }}
-              >
-                <option value="native">OpenCode</option>
-                <option value="acp" disabled={!targets("acp").length}>ACP</option>
-                <option value="cli" disabled={!targets("cli").length}>CLI</option>
-              </select>
-            </label>
+                triggerProps={{ "aria-label": language.t("sessionGraph.target") }}
+              />
+            </div>
             <Show when={state.backend !== "native"}>
-              <label>
-                {language.t("sessionGraph.advisor")}
-                <select
-                  value={state.advisor}
-                  onChange={(event) => {
+              <div class="flex flex-col gap-1.5">
+                <span class="text-12-medium text-text-weak">{language.t("sessionGraph.advisor")}</span>
+                <Select
+                  triggerVariant="field"
+                  options={targets(state.backend)}
+                  current={state.advisor}
+                  disabled={locked() || !state.advanced}
+                  onSelect={(advisor) => {
+                    if (!advisor) return
                     resetPreview()
-                    setState("advisor", event.currentTarget.value as typeof state.advisor)
+                    setState("advisor", advisor as typeof state.advisor)
                   }}
-                >
-                  <For each={targets(state.backend)}>
-                    {(advisor) => <option value={advisor}>{advisor}</option>}
-                  </For>
-                </select>
-              </label>
+                  triggerProps={{ "aria-label": language.t("sessionGraph.advisor") }}
+                />
+              </div>
               <p class="session-graph-muted">{language.t("sessionGraph.targetCheck")}</p>
             </Show>
           </Show>
