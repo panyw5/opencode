@@ -323,9 +323,7 @@ export const SettingsSsh: Component = () => {
                   value={(option) => (option.id ? `key:${option.id}` : "default")}
                   label={(option) => option.label}
                   onSelect={(option) => option && patch({ identityKeyId: option.id })}
-                  variant="secondary"
-                  size="large"
-                  triggerStyle={{ width: "100%", "justify-content": "space-between" }}
+                  triggerVariant="field"
                   triggerProps={{ "aria-label": text("SSH identity", "SSH 身份密钥"), "data-field": "identityKeyId" }}
                 />
               </div>

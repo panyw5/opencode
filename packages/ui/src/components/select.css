@@ -88,6 +88,92 @@
       }
     }
   }
+
+  &[data-trigger-style="inline"] {
+    [data-slot="select-select-trigger"] {
+      height: 28px;
+      padding: 0 6px 0 8px;
+      gap: 6px;
+      border-color: transparent;
+      background-color: transparent;
+      box-shadow: none;
+      font-family: var(--font-family-sans);
+      font-size: 13px;
+      font-style: normal;
+      font-weight: var(--font-weight-regular);
+      line-height: 20px;
+      letter-spacing: var(--letter-spacing-normal);
+
+      &:hover:not(:disabled) {
+        background-color: var(--surface-base-hover);
+      }
+
+      &[data-expanded],
+      &:active:not(:disabled) {
+        background-color: var(--surface-raised-base-active);
+      }
+    }
+  }
+}
+
+/* Shared form-field trigger shell for Select (triggerVariant="field"),
+   ModelSelectorPopover, and DropdownMenu form pickers. */
+:is([data-component="button"], [data-component="select"] [data-slot="select-select-trigger"])[data-select-trigger="field"],
+[data-select-trigger="field"] {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px 0 12px;
+  border: 1px solid var(--border-weak-base);
+  border-radius: var(--radius-md);
+  background-color: var(--input-base);
+  box-shadow: none;
+  color: var(--text-strong);
+  font-family: var(--font-family-sans);
+  font-size: var(--font-size-base);
+  font-style: normal;
+  font-weight: var(--font-weight-regular);
+  line-height: var(--line-height-large);
+  letter-spacing: var(--letter-spacing-normal);
+  transform: none;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    box-shadow 120ms ease,
+    color 120ms ease;
+
+  &[data-size="large"] {
+    height: 40px;
+    padding: 0 12px;
+    border-radius: var(--radius-xl);
+  }
+
+  &:hover:not(:disabled) {
+    border-color: var(--border-strong-hover);
+    background-color: var(--button-secondary-hover);
+    transform: none;
+  }
+
+  &:is(:active, [data-expanded], [aria-expanded="true"]):not(:disabled) {
+    border-color: var(--border-strong-base);
+    background-color: var(--button-secondary-active);
+    transform: none;
+  }
+
+  &:is(:focus-visible, [data-expanded], [aria-expanded="true"]):not(:disabled) {
+    border-color: var(--border-strong-base);
+    box-shadow: inset 0 0 0 1px var(--border-strong-base);
+    outline: none;
+  }
+
+  &:disabled {
+    border-color: var(--border-disabled);
+    background-color: var(--surface-disabled);
+    color: var(--text-weak);
+    cursor: not-allowed;
+  }
 }
 
 [data-component="select-content"] {
@@ -190,6 +276,10 @@ html[data-platform="desktop"][data-os="windows"] [data-component="select-content
 
 [data-component="select-content"][data-trigger-style="settings"] {
   min-width: 160px;
+}
+
+[data-component="select-content"][data-trigger-style="field"] {
+  min-width: max(160px, var(--kb-popper-anchor-width, 160px));
 }
 
 /* Searchable form menus use List for filtering and Select for presentation. */

@@ -33,9 +33,7 @@ function DshChoice(props: {
           props.onChange(option.value)
         }}
         disabled={props.disabled}
-        variant="secondary"
-        size="large"
-        triggerClass="w-fit max-w-full min-w-0 justify-between"
+        triggerVariant="field"
         triggerProps={{ "aria-label": props.label }}
       />
     </div>

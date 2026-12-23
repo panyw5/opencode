@@ -239,8 +239,8 @@ export function BuiltInAgentEditor(props: {
                     type: "button",
                     variant: "ghost",
                     "data-action": "builtin-agent-model",
-                    class:
-                      "inset-control h-10 min-w-0 flex-1 justify-between rounded-lg border border-border-weak-base bg-background-base px-3 text-13-regular text-text-strong hover:border-border-strong hover:bg-surface-base-hover",
+                    "data-select-trigger": "field",
+                    class: "flex-1",
                   }}
                 >
                   <div class="flex min-w-0 items-center gap-2">

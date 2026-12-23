@@ -40,7 +40,7 @@ export function ScheduledModelSelect(props: { value: Selection; onChange: (next:
       model={model}
       fitViewport
       triggerAs={Button}
-      triggerProps={{ type: "button", variant: "ghost", class: "inset-control max-w-full gap-2" }}
+      triggerProps={{ type: "button", variant: "ghost", "data-select-trigger": "field" }}
     >
       <Show
         when={model.current()}

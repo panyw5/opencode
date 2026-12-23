@@ -431,12 +431,12 @@ export default function Scheduled() {
           <Show when={!routeDirectory()}>
             <div class="border-b border-border-weak-base p-3">
               <Select
+                triggerVariant="field"
                 options={projectOptions()}
                 current={projectOptions().find((item) => item.id === state.projectID)}
                 value={(item) => item.id}
                 label={(item) => item.label}
                 onSelect={(item) => setState("projectID", item?.id ?? "all")}
-                class="w-full"
               />
             </div>
           </Show>
@@ -582,21 +582,21 @@ export default function Scheduled() {
                       <Show when={!state.editing && !routeDirectory()}>
                         <FieldLabel label={language.t("scheduled.project")}>
                           <Select
+                            triggerVariant="field"
                             options={projects()}
                             current={projects().find((item) => item.id === state.projectIDForm)}
                             value={(item) => item.id}
                             label={(item) => item.name || getFilename(item.worktree)}
                             onSelect={(item) => item && chooseProject(item.id)}
-                            class="max-w-full"
                           />
                         </FieldLabel>
                       </Show>
                       <FieldLabel label={language.t("scheduled.agent")}>
                         <Select
+                          triggerVariant="field"
                           options={agentOptions()}
                           current={state.agent}
                           onSelect={(item) => item && setState("agent", item)}
-                          class="max-w-full"
                         />
                       </FieldLabel>
                       <FieldLabel label={language.t("scheduled.model")}>
@@ -622,15 +622,16 @@ export default function Scheduled() {
                     <div class="grid gap-4">
                       <FieldLabel label={language.t("scheduled.execution")}>
                         <Select
+                          triggerVariant="field"
                           options={["automatic_session", "existing_session", "new_session"] as const}
                           current={state.executionMode}
                           label={(item) => language.t(executionModeKey(item))}
                           onSelect={(item) => item && setState("executionMode", item)}
-                          class="max-w-full"
                         />
                       </FieldLabel>
                       <FieldLabel label={language.t("scheduled.schedule")}>
                         <Select
+                          triggerVariant="field"
                           options={["at", "every", "cron"] as const}
                           current={state.scheduleKind}
                           label={(item) => language.t(`scheduled.schedule.${item}`)}
@@ -643,7 +644,6 @@ export default function Scheduled() {
                                 : {}),
                             })
                           }}
-                          class="max-w-full"
                         />
                       </FieldLabel>
                       <Show when={state.scheduleKind === "at"}>

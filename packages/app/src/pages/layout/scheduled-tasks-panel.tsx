@@ -652,10 +652,10 @@ export function ScheduledTaskFormDialog(props: {
                   </div>
                   <FieldLabel label={language.t("scheduled.agent")}>
                     <Select
+                      triggerVariant="field"
                       options={agentOptions()}
                       current={state.agent}
                       onSelect={(item) => item && setState("agent", item)}
-                      class="max-w-full"
                     />
                   </FieldLabel>
                   <FieldLabel label={language.t("scheduled.model")}>
@@ -668,15 +668,16 @@ export function ScheduledTaskFormDialog(props: {
                 <div class="grid gap-4">
                   <FieldLabel label={language.t("scheduled.execution")}>
                     <Select
+                      triggerVariant="field"
                       options={["automatic_session", "existing_session", "new_session"] as const}
                       current={state.executionMode}
                       label={(item) => language.t(executionModeKey(item))}
                       onSelect={(item) => item && setState("executionMode", item)}
-                      class="max-w-full"
                     />
                   </FieldLabel>
                   <FieldLabel label={language.t("scheduled.schedule")}>
                     <Select
+                      triggerVariant="field"
                       options={["at", "every", "cron"] as const}
                       current={state.scheduleKind}
                       label={(item) => language.t(`scheduled.schedule.${item}`)}
@@ -689,7 +690,6 @@ export function ScheduledTaskFormDialog(props: {
                             : {}),
                         })
                       }}
-                      class="max-w-full"
                     />
                   </FieldLabel>
                   <Show when={state.scheduleKind === "at"}>

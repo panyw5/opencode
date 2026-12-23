@@ -992,8 +992,8 @@ function JsoncAgentEditor(props: {
                   triggerProps={{
                     type: "button",
                     variant: "ghost",
-                    class:
-                      "inset-control h-10 min-w-0 flex-1 justify-between rounded-lg border border-border-weak-base bg-background-base px-3 text-13-regular text-text-strong hover:border-border-strong hover:bg-surface-base-hover",
+                    "data-select-trigger": "field",
+                    class: "flex-1",
                   }}
                 >
                   <div class="flex min-w-0 items-center gap-2">
@@ -1058,9 +1058,7 @@ function JsoncAgentEditor(props: {
                 options={["", "primary", "subagent", "all"] as const}
                 current={(["", "primary", "subagent", "all"] as const).find((value) => value === form.mode)}
                 onSelect={(value) => setForm("mode", value ?? "")}
-                variant="secondary"
-                size="large"
-                triggerStyle={{ width: "100%", "justify-content": "space-between", transform: "none" }}
+                triggerVariant="field"
               >
                 {(value) => <span>{value || language.t("config.agents.field.default")}</span>}
               </Select>
@@ -3546,9 +3544,7 @@ function CustomEditor(props: {
                     options={npmOptions()}
                     current={npmOptions().find((option) => option === selectedNpm())}
                     onSelect={(value) => value && props.onField("npm", value)}
-                    variant="secondary"
-                    size="large"
-                    triggerClass="config-field-select-trigger"
+                    triggerVariant="field"
                     contentStyle={{
                       "--select-list-max-height":
                         "min(32rem, calc(var(--kb-popper-content-available-height, 100dvh) - 10px))",
@@ -10132,8 +10128,7 @@ export default function ConfigPage() {
                                 value={(o) => o.value}
                                 label={(o) => o.label}
                                 onSelect={(o) => o && setMcpField("type", o.value)}
-                                variant="secondary"
-                                size="large"
+                                triggerVariant="field"
                               />
                             </div>
                             <div class="flex items-center justify-between gap-4" data-slot="mcp-codemode-setting">

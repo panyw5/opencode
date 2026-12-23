@@ -638,9 +638,7 @@ export function AntigravityAuthCard(props: {
               <div class="flex min-w-0 max-w-full flex-col gap-2">
                 <span data-slot="input-label">{isZh() ? "登录方式" : "Sign-in method"}</span>
                 <Select<MethodOption>
-                  size="large"
-                  variant="secondary"
-                  triggerClass="config-field-select-trigger"
+                  triggerVariant="field"
                   triggerProps={{ "aria-label": isZh() ? "登录方式" : "Sign-in method" }}
                   options={methodOptions()}
                   current={methodOptions().find((item) => item.value === state.authMethod)}

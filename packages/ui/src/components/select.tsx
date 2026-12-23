@@ -42,7 +42,7 @@ export type SelectProps<T> = Omit<ComponentProps<typeof Kobalte<T>>, "value" | "
   children?: (item: T | undefined) => JSX.Element
   triggerStyle?: JSX.CSSProperties
   contentStyle?: JSX.CSSProperties
-  triggerVariant?: "settings"
+  triggerVariant?: "settings" | "field" | "inline"
   triggerProps?: Record<string, unknown>
   debugName?: string
 }
@@ -258,9 +258,13 @@ export function Select<T>(props: SelectProps<T> & Omit<ButtonProps, "children">)
         {...local.triggerProps}
         disabled={props.disabled}
         data-slot="select-select-trigger"
+        data-select-trigger={local.triggerVariant}
         as={Button}
-        size={props.size}
-        variant={props.variant}
+        size={props.size ?? (local.triggerVariant === "inline" ? "normal" : undefined)}
+        variant={
+          props.variant ??
+          (local.triggerVariant === "inline" ? "ghost" : local.triggerVariant === "field" ? "secondary" : undefined)
+        }
         style={local.triggerStyle}
         classList={{
           ...(local.classList ?? {}),

@@ -179,8 +179,8 @@ export function SessionMathInitializeDialog(props: {
               triggerProps={{
                 type: "button",
                 variant: "ghost",
-                class:
-                  "inset-control h-11 w-full justify-between rounded-lg border border-border-weak-base bg-background-base px-3 text-13-regular text-text-strong transition-colors hover:border-border-strong hover:bg-surface-base-hover",
+                size: "large",
+                "data-select-trigger": "field",
               }}
             >
               <div class="flex min-w-0 items-center gap-2">
@@ -209,8 +209,8 @@ export function SessionMathInitializeDialog(props: {
               triggerProps={{
                 type: "button",
                 variant: "ghost",
-                class:
-                  "inset-control h-11 w-full justify-between rounded-lg border border-border-weak-base bg-background-base px-3 text-13-regular text-text-strong transition-colors hover:border-border-strong hover:bg-surface-base-hover",
+                size: "large",
+                "data-select-trigger": "field",
               }}
             >
               <div class="flex min-w-0 items-center gap-2">

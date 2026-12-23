@@ -18,14 +18,14 @@ export function TimezoneSelectField(props: {
   return (
     <label class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
       <span class="shrink-0 text-12-medium text-text-weak">{props.label}</span>
-      <div class="ml-auto max-w-full">
+      <div class="ml-auto w-full sm:w-auto sm:min-w-[220px] max-w-full">
         <Select
+          triggerVariant="field"
           options={options()}
           current={current()}
           label={(zone) => timeZoneLabel(zone, language.intl())}
           groupBy={timeZoneGroup}
           onSelect={(item) => item && props.onChange(item)}
-          class="max-w-full"
         />
       </div>
     </label>

@@ -43,6 +43,7 @@ function CreateProjectTask(props: {
               <label class="flex flex-col gap-2">
                 <span class="text-12-medium text-text-base">{language.t("scheduled.project")}</span>
                 <Select
+                  triggerVariant="field"
                   options={props.projects}
                   current={project}
                   value={(item) => item.id}
@@ -50,7 +51,6 @@ function CreateProjectTask(props: {
                   onSelect={(item) => {
                     if (item) setState("projectID", item.id)
                   }}
-                  class="w-full"
                 />
               </label>
             }
@@ -248,23 +248,23 @@ export default function ProjectTasks() {
           <div class="flex shrink-0 flex-col gap-2 border-b border-border-weak-base p-3">
             <Show when={!routeDirectory()}>
               <Select
+                triggerVariant="field"
                 options={projectOptions()}
                 current={projectOptions().find((item) => item.id === state.projectID)}
                 value={(item) => item.id}
                 label={(item) => item.label}
                 triggerProps={{ "aria-label": language.t("scheduled.project") }}
                 onSelect={(item) => setState("projectID", item?.id ?? "all")}
-                class="w-full"
               />
             </Show>
             <Select
+              triggerVariant="field"
               options={statusOptions()}
               current={statusOptions().find((item) => item.id === state.status)}
               value={(item) => item.id}
               label={(item) => item.label}
               triggerProps={{ "aria-label": language.t("projectTask.field.status") }}
               onSelect={(item) => setState("status", item?.id ?? "active")}
-              class="w-full"
             />
             <TextField
               value={state.query}
