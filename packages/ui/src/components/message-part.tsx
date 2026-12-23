@@ -79,6 +79,7 @@ import { patchFiles } from "./apply-patch-file"
 import { text as diffText } from "./session-diff"
 import { skillText } from "./message-skill"
 import { hasVisibleText } from "./message-part-text"
+import { formatUserMessageMarkdown } from "./user-message-markdown"
 import { reasoningElapsedMs } from "./reasoning-time"
 import { isDismissedQuestion, isTimedOutQuestion, questionHistory } from "./message-question"
 import { InjectedPromptFromParts, splitMathInitializationPrompt } from "./injected-prompt"
@@ -1331,13 +1332,6 @@ function LazyAction(props: { children: JSX.Element; size?: "small" | "normal" })
 
 const USER_MESSAGE_PREVIEW_LENGTH = 1000
 
-// Escape potential HTML tags that could break rendering, but preserve valid markdown syntax
-const escapeUserMessageHtmlTags = (str: string) =>
-  str.replace(/<(\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^>]*)??)>/g, "&lt;$1&gt;")
-
-// Preserve line breaks by converting them to <br> tags for proper rendering
-const preserveUserMessageLineBreaks = (str: string) => str.replace(/\n/g, "  \n")
-
 /**
  * The exact (text, cacheKey) the user-bubble <Markdown> mounts with. Anything
  * pre-rendering a not-yet-mounted user message (e.g. an optimistic first
@@ -1353,7 +1347,7 @@ export function userMessageMarkdownInput(input: {
   const shown =
     !input.expanded && full.length > USER_MESSAGE_PREVIEW_LENGTH ? full.slice(0, USER_MESSAGE_PREVIEW_LENGTH) : full
   return {
-    text: preserveUserMessageLineBreaks(escapeUserMessageHtmlTags(shown)),
+    text: formatUserMessageMarkdown(shown),
     cacheKey: input.expanded ? part.id : `${part.id}:preview`,
   }
 }
