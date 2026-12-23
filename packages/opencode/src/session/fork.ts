@@ -547,7 +547,11 @@ export const execute = (sessions: Ports, input: LegacyInput) =>
               fail(winner.error?.code ?? "FORK_PREPARING", "Fork has already been reserved", winner.id)
             return yield* sessions.get(winner.targetSessionID)
           }
-          yield* sync.run(Session.Event.Created, { sessionID: target.id, info: target })
+          const forkSummary = SessionLineage.summaryByTarget(target.id)
+          yield* sync.run(Session.Event.Created, {
+            sessionID: target.id,
+            info: forkSummary ? { ...target, fork: forkSummary } : target,
+          })
           Database.use((db) =>
             db
               .insert(SessionForkSnapshotTable)
@@ -889,7 +893,11 @@ export const retry = (sessions: Ports, id: ForkID) =>
           { behavior: "immediate", operation: "fork retry" },
         )
         const target = yield* sessions.get(current.targetSessionID)
-        yield* (yield* SyncEvent.Service).run(Session.Event.Created, { sessionID: target.id, info: target })
+        const forkSummary = SessionLineage.summaryByTarget(target.id)
+        yield* (yield* SyncEvent.Service).run(Session.Event.Created, {
+          sessionID: target.id,
+          info: forkSummary ? { ...target, fork: forkSummary } : target,
+        })
         activeForks.add(id)
         return yield* finish(sessions, lineage, next, material.history, frozen.source, material).pipe(
           Effect.ensuring(Effect.sync(() => activeForks.delete(id))),

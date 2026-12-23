@@ -275,6 +275,9 @@ export const Info = Schema.Struct({
       id: Schema.String,
       status: Schema.Literals(["preparing", "ready", "failed"]),
       phase: Schema.String,
+      sourceSessionID: optionalOmitUndefined(SessionID),
+      rootSessionID: optionalOmitUndefined(SessionID),
+      origin: optionalOmitUndefined(Schema.Literals(["fork", "transfer-copy"])),
     }),
   ),
   id: SessionID,
@@ -827,24 +830,30 @@ export const layer: Layer.Layer<
         listByProject({ projectID: ctx.project.id, experimentalWorkspaces: flags.experimentalWorkspaces, ...input }),
       )
       if (infos.length === 0) return []
+      const ids = infos.map((info) => info.id)
       const counts = yield* db((d) =>
         d
           .select({ sessionID: MessageTable.session_id, count: sql<number>`count(*)` })
           .from(MessageTable)
           .where(
             and(
-              inArray(
-                MessageTable.session_id,
-                infos.map((info) => info.id),
-              ),
+              inArray(MessageTable.session_id, ids),
               sql`json_extract(${MessageTable.data}, '$.role') = 'user'`,
             ),
           )
           .groupBy(MessageTable.session_id)
           .all(),
       )
+      const forks = yield* db((d) => SessionLineage.summariesForTargets(d, ids))
       const bySession = new Map(counts.map((row) => [row.sessionID, row.count]))
-      return infos.map((info): ListItem => ({ ...info, userMessageCount: bySession.get(info.id) ?? 0 }))
+      return infos.map((info): ListItem => {
+        const fork = forks.get(info.id)
+        return {
+          ...info,
+          ...(fork ? { fork } : {}),
+          userMessageCount: bySession.get(info.id) ?? 0,
+        }
+      })
     })
 
     const children = Effect.fn("Session.children")(function* (parentID: SessionID) {

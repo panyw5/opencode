@@ -1105,6 +1105,9 @@ export type Session = {
     id: string
     status: "preparing" | "ready" | "failed"
     phase: string
+    sourceSessionID?: string
+    rootSessionID?: string
+    origin?: "fork" | "transfer-copy"
   }
   id: string
   slug: string
@@ -3080,6 +3083,9 @@ export type SessionListItem = {
     id: string
     status: "preparing" | "ready" | "failed"
     phase: string
+    sourceSessionID?: string
+    rootSessionID?: string
+    origin?: "fork" | "transfer-copy"
   }
   id: string
   slug: string

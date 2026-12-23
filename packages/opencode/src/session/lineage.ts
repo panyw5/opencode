@@ -1,4 +1,5 @@
 import { Context, Effect, Layer, Schema } from "effect"
+import { inArray, sql } from "drizzle-orm"
 import { Database, and, eq, or, type TxOrDb } from "@/storage/db"
 import { SyncEvent } from "@/sync"
 import { SessionForkTable, SessionForkSnapshotTable } from "./lineage.sql"
@@ -83,6 +84,86 @@ export function append<Def extends SyncEvent.Definition>(db: TxOrDb, def: Def, d
 
 export const byTarget = (id: SessionID) =>
   Database.use((db) => db.select().from(SessionForkTable).where(eq(SessionForkTable.target_session_id, id)).get()?.data)
+
+export type ForkSummary = {
+  id: ForkID
+  status: Info["status"]
+  phase: string
+  sourceSessionID: SessionID
+  rootSessionID: SessionID
+  origin: Info["origin"]
+}
+
+export function summariesForTargets(db: TxOrDb, ids: readonly SessionID[]): Map<SessionID, ForkSummary> {
+  const result = new Map<SessionID, ForkSummary>()
+  if (ids.length === 0) return result
+
+  type Row = {
+    target: SessionID
+    source: SessionID
+    id: ForkID
+    status: Info["status"]
+    phase: string
+    origin: Info["origin"]
+  }
+
+  const byTargetRow = new Map<SessionID, Row>()
+  const queried = new Set<SessionID>()
+  let frontier: SessionID[] = [...new Set(ids)]
+  let depth = 0
+
+  while (frontier.length > 0 && depth < 32) {
+    depth += 1
+    for (const id of frontier) queried.add(id)
+    const rows = db
+      .select({
+        target: SessionForkTable.target_session_id,
+        source: SessionForkTable.source_session_id,
+        id: SessionForkTable.id,
+        status: SessionForkTable.status,
+        phase: sql<string>`json_extract(${SessionForkTable.data}, '$.phase')`,
+        origin: sql<Info["origin"]>`coalesce(json_extract(${SessionForkTable.data}, '$.origin'), 'fork')`,
+      })
+      .from(SessionForkTable)
+      .where(inArray(SessionForkTable.target_session_id, frontier))
+      .all()
+
+    const nextFrontier: SessionID[] = []
+    for (const item of rows) {
+      byTargetRow.set(item.target, item)
+      if (!queried.has(item.source)) {
+        nextFrontier.push(item.source)
+      }
+    }
+    frontier = [...new Set(nextFrontier)]
+  }
+
+  for (const id of ids) {
+    const direct = byTargetRow.get(id)
+    if (!direct) continue
+    let rootSessionID = direct.source
+    const seen = new Set<SessionID>([id, rootSessionID])
+    while (true) {
+      const parent = byTargetRow.get(rootSessionID)
+      if (!parent || seen.has(parent.source)) break
+      seen.add(parent.source)
+      rootSessionID = parent.source
+    }
+    result.set(id, {
+      id: direct.id,
+      status: direct.status,
+      phase: direct.phase,
+      sourceSessionID: direct.source,
+      rootSessionID,
+      origin: direct.origin,
+    })
+  }
+
+  return result
+}
+
+export const summaryByTarget = (id: SessionID): ForkSummary | undefined =>
+  Database.use((db) => summariesForTargets(db, [id]).get(id))
 export const get = (id: ForkID) =>
   Database.use((db) => db.select().from(SessionForkTable).where(eq(SessionForkTable.id, id)).get()?.data)
 export const byRequest = (scope: string, request: string) =>

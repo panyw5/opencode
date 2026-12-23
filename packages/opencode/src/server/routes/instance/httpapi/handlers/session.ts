@@ -420,8 +420,8 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
 
     const get = Effect.fn("SessionHttpApi.get")(function* (ctx: { params: { sessionID: SessionID } }) {
       const current = yield* requireSession(ctx.params.sessionID)
-      const fork = SessionLineage.byTarget(current.id)
-      return { ...current, ...(fork ? { fork: { id: fork.id, status: fork.status, phase: fork.phase } } : {}) }
+      const fork = SessionLineage.summaryByTarget(current.id)
+      return { ...current, ...(fork ? { fork } : {}) }
     })
 
     const children = Effect.fn("SessionHttpApi.children")(function* (ctx: { params: { sessionID: SessionID } }) {
