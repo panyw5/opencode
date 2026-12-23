@@ -15,6 +15,7 @@ import {
   antigravityAcpDir,
   resolveAntigravityAuthConfig,
 } from "./antigravity-profile"
+import { claudeKeychainServiceName, resolveAgentProfileRuntime } from "./agent-profiles"
 import type { AcpConfig } from "./schema"
 
 const execFileAsync = promisify(execFile)
@@ -602,12 +603,20 @@ async function fetchCodexQuota(
   info: Pick<Config.Info, "external_agents"> | undefined,
   backend: AcpConfig | undefined,
   signal: AbortSignal,
+  profileID?: string,
 ): Promise<AgentQuota> {
   const checkedAt = Date.now()
   const resolved = resolveCliSafe("codex", info, backend?.env)
   if (!resolved) return unavailableQuota("codex", "Codex CLI not found", checkedAt)
 
-  log.debug(`fetch codex quota binary=${resolved.binary}`)
+  const runtime = await resolveAgentProfileRuntime({
+    advisor: "codex",
+    profileID,
+    fallbackHome: resolved.home,
+    baseEnv: resolved.env,
+  })
+
+  log.debug(`fetch codex quota binary=${resolved.binary} profile=${runtime.profile.id} isolated=${runtime.isolated}`)
   return new Promise<AgentQuota>((resolve) => {
     let settled = false
     const finish = (quota: AgentQuota) => {
@@ -623,7 +632,7 @@ async function fetchCodexQuota(
 
     const child = spawn(resolved.binary, ["app-server"], {
       stdio: ["pipe", "pipe", "pipe"],
-      env: resolved.env,
+      env: runtime.env,
       windowsHide: true,
     })
 
@@ -685,8 +694,10 @@ async function fetchCodexQuota(
   })
 }
 
-async function readClaudeOAuthToken(configHome: string): Promise<string | undefined> {
-  // 1. Check ~/.claude/.credentials.json (Linux / Windows / custom configHome)
+async function readClaudeOAuthToken(configHome: string, envToken?: string): Promise<string | undefined> {
+  if (envToken?.trim()) return envToken.trim()
+
+  // 1. Check <configHome>/.credentials.json (Linux / Windows / custom configHome)
   try {
     const raw = await readFile(path.join(configHome, ".credentials.json"), "utf8")
     const parsed = JSON.parse(raw) as { claudeAiOauth?: { accessToken?: string; expiresAt?: number } }
@@ -697,12 +708,13 @@ async function readClaudeOAuthToken(configHome: string): Promise<string | undefi
     // file absent or unreadable
   }
 
-  // 2. macOS Keychain fallback when using default ~/.claude
+  // 2. macOS Keychain fallback (supports both default ~/.claude and hashed CLAUDE_CONFIG_DIR service names)
   if (process.platform === "darwin") {
+    const service = claudeKeychainServiceName(configHome)
     try {
       const { stdout } = await execFileAsync(
         "security",
-        ["find-generic-password", "-s", "Claude Code-credentials", "-w"],
+        ["find-generic-password", "-s", service, "-w"],
         { timeout: 3000, windowsHide: true },
       )
       const parsed = JSON.parse(stdout.trim()) as { claudeAiOauth?: { accessToken?: string; expiresAt?: number } }
@@ -720,13 +732,20 @@ async function fetchClaudeQuota(
   info: Pick<Config.Info, "external_agents"> | undefined,
   backend: AcpConfig | undefined,
   signal: AbortSignal,
+  profileID?: string,
 ): Promise<AgentQuota> {
   const checkedAt = Date.now()
   const resolved = resolveCliSafe("claude", info, backend?.env)
+  const runtime = await resolveAgentProfileRuntime({
+    advisor: "claude",
+    profileID,
+    fallbackHome: resolved?.home,
+    baseEnv: resolved?.env,
+  })
 
   // Primary: Claude Code's native stream-json control protocol (`get_usage`).
   if (resolved) {
-    log.debug(`fetch claude quota via cli binary=${resolved.binary}`)
+    log.debug(`fetch claude quota via cli binary=${resolved.binary} profile=${runtime.profile.id} isolated=${runtime.isolated}`)
     const cliOutcome = await new Promise<{ ok: boolean; quota?: AgentQuota; explicitUnavailable?: boolean }>((resolve) => {
       let settled = false
       const finish = (value: { ok: boolean; quota?: AgentQuota; explicitUnavailable?: boolean }) => {
@@ -745,7 +764,7 @@ async function fetchClaudeQuota(
         ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"],
         {
           stdio: ["pipe", "pipe", "pipe"],
-          env: resolved.env,
+          env: runtime.env,
           windowsHide: true,
         },
       )
@@ -803,8 +822,8 @@ async function fetchClaudeQuota(
   }
 
   // Fallback: direct Anthropic OAuth usage endpoint if OAuth credentials are available.
-  const configHome = resolved?.home ?? path.join(homedir(), ".claude")
-  const token = await readClaudeOAuthToken(configHome)
+  const configHome = runtime.home
+  const token = await readClaudeOAuthToken(configHome, runtime.env.CLAUDE_CODE_OAUTH_TOKEN)
   if (!token) {
     return unavailableQuota("claude", "Claude rate limits unavailable (no active OAuth session)", Date.now())
   }
@@ -1040,10 +1059,10 @@ export async function probeAgentQuota(input: {
   let result: AgentQuota
   switch (input.advisor) {
     case "codex":
-      result = await fetchCodexQuota(input.config, backend, input.signal)
+      result = await fetchCodexQuota(input.config, backend, input.signal, input.profileID)
       break
     case "claude":
-      result = await fetchClaudeQuota(input.config, backend, input.signal)
+      result = await fetchClaudeQuota(input.config, backend, input.signal, input.profileID)
       break
     case "kiro":
       result = await fetchKiroQuota(input.config, backend, input.signal)

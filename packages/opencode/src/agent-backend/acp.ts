@@ -107,6 +107,7 @@ export function acpBackend(
           const client = new AcpAgentClient({
             config: acpConfig,
             cwd,
+            advisor,
             model: input.model?.trim() || undefined,
             mcpServers: (capabilities) =>
               acpMcpServers({

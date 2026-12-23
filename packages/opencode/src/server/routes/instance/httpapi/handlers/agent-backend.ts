@@ -13,6 +13,15 @@ import {
   startAntigravitySignIn,
   updateAntigravityProfileAndStatus,
 } from "@/agent-backend/antigravity-auth"
+import {
+  cancelAgentProfileSignIn,
+  createAgentProfileAndStatus,
+  deleteAgentProfileAndStatus,
+  getAgentProfilesStatus,
+  logoutAgentProfile,
+  startAgentProfileSignIn,
+  updateAgentProfileAndStatus,
+} from "@/agent-backend/agent-profile-auth"
 import { AgentInstallError, managedAgents } from "@/agent-backend/install"
 import { probeAdapter, probeAgentSessionPreview, probeAgentSessions, probeChannelOptions } from "@/agent-backend/probe"
 import { probeAgentQuota } from "@/agent-backend/quota"
@@ -34,10 +43,17 @@ const AGENT_QUOTA_UNAVAILABLE_TTL_MS = 30 * 1000
 const agentQuotaCache = new Map<string, { at: number; value: AgentQuota }>()
 const agentQuotaInFlight = new Map<string, Promise<AgentQuota>>()
 
-function clearAntigravityQuotaCache() {
+function clearAdvisorCaches(advisor: string) {
   for (const key of agentQuotaCache.keys()) {
-    if (key === "antigravity" || key.startsWith("antigravity\n")) agentQuotaCache.delete(key)
+    if (key === advisor || key.startsWith(`${advisor}\n`)) agentQuotaCache.delete(key)
   }
+  for (const key of channelOptionsCache.keys()) {
+    if (key.endsWith(`\n${advisor}`)) channelOptionsCache.delete(key)
+  }
+}
+
+function clearAntigravityQuotaCache() {
+  clearAdvisorCaches("antigravity")
 }
 
 const mapped = (error: unknown) =>
@@ -279,6 +295,76 @@ export const agentBackendHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent
             if (key.endsWith("\nantigravity")) channelOptionsCache.delete(key)
           }
           return yield* run(() => logoutAntigravity({ profileID: ctx.payload.profileID, command, cwd }))
+        }),
+      )
+      .handle("agentProfilesStatus", (ctx) =>
+        Effect.gen(function* () {
+          const info = yield* config.get()
+          return yield* run(() => getAgentProfilesStatus(ctx.payload.advisor, info))
+        }),
+      )
+      .handle("agentProfileCreate", (ctx) =>
+        Effect.gen(function* () {
+          const info = yield* config.get()
+          clearAdvisorCaches(ctx.payload.advisor)
+          return yield* run(() => createAgentProfileAndStatus(ctx.payload, info))
+        }),
+      )
+      .handle("agentProfileUpdate", (ctx) =>
+        Effect.gen(function* () {
+          const info = yield* config.get()
+          clearAdvisorCaches(ctx.payload.advisor)
+          return yield* run(() => updateAgentProfileAndStatus(ctx.payload, info))
+        }),
+      )
+      .handle("agentProfileDelete", (ctx) =>
+        Effect.gen(function* () {
+          const info = yield* config.get()
+          clearAdvisorCaches(ctx.payload.advisor)
+          return yield* run(() => deleteAgentProfileAndStatus(ctx.payload.advisor, ctx.payload.profileID, info))
+        }),
+      )
+      .handle("agentProfileAuthStart", (ctx) =>
+        Effect.gen(function* () {
+          const cwd = yield* InstanceState.directory
+          const info = yield* config.get()
+          clearAdvisorCaches(ctx.payload.advisor)
+          return yield* run(() =>
+            startAgentProfileSignIn({
+              advisor: ctx.payload.advisor,
+              profileID: ctx.payload.profileID,
+              cwd,
+              info,
+              verifyOnly: ctx.payload.verifyOnly,
+            }),
+          )
+        }),
+      )
+      .handle("agentProfileAuthCancel", (ctx) =>
+        Effect.gen(function* () {
+          const info = yield* config.get()
+          return yield* run(() =>
+            cancelAgentProfileSignIn({
+              advisor: ctx.payload.advisor,
+              flowID: ctx.payload.flowID,
+              info,
+            }),
+          )
+        }),
+      )
+      .handle("agentProfileAuthLogout", (ctx) =>
+        Effect.gen(function* () {
+          const cwd = yield* InstanceState.directory
+          const info = yield* config.get()
+          clearAdvisorCaches(ctx.payload.advisor)
+          return yield* run(() =>
+            logoutAgentProfile({
+              advisor: ctx.payload.advisor,
+              profileID: ctx.payload.profileID,
+              cwd,
+              info,
+            }),
+          )
         }),
       )
   }),

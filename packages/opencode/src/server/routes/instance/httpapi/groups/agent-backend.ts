@@ -5,6 +5,12 @@ import {
   AntigravityProfileCreateSchema,
   AntigravityProfileUpdateSchema,
 } from "@/agent-backend/antigravity-auth"
+import {
+  AgentProfileCreateSchema,
+  AgentProfilesStatusSchema,
+  AgentProfileUpdateSchema,
+  ManagedProfileAdvisorSchema,
+} from "@/agent-backend/agent-profile-auth"
 import { InstallStatus, PrepareInput, PreparedInstall, ProbeInput, ProbeResult } from "@/agent-backend/install-schema"
 import { BackendConfig } from "@/agent-backend/schema"
 import { TOOL_GROUPS } from "@/agent-backend/tool-exposure"
@@ -277,6 +283,96 @@ export const AgentBackendApi = HttpApi.make("agent-backend").add(
         OpenApi.annotations({
           identifier: "agentBackend.antigravityAuthLogout",
           summary: "Sign out of an Antigravity profile and clear its saved credentials",
+        }),
+      ),
+      HttpApiEndpoint.post("agentProfilesStatus", "/agent-backend/profiles/status", {
+        query: WorkspaceRoutingQuery,
+        payload: Schema.Struct({ advisor: ManagedProfileAdvisorSchema }),
+        success: AgentProfilesStatusSchema,
+        error: errors,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "agentBackend.agentProfilesStatus",
+          summary: "List multi-account profiles and sign-in status for a managed external agent",
+        }),
+      ),
+      HttpApiEndpoint.post("agentProfileCreate", "/agent-backend/profiles/create", {
+        query: WorkspaceRoutingQuery,
+        payload: AgentProfileCreateSchema,
+        success: AgentProfilesStatusSchema,
+        error: errors,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "agentBackend.agentProfileCreate",
+          summary: "Create an isolated account profile for Codex or Claude",
+        }),
+      ),
+      HttpApiEndpoint.put("agentProfileUpdate", "/agent-backend/profiles/update", {
+        query: WorkspaceRoutingQuery,
+        payload: AgentProfileUpdateSchema,
+        success: AgentProfilesStatusSchema,
+        error: errors,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "agentBackend.agentProfileUpdate",
+          summary: "Update a Codex or Claude account profile",
+        }),
+      ),
+      HttpApiEndpoint.post("agentProfileDelete", "/agent-backend/profiles/delete", {
+        query: WorkspaceRoutingQuery,
+        payload: Schema.Struct({
+          advisor: ManagedProfileAdvisorSchema,
+          profileID: Schema.String,
+        }),
+        success: AgentProfilesStatusSchema,
+        error: errors,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "agentBackend.agentProfileDelete",
+          summary: "Delete a Codex or Claude account profile and its isolated data",
+        }),
+      ),
+      HttpApiEndpoint.post("agentProfileAuthStart", "/agent-backend/profiles/auth/start", {
+        query: WorkspaceRoutingQuery,
+        payload: Schema.Struct({
+          advisor: ManagedProfileAdvisorSchema,
+          profileID: Schema.optional(Schema.String),
+          verifyOnly: Schema.optional(Schema.Boolean),
+        }),
+        success: AgentProfilesStatusSchema,
+        error: errors,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "agentBackend.agentProfileAuthStart",
+          summary: "Start interactive login or credential verification for a Codex or Claude profile",
+        }),
+      ),
+      HttpApiEndpoint.post("agentProfileAuthCancel", "/agent-backend/profiles/auth/cancel", {
+        query: WorkspaceRoutingQuery,
+        payload: Schema.Struct({
+          advisor: ManagedProfileAdvisorSchema,
+          flowID: Schema.optional(Schema.String),
+        }),
+        success: AgentProfilesStatusSchema,
+        error: errors,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "agentBackend.agentProfileAuthCancel",
+          summary: "Cancel an active Codex or Claude profile sign-in flow",
+        }),
+      ),
+      HttpApiEndpoint.post("agentProfileAuthLogout", "/agent-backend/profiles/auth/logout", {
+        query: WorkspaceRoutingQuery,
+        payload: Schema.Struct({
+          advisor: ManagedProfileAdvisorSchema,
+          profileID: Schema.optional(Schema.String),
+        }),
+        success: AgentProfilesStatusSchema,
+        error: errors,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "agentBackend.agentProfileAuthLogout",
+          summary: "Sign out of a Codex or Claude profile and clear its saved credentials",
         }),
       ),
     )

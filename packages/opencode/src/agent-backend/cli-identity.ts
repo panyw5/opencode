@@ -12,6 +12,7 @@ import { NotFoundError, type Storage } from "@/storage/storage"
 import { resolveAdvisorConfig, resolveExternalCli } from "@/tool/external-cli"
 import { which } from "@/util/which"
 import { cliAdvisors, validID, type CliAdvisor } from "./cli-protocol"
+import { isManagedProfileAdvisor, resolveAgentProfileRuntimeSync } from "./agent-profiles"
 import { verifyDroid } from "./cli-droid"
 import { ensureKiroAgent, kiroHome, verifyKiro } from "./cli-kiro"
 
@@ -54,7 +55,7 @@ export const checkCliGrant = (session: Session.Info, storage: Storage.Interface)
   if (saved !== grant(session)) throw new Error("Confirm the CLI permission mode on this machine before continuing")
 })
 
-function resolve(advisor: CliAdvisor, info: Config.Info) {
+function resolve(advisor: CliAdvisor, info: Config.Info, profileID?: string) {
   const config = resolveAdvisorConfig(advisor, info)
   if (config?.enabled === false) throw new Error(`${advisor} integration is disabled`)
   if (advisor !== "pi") {
@@ -64,6 +65,14 @@ function resolve(advisor: CliAdvisor, info: Config.Info) {
     if (advisor === "kiro") {
       const home = kiroHome()
       return { ...local, home, env: { KIRO_HOME: home } }
+    }
+    if (isManagedProfileAdvisor(advisor)) {
+      const runtime = resolveAgentProfileRuntimeSync({
+        advisor,
+        profileID,
+        fallbackHome: local.home,
+      })
+      return { ...local, home: runtime.home, env: runtime.env }
     }
     return local
   }
@@ -109,7 +118,7 @@ export function cliBinding(session: Session.Info, info: Config.Info, storage: St
   if (channel?.kind !== "cli" || !isCliAdvisor(channel.advisor)) throw new Error("Invalid CLI channel")
   validateChannel(channel)
   const advisor = channel.advisor
-  const local = resolve(advisor, info)
+  const local = resolve(advisor, info, channel.profileID)
   const id = channel.cliSessionID
   const signature = (native: string) => createHash("sha256").update(JSON.stringify([
     session.id, session.projectID, session.directory, session.workspaceID, advisor, local.binary, local.home, native,

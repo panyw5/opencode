@@ -25,6 +25,7 @@ import {
 import * as Log from "@opencode-ai/core/util/log"
 import { relinkAntigravitySession } from "./antigravity-stores"
 import { applyAntigravityProfileToAcpConfig } from "./antigravity-profile"
+import { applyManagedProfileToAcpConfig, detectManagedAcpAdvisor } from "./agent-profiles"
 import { AcpPermission } from "./acp-permission"
 import { modelOptions } from "./options"
 import type { AcpConfig } from "./schema"
@@ -161,6 +162,7 @@ export class AcpAgentClient {
     private readonly options: {
       config: AcpConfig
       cwd: string
+      advisor?: string
       profileID?: string
       model?: string
       mcpServers?: Array<McpServer> | ((capabilities: AgentCapabilities | null | undefined) => Array<McpServer>)
@@ -298,9 +300,15 @@ export class AcpAgentClient {
   ) {
     if (signal.aborted) throw new Error("ACP startup aborted")
     if (this.child) throw new Error("ACP client already started")
-    const resolved = await applyAntigravityProfileToAcpConfig(this.options.config, {
-      profileID: this.options.profileID,
-    })
+    const managedAdvisor = detectManagedAcpAdvisor(this.options.config, this.options.advisor)
+    const resolved = managedAdvisor
+      ? await applyManagedProfileToAcpConfig(this.options.config, {
+          advisor: managedAdvisor,
+          profileID: this.options.profileID,
+        })
+      : await applyAntigravityProfileToAcpConfig(this.options.config, {
+          profileID: this.options.profileID,
+        })
     const [command, ...args] = resolved.config.command
     log.info(
       `spawn command=${command} argc=${args.length} cwd=${this.options.cwd} isolated=${resolved.isolated} profile=${resolved.profileID ?? "none"}`,

@@ -34,7 +34,10 @@ export async function runCli(input: {
   const exited = new AbortController()
   // Keep prompts and reference history out of the process list and argv limits.
   const args = cliCommand({ ...input, stdin: true }).slice(1)
-  const env = { ...process.env, ...input.env }
+  const env: NodeJS.ProcessEnv = { ...process.env, ...input.env }
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) delete env[key]
+  }
   delete env.OPENCODE_SERVER_PASSWORD
   delete env.OPENCODE_CONFIG_CONTENT
   delete env.OPENCODE_EXTERNAL_AGENTS
