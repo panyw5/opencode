@@ -2,14 +2,14 @@ import type { ProviderAuthAuthorization, ProviderAuthMethod } from "@opencode-ai
 import { Button } from "@opencode-ai/ui/button"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { Dialog } from "@opencode-ai/ui/dialog"
-import { Icon } from "@opencode-ai/ui/icon"
+import { Icon, type IconProps } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { List, type ListRef } from "@opencode-ai/ui/list"
 import { ProviderIcon } from "@opencode-ai/ui/provider-icon"
 import { Spinner } from "@opencode-ai/ui/spinner"
 import { TextField } from "@opencode-ai/ui/text-field"
 import { showToast } from "@opencode-ai/ui/toast"
-import { createEffect, createMemo, createResource, Match, onCleanup, onMount, Switch } from "solid-js"
+import { createEffect, createMemo, createResource, Match, onCleanup, onMount, Show, Switch } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import { Link } from "@/components/link"
 import { useGlobalSDK } from "@/context/global-sdk"
@@ -137,6 +137,12 @@ export function DialogConnectProvider(props: { provider: string }) {
     if (!value) return ""
     if (value.type === "api") return language.t("provider.connect.method.apiKey")
     return value.label ?? ""
+  }
+
+  const methodIcon = (value?: { type?: string; label?: string }): IconProps["name"] => {
+    if (!value || value.type === "api") return "shield"
+    if (value.label?.toLowerCase().includes("headless")) return "terminal"
+    return "globe"
   }
 
   function formatError(value: unknown, fallback: string): string {
@@ -281,10 +287,11 @@ export function DialogConnectProvider(props: { provider: string }) {
     })
 
     return (
-      <form onSubmit={handleSubmit} class="flex flex-col items-start gap-4">
+      <form onSubmit={handleSubmit} class="flex flex-col gap-4">
         <Switch>
           <Match when={item()?.prompt.type === "text"}>
             <TextField
+              autofocus
               type="text"
               label={text()?.message ?? ""}
               placeholder={text()?.placeholder}
@@ -295,15 +302,22 @@ export function DialogConnectProvider(props: { provider: string }) {
                 setFormStore("value", prompt.key, value)
               }}
             />
-            <Button class="w-auto" type="submit" size="large" variant="primary" disabled={!valid()}>
-              {language.t("common.continue")}
-            </Button>
+            <div class="flex items-center justify-end gap-2 pt-1">
+              <Button type="button" size="normal" variant="ghost" onClick={() => dialog.close()}>
+                {language.t("common.cancel")}
+              </Button>
+              <Button type="submit" size="normal" variant="primary" disabled={!valid()}>
+                {language.t("common.continue")}
+              </Button>
+            </div>
           </Match>
           <Match when={item()?.prompt.type === "select"}>
-            <div class="w-full flex flex-col gap-1.5">
-              <div class="text-14-regular text-text-base">{select()?.message}</div>
-              <div>
+            <div class="w-full flex flex-col gap-2.5">
+              <div class="text-12-regular text-text-weak">{select()?.message}</div>
+              <div class="rounded-lg border border-border-weak-base/80 bg-surface-base/35 p-1">
                 <List
+                  style={{ padding: 0 }}
+                  activeIcon="chevron-right"
                   items={select()?.options ?? []}
                   key={(x) => x.value}
                   current={select()?.options.find((x) => x.value === formStore.value[select()!.key])}
@@ -320,12 +334,11 @@ export function DialogConnectProvider(props: { provider: string }) {
                   }}
                 >
                   {(option) => (
-                    <div class="w-full flex items-center gap-x-2">
-                      <div class="w-4 h-2 rounded-[1px] bg-input-base shadow-xs-border-base flex items-center justify-center">
-                        <div class="w-2.5 h-0.5 ml-0 bg-icon-strong-base hidden" data-slot="list-item-extra-icon" />
-                      </div>
-                      <span>{option.label}</span>
-                      <span class="text-14-regular text-text-weak">{option.hint}</span>
+                    <div class="w-full flex items-center justify-between gap-3 py-1.5 px-1 min-w-0">
+                      <span class="text-14-medium text-text-strong truncate">{option.label}</span>
+                      <Show when={option.hint}>
+                        <span class="text-12-regular text-text-weak truncate">{option.hint}</span>
+                      </Show>
                     </div>
                   )}
                 </List>
@@ -425,15 +438,17 @@ export function DialogConnectProvider(props: { provider: string }) {
 
   function MethodSelection() {
     return (
-      <>
-        <div class="text-14-regular text-text-base">
+      <div class="flex flex-col gap-3">
+        <div class="text-12-regular text-text-weak">
           {language.t("provider.connect.selectMethod", { provider: provider().name })}
         </div>
-        <div>
+        <div class="rounded-lg border border-border-weak-base/80 bg-surface-base/35 p-1">
           <List
             ref={(ref) => {
               listRef = ref
             }}
+            style={{ padding: 0 }}
+            activeIcon="chevron-right"
             items={methods}
             key={(m) => m?.label}
             onSelect={async (selected, index) => {
@@ -442,16 +457,16 @@ export function DialogConnectProvider(props: { provider: string }) {
             }}
           >
             {(i) => (
-              <div class="w-full flex items-center gap-x-2">
-                <div class="w-4 h-2 rounded-[1px] bg-input-base shadow-xs-border-base flex items-center justify-center">
-                  <div class="w-2.5 h-0.5 ml-0 bg-icon-strong-base hidden" data-slot="list-item-extra-icon" />
+              <div class="w-full flex items-center gap-3 py-1.5 px-1 min-w-0">
+                <div class="size-7 rounded-md bg-surface-raised-base/60 border border-border-weak-base/60 flex items-center justify-center shrink-0">
+                  <Icon name={methodIcon(i)} size="small" class="text-icon-base" />
                 </div>
-                <span>{methodLabel(i)}</span>
+                <span class="text-14-medium text-text-strong truncate">{methodLabel(i)}</span>
               </div>
             )}
           </List>
         </div>
-      </>
+      </div>
     )
   }
 
@@ -501,13 +516,13 @@ export function DialogConnectProvider(props: { provider: string }) {
     }
 
     return (
-      <div class="flex flex-col gap-6">
+      <div class="flex flex-col gap-4">
         <Switch>
           <Match when={provider().id === "opencode"}>
-            <div class="flex flex-col gap-4">
-              <div class="text-14-regular text-text-base">{language.t("provider.connect.opencodeZen.line1")}</div>
-              <div class="text-14-regular text-text-base">{language.t("provider.connect.opencodeZen.line2")}</div>
-              <div class="text-14-regular text-text-base">
+            <div class="flex flex-col gap-1.5 text-12-regular text-text-weak leading-relaxed">
+              <div>{language.t("provider.connect.opencodeZen.line1")}</div>
+              <div>{language.t("provider.connect.opencodeZen.line2")}</div>
+              <div>
                 {language.t("provider.connect.opencodeZen.visit.prefix")}
                 <Link href="https://opencode.ai/zen" tabIndex={-1}>
                   {language.t("provider.connect.opencodeZen.visit.link")}
@@ -517,12 +532,12 @@ export function DialogConnectProvider(props: { provider: string }) {
             </div>
           </Match>
           <Match when={true}>
-            <div class="text-14-regular text-text-base">
+            <div class="text-12-regular text-text-weak leading-relaxed">
               {language.t("provider.connect.apiKey.description", { provider: provider().name })}
             </div>
           </Match>
         </Switch>
-        <form onSubmit={handleSubmit} class="flex flex-col items-start gap-4">
+        <form onSubmit={handleSubmit} class="flex flex-col gap-4">
           <TextField
             autofocus
             type="text"
@@ -535,9 +550,20 @@ export function DialogConnectProvider(props: { provider: string }) {
             error={formStore.error}
             disabled={formStore.submitting}
           />
-          <Button class="w-auto" type="submit" size="large" variant="primary" disabled={formStore.submitting}>
-            {formStore.submitting ? language.t("provider.connect.status.inProgress") : language.t("common.continue")}
-          </Button>
+          <div class="flex items-center justify-end gap-2 pt-1">
+            <Button
+              type="button"
+              size="normal"
+              variant="ghost"
+              onClick={() => dialog.close()}
+              disabled={formStore.submitting}
+            >
+              {language.t("common.cancel")}
+            </Button>
+            <Button type="submit" size="normal" variant="primary" disabled={formStore.submitting}>
+              {formStore.submitting ? language.t("provider.connect.status.inProgress") : language.t("common.continue")}
+            </Button>
+          </div>
         </form>
       </div>
     )
@@ -578,13 +604,13 @@ export function DialogConnectProvider(props: { provider: string }) {
     }
 
     return (
-      <div class="flex flex-col gap-6">
-        <div class="text-14-regular text-text-base">
+      <div class="flex flex-col gap-4">
+        <div class="text-12-regular text-text-weak leading-relaxed">
           {language.t("provider.connect.oauth.code.visit.prefix")}
           <Link href={store.authorization!.url}>{language.t("provider.connect.oauth.code.visit.link")}</Link>
           {language.t("provider.connect.oauth.code.visit.suffix", { provider: provider().name })}
         </div>
-        <form onSubmit={handleSubmit} class="flex flex-col items-start gap-4">
+        <form onSubmit={handleSubmit} class="flex flex-col gap-4">
           <TextField
             autofocus
             type="text"
@@ -596,9 +622,14 @@ export function DialogConnectProvider(props: { provider: string }) {
             validationState={formStore.error ? "invalid" : undefined}
             error={formStore.error}
           />
-          <Button class="w-auto" type="submit" size="large" variant="primary">
-            {language.t("common.continue")}
-          </Button>
+          <div class="flex items-center justify-end gap-2 pt-1">
+            <Button type="button" size="normal" variant="ghost" onClick={() => dialog.close()}>
+              {language.t("common.cancel")}
+            </Button>
+            <Button type="submit" size="normal" variant="primary">
+              {language.t("common.continue")}
+            </Button>
+          </div>
         </form>
       </div>
     )
@@ -636,8 +667,8 @@ export function DialogConnectProvider(props: { provider: string }) {
     })
 
     return (
-      <div class="flex flex-col gap-6">
-        <div class="text-14-regular text-text-base">
+      <div class="flex flex-col gap-4">
+        <div class="text-12-regular text-text-weak leading-relaxed">
           {language.t("provider.connect.oauth.auto.visit.prefix")}
           <Link href={store.authorization!.url}>{language.t("provider.connect.oauth.auto.visit.link")}</Link>
           {language.t("provider.connect.oauth.auto.visit.suffix", { provider: provider().name })}
@@ -649,8 +680,8 @@ export function DialogConnectProvider(props: { provider: string }) {
           readOnly
           copyable
         />
-        <div class="text-14-regular text-text-base flex items-center gap-4">
-          <Spinner />
+        <div class="flex items-center gap-2.5 rounded-lg border border-border-weak-base/70 bg-surface-base/40 px-3 py-2.5 text-12-regular text-text-weak">
+          <Spinner class="size-4 shrink-0" />
           <span>{language.t("provider.connect.status.waiting")}</span>
         </div>
       </div>
@@ -659,76 +690,77 @@ export function DialogConnectProvider(props: { provider: string }) {
 
   return (
     <Dialog
+      fit
+      transition
+      containerStyle={{ width: "min(calc(100vw - 32px), 460px)" }}
       title={
-        <IconButton
-          tabIndex={-1}
-          icon="arrow-left"
-          variant="ghost"
-          onClick={goBack}
-          aria-label={language.t("common.goBack")}
-        />
-      }
-    >
-      <div class="flex flex-col gap-6 px-2.5 pb-3">
-        <div class="px-2.5 flex gap-4 items-center">
-          <ProviderIcon id={props.provider} class="size-5 shrink-0 icon-strong-base" />
-          <div class="text-16-medium text-text-strong">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <IconButton
+            tabIndex={-1}
+            icon="arrow-left"
+            variant="ghost"
+            onClick={goBack}
+            aria-label={language.t("common.goBack")}
+            class="-ml-1.5 shrink-0"
+          />
+          <ProviderIcon id={props.provider} class="size-4.5 shrink-0 icon-strong-base" />
+          <span class="truncate">
             <Switch>
               <Match when={props.provider === "anthropic" && method()?.label?.toLowerCase().includes("max")}>
                 {language.t("provider.connect.title.anthropicProMax")}
               </Match>
               <Match when={true}>{language.t("provider.connect.title", { provider: provider().name })}</Match>
             </Switch>
-          </div>
+          </span>
         </div>
-        <div class="px-2.5 pb-10 flex flex-col gap-6">
-          <div onKeyDown={handleKey} tabIndex={0} autofocus={store.methodIndex === undefined ? true : undefined}>
-            <Switch>
-              <Match when={loading()}>
-                <div class="text-14-regular text-text-base">
-                  <div class="flex items-center gap-x-2">
-                    <Spinner />
-                    <span>{language.t("provider.connect.status.inProgress")}</span>
-                  </div>
-                </div>
-              </Match>
-              <Match when={store.methodIndex === undefined}>
-                <MethodSelection />
-              </Match>
-              <Match when={store.state === "pending"}>
-                <div class="text-14-regular text-text-base">
-                  <div class="flex items-center gap-x-2">
-                    <Spinner />
-                    <span>{language.t("provider.connect.status.inProgress")}</span>
-                  </div>
-                </div>
-              </Match>
-              <Match when={store.state === "prompt"}>
-                <AuthPromptsView />
-              </Match>
-              <Match when={store.state === "error"}>
-                <div class="text-14-regular text-text-base">
-                  <div class="flex items-center gap-x-2">
-                    <Icon name="circle-ban-sign" class="text-icon-critical-base" />
-                    <span>{language.t("provider.connect.status.failed", { error: store.error ?? "" })}</span>
-                  </div>
-                </div>
-              </Match>
-              <Match when={method()?.type === "api"}>
-                <ApiAuthView />
-              </Match>
-              <Match when={method()?.type === "oauth"}>
-                <Switch>
-                  <Match when={store.authorization?.method === "code"}>
-                    <OAuthCodeView />
-                  </Match>
-                  <Match when={store.authorization?.method === "auto"}>
-                    <OAuthAutoView />
-                  </Match>
-                </Switch>
-              </Match>
-            </Switch>
-          </div>
+      }
+    >
+      <div class="px-[18px] pb-5 pt-0.5">
+        <div
+          class="outline-none"
+          onKeyDown={handleKey}
+          tabIndex={0}
+          autofocus={store.methodIndex === undefined ? true : undefined}
+        >
+          <Switch>
+            <Match when={loading()}>
+              <div class="flex items-center justify-center gap-2.5 py-6 text-12-regular text-text-weak">
+                <Spinner class="size-4 shrink-0" />
+                <span>{language.t("provider.connect.status.inProgress")}</span>
+              </div>
+            </Match>
+            <Match when={store.methodIndex === undefined}>
+              <MethodSelection />
+            </Match>
+            <Match when={store.state === "pending"}>
+              <div class="flex items-center justify-center gap-2.5 py-6 text-12-regular text-text-weak">
+                <Spinner class="size-4 shrink-0" />
+                <span>{language.t("provider.connect.status.inProgress")}</span>
+              </div>
+            </Match>
+            <Match when={store.state === "prompt"}>
+              <AuthPromptsView />
+            </Match>
+            <Match when={store.state === "error"}>
+              <div class="flex items-start gap-2.5 rounded-lg border border-border-critical-base/40 bg-surface-critical-base/10 px-3.5 py-3 text-12-regular text-text-critical-base">
+                <Icon name="circle-ban-sign" size="small" class="text-icon-critical-base shrink-0 mt-0.5" />
+                <span class="break-words">{language.t("provider.connect.status.failed", { error: store.error ?? "" })}</span>
+              </div>
+            </Match>
+            <Match when={method()?.type === "api"}>
+              <ApiAuthView />
+            </Match>
+            <Match when={method()?.type === "oauth"}>
+              <Switch>
+                <Match when={store.authorization?.method === "code"}>
+                  <OAuthCodeView />
+                </Match>
+                <Match when={store.authorization?.method === "auto"}>
+                  <OAuthAutoView />
+                </Match>
+              </Switch>
+            </Match>
+          </Switch>
         </div>
       </div>
     </Dialog>
