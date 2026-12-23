@@ -2,7 +2,8 @@ import { batch, createEffect, createMemo, createSignal, onCleanup } from "solid-
 import { createStore, reconcile, unwrap } from "solid-js/store"
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import { working } from "@opencode-ai/ui/session-activity"
-import type { ProviderListResponse, Session } from "@opencode-ai/sdk/v2/client"
+import type { PermissionRequest, ProviderListResponse, QuestionRequest, Session } from "@opencode-ai/sdk/v2/client"
+import { sessionPermissionRequests, sessionQuestionRequests } from "@/pages/session/composer/session-request-tree"
 import { buildRequestParts } from "@/components/prompt-input/build-request-parts"
 import { promptText } from "@/components/prompt-input/prompt-text"
 import { quickPromptText } from "@/components/quick-assistant/editor-model"
@@ -402,19 +403,42 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
       }
     })
 
+    const directoryFor = (item: QuickQAItem | undefined): string =>
+      item?.qaDirectory || qaRoot() || item?.anchor.directory || ""
+
+    const storeFor = (item: QuickQAItem | undefined): State | undefined => {
+      const dir = directoryFor(item)
+      if (!dir) return undefined
+      return globalSync.child(dir)[0]
+    }
+
     const isBusy = (item: QuickQAItem | undefined): boolean => {
       if (!item) return false
       if (runtime.sending[item.id]) return true
       const sid = item.qaSessionID
-      const store = qaData()
+      const store = storeFor(item)
       if (!sid || !store) return false
       const msgs = store.message[sid] ?? []
       return working(store.session_status[sid], msgs)
     }
 
+    const permissions = (item: QuickQAItem | undefined): PermissionRequest[] => {
+      const sid = item?.qaSessionID
+      const store = storeFor(item)
+      if (!sid || !store) return []
+      return sessionPermissionRequests(store.session, store.permission, sid)
+    }
+
+    const questions = (item: QuickQAItem | undefined): QuestionRequest[] => {
+      const sid = item?.qaSessionID
+      const store = storeFor(item)
+      if (!sid || !store) return []
+      return sessionQuestionRequests(store.session, store.question, sid)
+    }
+
     const streamingText = (item: QuickQAItem | undefined): string => {
       if (!item?.qaSessionID) return ""
-      const store = qaData()
+      const store = storeFor(item)
       if (!store) return ""
       const msgs = store.message[item.qaSessionID] ?? []
       const latest = [...msgs].reverse().find((m) => m.role === "assistant")
@@ -649,6 +673,10 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
       remove,
       isBusy,
       streamingText,
+      qaDirectory: directoryFor,
+      qaStore: storeFor,
+      permissions,
+      questions,
       error: (itemID: string | undefined) => (itemID ? runtime.error[itemID] : undefined),
       requestOpen,
       consumeOpen,

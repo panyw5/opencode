@@ -5,6 +5,7 @@ import { Button } from "@opencode-ai/ui/button"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Markdown } from "@opencode-ai/ui/markdown"
+import { formatUserMessageMarkdown } from "@opencode-ai/ui/user-message-markdown"
 import { Select } from "@opencode-ai/ui/select"
 import { TextShimmer } from "@opencode-ai/ui/text-shimmer"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
@@ -14,7 +15,11 @@ import { ModelSelectorPopover, parseModelRef, useBoundModelState } from "@/compo
 import { clonePromptParts } from "@/components/prompt-input/history"
 import { QuickAssistantEditor } from "@/components/quick-assistant/editor"
 import { emptyQuickPrompt, quickPromptCanSend, quickPromptText } from "@/components/quick-assistant/editor-model"
+import { loadQuickRequestSessions } from "@/components/quick-assistant/helpers"
+import { QuickAssistantRequests } from "@/components/quick-assistant/requests"
+import { useGlobalSync } from "@/context/global-sync"
 import { useLanguage } from "@/context/language"
+import { usePermission } from "@/context/permission"
 import type { Prompt } from "@/context/prompt"
 import { useQuickQA } from "@/context/quick-qa"
 import { useSync } from "@/context/sync"
@@ -110,6 +115,8 @@ export function SessionQuickQA(props: {
 }) {
   const language = useLanguage()
   const quickQA = useQuickQA()
+  const globalSync = useGlobalSync()
+  const permissionManager = usePermission()
   const sync = useSync()
   const theme = useTheme()
   const claudeTheme = createMemo(() => theme.themeId() === "claude")
@@ -215,14 +222,60 @@ export function SessionQuickQA(props: {
   const activeAnchor = createMemo(() => activeItem()?.anchor ?? popover.draftAnchor)
   const activeBusy = createMemo(() => quickQA.isBusy(activeItem()))
   const activeError = createMemo(() => quickQA.error(popover.itemID))
+  const activeQADirectory = createMemo(() => quickQA.qaDirectory(activeItem()))
+  const activePermissions = createMemo(() => quickQA.permissions(activeItem()))
+  const activeVisiblePermissions = createMemo(() => {
+    const dir = activeQADirectory()
+    if (!dir) return []
+    return activePermissions().filter((item) => !permissionManager.autoResponds(item, dir))
+  })
+  const activeQuestions = createMemo(() => quickQA.questions(activeItem()))
+  const activeWaiting = createMemo(() => activeVisiblePermissions().length > 0 || activeQuestions().length > 0)
   const canSend = createMemo(() =>
     quickPromptCanSend({
       prompt: popover.prompt,
-      busy: activeBusy(),
+      busy: activeBusy() || activeWaiting(),
       loading: false,
       ready: true,
     }),
   )
+
+  createEffect(() => {
+    const item = activeItem()
+    const sid = item?.qaSessionID
+    const dir = activeQADirectory()
+    const store = quickQA.qaStore(item)
+    if (!popover.open || !sid || !dir || !store) return
+    const requests = [...Object.values(store.permission).flat(), ...Object.values(store.question).flat()]
+    const known = new Map(store.session.map((session) => [session.id, session]))
+    const missing = new Set<string>()
+    for (const request of requests) {
+      let id: string | undefined = request?.sessionID
+      const seen = new Set<string>()
+      while (id && !seen.has(id)) {
+        seen.add(id)
+        const session = known.get(id)
+        if (!session) {
+          missing.add(id)
+          break
+        }
+        id = session.parentID
+      }
+    }
+    if (!missing.size) return
+    console.debug(`[quick-qa] request ancestry load item=${item.id} session=${sid} count=${missing.size}`)
+    void loadQuickRequestSessions([...missing], (id) => globalSync.session.info.ensure(dir, id)).catch((error) =>
+      console.error(`[quick-qa] request ancestry load failed item=${item.id} error=${String(error)}`),
+    )
+  })
+
+  createEffect(() => {
+    if (!popover.open) return
+    const item = activeItem()
+    console.debug(
+      `[quick-qa] pending requests item=${item?.id ?? "draft"} qaSession=${item?.qaSessionID ?? "none"} dir=${activeQADirectory() || "none"} permissions=${activePermissions().length} visiblePermissions=${activeVisiblePermissions().length} questions=${activeQuestions().length}`,
+    )
+  })
 
   let editorEl: HTMLDivElement | undefined
   let turnsEl: HTMLDivElement | undefined
@@ -793,13 +846,14 @@ export function SessionQuickQA(props: {
                 <For each={activeItem()?.turns ?? []}>
                   {(turn) => (
                     <div class="quick-qa-turn" data-role={turn.role}>
-                      <Show when={turn.role === "assistant"} fallback={<span>{turn.text}</span>}>
-                        <Markdown text={turn.text} />
-                      </Show>
+                      <Markdown
+                        text={turn.role === "user" ? formatUserMessageMarkdown(turn.text) : turn.text}
+                        math="full"
+                      />
                     </div>
                   )}
                 </For>
-                <Show when={activeBusy()}>
+                <Show when={activeBusy() && !activeWaiting()}>
                   <div class="quick-qa-status" data-slot="session-turn-thinking">
                     <Icon name="lightbulb" size="small" />
                     <TextShimmer text={language.t("sessionGraph.quickQAThinking")} active />
@@ -815,7 +869,18 @@ export function SessionQuickQA(props: {
                 )}
               </Show>
 
-              <div class="quick-qa-composer-wrap">
+              <Show when={activeQADirectory()}>
+                {(dir) => (
+                  <QuickAssistantRequests
+                    directory={dir()}
+                    permissions={activePermissions()}
+                    questions={activeQuestions()}
+                  />
+                )}
+              </Show>
+
+              <Show when={!activeWaiting()}>
+                <div class="quick-qa-composer-wrap">
                 <form
                   id={formID}
                   data-prompt-composer={formID}
@@ -931,6 +996,7 @@ export function SessionQuickQA(props: {
                   </div>
                 </form>
               </div>
+              </Show>
             </section>
           </Portal>
         )}
