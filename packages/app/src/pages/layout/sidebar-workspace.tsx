@@ -24,10 +24,12 @@ import { extraAgentByDirectory, extraAgentDomain } from "./extra-agents"
 import { NewSessionItem, SessionItem, SessionGroupHeader, SessionSearchBar } from "./sidebar-items"
 import { createSessionListPagination } from "./session-list-pagination"
 import {
+  groupSessionsWithForks,
   isInitialSessionLoad,
-  sessionGroupBoundaries,
+  sessionForkGroupBoundaries,
   sortedRootSessions,
   stripImChannelTitle,
+  type SessionForkGroup,
   type SessionGroupKey,
   workspaceKey,
 } from "./helpers"
@@ -248,6 +250,22 @@ const GROUP_LABEL_KEYS: Record<SessionGroupKey, string> = {
   older: "sidebar.group.older",
 }
 
+function filterForkGroups(groups: readonly SessionForkGroup[], query: string): SessionForkGroup[] {
+  const normalized = query.toLowerCase().trim()
+  if (!normalized) return [...groups]
+  const matched: SessionForkGroup[] = []
+  for (const group of groups) {
+    const rootMatches = !!group.session.title?.toLowerCase().includes(normalized)
+    const matchingForks = group.forks.filter((fork) => fork.title?.toLowerCase().includes(normalized))
+    if (rootMatches) {
+      matched.push(group)
+    } else if (matchingForks.length > 0) {
+      matched.push({ ...group, forks: matchingForks })
+    }
+  }
+  return matched
+}
+
 const WorkspaceSessionList = (props: {
   slug: Accessor<string>
   root?: string
@@ -256,7 +274,8 @@ const WorkspaceSessionList = (props: {
   showNew: Accessor<boolean>
   loading: Accessor<boolean>
   issue: Accessor<string | undefined>
-  sessions: Accessor<Session[]>
+  groups: Accessor<SessionForkGroup[]>
+  forceExpandForks?: Accessor<boolean>
   hasMore: Accessor<boolean>
   loadMore: () => Promise<void>
   refresh?: () => Promise<void>
@@ -266,7 +285,17 @@ const WorkspaceSessionList = (props: {
   language: ReturnType<typeof useLanguage>
   sortNow: Accessor<number>
 }): JSX.Element => {
-  const boundaries = createMemo(() => sessionGroupBoundaries(props.sessions(), props.sortNow()))
+  const [expandedForkRoots, setExpandedForkRoots] = createSignal<Record<string, boolean>>({})
+  const boundaries = createMemo(() => sessionForkGroupBoundaries(props.groups(), props.sortNow()))
+  const flatSessions = createMemo(() => props.groups().flatMap((group) => [group.session, ...group.forks]))
+  const isForkGroupExpanded = (rootID: string) => !!props.forceExpandForks?.() || !!expandedForkRoots()[rootID]
+  const toggleForkGroup = (rootID: string) => {
+    setExpandedForkRoots((prev) => {
+      const next = !prev[rootID]
+      console.debug(`[sidebar-session] forks toggle root=${rootID} expanded=${next}`)
+      return { ...prev, [rootID]: next }
+    })
+  }
 
   return (
     <nav data-slot="sidebar-session-list" class="flex flex-col gap-1 px-3">
@@ -339,17 +368,18 @@ const WorkspaceSessionList = (props: {
       <Show when={!props.loading() && props.issue()}>
         {(value) => <div class="px-2 py-1 text-14-regular text-text-weak">{value()}</div>}
       </Show>
-      <For each={props.sessions()}>
-        {(session) => {
-          const key = () => boundaries().get(session.id)
+      <For each={props.groups()}>
+        {(group) => {
+          const key = () => boundaries().get(group.session.id)
+          const expanded = () => isForkGroupExpanded(group.session.id)
           return (
-            <div>
+            <div data-slot="sidebar-session-entry" data-root-session-id={group.session.id}>
               <Show when={key()}>
                 {(value) => <SessionGroupHeader label={props.language.t(GROUP_LABEL_KEYS[value()])} />}
               </Show>
               <SessionItem
-                session={session}
-                list={props.sessions()}
+                session={group.session}
+                list={flatSessions()}
                 navList={props.ctx.navList}
                 slug={props.slug()}
                 root={props.root}
@@ -364,7 +394,42 @@ const WorkspaceSessionList = (props: {
                 editorOpen={props.ctx.editorOpen}
                 openEditor={props.ctx.openEditor}
                 InlineEditor={props.ctx.InlineEditor}
+                forkCount={group.forks.length}
+                forksExpanded={expanded()}
+                onToggleForks={() => toggleForkGroup(group.session.id)}
               />
+              <Show when={group.forks.length > 0 && expanded()}>
+                <div
+                  data-slot="sidebar-session-forks"
+                  data-root-session-id={group.session.id}
+                  class="ml-5 pl-2 mt-0.5 flex flex-col gap-0.5 border-l border-border-weak-base/70"
+                >
+                  <For each={group.forks}>
+                    {(forkSession) => (
+                      <SessionItem
+                        session={forkSession}
+                        list={flatSessions()}
+                        navList={props.ctx.navList}
+                        slug={props.slug()}
+                        root={props.root}
+                        mobile={props.mobile}
+                        dense
+                        isFork
+                        reduced={props.ctx.sidebarReduced()}
+                        sidebarExpanded={props.ctx.sidebarExpanded}
+                        pendingSelection={props.ctx.pendingSessionSelection}
+                        selectSession={props.ctx.selectSession}
+                        prefetchSession={props.ctx.prefetchSession}
+                        archiveSession={props.ctx.archiveSession}
+                        transferSession={props.ctx.transferSession}
+                        editorOpen={props.ctx.editorOpen}
+                        openEditor={props.ctx.openEditor}
+                        InlineEditor={props.ctx.InlineEditor}
+                      />
+                    )}
+                  </For>
+                </div>
+              </Show>
             </div>
           )
         }}
@@ -416,7 +481,8 @@ export const SortableWorkspace = (props: {
   })
   const slug = createMemo(() => base64Encode(props.directory))
   const allSessions = createMemo(() => sortedRootSessions(workspaceStore, props.sortNow()))
-  const sessions = createMemo(() => allSessions().slice(0, visibleLimit()))
+  const allGroups = createMemo(() => groupSessionsWithForks(allSessions(), props.sortNow()))
+  const groups = createMemo(() => allGroups().slice(0, visibleLimit()))
   const local = createMemo(() => props.directory === props.project.worktree)
   const active = createMemo(() => workspaceKey(props.ctx.currentDir()) === workspaceKey(props.directory))
   const workspaceValue = createMemo(() => {
@@ -426,8 +492,8 @@ export const SortableWorkspace = (props: {
   })
   const open = createMemo(() => props.ctx.workspaceExpanded(props.directory, local()))
   const boot = createMemo(() => open() || active())
-  const count = createMemo(() => sessions().length)
-  const hasMore = createMemo(() => workspaceStore.sessionTotal > visibleLimit())
+  const count = createMemo(() => groups().length)
+  const hasMore = createMemo(() => allGroups().length > visibleLimit())
   const busy = createMemo(() => props.ctx.isBusy(props.directory))
   const wasBusy = createMemo((prev) => prev || busy(), false)
   const loading = createMemo(() => open() && workspaceStore.sessions === "loading" && count() === 0 && !wasBusy())
@@ -557,7 +623,7 @@ export const SortableWorkspace = (props: {
             showNew={showNew}
             loading={loading}
             issue={() => workspaceStore.session_error}
-            sessions={sessions}
+            groups={groups}
             hasMore={hasMore}
             loadMore={loadMore}
             language={language}
@@ -608,17 +674,21 @@ export const ImChannelSidebar = (props: {
     return sortedRootSessions(s, props.sortNow())
   })
 
-  const displaySessions = createMemo(() => {
+  const allGroups = createMemo(() => {
     const channel = props.channel() || ""
-    const query = searchQuery().toLowerCase().trim()
-    let list = rawSessions().map((session) => ({
+    const list = rawSessions().map((session) => ({
       ...session,
       // Keep the raw title so SessionItem can detect the scheduled marker and
       // show a clock; only strip IM channel markers for channel-scoped lists.
       title: channel ? stripImChannelTitle(session.title, channel) : (session.title ?? ""),
     }))
-    if (query) list = list.filter((item) => item.title?.toLowerCase().includes(query))
-    return list.slice(0, visibleLimit())
+    return groupSessionsWithForks(list, props.sortNow())
+  })
+
+  const displayGroups = createMemo(() => {
+    const query = searchQuery().trim()
+    if (query) return filterForkGroups(allGroups(), query)
+    return allGroups().slice(0, visibleLimit())
   })
 
   const loading = createMemo(() => {
@@ -627,8 +697,8 @@ export const ImChannelSidebar = (props: {
     return isInitialSessionLoad([s])
   })
   const hasMore = createMemo(() => {
-    if (searchQuery()) return false
-    return rawSessions().length > visibleLimit()
+    if (searchQuery().trim()) return false
+    return allGroups().length > visibleLimit()
   })
   const issue = createMemo(() => childStore()?.session_error)
   const slug = createMemo(() => {
@@ -698,7 +768,8 @@ export const ImChannelSidebar = (props: {
           showNew={() => false}
           loading={loading}
           issue={issue}
-          sessions={displaySessions}
+          groups={displayGroups}
+          forceExpandForks={() => !!searchQuery().trim()}
           hasMore={hasMore}
           loadMore={async () => {
             setVisibleLimit((n) => n + 10)
@@ -738,15 +809,16 @@ export const LocalWorkspace = (props: {
   const stores = createMemo(() => dirs().map((directory) => globalSync.child(directory, { bootstrap: false })))
   const slug = createMemo(() => base64Encode(props.project.worktree))
   const allSessions = props.sessions
-  const sessions = createMemo(() => {
-    const query = searchQuery().toLowerCase().trim()
-    if (!query) return allSessions().slice(0, visibleLimit())
-    return allSessions().filter((s) => s.title?.toLowerCase().includes(query))
+  const allGroups = createMemo(() => groupSessionsWithForks(allSessions(), props.sortNow()))
+  const groups = createMemo(() => {
+    const query = searchQuery().trim()
+    if (!query) return allGroups().slice(0, visibleLimit())
+    return filterForkGroups(allGroups(), query)
   })
   const loading = createMemo(() => isInitialSessionLoad(stores().map((item) => item[0])))
   const hasMore = createMemo(() => {
-    if (searchQuery()) return false
-    return stores().reduce((sum, item) => sum + item[0].sessionTotal, 0) > visibleLimit()
+    if (searchQuery().trim()) return false
+    return allGroups().length > visibleLimit()
   })
   const issue = createMemo(() =>
     stores()
@@ -859,7 +931,8 @@ export const LocalWorkspace = (props: {
         showNew={() => false}
         loading={loading}
         issue={issue}
-        sessions={sessions}
+        groups={groups}
+        forceExpandForks={() => !!searchQuery().trim()}
         hasMore={hasMore}
         loadMore={loadMore}
         refresh={extraAgent()?.id === "genericagent" ? refresh : undefined}

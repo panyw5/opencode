@@ -515,14 +515,17 @@ function startOfDay(timestamp: number): number {
   return date.getTime()
 }
 
-function sessionGroupKey(session: Session, now: number): SessionGroupKey {
+function sessionGroupKeyFromTime(t: number, now: number): SessionGroupKey {
   const today = startOfDay(now)
-  const t = session.time.updated ?? session.time.created
   if (t >= today) return "today"
   if (t >= today - 86_400_000) return "yesterday"
   if (t >= today - 7 * 86_400_000) return "thisWeek"
   if (t >= today - 30 * 86_400_000) return "thisMonth"
   return "older"
+}
+
+function sessionGroupKey(session: Session, now: number): SessionGroupKey {
+  return sessionGroupKeyFromTime(session.time.updated ?? session.time.created, now)
 }
 
 /** Returns a Map from session ID to its group key, only for sessions that START a new group. */
@@ -533,6 +536,111 @@ export function sessionGroupBoundaries(sessions: Session[], now: number): Map<st
     const key = sessionGroupKey(session, now)
     if (key !== lastKey) {
       headers.set(session.id, key)
+      lastKey = key
+    }
+  }
+  return headers
+}
+
+export type SessionForkGroup = {
+  session: Session
+  forks: Session[]
+  /** Latest activity timestamp across the root session and all of its grouped forks. */
+  latestUpdated: number
+}
+
+function isForkSession(session: Session): boolean {
+  const fork = session.fork
+  if (!fork) return false
+  if (fork.origin && fork.origin !== "fork") return false
+  return !!(fork.sourceSessionID || fork.rootSessionID)
+}
+
+function findVisibleForkRoot(session: Session, byId: Map<string, Session>): Session | undefined {
+  if (!isForkSession(session)) return undefined
+  const seen = new Set<string>([session.id])
+  let cursor: Session = session
+  let ancestor: Session | undefined
+  while (true) {
+    const fork = cursor.fork
+    if (!fork || (fork.origin && fork.origin !== "fork")) break
+    const parentID = fork.sourceSessionID
+    if (parentID && !seen.has(parentID)) {
+      const parent = byId.get(parentID)
+      if (parent) {
+        seen.add(parentID)
+        ancestor = parent
+        cursor = parent
+        continue
+      }
+    }
+    const rootID = fork.rootSessionID
+    if (rootID && !seen.has(rootID)) {
+      const root = byId.get(rootID)
+      if (root) {
+        seen.add(rootID)
+        ancestor = root
+        cursor = root
+        continue
+      }
+    }
+    break
+  }
+  return ancestor
+}
+
+/**
+ * Group forked sessions (including forks-of-forks) under their topmost visible root session.
+ * Groups are ordered by their latest activity across the root session and its forks.
+ */
+export function groupSessionsWithForks(sessions: readonly Session[], now: number): SessionForkGroup[] {
+  const byId = new Map<string, Session>()
+  for (const session of sessions) byId.set(session.id, session)
+
+  const forksByRoot = new Map<string, Session[]>()
+  const topLevel: Session[] = []
+
+  for (const session of sessions) {
+    const root = findVisibleForkRoot(session, byId)
+    if (root) {
+      const list = forksByRoot.get(root.id)
+      if (list) list.push(session)
+      else forksByRoot.set(root.id, [session])
+    } else {
+      topLevel.push(session)
+    }
+  }
+
+  const compare = sortSessions(now)
+  const groups: SessionForkGroup[] = topLevel.map((session) => {
+    const forks = (forksByRoot.get(session.id) ?? []).slice().sort(compare)
+    let latestUpdated = session.time.updated ?? session.time.created
+    for (const fork of forks) {
+      const t = fork.time.updated ?? fork.time.created
+      if (t > latestUpdated) latestUpdated = t
+    }
+    return { session, forks, latestUpdated }
+  })
+
+  groups.sort((a, b) => {
+    if (a.latestUpdated !== b.latestUpdated) return b.latestUpdated - a.latestUpdated
+    return a.session.id < b.session.id ? -1 : a.session.id > b.session.id ? 1 : 0
+  })
+
+  return groups
+}
+
+/** Returns a Map from root session ID to its time-group key, using each group's latest activity. */
+export function sessionForkGroupBoundaries(
+  groups: readonly SessionForkGroup[],
+  now: number,
+): Map<string, SessionGroupKey> {
+  const headers = new Map<string, SessionGroupKey>()
+  let lastKey: SessionGroupKey | undefined
+  for (const group of groups) {
+    const key = sessionGroupKeyFromTime(group.latestUpdated, now)
+    if (key !== lastKey) {
+      headers.set(group.session.id, key)
       lastKey = key
     }
   }

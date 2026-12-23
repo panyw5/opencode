@@ -21,6 +21,7 @@ import {
   expandHomePath,
   filterImChannelSessions,
   findImChannelByDirectory,
+  groupSessionsWithForks,
   imChannelMetaKey,
   hasProjectPermissions,
   imChannelProject,
@@ -32,6 +33,7 @@ import {
   resolveNewSessionDirectory,
   resolveChannelDirectory,
   sessionByOneBasedIndex,
+  sessionForkGroupBoundaries,
   sortedProjectSessions,
   isScheduledSessionTitle,
   stripImChannelTitle,
@@ -970,5 +972,99 @@ describe("workspacePathAliases", () => {
   test("does not conflate unrelated paths", () => {
     expect(sameWorkspacePath("/tmp/a", "/tmp/b")).toBe(false)
     expect(sameWorkspacePath("/Users/me/app", "/tmp/app")).toBe(false)
+  })
+})
+
+describe("groupSessionsWithForks", () => {
+  const forkMeta = (sourceSessionID: string, rootSessionID = sourceSessionID, origin: "fork" | "transfer-copy" = "fork") => ({
+    id: `fork_${sourceSessionID}`,
+    status: "ready" as const,
+    phase: "ready",
+    sourceSessionID,
+    rootSessionID,
+    origin,
+  })
+  const item = (input: Partial<Session> & { id: string }) => session({ directory: "/repo", ...input })
+
+  test("groups direct forks and forks-of-forks under the root session", () => {
+    const root = item({ id: "root", time: { created: 100, updated: 100 } })
+    const fork1 = item({
+      id: "fork1",
+      time: { created: 200, updated: 200 },
+      fork: forkMeta("root", "root"),
+    })
+    const fork2 = item({
+      id: "fork2",
+      time: { created: 300, updated: 300 },
+      fork: forkMeta("fork1", "root"),
+    })
+    const other = item({ id: "other", time: { created: 250, updated: 250 } })
+
+    const groups = groupSessionsWithForks([fork2, other, fork1, root], 1000)
+    expect(groups.map((g) => g.session.id)).toEqual(["root", "other"])
+    expect(groups[0].forks.map((f) => f.id)).toEqual(["fork2", "fork1"])
+    expect(groups[0].latestUpdated).toBe(300)
+    expect(groups[1].forks).toEqual([])
+  })
+
+  test("still groups fork-of-fork under root when intermediate fork is missing", () => {
+    const root = item({ id: "root", time: { created: 100, updated: 100 } })
+    const grandchild = item({
+      id: "fork2",
+      time: { created: 300, updated: 300 },
+      fork: forkMeta("deleted_mid", "root"),
+    })
+
+    const groups = groupSessionsWithForks([grandchild, root], 1000)
+    expect(groups.map((g) => g.session.id)).toEqual(["root"])
+    expect(groups[0].forks.map((f) => f.id)).toEqual(["fork2"])
+  })
+
+  test("promotes orphan fork to top-level when root is absent, keeping its own forks nested", () => {
+    const mid = item({
+      id: "mid",
+      time: { created: 200, updated: 200 },
+      fork: forkMeta("deleted_root", "deleted_root"),
+    })
+    const child = item({
+      id: "child",
+      time: { created: 300, updated: 300 },
+      fork: forkMeta("mid", "deleted_root"),
+    })
+
+    const groups = groupSessionsWithForks([child, mid], 1000)
+    expect(groups.map((g) => g.session.id)).toEqual(["mid"])
+    expect(groups[0].forks.map((f) => f.id)).toEqual(["child"])
+  })
+
+  test("ignores transfer-copy origin so transferred sessions stay top-level", () => {
+    const root = item({ id: "root", time: { created: 100, updated: 100 } })
+    const copy = item({
+      id: "copy",
+      time: { created: 200, updated: 200 },
+      fork: forkMeta("root", "root", "transfer-copy"),
+    })
+
+    const groups = groupSessionsWithForks([copy, root], 1000)
+    expect(groups.map((g) => g.session.id)).toEqual(["copy", "root"])
+    expect(groups[0].forks).toEqual([])
+    expect(groups[1].forks).toEqual([])
+  })
+
+  test("uses latestUpdated across root and forks for time-group boundaries", () => {
+    const now = new Date("2026-12-23T12:00:00").getTime()
+    const yesterday = now - 86_400_000
+    const root = item({ id: "root", time: { created: yesterday, updated: yesterday } })
+    const forkToday = item({
+      id: "forkToday",
+      time: { created: now - 1000, updated: now - 1000 },
+      fork: forkMeta("root", "root"),
+    })
+    const oldSession = item({ id: "old", time: { created: yesterday, updated: yesterday } })
+
+    const groups = groupSessionsWithForks([forkToday, root, oldSession], now)
+    const boundaries = sessionForkGroupBoundaries(groups, now)
+    expect(boundaries.get("root")).toBe("today")
+    expect(boundaries.get("old")).toBe("yesterday")
   })
 })

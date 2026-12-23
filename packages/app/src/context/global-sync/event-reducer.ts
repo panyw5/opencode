@@ -142,7 +142,9 @@ export function applyDirectoryEvent(input: {
       const info = (event.properties as { info: Session }).info
       const result = Binary.search(input.store.session, info.id, (s) => s.id)
       if (result.found) {
-        input.setStore("session", result.index, reconcile(info))
+        const existing = input.store.session[result.index]
+        const merged = !info.fork && existing?.fork ? { ...info, fork: existing.fork } : info
+        input.setStore("session", result.index, reconcile(merged))
         break
       }
       const next = input.store.session.slice()
@@ -179,7 +181,9 @@ export function applyDirectoryEvent(input: {
       }
       if (!result.found) publishSessionLifecycle({ type: "restored", directory: input.directory, session: info })
       if (result.found) {
-        input.setStore("session", result.index, reconcile(info))
+        const existing = input.store.session[result.index]
+        const merged = !info.fork && existing?.fork ? { ...info, fork: existing.fork } : info
+        input.setStore("session", result.index, reconcile(merged))
         break
       }
       const next = input.store.session.slice()

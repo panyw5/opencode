@@ -113,6 +113,7 @@ import {
   effectiveWorkspaceOrder,
   errorMessage,
   findImChannelByDirectory,
+  groupSessionsWithForks,
   imChannelMetaKey,
   imChannelProject,
   isInitialSessionLoad,
@@ -1379,7 +1380,7 @@ export default function Layout(props: ParentProps) {
   }
 
   function navigateSessionByIndex(index: number) {
-    const sessions = currentSessions()
+    const sessions = groupSessionsWithForks(currentSessions(), Date.now()).map((group) => group.session)
     const session = sessionByOneBasedIndex(sessions, index)
     if (!session) return
 
@@ -4397,9 +4398,13 @@ export default function Layout(props: ParentProps) {
     navigateWithSidebarReset(`/${base64Encode(created.directory)}`)
   }
 
+  const sidebarNavSessions = createMemo(() =>
+    groupSessionsWithForks(sidebarSessions(), sortNow()).map((group) => group.session),
+  )
+
   const workspaceSidebarCtx: WorkspaceSidebarContext = {
     currentDir: routeDir,
-    navList: sidebarSessions,
+    navList: sidebarNavSessions,
     pendingSessionSelection,
     sidebarExpanded,
     sidebarReduced,

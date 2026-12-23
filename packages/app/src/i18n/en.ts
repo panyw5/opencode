@@ -1953,6 +1953,8 @@ export const dict = {
     "Restart OpenCode Desktop once to load the updated GenericAgent restart API.",
   "sidebar.session.messageCount.one": "{{count}} message",
   "sidebar.session.messageCount.other": "{{count}} messages",
+  "sidebar.session.forks.expand": "Expand {{count}} forked sessions",
+  "sidebar.session.forks.collapse": "Collapse {{count}} forked sessions",
 
   "debugBar.ariaLabel": "Development performance diagnostics",
   "debugBar.na": "n/a",

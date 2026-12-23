@@ -283,6 +283,10 @@ export type SessionItemProps = {
   root?: string
   mobile?: boolean
   dense?: boolean
+  isFork?: boolean
+  forkCount?: number
+  forksExpanded?: boolean
+  onToggleForks?: () => void
   reduced?: boolean
   sidebarExpanded: Accessor<boolean>
   pendingSelection: Accessor<{ directory: string; id: string } | undefined>
@@ -304,6 +308,7 @@ const SessionRow = (props: {
   session: Session
   mobile?: boolean
   dense?: boolean
+  isFork?: boolean
   active?: boolean
   tint: Accessor<string | undefined>
   isWorking: Accessor<boolean>
@@ -395,6 +400,14 @@ const SessionRow = (props: {
             </Switch>
           </div>
         </Show>
+        <Show when={props.isFork}>
+          <Icon
+            name="fork"
+            size="small"
+            class="size-3.5 shrink-0 text-icon-weak"
+            style={props.active ? { color: "var(--sidebar-session-accent)" } : undefined}
+          />
+        </Show>
         <Show when={scheduled()}>
           <Icon
             name="clock"
@@ -422,7 +435,8 @@ const SessionRow = (props: {
               data-slot="session-title"
               data-shimmer={shimmering() ? "true" : "false"}
               classList={{
-                "text-16-medium grow-1 min-w-0 overflow-hidden text-ellipsis truncate": true,
+                "text-14-medium grow-1 min-w-0 overflow-hidden text-ellipsis truncate": !!props.isFork,
+                "text-16-medium grow-1 min-w-0 overflow-hidden text-ellipsis truncate": !props.isFork,
                 "transition-colors": !props.reduced && !shimmering(),
                 "text-text-base": !props.active && !shimmering(),
               }}
@@ -887,6 +901,7 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
       session={props.session}
       mobile={props.mobile}
       dense={props.dense}
+      isFork={props.isFork}
       active={isSelected()}
       tint={tint}
       isWorking={isWorking}
@@ -909,6 +924,13 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
       InlineEditor={props.InlineEditor}
       renameSession={renameSession}
     />
+  )
+
+  const hasForks = createMemo(() => (props.forkCount ?? 0) > 0)
+  const forkToggleLabel = createMemo(() =>
+    language.t(props.forksExpanded ? "sidebar.session.forks.collapse" : "sidebar.session.forks.expand", {
+      count: props.forkCount ?? 0,
+    }),
   )
 
   return (
@@ -934,13 +956,41 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
             data-session-id={props.session.id}
             data-component="sidebar-session"
             data-active={isSelected() ? "true" : "false"}
+            data-fork={props.isFork ? "true" : undefined}
+            data-fork-count={hasForks() ? String(props.forkCount) : undefined}
+            data-forks-expanded={hasForks() ? (props.forksExpanded ? "true" : "false") : undefined}
             onMouseEnter={scheduleHoverOpen}
             onMouseLeave={scheduleHoverClose}
             classList={{
-              "group/session relative flex items-center w-full min-w-0 rounded-[22px] cursor-default pl-4 pr-3 border border-transparent": true,
+              "group/session relative flex items-center w-full min-w-0 rounded-[22px] cursor-default border border-transparent": true,
+              "pl-4 pr-3": !hasForks() && !props.isFork,
+              "pl-1.5 pr-3": hasForks() && !props.isFork,
+              "pl-2.5 pr-2.5": !!props.isFork,
               "transition-[background-color,border-color,box-shadow]": !props.reduced,
             }}
           >
+        <Show when={hasForks()}>
+          <Tooltip value={forkToggleLabel()} placement="top">
+            <button
+              type="button"
+              data-action="session-forks-toggle"
+              data-session-id={props.session.id}
+              aria-expanded={props.forksExpanded ? "true" : "false"}
+              aria-label={forkToggleLabel()}
+              class="mr-1 flex size-5 shrink-0 items-center justify-center rounded-md text-icon-weak transition-colors hover:bg-surface-base-hover hover:text-icon-base cursor-pointer"
+              onPointerDown={(event) => {
+                event.stopPropagation()
+              }}
+              onClick={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                props.onToggleForks?.()
+              }}
+            >
+              <Icon name={props.forksExpanded ? "chevron-down" : "chevron-right"} size="small" />
+            </button>
+          </Tooltip>
+        </Show>
         <div class="min-w-0 grow">
           <Show
             when={!tooltip()}
@@ -957,6 +1007,29 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
             {item}
           </Show>
         </div>
+        <Show when={hasForks() && !props.reduced}>
+          <Tooltip value={forkToggleLabel()} placement="top">
+            <button
+              type="button"
+              data-action="session-forks-badge"
+              data-session-id={props.session.id}
+              aria-expanded={props.forksExpanded ? "true" : "false"}
+              aria-label={forkToggleLabel()}
+              class="ml-1 inline-flex h-5 shrink-0 items-center gap-0.5 rounded-full border border-border-weak-base/70 bg-surface-base/60 px-1.5 text-[11px] font-medium tabular-nums text-text-weak transition-colors hover:border-border-base hover:bg-surface-base-hover hover:text-text-strong cursor-pointer"
+              onPointerDown={(event) => {
+                event.stopPropagation()
+              }}
+              onClick={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                props.onToggleForks?.()
+              }}
+            >
+              <Icon name="fork" size="small" class="size-3 shrink-0" />
+              <span>{props.forkCount}</span>
+            </button>
+          </Tooltip>
+        </Show>
 
         <Show when={!props.reduced}>
           <div data-slot="session-trailing" class="relative ml-2 h-6 w-28 shrink-0">
@@ -973,7 +1046,7 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
                   {messageCountLabel()}
                 </span>
               </Show>
-              <Show when={!props.mobile && jumpKeybind()}>
+              <Show when={!props.mobile && !props.isFork && jumpKeybind()}>
                 {(keybind) => (
                   <Keybind class="pointer-events-none h-5 shrink-0 rounded-md border border-border-base/60 bg-surface-base/70 px-1.5 text-[11px] text-text-weak shadow-none">
                     {keybind()}

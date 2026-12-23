@@ -1804,6 +1804,8 @@ export const dict = {
     "请重启一次 OpenCode Desktop，以加载新的 GenericAgent 重启 API。",
   "sidebar.session.messageCount.one": "{{count}} 条消息",
   "sidebar.session.messageCount.other": "{{count}} 条消息",
+  "sidebar.session.forks.expand": "展开 {{count}} 个分叉会话",
+  "sidebar.session.forks.collapse": "折叠 {{count}} 个分叉会话",
 
   "app.name.desktop": "OpenCode Desktop",
 
