@@ -13,17 +13,19 @@ const require = createRequire(desktopRequire.resolve("electron-builder"))
 const yaml = require("js-yaml") as { load(text: string): unknown; dump(value: unknown): string }
 if (import.meta.main) console.log(`[desktop-artifacts] YAML parser ready platform=${process.platform}`)
 
+export type Source = "github" | "local"
 export type Contract = {
   repo: string
   commit: string
   version: string
   platform: "macos" | "windows"
   arch: "x64" | "arm64"
-  runId: string
-  runAttempt: string
+  source?: Source
+  runId?: string
+  runAttempt?: string
 }
 export type ArtifactFile = { basename: string; size: number; sha512: string }
-export type Manifest = Contract & { schemaVersion: 1; files: ArtifactFile[] }
+export type Manifest = Contract & { schemaVersion: 1; source: Source; files: ArtifactFile[] }
 
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
@@ -34,8 +36,13 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
-function keys(value: Record<string, unknown>, expected: string[]) {
-  check(Object.keys(value).sort().join(",") === expected.sort().join(","), "Unexpected or missing fields")
+function keys(value: Record<string, unknown>, required: string[], optional: string[] = []) {
+  const actual = Object.keys(value)
+  check(
+    actual.every((key) => required.includes(key) || optional.includes(key)) &&
+      required.every((key) => actual.includes(key)),
+    "Unexpected or missing fields",
+  )
 }
 
 export function validateContract(value: Contract) {
@@ -45,7 +52,20 @@ export function validateContract(value: Contract) {
   check(value.platform === "macos" || value.platform === "windows", "Invalid platform")
   check(value.arch === "x64" || value.arch === "arm64", "Invalid arch")
   check(value.platform !== "windows" || value.arch === "x64", "Windows only supports x64")
-  check(/^[1-9][0-9]*$/.test(value.runId) && /^[1-9][0-9]*$/.test(value.runAttempt), "Invalid run provenance")
+  const source = value.source ?? "github"
+  check(source === "github" || source === "local", "Invalid provenance source")
+  if (source === "local") {
+    check(value.platform === "macos" && value.arch === "arm64", "Local provenance is only supported for macOS arm64")
+    check(value.runId === undefined && value.runAttempt === undefined, "Local provenance must not include GitHub run metadata")
+    return
+  }
+  check(
+    typeof value.runId === "string" &&
+      /^[1-9][0-9]*$/.test(value.runId) &&
+      typeof value.runAttempt === "string" &&
+      /^[1-9][0-9]*$/.test(value.runAttempt),
+    "Invalid run provenance",
+  )
 }
 
 export function filenames(contract: Contract) {
@@ -155,6 +175,7 @@ async function loadMetadata(directory: string, name: string) {
 }
 
 export async function createManifest(directory: string, contract: Contract): Promise<Manifest> {
+  const source = contract.source ?? "github"
   const names = filenames(contract)
   await inspectDirectory(directory, [...names, manifestName(contract)])
   const binaries = await Promise.all(names.slice(0, -1).map((name) => digest(directory, name)))
@@ -167,7 +188,13 @@ export async function createManifest(directory: string, contract: Contract): Pro
   } else metadata(input, contract, binaries)
   const manifest: Manifest = {
     schemaVersion: 1,
-    ...contract,
+    repo: contract.repo,
+    commit: contract.commit,
+    version: contract.version,
+    platform: contract.platform,
+    arch: contract.arch,
+    source,
+    ...(source === "github" ? { runId: contract.runId, runAttempt: contract.runAttempt } : {}),
     files: await Promise.all(names.map((name) => digest(directory, name))),
   }
   await writeFile(join(directory, manifestName(contract)), JSON.stringify(manifest, null, 2) + "\n")
@@ -175,13 +202,24 @@ export async function createManifest(directory: string, contract: Contract): Pro
 }
 
 export async function verifyManifest(directory: string, expected: Contract): Promise<Manifest> {
+  const source = expected.source ?? "github"
   const names = filenames(expected)
   await inspectDirectory(directory, [...names, manifestName(expected)])
   await regular(directory, manifestName(expected))
   const raw = object(JSON.parse(await readFile(join(directory, manifestName(expected)), "utf8")))
-  keys(raw, ["schemaVersion", "repo", "commit", "version", "platform", "arch", "runId", "runAttempt", "files"])
+  const required =
+    source === "local"
+      ? ["schemaVersion", "repo", "commit", "version", "platform", "arch", "source", "files"]
+      : ["schemaVersion", "repo", "commit", "version", "platform", "arch", "runId", "runAttempt", "files"]
+  keys(raw, required, source === "local" ? [] : ["source"])
   check(raw.schemaVersion === 1, "Unsupported manifest schema")
-  for (const [key, value] of Object.entries(expected)) check(raw[key] === value, `Manifest ${key} mismatch`)
+  const rawSource = raw.source ?? "github"
+  check(rawSource === "github" || rawSource === "local", "Invalid manifest source")
+  check(rawSource === source, "Manifest source mismatch")
+  for (const [key, value] of Object.entries(expected)) {
+    if (key === "source") continue
+    check(raw[key] === value, `Manifest ${key} mismatch`)
+  }
   check(Array.isArray(raw.files) && raw.files.length === names.length, "Manifest file count mismatch")
   const seen = new Set<string>()
   for (const value of raw.files) {
@@ -193,7 +231,7 @@ export async function verifyManifest(directory: string, expected: Contract): Pro
     const actual = await digest(directory, file.basename)
     check(actual.size === file.size && actual.sha512 === file.sha512, `Manifest hash/size mismatch: ${file.basename}`)
   }
-  const manifest = raw as unknown as Manifest
+  const manifest = { ...raw, source } as unknown as Manifest
   metadata(
     await loadMetadata(directory, names.at(-1)!),
     expected,
@@ -248,11 +286,14 @@ function argumentsMap(args: string[]) {
     "repo",
     "commit",
     "version",
+    "source",
     "run-id",
     "run-attempt",
     "x64-directory",
     "arm64-directory",
     "output-directory",
+    "x64-source",
+    "arm64-source",
     "x64-run-id",
     "arm64-run-id",
     "x64-run-attempt",
@@ -269,15 +310,32 @@ export async function main(args: string[], env: NodeJS.ProcessEnv = process.env)
     "Usage: desktop-artifacts.ts create|verify|merge --platform macos|windows --arch x64|arm64 --directory PATH",
   )
   const values = argumentsMap(options)
-  const contract = (arch = values.arch): Contract => ({
-    repo: values.repo ?? env.GITHUB_REPOSITORY ?? "",
-    commit: values.commit ?? env.GITHUB_SHA ?? "",
-    version: values.version ?? env.OPENCODE_VERSION ?? "",
-    platform: (mode === "merge" ? "macos" : values.platform) as Contract["platform"],
-    arch: arch as Contract["arch"],
-    runId: values[`${arch}-run-id`] ?? values["run-id"] ?? env.GITHUB_RUN_ID ?? "",
-    runAttempt: values[`${arch}-run-attempt`] ?? values["run-attempt"] ?? env.GITHUB_RUN_ATTEMPT ?? "",
-  })
+  const contract = (arch = values.arch): Contract => {
+    const source = (values[`${arch}-source`] ?? values.source ?? "github") as Source
+    const base = {
+      repo: values.repo ?? env.GITHUB_REPOSITORY ?? env.RELEASE_REPOSITORY ?? "",
+      commit: values.commit ?? env.RELEASE_COMMIT ?? env.GITHUB_SHA ?? "",
+      version: values.version ?? env.OPENCODE_VERSION ?? "",
+      platform: (mode === "merge" ? "macos" : values.platform) as Contract["platform"],
+      arch: arch as Contract["arch"],
+    }
+    if (source === "local") {
+      const runId = values[`${arch}-run-id`] ?? values["run-id"]
+      const runAttempt = values[`${arch}-run-attempt`] ?? values["run-attempt"]
+      return {
+        ...base,
+        source,
+        ...(runId === undefined ? {} : { runId }),
+        ...(runAttempt === undefined ? {} : { runAttempt }),
+      }
+    }
+    return {
+      ...base,
+      ...(source === "github" ? {} : { source }),
+      runId: values[`${arch}-run-id`] ?? values["run-id"] ?? env.GITHUB_RUN_ID ?? "",
+      runAttempt: values[`${arch}-run-attempt`] ?? values["run-attempt"] ?? env.GITHUB_RUN_ATTEMPT ?? "",
+    }
+  }
   const directory = (key: string) => {
     check(values[key], `Missing --${key}`)
     return resolve(values[key])

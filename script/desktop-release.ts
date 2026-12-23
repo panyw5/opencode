@@ -8,6 +8,20 @@ import { verifyManifest, mergeMacMetadata, type Contract, type Manifest } from "
 // Shared helper integration contract: verification must include updater YAML,
 // exact expected filenames, hash/size checks, and rejection of extra files.
 type ArtifactExpectation = Contract & { directory: string }
+type GithubSource = {
+  kind: "github"
+  platform: "macos" | "windows"
+  arch: "x64" | "arm64"
+  id: string
+  workflow: string
+}
+type LocalSource = {
+  kind: "local"
+  platform: "macos"
+  arch: "arm64"
+  directory: string
+}
+type Source = GithubSource | LocalSource
 type Run = {
   id: number
   run_attempt: number
@@ -49,27 +63,68 @@ function basename(name: string) {
 
 async function main() {
   const repository = "panyw5/opencode"
-  assert(process.env.GITHUB_REPOSITORY === repository, "Release preparation is restricted to panyw5/opencode")
-  const commit = process.env.GITHUB_SHA ?? ""
+  assert(
+    (process.env.GITHUB_REPOSITORY ?? process.env.RELEASE_REPOSITORY) === repository,
+    "Release preparation is restricted to panyw5/opencode",
+  )
+  const commit = (process.env.RELEASE_COMMIT ?? process.env.GITHUB_SHA ?? "").trim()
   assert(/^[a-f0-9]{40}$/.test(commit), "Missing/invalid GITHUB_SHA")
   const version = (process.env.RELEASE_VERSION ?? "").trim().replace(/^v(?=\d)/, "")
   assert(semver.valid(version) === version, "Release version must be valid semver")
   assert(["true", "false"].includes(process.env.ARTIFACT_ONLY ?? ""), "ARTIFACT_ONLY must be true or false")
-  const sources = [
-    { platform: "macos", arch: "x64", id: process.env.MACOS_X64_RUN_ID, workflow: "build-macos-x64.yml" },
-    { platform: "macos", arch: "arm64", id: process.env.MACOS_ARM64_RUN_ID, workflow: "build-macos-arm64.yml" },
-    { platform: "windows", arch: "x64", id: process.env.WINDOWS_RUN_ID, workflow: "build-windows-desktop.yml" },
-  ] as const
-  for (const source of sources) assert(source.id && /^[1-9]\d*$/.test(source.id), `Invalid ${source.arch} run ID`)
-  assert(new Set(sources.map((source) => source.id)).size === 3, "Build run IDs must be distinct")
+  const x64Run = process.env.MACOS_X64_RUN_ID?.trim() ?? ""
+  const arm64Run = process.env.MACOS_ARM64_RUN_ID?.trim() ?? ""
+  const arm64LocalInput = process.env.MACOS_ARM64_LOCAL_DIR?.trim() ?? ""
+  const windowsRun = process.env.WINDOWS_RUN_ID?.trim() ?? ""
+  assert(/^[1-9]\d*$/.test(x64Run), "Invalid x64 run ID")
+  assert(/^[1-9]\d*$/.test(windowsRun), "Invalid windows run ID")
+  assert(!(arm64Run && arm64LocalInput), "Set only one of MACOS_ARM64_RUN_ID or MACOS_ARM64_LOCAL_DIR")
+  let arm64Source: Source
+  if (arm64LocalInput) {
+    arm64Source = { kind: "local", platform: "macos", arch: "arm64", directory: path.resolve(arm64LocalInput) }
+  } else {
+    assert(/^[1-9]\d*$/.test(arm64Run), "Invalid arm64 run ID")
+    arm64Source = { kind: "github", platform: "macos", arch: "arm64", id: arm64Run, workflow: "build-macos-arm64.yml" }
+  }
+  const sources: Source[] = [
+    { kind: "github", platform: "macos", arch: "x64", id: x64Run, workflow: "build-macos-x64.yml" },
+    arm64Source,
+    { kind: "github", platform: "windows", arch: "x64", id: windowsRun, workflow: "build-windows-desktop.yml" },
+  ]
+  const githubIds = sources.flatMap((source) => (source.kind === "github" ? [source.id] : []))
+  assert(new Set(githubIds).size === githubIds.length, "Build run IDs must be distinct")
 
   const root = path.resolve("desktop-release")
+  const localSource = sources.find((source): source is LocalSource => source.kind === "local")
+  if (localSource) {
+    const relative = path.relative(root, localSource.directory)
+    assert(
+      relative !== "" && (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)),
+      "Local artifact directory must be outside desktop-release staging",
+    )
+  }
   assert(!(await Bun.file(path.join(root, "provenance.json")).exists()), "Release staging already exists")
   await mkdir(root) // Fail closed on any existing staging directory.
   const output = path.join(root, "assets")
   await mkdir(output)
-  const verified: { expected: ArtifactExpectation; manifest: Manifest; artifactId: number }[] = []
+  const verified: { expected: ArtifactExpectation; manifest: Manifest; artifactId?: number }[] = []
   for (const source of sources) {
+    if (source.kind === "local") {
+      console.log(`desktop-release phase=run-validation platform=${source.platform} arch=${source.arch} source=local`)
+      const contract: Contract = {
+        repo: repository,
+        commit,
+        version,
+        platform: source.platform,
+        arch: source.arch,
+        source: "local",
+      }
+      const expected: ArtifactExpectation = { ...contract, directory: source.directory }
+      console.log(`desktop-release phase=updater-validation platform=${source.platform} arch=${source.arch} source=local`)
+      const manifest = await verifyManifest(source.directory, contract)
+      verified.push({ expected, manifest })
+      continue
+    }
     console.log(`desktop-release phase=run-validation platform=${source.platform} arch=${source.arch} run=${source.id}`)
     const run = await api<Run>(`repos/${repository}/actions/runs/${source.id}`)
     assert(String(run.id) === source.id, "Run ID mismatch")
@@ -134,7 +189,19 @@ async function main() {
     repository,
     commit,
     version,
-    builds: verified.map(({ expected, artifactId }) => ({ ...expected, directory: undefined, artifactId })),
+    builds: verified.map(({ expected, artifactId }) => {
+      const contract = {
+        repo: expected.repo,
+        commit: expected.commit,
+        version: expected.version,
+        platform: expected.platform,
+        arch: expected.arch,
+        ...(expected.source === undefined ? {} : { source: expected.source }),
+        ...(expected.runId === undefined ? {} : { runId: expected.runId }),
+        ...(expected.runAttempt === undefined ? {} : { runAttempt: expected.runAttempt }),
+      }
+      return artifactId === undefined ? contract : { ...contract, artifactId }
+    }),
   }
   await Bun.write(path.join(output, "provenance.json"), JSON.stringify(provenance, null, 2) + "\n")
   const assets = await readdir(output)

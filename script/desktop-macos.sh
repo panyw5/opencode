@@ -6,6 +6,11 @@ DIST="$ROOT/packages/desktop/dist"
 log() { printf '[desktop-macos] %s\n' "$*"; }
 fail() { log "ERROR: $*" >&2; exit 1; }
 
+if [ -z "${RUNNER_TEMP:-}" ]; then
+  RUNNER_TEMP="$(mktemp -d)"
+  export RUNNER_TEMP
+fi
+
 # Retry only recognizable transport/service failures, never signature or policy errors.
 retry_transient() {
   local attempt=1 delay=20 status output
@@ -41,6 +46,12 @@ configure_arch() {
   : "${OPENCODE_VERSION:?}"
   DMG="$DIST/OpenCode_${OPENCODE_VERSION}_${DMG_ARCH}.dmg"
   ZIP="$DIST/opencode-desktop-mac-${ARCH}.zip"
+}
+
+configure_signing() {
+  : "${CSC_NAME:?}" "${CSC_KEYCHAIN:?}" "${APPLE_KEYCHAIN:?}" "${APPLE_KEYCHAIN_PROFILE:?}"
+  security find-identity -v -p codesigning "$CSC_KEYCHAIN" | grep -F "Developer ID Application: $CSC_NAME" >/dev/null \
+    || fail "Developer ID signing identity not found in $CSC_KEYCHAIN"
 }
 
 find_app() {
@@ -116,8 +127,19 @@ case "${1:-}" in
     printf 'CSC_KEYCHAIN=%s\nAPPLE_KEYCHAIN=%s\nAPPLE_KEYCHAIN_PROFILE=%s\n' "$KEYCHAIN_PATH" "$KEYCHAIN_PATH" "$NOTARY_PROFILE" >> "$GITHUB_ENV"
     log 'signing and notary credentials ready'
     ;;
+  import-local)
+    log 'use local Developer ID certificate and notary credential profile'
+    configure_signing
+    if ! xcrun notarytool history --keychain "$APPLE_KEYCHAIN" \
+      --keychain-profile "$APPLE_KEYCHAIN_PROFILE" >/dev/null; then
+      fail "local notary profile '$APPLE_KEYCHAIN_PROFILE' is not available in $APPLE_KEYCHAIN"
+    fi
+    log 'local signing and notary credentials ready'
+    ;;
   build)
     configure_arch
+    configure_signing
+    [ "$(< "$ROOT/VERSION")" = "$OPENCODE_VERSION" ] || fail 'source VERSION mismatch'
     cd "$ROOT/packages/desktop"
     log "build signed App arch=$ARCH version=$OPENCODE_VERSION"
     log "Node build budget NODE_OPTIONS=${NODE_OPTIONS:-default}"
@@ -175,9 +197,12 @@ case "${1:-}" in
     ;;
   cleanup)
     log 'remove temporary signing material'
-    rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/opencode-notary-app.zip"
-    KEYCHAIN_PATH="$RUNNER_TEMP/opencode-signing.keychain-db"
-    if [ -f "$KEYCHAIN_PATH" ]; then security delete-keychain "$KEYCHAIN_PATH"; fi
+    if [ -n "${RUNNER_TEMP:-}" ]; then
+      rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/opencode-notary-app.zip"
+      KEYCHAIN_PATH="$RUNNER_TEMP/opencode-signing.keychain-db"
+      if [ -f "$KEYCHAIN_PATH" ]; then security delete-keychain "$KEYCHAIN_PATH"; fi
+    fi
+    log 'temporary signing material removed'
     ;;
-  *) fail 'usage: desktop-macos.sh import|build|verify|cleanup' ;;
+  *) fail 'usage: desktop-macos.sh import|import-local|build|verify|cleanup' ;;
 esac

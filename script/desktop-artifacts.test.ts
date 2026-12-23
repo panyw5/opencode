@@ -23,6 +23,14 @@ const base: Contract = {
   runId: "123",
   runAttempt: "1",
 }
+const local: Contract = {
+  repo: base.repo,
+  commit: base.commit,
+  version: base.version,
+  platform: "macos",
+  arch: "arm64",
+  source: "local",
+}
 const sha512 = (text: string) => createHash("sha512").update(text).digest("base64")
 
 async function fixture(contract = base, old = false) {
@@ -59,11 +67,49 @@ describe("desktop artifacts", () => {
   test("creates and verifies final stapled mac hashes and mapped builder names", async () => {
     const directory = await fixture(base, true)
     const manifest = await createManifest(directory, base)
+    expect(manifest.source).toBe("github")
     expect(manifest.files.map((file) => file.basename)).toEqual(filenames(base))
     expect(await verifyManifest(directory, base)).toEqual(manifest)
     const text = await readFile(join(directory, "latest-mac-x64.yml"), "utf8")
     expect(text).toContain("OpenCode_1.2.3_x64.dmg")
     expect(text).toContain(sha512("OpenCode_1.2.3_x64.dmg"))
+  })
+
+  test("creates and verifies source-local arm64 manifest without GitHub run provenance", async () => {
+    const directory = await fixture(local, true)
+    const manifest = await createManifest(directory, local)
+    expect(manifest.source).toBe("local")
+    expect(manifest.runId).toBeUndefined()
+    expect(manifest.runAttempt).toBeUndefined()
+    expect(await verifyManifest(directory, local)).toEqual(manifest)
+    const raw = JSON.parse(await readFile(join(directory, manifestName(local)), "utf8"))
+    expect(raw.source).toBe("local")
+    expect("runId" in raw).toBe(false)
+    expect("runAttempt" in raw).toBe(false)
+    const text = await readFile(join(directory, "latest-mac-arm64.yml"), "utf8")
+    expect(text).toContain("OpenCode_1.2.3_aarch64.dmg")
+    expect(text).toContain(sha512("OpenCode_1.2.3_aarch64.dmg"))
+  })
+
+  test("rejects source-local manifests with GitHub run fields or wrong source", async () => {
+    const directory = await fixture(local)
+    await createManifest(directory, local)
+    await mutate(directory, manifestName(local), (value) => {
+      value.source = "github"
+    })
+    await expect(verifyManifest(directory, local)).rejects.toThrow("Manifest source mismatch")
+    await mutate(directory, manifestName(local), (value) => {
+      value.source = "local"
+      value.runId = "123"
+    })
+    await expect(verifyManifest(directory, local)).rejects.toThrow("Unexpected or missing fields")
+
+    const githubArm: Contract = { ...base, arch: "arm64", runId: "456", runAttempt: "2" }
+    await mutate(directory, manifestName(local), (value) => {
+      delete value.runId
+      value.source = "local"
+    })
+    await expect(verifyManifest(directory, githubArm)).rejects.toThrow("Unexpected or missing fields")
   })
 
   test("Windows validates installer and top-level metadata", async () => {
@@ -140,6 +186,10 @@ releaseDate: '2026-10-12T12:00:00.000Z'
     { runId: "0" },
     { runAttempt: "-1" },
     { platform: "windows", arch: "arm64" },
+    { source: "remote" },
+    { ...local, arch: "x64" },
+    { ...local, runId: "123" },
+    { ...local, runAttempt: "1" },
   ])("rejects invalid contract %j", async (override) => {
     expect(() => filenames({ ...base, ...override } as Contract)).toThrow()
   })
@@ -229,6 +279,22 @@ releaseDate: '2026-10-12T12:00:00.000Z'
     await expect(verifyManifest(link, base)).rejects.toThrow("Unsafe directory")
   })
 
+  test("merges verified GitHub x64 with local arm64 manifests", async () => {
+    const x64Directory = await fixture()
+    const arm64Directory = await fixture(local)
+    await createManifest(x64Directory, base)
+    await createManifest(arm64Directory, local)
+    const output = await mkdtemp(join(tmpdir(), "desktop-merge-local-"))
+    directories.push(output)
+    const path = await mergeMacMetadata(x64Directory, arm64Directory, output, base, local)
+    const text = await readFile(path, "utf8")
+    expect(text.match(/  - url:/g)).toHaveLength(4)
+    expect(text).toContain("OpenCode_1.2.3_aarch64.dmg")
+    expect(text).toContain("opencode-desktop-mac-arm64.zip")
+    expect(text).toContain("OpenCode_1.2.3_x64.dmg")
+    expect(text).toContain("opencode-desktop-mac-x64.zip")
+  })
+
   test("merges both verified architectures deterministically with arm64 ZIP token", async () => {
     const arm: Contract = { ...base, arch: "arm64", runId: "456", runAttempt: "2" }
     const x64Directory = await fixture()
@@ -262,8 +328,24 @@ releaseDate: '2026-10-12T12:00:00.000Z'
     }
     const args = ["--platform", "macos", "--arch", "x64", "--directory", directory]
     await main(["create", ...args], env)
-    await main(["verify", ...args, "--run-id", base.runId], { ...env, GITHUB_RUN_ID: "999" })
+    await main(["verify", ...args, "--run-id", base.runId!], { ...env, GITHUB_RUN_ID: "999" })
     await expect(main(["verify", ...args], { ...env, GITHUB_SHA: "b".repeat(40) })).rejects.toThrow("commit mismatch")
     await expect(main(["verify", ...args, "--unknown", "value"], env)).rejects.toThrow("Unknown option")
+  })
+
+  test("CLI local arm64 create and verify do not require GitHub run provenance", async () => {
+    const directory = await fixture(local)
+    const env = {
+      OPENCODE_VERSION: local.version,
+      GITHUB_REPOSITORY: local.repo,
+      RELEASE_COMMIT: local.commit,
+    }
+    const args = ["--source", "local", "--platform", "macos", "--arch", "arm64", "--directory", directory]
+    await main(["create", ...args], env)
+    await main(["verify", ...args], env)
+    await expect(main(["verify", ...args], { ...env, RELEASE_COMMIT: "b".repeat(40) })).rejects.toThrow(
+      "commit mismatch",
+    )
+    await expect(main(["verify", ...args, "--run-id", "123"], env)).rejects.toThrow("Local provenance")
   })
 })

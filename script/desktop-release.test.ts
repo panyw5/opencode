@@ -14,6 +14,7 @@ const contracts: Contract[] = [
   { repo, commit, version, platform: "macos", arch: "arm64", runId: "102", runAttempt: "2" },
   { repo, commit, version, platform: "windows", arch: "x64", runId: "103", runAttempt: "1" },
 ]
+const localContract: Contract = { repo, commit, version, platform: "macos", arch: "arm64", source: "local" }
 const workflows = ["build-macos-x64.yml", "build-macos-arm64.yml", "build-windows-desktop.yml"]
 const sha512 = (text: string) => createHash("sha512").update(text).digest("base64")
 type Run = {
@@ -77,7 +78,7 @@ async function fixture() {
   await mkdir(join(root, "fixtures"))
   const config: Config = { runs: {}, release: false, tag: null }
   for (const [index, contract] of contracts.entries()) {
-    const directory = join(root, "fixtures", contract.runId)
+    const directory = join(root, "fixtures", contract.runId!)
     await mkdir(directory)
     const names = filenames(contract)
     const binaries = names.slice(0, -1)
@@ -93,7 +94,7 @@ async function fixture() {
       }),
     )
     await createManifest(directory, contract)
-    config.runs[contract.runId] = {
+    config.runs[contract.runId!] = {
       id: Number(contract.runId),
       run_attempt: Number(contract.runAttempt),
       repository: { full_name: repo },
@@ -111,22 +112,45 @@ async function fixture() {
   return { root, config }
 }
 
-async function execute(root: string, config: Config, artifactOnly = false) {
+async function stageLocalArm64(root: string, contract: Contract = localContract) {
+  const directory = join(root, "fixtures", "local-arm64")
+  await mkdir(directory)
+  const names = filenames(contract)
+  const binaries = names.slice(0, -1)
+  for (const name of binaries) await writeFile(join(directory, name), name)
+  const primary = binaries.find((name) => name.endsWith(".zip"))!
+  await writeFile(
+    join(directory, names.at(-1)!),
+    JSON.stringify({
+      version: contract.version,
+      files: binaries.map((name) => ({ url: name, sha512: sha512(name), size: Buffer.byteLength(name) })),
+      path: primary,
+      sha512: sha512(primary),
+    }),
+  )
+  await createManifest(directory, contract)
+  return directory
+}
+
+async function execute(root: string, config: Config, artifactOnly = false, overrides: Record<string, string | undefined> = {}) {
   await writeFile(join(root, "config.json"), JSON.stringify(config))
+  const rawEnv: Record<string, string | undefined> = {
+    ...process.env,
+    PATH: `${join(root, "bin")}:${process.env.PATH ?? ""}`,
+    RELEASE_TEST_ROOT: root,
+    GITHUB_REPOSITORY: repo,
+    GITHUB_SHA: commit,
+    RELEASE_VERSION: version,
+    ARTIFACT_ONLY: String(artifactOnly),
+    MACOS_X64_RUN_ID: "101",
+    MACOS_ARM64_RUN_ID: "102",
+    WINDOWS_RUN_ID: "103",
+    ...overrides,
+  }
+  const env = Object.fromEntries(Object.entries(rawEnv).filter(([, value]) => value !== undefined)) as Record<string, string>
   const proc = Bun.spawn([process.execPath, join(import.meta.dir, "desktop-release.ts")], {
     cwd: root,
-    env: {
-      ...process.env,
-      PATH: `${join(root, "bin")}:${process.env.PATH ?? ""}`,
-      RELEASE_TEST_ROOT: root,
-      GITHUB_REPOSITORY: repo,
-      GITHUB_SHA: commit,
-      RELEASE_VERSION: version,
-      ARTIFACT_ONLY: String(artifactOnly),
-      MACOS_X64_RUN_ID: "101",
-      MACOS_ARM64_RUN_ID: "102",
-      WINDOWS_RUN_ID: "103",
-    },
+    env,
     stdout: "pipe",
     stderr: "pipe",
   })
@@ -231,7 +255,7 @@ describe("desktop release subprocess", () => {
     async (key) => {
       const { root, config } = await fixture()
       const contract = contracts[2]!
-      const file = join(root, "fixtures", contract.runId, manifestName(contract))
+      const file = join(root, "fixtures", contract.runId!, manifestName(contract))
       const manifest: Manifest = JSON.parse(await readFile(file, "utf8"))
       Object.assign(manifest, { [key]: "wrong" })
       await writeFile(file, JSON.stringify(manifest))
@@ -268,5 +292,89 @@ describe("desktop release subprocess", () => {
     expect(result.exit).not.toBe(0)
     expect(result.output).toContain("Existing tag does not point to the verified commit")
     expect(result.calls.filter((call) => call.args[0] === "release")).toEqual([])
+  })
+
+  test("accepts local macOS arm64 artifact and records local provenance", async () => {
+    const { root, config } = await fixture()
+    const localDirectory = await stageLocalArm64(root)
+    const result = await execute(root, config, true, {
+      MACOS_ARM64_RUN_ID: undefined,
+      MACOS_ARM64_LOCAL_DIR: localDirectory,
+      RELEASE_COMMIT: commit,
+      GITHUB_SHA: undefined,
+    })
+    expect(result.exit).toBe(0)
+    expect(result.output).toContain("mode=artifact-only; no release or tag changes")
+    expect(result.calls.filter((call) => call.args[0] === "run").map((call) => call.args.slice(0, 3))).toEqual([
+      ["run", "download", "101"],
+      ["run", "download", "103"],
+    ])
+    expect(result.calls.some((call) => call.args[0] === "api" && call.args.some((arg) => arg.includes("/runs/102")))).toBe(false)
+    const assets = join(root, "desktop-release", "assets")
+    expect((await readdir(assets)).sort()).toEqual(
+      [...contracts.flatMap(filenames), "latest-mac.yml", "provenance.json"].sort(),
+    )
+    const provenance = JSON.parse(await readFile(join(assets, "provenance.json"), "utf8"))
+    expect(provenance.builds).toHaveLength(3)
+    expect(provenance.builds[1]).toMatchObject(localContract)
+    expect(provenance.builds[1].runId).toBeUndefined()
+    expect(provenance.builds[1].runAttempt).toBeUndefined()
+    expect(provenance.builds[1].artifactId).toBeUndefined()
+    expect(provenance.builds[0]).toMatchObject({ ...contracts[0]!, artifactId: 1101 })
+    expect(provenance.builds[2]).toMatchObject({ ...contracts[2]!, artifactId: 1103 })
+  })
+
+  test("creates a draft from local macOS arm64 and GitHub x64/Windows artifacts", async () => {
+    const { root, config } = await fixture()
+    const localDirectory = await stageLocalArm64(root)
+    const result = await execute(root, config, false, {
+      MACOS_ARM64_RUN_ID: undefined,
+      MACOS_ARM64_LOCAL_DIR: localDirectory,
+    })
+    expect(result.exit).toBe(0)
+    const release = result.calls.at(-1)!
+    expect(release.args.slice(0, 3)).toEqual(["release", "create", `v${version}`])
+    expect(release.args).toContain("--draft")
+    expect(release.assets?.length).toBe(10)
+    expect(release.provenance).toMatchObject({ commit, builds: [{ ...contracts[0]!, artifactId: 1101 }, { ...localContract }, { ...contracts[2]!, artifactId: 1103 }] })
+    expect(release.merged).toContain("opencode-desktop-mac-arm64.zip")
+    expect(result.calls.filter((call) => call.args[0] === "run").length).toBe(2)
+  })
+
+  test("rejects both local arm64 directory and GitHub arm64 run ID", async () => {
+    const { root, config } = await fixture()
+    const localDirectory = await stageLocalArm64(root)
+    const result = await execute(root, config, true, { MACOS_ARM64_LOCAL_DIR: localDirectory })
+    expect(result.exit).not.toBe(0)
+    expect(result.output).toContain("Set only one of MACOS_ARM64_RUN_ID or MACOS_ARM64_LOCAL_DIR")
+    noRelease(result.calls)
+  })
+
+  test("rejects local arm64 directory inside desktop-release staging", async () => {
+    const { root, config } = await fixture()
+    const localDirectory = await stageLocalArm64(root)
+    const result = await execute(root, config, true, {
+      MACOS_ARM64_RUN_ID: undefined,
+      MACOS_ARM64_LOCAL_DIR: join(root, "desktop-release", "arm64"),
+    })
+    expect(result.exit).not.toBe(0)
+    expect(result.output).toContain("Local artifact directory must be outside desktop-release staging")
+    noRelease(result.calls)
+  })
+
+  test("rejects tampered local arm64 manifest before release", async () => {
+    const { root, config } = await fixture()
+    const localDirectory = await stageLocalArm64(root)
+    const file = join(localDirectory, manifestName(localContract))
+    const manifest: Manifest = JSON.parse(await readFile(file, "utf8"))
+    manifest.commit = "b".repeat(40)
+    await writeFile(file, JSON.stringify(manifest))
+    const result = await execute(root, config, false, {
+      MACOS_ARM64_RUN_ID: undefined,
+      MACOS_ARM64_LOCAL_DIR: localDirectory,
+    })
+    expect(result.exit).not.toBe(0)
+    expect(result.output).toContain("Manifest commit mismatch")
+    noRelease(result.calls)
   })
 })
