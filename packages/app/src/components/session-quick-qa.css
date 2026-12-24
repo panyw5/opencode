@@ -281,10 +281,20 @@
   overflow-wrap: anywhere;
 }
 
+.quick-qa-popover[data-waiting="true"] {
+  min-height: min(440px, calc(100vh - 32px));
+}
+
+.quick-qa-popover[data-waiting="true"] .quick-qa-quote {
+  max-height: 76px;
+}
+
 .quick-qa-popover [data-component="quick-assistant-requests"] {
-  flex: 0 1 auto;
-  max-height: 60%;
+  flex: 0 0 auto;
+  max-height: min(460px, 65vh);
   padding: 0 10px 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .quick-qa-composer-wrap {

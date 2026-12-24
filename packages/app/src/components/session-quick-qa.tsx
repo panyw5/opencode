@@ -1,7 +1,8 @@
-import { For, Show, createEffect, createMemo, createSignal, createUniqueId, onCleanup, onMount, type Accessor } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, createUniqueId, on, onCleanup, onMount, type Accessor } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { Portal } from "solid-js/web"
 import { Button } from "@opencode-ai/ui/button"
+import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Markdown } from "@opencode-ai/ui/markdown"
@@ -114,6 +115,7 @@ export function SessionQuickQA(props: {
   onPrompt: (text: string) => void
 }) {
   const language = useLanguage()
+  const dialog = useDialog()
   const quickQA = useQuickQA()
   const globalSync = useGlobalSync()
   const permissionManager = usePermission()
@@ -358,6 +360,22 @@ export function SessionQuickQA(props: {
     if (!pending) return
     openItem(pending)
   })
+
+  // Auto-close the floating Quick Q&A popover and context menu when switching to
+  // Session Tree (ForkMap) or opening any other modal dialog.
+  createEffect(
+    on(
+      () => dialog.active?.id,
+      (curr, prev) => {
+        if (!curr || curr === prev) return
+        if (!popover.open && !menu()) return
+        console.debug(`[quick-qa] auto-close on dialog open dialog=${curr}`)
+        closeMenu()
+        closePopover()
+      },
+      { defer: true },
+    ),
+  )
 
   // Auto-scroll turns list as assistant streams.
   createEffect(() => {
@@ -792,6 +810,7 @@ export function SessionQuickQA(props: {
             <section
               class="quick-qa-popover"
               data-testid="quick-qa-popover"
+              data-waiting={activeWaiting() ? "true" : undefined}
               role="dialog"
               aria-label={language.t("sessionGraph.quickQA")}
               style={{ left: `${popover.left}px`, top: `${popover.top}px` }}
