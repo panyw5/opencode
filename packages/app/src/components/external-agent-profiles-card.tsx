@@ -23,6 +23,7 @@ export type AgentProfilePublic = {
   hasApiKey: boolean
   hasOAuthToken: boolean
   hasToken: boolean
+  accountEmail?: string
   baseUrl: string
   configDir: string
   createdAt: number
@@ -47,6 +48,7 @@ export type ProfileSummaryItem = {
   displayName: string
   isolated: boolean
   ready: boolean
+  accountEmail?: string
 }
 
 export type ProfileSummaryList = {
@@ -99,6 +101,7 @@ export async function fetchAgentProfilesSummary(
         displayName: p.displayName,
         isolated: p.isolated,
         ready: p.hasToken || p.hasApiKey,
+        ...(p.accountEmail ? { accountEmail: p.accountEmail } : {}),
       })),
     }
   }
@@ -115,6 +118,7 @@ export async function fetchAgentProfilesSummary(
       displayName: p.displayName,
       isolated: p.isolated,
       ready: p.hasToken || p.hasApiKey || p.hasOAuthToken,
+      ...(p.accountEmail ? { accountEmail: p.accountEmail } : {}),
     })),
   }
 }
@@ -525,6 +529,9 @@ export function ExternalAgentProfilesCard(props: {
                       }}
                     />
                     <span>{profile.displayName}</span>
+                    <Show when={profile.accountEmail}>
+                      {(email) => <span class="text-11-regular font-mono opacity-75">{email()}</span>}
+                    </Show>
                     <span class="rounded bg-surface-secondary/80 px-1.5 py-0.25 text-10-medium opacity-85">
                       {profile.isolated
                         ? ready()
@@ -622,22 +629,31 @@ export function ExternalAgentProfilesCard(props: {
                     }}
                   />
                   <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <div class="text-12-medium text-text-strong">
-                      {!state.isolated
-                        ? isReady()
-                          ? isZh()
-                            ? `已就绪 · 直接复用本机 ${cliCmd()} 账号`
-                            : `Ready · Using local ${cliCmd()} account`
-                          : isZh()
-                            ? `未检测到本机 ${cliCmd()} 登录凭据`
-                            : `Local ${cliCmd()} sign-in not detected`
-                        : isReady()
-                          ? isZh()
-                            ? "已登录 · 独立隔离账号"
-                            : "Signed in · Isolated account"
-                          : isZh()
-                            ? "待登录 · 独立隔离账号"
-                            : "Sign-in required · Isolated account"}
+                    <div class="flex flex-wrap items-center gap-1.5 text-12-medium text-text-strong">
+                      <span>
+                        {!state.isolated
+                          ? isReady()
+                            ? isZh()
+                              ? `已就绪 · 直接复用本机 ${cliCmd()} 账号`
+                              : `Ready · Using local ${cliCmd()} account`
+                            : isZh()
+                              ? `未检测到本机 ${cliCmd()} 登录凭据`
+                              : `Local ${cliCmd()} sign-in not detected`
+                          : isReady()
+                            ? isZh()
+                              ? "已登录 · 独立隔离账号"
+                              : "Signed in · Isolated account"
+                            : isZh()
+                              ? "待登录 · 独立隔离账号"
+                              : "Sign-in required · Isolated account"}
+                      </span>
+                      <Show when={profile().accountEmail}>
+                        {(email) => (
+                          <span class="rounded bg-surface-secondary/80 px-1.5 py-0.5 font-mono text-11-regular text-text-base">
+                            {email()}
+                          </span>
+                        )}
+                      </Show>
                     </div>
                     <div class="text-11-regular text-text-weak break-all">
                       {!state.isolated

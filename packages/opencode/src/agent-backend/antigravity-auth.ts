@@ -59,6 +59,7 @@ export const AntigravityProfilePublicSchema = Schema.Struct({
   isolated: Schema.Boolean,
   hasApiKey: Schema.Boolean,
   hasToken: Schema.Boolean,
+  accountEmail: Schema.optional(Schema.String),
   gcpProject: Schema.String,
   gcpLocation: Schema.String,
   createdAt: Schema.Number,

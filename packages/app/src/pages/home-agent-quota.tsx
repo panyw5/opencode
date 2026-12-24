@@ -25,6 +25,7 @@ type HomeQuotaCardItem = {
   label: string
   profileID?: string
   profileName?: string
+  accountEmail?: string
 }
 
 export default function HomeAgentQuota() {
@@ -84,13 +85,20 @@ export default function HomeAgentQuota() {
             label: ch.label,
             profileID: profile.id,
             profileName: profile.displayName,
+            accountEmail: profile.accountEmail,
           })
         }
         if (added === 0) {
           result.push({ key: ch.id, advisor: ch.id, label: ch.label })
         }
       } else {
-        result.push({ key: ch.id, advisor: ch.id, label: ch.label })
+        const single = profiles.length === 1 ? profiles[0] : undefined
+        result.push({
+          key: ch.id,
+          advisor: ch.id,
+          label: ch.label,
+          accountEmail: single?.accountEmail,
+        })
       }
     }
     return result
@@ -130,7 +138,11 @@ export default function HomeAgentQuota() {
           <For each={ordered()}>
             {(item) => {
               const quota = () => quotas.quota(item.advisor, item.profileID)
-              const subtitle = () => item.profileName || quota()?.plan
+              const subtitle = () => {
+                const base = item.profileName || quota()?.plan
+                if (item.accountEmail && base) return `${base} · ${item.accountEmail}`
+                return item.accountEmail || base
+              }
               return (
                 <li class="home-agent-quota-card" data-agent-quota={item.key}>
                   <div class="flex items-center justify-between gap-2">

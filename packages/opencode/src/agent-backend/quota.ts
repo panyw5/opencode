@@ -938,6 +938,8 @@ async function fetchAntigravityQuota(
         AGY_ACP_FORCE_FILE_STORAGE: "1",
         AGY_CLI_DISABLE_AUTO_UPDATE: "true",
       }
+      delete env.GEMINI_HOME
+      delete env.ANTIGRAVITY_GEMINI_DIR
     }
 
     log.debug(`fetch antigravity quota binary=${resolved.binary} profile=${auth.id} isolated=${auth.isolated}`)
@@ -1082,7 +1084,7 @@ export async function probeAgentQuota(input: {
   }
 
   log.info(
-    `probe advisor=${input.advisor} available=${result.available} status=${result.status} remaining=${result.remainingPercent ?? "none"} windows=${result.windows.length} elapsedMs=${Date.now() - started}${result.reason ? ` reason=${result.reason}` : ""}`,
+    `probe advisor=${input.advisor} profile=${input.profileID ?? "default"} available=${result.available} status=${result.status} remaining=${result.remainingPercent ?? "none"} windows=${result.windows.length} elapsedMs=${Date.now() - started}${result.reason ? ` reason=${result.reason}` : ""}`,
   )
   return result
 }

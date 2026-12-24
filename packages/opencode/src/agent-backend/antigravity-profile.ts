@@ -39,6 +39,21 @@ export type AntigravityAuthConfig = AntigravityProfileRecord & {
 export type AntigravityProfilePublic = AntigravityProfileRecord & {
   hasApiKey: boolean
   hasToken: boolean
+  accountEmail?: string
+}
+
+/** Mask an email address for UI display, keeping leading/trailing local chars and full domain (e.g. `fb***02@gmail.com`). */
+export function maskAccountEmail(raw: string | undefined): string | undefined {
+  const value = raw?.trim()
+  if (!value) return undefined
+  const at = value.indexOf("@")
+  if (at <= 0 || at === value.length - 1) return undefined
+  const local = value.slice(0, at)
+  const domain = value.slice(at + 1)
+  if (!domain.includes(".")) return undefined
+  if (local.length <= 2) return `${local[0]}***@${domain}`
+  if (local.length <= 4) return `${local[0]}***${local.slice(-1)}@${domain}`
+  return `${local.slice(0, 2)}***${local.slice(-2)}@${domain}`
 }
 
 export type AntigravityProfilesStore = {
@@ -317,6 +332,67 @@ export async function readAntigravityProfilesStore(): Promise<AntigravityProfile
   return { defaultProfileID: def.id, profiles: [def] }
 }
 
+async function readTokenFileEmail(filePath: string): Promise<string | undefined> {
+  try {
+    const raw = await fs.readFile(filePath, "utf8")
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    if (typeof parsed.id_token_email === "string" && parsed.id_token_email.trim()) {
+      return parsed.id_token_email.trim()
+    }
+    if (typeof parsed.email === "string" && parsed.email.trim()) {
+      return parsed.email.trim()
+    }
+  } catch {
+    // Missing or non-JSON token file.
+  }
+  return undefined
+}
+
+async function readSharedAgyLogEmail(geminiRoot: string): Promise<string | undefined> {
+  const logPath = path.join(geminiRoot, "antigravity-cli", "cli.log")
+  try {
+    const handle = await fs.open(logPath, "r")
+    try {
+      const stat = await handle.stat()
+      const maxBytes = 65_536
+      const length = Math.min(stat.size, maxBytes)
+      if (length <= 0) return undefined
+      const buffer = Buffer.alloc(length)
+      await handle.read(buffer, 0, length, stat.size - length)
+      const text = buffer.toString("utf8")
+      const matches = [
+        ...text.matchAll(
+          /(?:applyAuthResult:\s*email=|authenticated successfully as\s+)([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/g,
+        ),
+      ]
+      return matches.at(-1)?.[1]
+    } finally {
+      await handle.close()
+    }
+  } catch {
+    return undefined
+  }
+}
+
+async function readAntigravityAccountEmail(record: AntigravityProfileRecord): Promise<string | undefined> {
+  if (!record.isolated) {
+    const geminiRoot = process.env.ANTIGRAVITY_GEMINI_DIR?.trim() || path.join(homedir(), ".gemini")
+    for (const sub of [ANTIGRAVITY_APP_DATA_DIR, "antigravity-cli"]) {
+      for (const name of ANTIGRAVITY_TOKEN_FILES) {
+        const email = await readTokenFileEmail(path.join(geminiRoot, sub, name))
+        if (email) return maskAccountEmail(email)
+      }
+    }
+    return maskAccountEmail(await readSharedAgyLogEmail(geminiRoot))
+  }
+  const acpDir = antigravityAcpDir(record.id)
+  for (const name of ANTIGRAVITY_TOKEN_FILES) {
+    const email = await readTokenFileEmail(path.join(acpDir, name))
+    if (email) return maskAccountEmail(email)
+  }
+  return undefined
+}
+
 export async function listAntigravityProfilesPublic(): Promise<{
   defaultProfileID: string
   profiles: AntigravityProfilePublic[]
@@ -324,11 +400,16 @@ export async function listAntigravityProfilesPublic(): Promise<{
   const store = await readAntigravityProfilesStore()
   const profiles = await Promise.all(
     store.profiles.map(async (record): Promise<AntigravityProfilePublic> => {
-      const [apiKey, token] = await Promise.all([readProfileApiKey(record.id), hasStoredToken(record)])
+      const [apiKey, token, accountEmail] = await Promise.all([
+        readProfileApiKey(record.id),
+        hasStoredToken(record),
+        readAntigravityAccountEmail(record),
+      ])
       return {
         ...record,
         hasApiKey: apiKey.length > 0,
         hasToken: token,
+        ...(accountEmail ? { accountEmail } : {}),
       }
     }),
   )

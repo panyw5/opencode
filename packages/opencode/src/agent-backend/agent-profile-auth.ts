@@ -53,6 +53,7 @@ export const AgentProfilePublicSchema = Schema.Struct({
   hasApiKey: Schema.Boolean,
   hasOAuthToken: Schema.Boolean,
   hasToken: Schema.Boolean,
+  accountEmail: Schema.optional(Schema.String),
   baseUrl: Schema.String,
   configDir: Schema.String,
   createdAt: Schema.Number,

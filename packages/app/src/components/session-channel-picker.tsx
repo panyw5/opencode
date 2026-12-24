@@ -295,7 +295,7 @@ export function ChannelToggles(props: {
 /** Read-only channel type hint for a session whose channel can no longer change. */
 export function ChannelBadge(props: { id: string; cli?: boolean; working?: boolean; profileID?: string }) {
   const language = useLanguage()
-  const profileID = () => (props.id === "antigravity" ? props.profileID : undefined)
+  const profileID = () => (isMultiAccountAdvisor(props.id) ? props.profileID : undefined)
   const quotas = useChannelQuotas(() =>
     props.cli ? [] : [{ advisor: props.id, profileID: profileID() }],
   )
@@ -753,7 +753,19 @@ export function ExternalAgentAccountPicker(props: {
                     "bg-border-strong-base": !profile().ready,
                   }}
                 />
-                <span class="max-w-28 truncate">{profile().displayName}</span>
+                <span
+                  class="max-w-36 truncate"
+                  title={
+                    profile().accountEmail
+                      ? `${profile().displayName} (${profile().accountEmail})`
+                      : profile().displayName
+                  }
+                >
+                  {profile().displayName}
+                </span>
+                <Show when={profile().accountEmail}>
+                  {(email) => <span class="max-w-32 truncate font-mono text-11-regular opacity-75">{email()}</span>}
+                </Show>
               </span>
             )}
           </Show>
@@ -765,7 +777,7 @@ export function ExternalAgentAccountPicker(props: {
           options={profiles()}
           current={currentProfile()}
           value={(item) => item.id}
-          label={(item) => item.displayName}
+          label={(item) => (item.accountEmail ? `${item.displayName} · ${item.accountEmail}` : item.displayName)}
           triggerStyle={props.compact ? undefined : props.triggerStyle}
           onSelect={(item) => {
             if (item) props.onSelectProfile?.(item.id)

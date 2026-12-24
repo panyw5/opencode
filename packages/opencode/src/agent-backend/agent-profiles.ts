@@ -7,6 +7,7 @@ import * as path from "node:path"
 import { promisify } from "node:util"
 import { Global } from "@opencode-ai/core/global"
 import * as Log from "@opencode-ai/core/util/log"
+import { maskAccountEmail } from "./antigravity-profile"
 import type { AcpConfig } from "./schema"
 
 const execFileAsync = promisify(execFile)
@@ -52,6 +53,7 @@ export type AgentProfilePublic = AgentProfileRecord & {
   hasApiKey: boolean
   hasOAuthToken: boolean
   hasToken: boolean
+  accountEmail?: string
   configDir: string
 }
 
@@ -360,6 +362,54 @@ export async function readAgentProfilesStore(advisor: ManagedProfileAdvisor): Pr
   return { defaultProfileID: def.id, profiles: [def] }
 }
 
+function decodeJwtEmail(jwt: unknown): string | undefined {
+  if (typeof jwt !== "string") return undefined
+  const parts = jwt.split(".")
+  if (parts.length < 2 || !parts[1]) return undefined
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as Record<string, unknown>
+    return typeof payload.email === "string" && payload.email.trim() ? payload.email.trim() : undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function readCodexAccountEmail(configDir: string): Promise<string | undefined> {
+  try {
+    const raw = await fs.readFile(path.join(configDir, "auth.json"), "utf8")
+    const parsed = JSON.parse(raw) as {
+      tokens?: { id_token?: unknown; access_token?: unknown }
+      id_token?: unknown
+      access_token?: unknown
+    }
+    const email =
+      decodeJwtEmail(parsed.tokens?.id_token) ??
+      decodeJwtEmail(parsed.tokens?.access_token) ??
+      decodeJwtEmail(parsed.id_token) ??
+      decodeJwtEmail(parsed.access_token)
+    return maskAccountEmail(email)
+  } catch {
+    return undefined
+  }
+}
+
+async function readClaudeAccountEmail(record: AgentProfileRecord, configDir: string): Promise<string | undefined> {
+  const candidates = record.isolated
+    ? [path.join(configDir, ".claude.json")]
+    : [path.join(configDir, ".claude.json"), path.join(homedir(), ".claude.json")]
+  for (const file of candidates) {
+    try {
+      const raw = await fs.readFile(file, "utf8")
+      const parsed = JSON.parse(raw) as { oauthAccount?: { emailAddress?: unknown } }
+      const email = parsed.oauthAccount?.emailAddress
+      if (typeof email === "string" && email.trim()) return maskAccountEmail(email)
+    } catch {
+      // Missing or unreadable config file.
+    }
+  }
+  return undefined
+}
+
 export async function listAgentProfilesPublic(
   advisor: ManagedProfileAdvisor,
   fallbackHostDir?: string,
@@ -368,13 +418,17 @@ export async function listAgentProfilesPublic(
   const profiles = await Promise.all(
     store.profiles.map(async (record): Promise<AgentProfilePublic> => {
       const configDir = resolveProfileConfigDir(advisor, record, fallbackHostDir)
-      const secrets = await readProfileSecrets(advisor, record.id)
+      const [secrets, accountEmail] = await Promise.all([
+        readProfileSecrets(advisor, record.id),
+        advisor === "codex" ? readCodexAccountEmail(configDir) : readClaudeAccountEmail(record, configDir),
+      ])
       const hasToken = await hasStoredToken(advisor, record, secrets, configDir)
       return {
         ...record,
         hasApiKey: secrets.apiKey.length > 0,
         hasOAuthToken: secrets.oauthToken.length > 0,
         hasToken,
+        ...(accountEmail ? { accountEmail } : {}),
         configDir,
       }
     }),

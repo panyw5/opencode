@@ -706,6 +706,30 @@ export function AgentBackendSettings(props: {
             {t("agentBackend.notEnabled")}
           </p>
         </Show>
+        <Show when={state.type === "acp" && props.advisor === "antigravity"}>
+          <AntigravityAuthCard
+            client={props.client}
+            command={() => {
+              try {
+                return parseAcpCommand(state.command)
+              } catch {
+                return undefined
+              }
+            }}
+            onAuthenticated={() => {
+              void status.refresh()
+            }}
+          />
+        </Show>
+        <Show when={isManagedProfileAdvisor(props.advisor)}>
+          <ExternalAgentProfilesCard
+            advisor={props.advisor as "codex" | "claude"}
+            client={props.client}
+            onChanged={() => {
+              void status.refresh()
+            }}
+          />
+        </Show>
         <Show when={state.type === "acp"}>
           <AgentSettingsCard size="wide">
             <AgentSettingsGrid>
@@ -814,30 +838,6 @@ export function AgentBackendSettings(props: {
               </Show>
             </AgentSettingsDetails>
           </AgentSettingsCard>
-          <Show when={props.advisor === "antigravity"}>
-            <AntigravityAuthCard
-              client={props.client}
-              command={() => {
-                try {
-                  return parseAcpCommand(state.command)
-                } catch {
-                  return undefined
-                }
-              }}
-              onAuthenticated={() => {
-                void status.refresh()
-              }}
-            />
-          </Show>
-        </Show>
-        <Show when={isManagedProfileAdvisor(props.advisor)}>
-          <ExternalAgentProfilesCard
-            advisor={props.advisor as "codex" | "claude"}
-            client={props.client}
-            onChanged={() => {
-              void status.refresh()
-            }}
-          />
         </Show>
         <Show when={state.confirmation}>
           {(confirmation) => (

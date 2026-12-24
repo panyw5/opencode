@@ -18,6 +18,7 @@ export type AntigravityProfilePublic = {
   isolated: boolean
   hasApiKey: boolean
   hasToken: boolean
+  accountEmail?: string
   gcpProject: string
   gcpLocation: string
   createdAt: number
@@ -447,6 +448,9 @@ export function AntigravityAuthCard(props: {
                     }}
                   />
                   <span>{profile.displayName}</span>
+                  <Show when={profile.accountEmail}>
+                    {(email) => <span class="text-11-regular font-mono opacity-75">{email()}</span>}
+                  </Show>
                   <span class="rounded bg-surface-secondary/80 px-1.5 py-0.25 text-10-medium opacity-85">
                     {profile.isolated
                       ? signedIn()
@@ -537,22 +541,31 @@ export function AntigravityAuthCard(props: {
               }}
             />
             <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-              <div class="text-12-medium text-text-strong">
-                {!state.isolated
-                  ? selectedReady()
-                    ? isZh()
-                      ? "已就绪 · 直接复用本机 agy 账号"
-                      : "Ready · Using local agy account"
-                    : isZh()
-                      ? "未检测到本机 agy 登录凭据"
-                      : "Local agy sign-in not detected"
-                  : selectedReady()
-                    ? isZh()
-                      ? "已登录 · 独立隔离账号"
-                      : "Signed in · Isolated account"
-                    : isZh()
-                      ? "待登录 · 独立隔离账号"
-                      : "Sign-in required · Isolated account"}
+              <div class="flex flex-wrap items-center gap-1.5 text-12-medium text-text-strong">
+                <span>
+                  {!state.isolated
+                    ? selectedReady()
+                      ? isZh()
+                        ? "已就绪 · 直接复用本机 agy 账号"
+                        : "Ready · Using local agy account"
+                      : isZh()
+                        ? "未检测到本机 agy 登录凭据"
+                        : "Local agy sign-in not detected"
+                    : selectedReady()
+                      ? isZh()
+                        ? "已登录 · 独立隔离账号"
+                        : "Signed in · Isolated account"
+                      : isZh()
+                        ? "待登录 · 独立隔离账号"
+                        : "Sign-in required · Isolated account"}
+                </span>
+                <Show when={selectedProfile()?.accountEmail}>
+                  {(email) => (
+                    <span class="rounded bg-surface-secondary/80 px-1.5 py-0.5 font-mono text-11-regular text-text-base">
+                      {email()}
+                    </span>
+                  )}
+                </Show>
               </div>
               <div class="text-11-regular text-text-weak">
                 {!state.isolated
