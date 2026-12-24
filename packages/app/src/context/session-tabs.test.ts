@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test"
 import { sessionBarKey, updateSessionBarTabInfo, type SessionBarDraft, type SessionBarTab } from "./layout"
 import {
   createSessionTabsCoordinator,
+  isProjectTasksRoute,
+  isScheduledRoute,
   pickSessionTabsTarget,
   planSessionTabClose,
   sessionTabsTargetHref,
@@ -101,6 +103,18 @@ describe("session tab fallback", () => {
   test("uses home only when no session or draft tab exists", () => {
     expect(pickSessionTabsTarget({ tabs: [], drafts: [], directory: "/repo" })).toEqual({ type: "home" })
     expect(sessionTabsTargetHref({ type: "home" })).toBe("/")
+    expect(sessionTabsTargetHref({ type: "project-tasks" })).toBe("/project-tasks")
+    expect(sessionTabsTargetHref({ type: "project-tasks", href: "/L3JlcG8/project-tasks?task=1" })).toBe(
+      "/L3JlcG8/project-tasks?task=1",
+    )
+    expect(sessionTabsTargetHref({ type: "scheduled" })).toBe("/scheduled")
+    expect(sessionTabsTargetHref({ type: "scheduled", href: "/scheduled?task=2" })).toBe("/scheduled?task=2")
+    expect(isProjectTasksRoute("/project-tasks")).toBe(true)
+    expect(isProjectTasksRoute("/L3JlcG8/project-tasks/")).toBe(true)
+    expect(isProjectTasksRoute("/scheduled")).toBe(false)
+    expect(isScheduledRoute("/scheduled")).toBe(true)
+    expect(isScheduledRoute("/L3JlcG8/scheduled/")).toBe(true)
+    expect(isScheduledRoute("/project-tasks")).toBe(false)
   })
 })
 
@@ -251,6 +265,26 @@ describe("session tabs coordinator", () => {
       h.dispose()
     },
   )
+
+  test("project-tasks and scheduled targets navigate and commit on matching routes", async () => {
+    const h = harness({ route: { directory: "", session: false, pathname: "/" } })
+    await h.coordinator.activate({ type: "project-tasks" })
+    expect(h.targets).toEqual([{ type: "project-tasks" }])
+    expect(h.coordinator.pendingTarget()).toEqual({ type: "project-tasks" })
+    const projectTasksRoute = { directory: "", session: false, pathname: "/project-tasks" }
+    h.setRoute(projectTasksRoute)
+    h.coordinator.observeRoute(projectTasksRoute)
+    expect(h.coordinator.pendingTarget()).toBeUndefined()
+
+    await h.coordinator.activate({ type: "scheduled", href: "/scheduled?task=1" })
+    expect(h.targets).toEqual([{ type: "project-tasks" }, { type: "scheduled", href: "/scheduled?task=1" }])
+    expect(h.coordinator.pendingTarget()).toEqual({ type: "scheduled", href: "/scheduled?task=1" })
+    const scheduledRoute = { directory: "", session: false, pathname: "/scheduled" }
+    h.setRoute(scheduledRoute)
+    h.coordinator.observeRoute(scheduledRoute)
+    expect(h.coordinator.pendingTarget()).toBeUndefined()
+    h.dispose()
+  })
 
   test("id-less route observation never creates a draft", () => {
     const h = harness()
@@ -1236,5 +1270,120 @@ describe("planSessionTabClose", () => {
       parentID: (value) => value.parentID ?? undefined,
     })
     expect(plan?.target).toEqual({ type: "home" })
+  })
+})
+
+describe("unified page tabs lifecycle", () => {
+  test("startup home tab is ephemeral and clears on leaving, then pins when revisited", () => {
+    const h = harness({
+      tabs: [tab("one")],
+      route: { pathname: "/", directory: "", session: false },
+    })
+
+    h.coordinator.observeRoute({ pathname: "/", href: "/", directory: "", session: false })
+    expect(h.coordinator.pageTab("home")?.ephemeral).toBe(true)
+
+    h.setRoute({ directory: "/repo", id: "one", session: true })
+    h.coordinator.observeRoute({ directory: "/repo", id: "one", session: true })
+    expect(h.coordinator.pageTab("home")).toBeUndefined()
+
+    h.setRoute({ pathname: "/", directory: "", session: false })
+    h.coordinator.observeRoute({ pathname: "/", href: "/", directory: "", session: false })
+    expect(h.coordinator.pageTab("home")?.ephemeral).toBe(false)
+
+    h.setRoute({ pathname: "/project-tasks", directory: "", session: false })
+    h.coordinator.observeRoute({ pathname: "/project-tasks", href: "/project-tasks", directory: "", session: false })
+    expect(h.coordinator.pageTab("home")).toBeDefined()
+    expect(h.coordinator.pageTab("project-tasks")?.href).toBe("/project-tasks")
+    h.dispose()
+  })
+
+  test("closing active project-tasks returning to home stays closed across delayed transition commits", async () => {
+    const h = harness({
+      tabs: [tab("one")],
+      route: { directory: "/repo", id: "one", session: true },
+    })
+    h.coordinator.observeRoute({ directory: "/repo", id: "one", session: true })
+
+    h.setRoute({ pathname: "/", directory: "", session: false })
+    h.coordinator.observeRoute({ pathname: "/", href: "/", directory: "", session: false })
+
+    h.setRoute({ pathname: "/project-tasks", directory: "", session: false })
+    h.coordinator.observeRoute({ pathname: "/project-tasks", href: "/project-tasks", directory: "", session: false })
+    expect(h.coordinator.pageTab("project-tasks")).toBeDefined()
+
+    expect(await h.coordinator.requestClosePage("project-tasks")).toBe(true)
+    expect(h.coordinator.pageTab("project-tasks")).toBeUndefined()
+    expect(h.targets.at(-1)).toEqual({ type: "home" })
+
+    // A spurious observeRoute before the router transition commits must not re-add the closing tab.
+    h.coordinator.observeRoute({ pathname: "/project-tasks", href: "/project-tasks", directory: "", session: false })
+    expect(h.coordinator.pageTab("project-tasks")).toBeUndefined()
+
+    // Once the transition commits `/`, the handoff completes cleanly and the tab stays closed.
+    h.setRoute({ pathname: "/", directory: "", session: false })
+    h.coordinator.observeRoute({ pathname: "/", href: "/", directory: "", session: false })
+    expect(h.coordinator.pageTab("project-tasks")).toBeUndefined()
+    expect(h.coordinator.pageTab("home")).toBeDefined()
+    h.dispose()
+  })
+
+  test("closing a background page tab removes it immediately and cancels pending navigation to it", async () => {
+    const h = harness({
+      tabs: [tab("one")],
+      route: { directory: "/repo", id: "one", session: true },
+    })
+    h.coordinator.observeRoute({ pathname: "/scheduled", href: "/scheduled", directory: "", session: false })
+    h.setRoute({ directory: "/repo", id: "one", session: true })
+    h.coordinator.observeRoute({ directory: "/repo", id: "one", session: true })
+    expect(h.coordinator.pageTab("scheduled")).toBeDefined()
+
+    let release!: () => void
+    h.queuePrepare(new Promise<void>((resolve) => (release = resolve)))
+    const opening = h.coordinator.openPage("scheduled")
+    expect(h.coordinator.pendingTarget()).toEqual({ type: "scheduled", href: "/scheduled" })
+
+    expect(await h.coordinator.requestClosePage("scheduled")).toBe(true)
+    expect(h.coordinator.pageTab("scheduled")).toBeUndefined()
+    expect(h.coordinator.pendingTarget()).toBeUndefined()
+    release()
+    expect(await opening).toBe("superseded")
+    expect(h.targets).toEqual([])
+    h.dispose()
+  })
+
+  test("config tab tracks origin via observeRoute and restores on failed close or returns on close", async () => {
+    const h = harness({
+      tabs: [tab("one")],
+      route: { directory: "/repo", id: "one", session: true },
+    })
+    h.coordinator.observeRoute({ directory: "/repo", id: "one", session: true })
+
+    h.setRoute({ pathname: "/config", directory: "", session: false })
+    h.coordinator.observeRoute({
+      pathname: "/config",
+      href: "/config?section=models",
+      state: { type: "session", href: "/L3JlcG8/session/one", directory: "/repo", id: "one" },
+      directory: "",
+      session: false,
+    })
+    expect(h.coordinator.pageTab("config")?.href).toBe("/config?section=models")
+
+    expect(await h.coordinator.requestClosePage("config")).toBe(true)
+    expect(h.coordinator.pageTab("config")).toBeUndefined()
+    expect(h.targets.at(-1)).toEqual({ type: "session", directory: "/repo", id: "one" })
+    h.dispose()
+  })
+
+  test("closing home with no other tabs is a safe no-op", async () => {
+    const h = harness({
+      tabs: [],
+      route: { pathname: "/", directory: "", session: false },
+    })
+    h.coordinator.observeRoute({ pathname: "/", href: "/", directory: "", session: false })
+    expect(await h.coordinator.requestClosePage("home")).toBe(false)
+    expect(h.coordinator.pageTab("home")).toBeDefined()
+    expect(h.targets).toEqual([])
+    h.dispose()
   })
 })

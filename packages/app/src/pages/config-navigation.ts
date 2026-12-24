@@ -48,7 +48,7 @@ export function createConfigReturnTarget(input: {
   if (input.session && input.directory && input.draftID) {
     return { type: "draft", href, directory: input.directory, id: input.draftID }
   }
-  if (input.pathname === "/" || /\/scheduled\/?$/.test(input.pathname)) return { type: "route", href }
+  if (input.pathname === "/" || /\/(?:scheduled|project-tasks)\/?$/.test(input.pathname)) return { type: "route", href }
 }
 
 export function resolveConfigReturnHref(
@@ -68,8 +68,8 @@ export function resolveConfigReturnTarget(
   if (input.type === "route") {
     if (
       input.href === "/" ||
-      /^\/[^/?#]+\/scheduled(?:[/?#]|$)/.test(input.href) ||
-      /^\/scheduled(?:[/?#]|$)/.test(input.href)
+      /^\/[^/?#]+\/(?:scheduled|project-tasks)(?:[/?#]|$)/.test(input.href) ||
+      /^\/(?:scheduled|project-tasks)(?:[/?#]|$)/.test(input.href)
     ) {
       return { type: "route", href: input.href }
     }

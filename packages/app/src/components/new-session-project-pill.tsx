@@ -4,10 +4,15 @@ import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { getFilename } from "@opencode-ai/core/util/path"
-import { createMemo, For } from "solid-js"
-import { getAvatarColors, type LocalProject } from "@/context/layout"
+import { createMemo, For, Show } from "solid-js"
+import { Portal } from "solid-js/web"
+import { useNavigate } from "@solidjs/router"
+import { getAvatarColors, useLayout, type LocalProject } from "@/context/layout"
+import { useGlobalSync } from "@/context/global-sync"
 import { useLanguage } from "@/context/language"
-import { splitI18nTemplate } from "@/pages/layout/helpers"
+import { useServer } from "@/context/server"
+import { sessionTabsTargetHref, useSessionTabs } from "@/context/session-tabs"
+import { newSessionProjectLabel, splitI18nTemplate } from "@/pages/layout/helpers"
 import { RailTooltip } from "@/pages/layout/rail-tooltip"
 
 /**
@@ -116,5 +121,54 @@ export function NewSessionProjectPill(props: {
         </DropdownMenu>
       </div>
     </div>
+  )
+}
+
+/**
+ * Mounts NewSessionProjectPill into the titlebar center-project slot for global
+ * (non-directory) pages such as project tasks and scheduled tasks.
+ */
+export function GlobalNewSessionPill(props: { surface: string }) {
+  const layout = useLayout()
+  const sync = useGlobalSync()
+  const server = useServer()
+  const sessionTabs = useSessionTabs()
+  const navigate = useNavigate()
+  const mount = createMemo(() => document.getElementById("opencode-titlebar-center-project"))
+  const directory = createMemo(
+    () =>
+      server.projects.last() ||
+      sync.data.project
+        .slice()
+        .sort((a, b) => (b.time.updated ?? b.time.created) - (a.time.updated ?? a.time.created))
+        .at(0)?.worktree ||
+      layout.projects.list()[0]?.worktree,
+  )
+  const label = createMemo(() => newSessionProjectLabel(directory(), layout.projects.list()))
+  const newSessionIn = (dir: string) => {
+    console.debug(`[${props.surface}] new-session directory=${dir}`)
+    layout.projects.open(dir)
+    server.projects.touch(dir)
+    const draft = sessionTabs.createDraft(dir, "button")
+    navigate(sessionTabsTargetHref({ type: "draft", ...draft }))
+  }
+
+  return (
+    <Show when={mount()}>
+      {(node) => (
+        <Portal mount={node()}>
+          <NewSessionProjectPill
+            projectLabel={label()}
+            projects={layout.projects.rail()}
+            activeDirectory={directory()}
+            onPrimary={() => {
+              const dir = directory()
+              if (dir) newSessionIn(dir)
+            }}
+            onSelect={newSessionIn}
+          />
+        </Portal>
+      )}
+    </Show>
   )
 }

@@ -117,14 +117,22 @@ describe("config return navigation", () => {
     )
   })
 
-  test("preserves home and scheduled routes without requiring a session tab", () => {
+  test("preserves home, project-tasks, and scheduled routes without requiring a session tab", () => {
     const home = createConfigReturnTarget({ pathname: "/", session: false })
     const scheduled = createConfigReturnTarget({ pathname: "/L3JlcG8=/scheduled", search: "?task=1", session: false })
     const globalScheduled = createConfigReturnTarget({ pathname: "/scheduled", session: false })
+    const projectTasks = createConfigReturnTarget({
+      pathname: "/L3JlcG8=/project-tasks",
+      search: "?task=2",
+      session: false,
+    })
+    const globalProjectTasks = createConfigReturnTarget({ pathname: "/project-tasks", session: false })
 
     expect(resolveConfigReturnHref(home, [], [])).toBe("/")
     expect(resolveConfigReturnHref(scheduled, [], [])).toBe("/L3JlcG8=/scheduled?task=1")
     expect(resolveConfigReturnHref(globalScheduled, [], [])).toBe("/scheduled")
+    expect(resolveConfigReturnHref(projectTasks, [], [])).toBe("/L3JlcG8=/project-tasks?task=2")
+    expect(resolveConfigReturnHref(globalProjectTasks, [], [])).toBe("/project-tasks")
   })
 
   test("does not preserve a blank project index as a return target", () => {

@@ -2601,6 +2601,8 @@ export default function Layout(props: ParentProps) {
 
   const currentSessionTabsRoute = (): SessionTabsRoute => ({
     pathname: location.pathname,
+    href: `${location.pathname}${location.search}${location.hash}`,
+    state: location.state,
     directory: routeDir(),
     id: params.id,
     draftID: params.draftID,
@@ -2608,7 +2610,7 @@ export default function Layout(props: ParentProps) {
   })
 
   const prepareSessionTabsTarget = async (target: SessionTabsTarget) => {
-    if (target.type === "home") return
+    if (target.type !== "session" && target.type !== "draft") return
     const extra = extraAgentByDirectory(target.directory)
     if (extra) {
       const conn = server.list.find((item) => item.integration === extra.id)
@@ -2703,7 +2705,12 @@ export default function Layout(props: ParentProps) {
     },
     navigate(target, options) {
       const href = sessionTabsTargetHref(target)
-      if (options?.source && options.source !== "activate" && target.type !== "home" && layout.sidebar.opened()) {
+      if (
+        options?.source &&
+        options.source !== "activate" &&
+        (target.type === "session" || target.type === "draft") &&
+        layout.sidebar.opened()
+      ) {
         if (!sidebarProjectRoot()) {
           const current = sidebarProject()?.root
           if (current) setSidebarProjectRoot(current)
@@ -2718,7 +2725,7 @@ export default function Layout(props: ParentProps) {
       } else {
         sidebarRouteSuppressed = undefined
       }
-      navigate(href, { replace: options?.replace })
+      navigate(href, { replace: options?.replace, state: target.type === "config" ? target.state : undefined })
     },
     cool(tabs) {
       const byDirectory = new Map<string, { directory: string; ids: string[] }>()
@@ -3696,9 +3703,12 @@ export default function Layout(props: ParentProps) {
           routeDir(),
           onSessionRoute(),
           location.pathname,
+          location.search,
+          location.hash,
         ] as const
       },
-      ([ready, persistedReady, slug, id, draftID, root, dir, sessionRoute, pathname]) => {
+      ([ready, persistedReady, slug, id, draftID, root, dir, sessionRoute, pathname, search, hash]) => {
+        const href = `${pathname}${search}${hash}`
         console.debug(
           `[session-tabs] route observed ready=${ready} persistedReady=${persistedReady} slug=${slug ?? "none"} id=${id ?? "none"} draftID=${draftID ?? "none"} root=${root ?? "none"} directory=${dir || "none"} sessionRoute=${sessionRoute}`,
         )
@@ -3713,7 +3723,7 @@ export default function Layout(props: ParentProps) {
           // Non-session routes (home, config, …) still commit pending close
           // transactions so closed tabs leave the bar instead of timing out.
           console.debug(`[session-tabs] non-session route committed pathname=${pathname}`)
-          sessionTabs.observeRoute({ directory: dir ?? "", session: false, pathname })
+          sessionTabs.observeRoute({ directory: dir ?? "", session: false, pathname, href, state: location.state })
           return
         }
         if (root && server.projects.last() !== root) server.projects.touch(root)
@@ -5015,6 +5025,30 @@ export default function Layout(props: ParentProps) {
           console.debug(
             `[home-perf] nav-complete duration=${(performance.now() - started).toFixed(1)}ms result=${result}`,
           )
+        })
+      }}
+      projectTasksLabel={() => language.t("projectTask.title")}
+      onOpenProjectTasks={() => {
+        console.debug(`[home-menu] open-project-tasks pathname=${location.pathname}`)
+        sidebarDomainRequest++
+        setSidebarProjectRoot(undefined)
+        setStore("sidebarPanel", "project")
+        layout.sidebar.close()
+        layout.mobileSidebar.hide()
+        void sessionTabs.activate({ type: "project-tasks" }).then((result) => {
+          console.debug(`[home-menu] open-project-tasks result=${result}`)
+        })
+      }}
+      scheduledLabel={() => language.t("scheduled.title")}
+      onOpenScheduled={() => {
+        console.debug(`[home-menu] open-scheduled pathname=${location.pathname}`)
+        sidebarDomainRequest++
+        setSidebarProjectRoot(undefined)
+        setStore("sidebarPanel", "project")
+        layout.sidebar.close()
+        layout.mobileSidebar.hide()
+        void sessionTabs.activate({ type: "scheduled" }).then((result) => {
+          console.debug(`[home-menu] open-scheduled result=${result}`)
         })
       }}
       projects={projects}

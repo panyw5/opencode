@@ -914,7 +914,7 @@ export default function Home() {
                 id="home-recent-project-tasks"
                 title={language.t("home.recentProjectTasks")}
                 action={language.t("home.recentProjectTasks.manage")}
-                onAction={() => navigate("/project-tasks")}
+                onAction={() => void sessionTabs.activate({ type: "project-tasks" })}
               />
               <Show
                 when={!dashboard.projectTasksLoading}
@@ -1009,7 +1009,7 @@ export default function Home() {
                 id="home-upcoming-tasks"
                 title={language.t("home.upcomingTasks")}
                 action={language.t("home.upcomingTasks.manage")}
-                onAction={() => navigate("/scheduled")}
+                onAction={() => void sessionTabs.activate({ type: "scheduled" })}
               />
               <Show
                 when={!dashboard.tasksLoading}
@@ -1047,7 +1047,12 @@ export default function Home() {
                               type="button"
                               data-kind="scheduled"
                               class="home-work-row group w-full text-left outline-none"
-                              onClick={() => navigate(`/scheduled?task=${encodeURIComponent(task.id)}`)}
+                              onClick={() =>
+                                void sessionTabs.activate({
+                                  type: "scheduled",
+                                  href: `/scheduled?task=${encodeURIComponent(task.id)}`,
+                                })
+                              }
                             >
                               <span class="home-work-icon flex size-8 shrink-0 items-center justify-center rounded-lg">
                                 <Icon name="clock" size="small" />

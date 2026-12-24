@@ -2,6 +2,7 @@ import { createContext, createSignal, useContext, type ParentProps } from "solid
 import type { SessionBarDraft, SessionBarTab } from "@/context/layout"
 import { sessionBarKey } from "@/context/layout"
 import { sameWorkspacePath, workspaceKey } from "@/pages/layout/helpers"
+import { isConfigRoute, resolveConfigReturnTarget, type ConfigReturnTarget } from "@/pages/config-navigation"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import {
   collectSessionTabSubtree,
@@ -9,8 +10,21 @@ import {
   pickSessionTabNeighbor,
 } from "@/components/session/session-tab-groups"
 
+export type PageTabKind = "home" | "project-tasks" | "scheduled" | "config"
+
+export type PageTabEntry = {
+  kind: PageTabKind
+  href: string
+  directory?: string
+  /** Initial startup `/` before any other route was observed; auto-clears on leave. */
+  ephemeral?: boolean
+  origin?: ConfigReturnTarget
+}
+
 export type SessionTabsRoute = {
   pathname?: string
+  href?: string
+  state?: unknown
   directory: string
   id?: string
   draftID?: string
@@ -21,6 +35,26 @@ export type SessionTabsTarget =
   | { type: "session"; directory: string; id: string }
   | { type: "draft"; directory: string; id: string }
   | { type: "home" }
+  | { type: "project-tasks"; href?: string }
+  | { type: "scheduled"; href?: string }
+  | { type: "config"; href?: string; state?: unknown }
+
+export function isProjectTasksRoute(pathname: string) {
+  return /^\/(?:[^/]+\/)?project-tasks\/?$/.test(pathname)
+}
+
+export function isScheduledRoute(pathname: string) {
+  return /^\/(?:[^/]+\/)?scheduled\/?$/.test(pathname)
+}
+
+export function pageKindFromPathname(pathname?: string): PageTabKind | undefined {
+  if (!pathname) return
+  if (pathname === "/") return "home"
+  if (isProjectTasksRoute(pathname)) return "project-tasks"
+  if (isScheduledRoute(pathname)) return "scheduled"
+  if (isConfigRoute(pathname)) return "config"
+  return
+}
 
 export type SessionTabsActivationResult = "navigated" | "superseded" | "failed"
 
@@ -56,6 +90,9 @@ export function pickSessionTabsTarget(input: {
 
 export function sessionTabsTargetHref(target: SessionTabsTarget) {
   if (target.type === "home") return "/"
+  if (target.type === "project-tasks") return target.href || "/project-tasks"
+  if (target.type === "scheduled") return target.href || "/scheduled"
+  if (target.type === "config") return target.href || "/config"
   const base = `/${base64Encode(target.directory)}/session`
   return target.type === "session" ? `${base}/${target.id}` : `${base}/new/${target.id}`
 }
@@ -113,6 +150,10 @@ export type SessionTabsCoordinator = {
     source: "button" | "keybind" | "menu" | "slash" | "palette" | "deep-link" | "project-index",
   ): SessionBarDraft
   activate(target: SessionTabsTarget, options?: { replace?: boolean }): Promise<SessionTabsActivationResult>
+  pages(): Partial<Record<PageTabKind, PageTabEntry>>
+  pageTab(kind: PageTabKind): PageTabEntry | undefined
+  openPage(kind: PageTabKind): Promise<SessionTabsActivationResult>
+  requestClosePage(kind: PageTabKind): Promise<boolean>
   pendingTarget(): SessionTabsTarget | undefined
   /** The active draft being promoted, until the session route commits. Sole owner of draft-to-session handoff. */
   promotion(): { draft: SessionBarDraft; tab: SessionBarTab } | undefined
@@ -159,6 +200,13 @@ type CloseHandoff =
       onCommit?: () => void
       matches(route: SessionTabsRoute): boolean
     }
+  | {
+      token: number
+      type: "page"
+      kind: PageTabKind
+      previous: PageTabEntry
+      matches(route: SessionTabsRoute): boolean
+    }
 
 type CloseHandoffInput = CloseHandoff extends infer T ? (T extends unknown ? Omit<T, "token"> : never) : never
 
@@ -185,6 +233,8 @@ type NavigationIntent = {
   stale?: Set<string>
 }
 
+const routePath = (href: string) => href.split(/[?#]/)[0] || "/"
+
 const routeKey = (route: SessionTabsRoute) => {
   if (!route.session) return route.pathname === "/" ? "home" : `route:${route.pathname ?? "unknown"}`
   if (!route.id) return `draft:${route.draftID ?? "missing"}`
@@ -193,8 +243,21 @@ const routeKey = (route: SessionTabsRoute) => {
 
 const targetKey = (target: SessionTabsTarget) => {
   if (target.type === "home") return "home"
+  if (target.type === "project-tasks") return `route:${routePath(target.href ?? "/project-tasks")}`
+  if (target.type === "scheduled") return `route:${routePath(target.href ?? "/scheduled")}`
+  if (target.type === "config") return `route:${routePath(target.href ?? "/config")}`
   if (target.type === "draft") return `draft:${target.id}`
   return `session:${canonical(target.directory)}:${sessionBarKey(target)}`
+}
+
+const configReturnToTarget = (origin: ConfigReturnTarget): SessionTabsTarget | undefined => {
+  if (origin.type === "session") return { type: "session", directory: origin.directory, id: origin.id }
+  if (origin.type === "draft") return { type: "draft", directory: origin.directory, id: origin.id }
+  const path = routePath(origin.href)
+  if (path === "/") return { type: "home" }
+  if (isProjectTasksRoute(path)) return { type: "project-tasks", href: origin.href }
+  if (isScheduledRoute(path)) return { type: "scheduled", href: origin.href }
+  return
 }
 
 const targetMatchesRoute = (target: SessionTabsTarget, route: SessionTabsRoute) => targetKey(target) === routeKey(route)
@@ -250,6 +313,154 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
   type PendingClose = {
     token: number
     timer: ReturnType<typeof setTimeout>
+  }
+
+  const [pages, setPages] = createSignal<Partial<Record<PageTabKind, PageTabEntry>>>({})
+  let hasObservedRoute = false
+  let lastObservedTarget: SessionTabsTarget | undefined
+  const pageOrigins: Partial<Record<PageTabKind, SessionTabsTarget>> = {}
+
+  const setPageEntry = (kind: PageTabKind, entry: PageTabEntry | undefined) => {
+    setPages((current) => {
+      const existing = current[kind]
+      if (!entry) {
+        if (!existing) return current
+        const next = { ...current }
+        delete next[kind]
+        return next
+      }
+      if (
+        existing &&
+        existing.href === entry.href &&
+        existing.directory === entry.directory &&
+        existing.ephemeral === entry.ephemeral &&
+        existing.origin === entry.origin
+      ) {
+        return current
+      }
+      return { ...current, [kind]: entry }
+    })
+  }
+
+  const restorePendingPage = (handoff: CloseHandoff | undefined) => {
+    if (!handoff || handoff.type !== "page") return
+    if (pageKindFromPathname(ports.route().pathname) === handoff.kind) {
+      setPageEntry(handoff.kind, handoff.previous)
+    }
+  }
+
+  const pageTarget = (kind: PageTabKind): SessionTabsTarget => {
+    const entry = pages()[kind]
+    if (kind === "home") return { type: "home" }
+    if (kind === "project-tasks") return { type: "project-tasks", href: entry?.href ?? "/project-tasks" }
+    if (kind === "scheduled") return { type: "scheduled", href: entry?.href ?? "/scheduled" }
+    return { type: "config", href: entry?.href ?? "/config", state: entry?.origin }
+  }
+
+  const targetMatchesPage = (target: SessionTabsTarget, kind: PageTabKind) => target.type === kind
+
+  const invalidatePageNavigation = (kind: PageTabKind, reason: string) => {
+    const intent = navigationIntent
+    if (!intent || !targetMatchesPage(intent.target, kind)) return
+    clearNavigation(intent, reason)
+  }
+
+  const isTargetAvailable = (target: SessionTabsTarget, excluding?: PageTabKind): boolean => {
+    if (target.type === "session") {
+      return ports.store.all().some((tab) => tab.id === target.id && sameWorkspacePath(tab.directory, target.directory))
+    }
+    if (target.type === "draft") {
+      return ports.store
+        .drafts()
+        .some((draft) => draft.id === target.id && sameWorkspacePath(draft.directory, target.directory))
+    }
+    if (target.type === excluding) return false
+    if (target.type === "home") {
+      return Boolean(pages().home) || (ports.store.all().length === 0 && ports.store.drafts().length === 0)
+    }
+    return Boolean(pages()[target.type])
+  }
+
+  const resolvePageReturnTarget = (closing: PageTabKind, directory?: string): SessionTabsTarget => {
+    const origin = pageOrigins[closing]
+    if (origin && isTargetAvailable(origin, closing)) {
+      if (origin.type === "config" || origin.type === "project-tasks" || origin.type === "scheduled") {
+        return pageTarget(origin.type)
+      }
+      return origin
+    }
+    const fallback = pickSessionTabsTarget({
+      tabs: ports.store.all(),
+      drafts: ports.store.drafts(),
+      directory,
+    })
+    if (fallback.type === "session" || fallback.type === "draft") return fallback
+    const currentPages = pages()
+    if (closing !== "config" && currentPages.config) return pageTarget("config")
+    if (closing !== "project-tasks" && currentPages["project-tasks"]) return pageTarget("project-tasks")
+    if (closing !== "scheduled" && currentPages.scheduled) return pageTarget("scheduled")
+    return { type: "home" }
+  }
+
+  const observePageRoute = (route: SessionTabsRoute) => {
+    const pageKind = route.session ? undefined : pageKindFromPathname(route.pathname)
+    // Clear initial startup ephemeral home tab once the app leaves `/`.
+    if (pageKind !== "home" && pages().home?.ephemeral) {
+      setPageEntry("home", undefined)
+    }
+
+    if (pageKind) {
+      if (closeHandoff?.type === "page" && closeHandoff.kind === pageKind) {
+        console.debug(`[session-tabs] page observe ignored while closing kind=${pageKind}`)
+        return
+      }
+      const href = route.href || route.pathname || (pageKind === "home" ? "/" : `/${pageKind}`)
+      const prevKind = lastObservedTarget?.type
+      if (pageKind === "config") {
+        const resolved = resolveConfigReturnTarget(
+          route.state as Readonly<Partial<ConfigReturnTarget>> | null | undefined,
+          ports.store.all(),
+          ports.store.drafts(),
+        )
+        const existingOrigin = prevKind === "config" ? pages().config?.origin : undefined
+        const origin = resolved ?? existingOrigin
+        const originTarget = origin ? configReturnToTarget(origin) : undefined
+        if (originTarget && originTarget.type !== "config") {
+          pageOrigins.config = originTarget
+        } else if (prevKind !== "config" && lastObservedTarget) {
+          pageOrigins.config = lastObservedTarget
+        }
+        setPageEntry("config", { kind: "config", href, directory: route.directory || undefined, origin })
+        lastObservedTarget = { type: "config", href, state: origin }
+        console.debug(`[session-tabs] page observed kind=config href=${href} origin=${origin?.href ?? "fallback"}`)
+      } else if (pageKind === "home") {
+        const ephemeral = !hasObservedRoute && !pages().home
+        if (prevKind && prevKind !== "home" && lastObservedTarget) {
+          pageOrigins.home = lastObservedTarget
+        }
+        setPageEntry("home", { kind: "home", href: "/", ephemeral })
+        lastObservedTarget = { type: "home" }
+        console.debug(`[session-tabs] page observed kind=home ephemeral=${String(ephemeral)}`)
+      } else {
+        if (prevKind !== pageKind && lastObservedTarget && lastObservedTarget.type !== pageKind) {
+          pageOrigins[pageKind] = lastObservedTarget
+        }
+        setPageEntry(pageKind, { kind: pageKind, href, directory: route.directory || undefined })
+        lastObservedTarget = { type: pageKind, href }
+        console.debug(`[session-tabs] page observed kind=${pageKind} href=${href}`)
+      }
+      hasObservedRoute = true
+      return
+    }
+
+    if (route.session && route.directory && route.id) {
+      lastObservedTarget = { type: "session", directory: route.directory, id: route.id }
+    } else if (route.session && route.directory && route.draftID) {
+      lastObservedTarget = { type: "draft", directory: route.directory, id: route.draftID }
+    } else {
+      lastObservedTarget = undefined
+    }
+    hasObservedRoute = true
   }
 
   let pending: PendingClose | undefined
@@ -350,11 +561,14 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
     clearNavigation(intent, `route-diverged:${key}`)
   }
 
-  const clearPending = (value = pending) => {
+  const clearPending = (value = pending, options?: { committed?: boolean }) => {
     if (!value) return
     ports.cancelTimeout(value.timer)
-    clearCloseNavigation(value.token, "close-cleared")
-    if (closeHandoff?.token === value.token) setCloseHandoff(undefined)
+    clearCloseNavigation(value.token, options?.committed ? "close-committed" : "close-cleared")
+    if (closeHandoff?.token === value.token) {
+      if (!options?.committed) restorePendingPage(closeHandoff)
+      setCloseHandoff(undefined)
+    }
     if (pending?.token === value.token) pending = undefined
   }
 
@@ -376,6 +590,7 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
     if (pending?.token === token) clearPending(pending)
     else {
       clearCloseNavigation(token, `close-superseded:${reason}`)
+      restorePendingPage(handoff)
       setCloseHandoff(undefined)
     }
     console.debug(`[session-tabs] close transaction superseded token=${token} reason=${reason}`)
@@ -391,6 +606,7 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
         if (closeHandoff?.token !== token) return
         console.debug(`[session-tabs] close transaction timeout token=${token}`)
         clearCloseNavigation(token, "close-timeout")
+        restorePendingPage(closeHandoff)
         setCloseHandoff(undefined)
         pending = undefined
       }, ports.closeTimeoutMs ?? 10_000),
@@ -403,7 +619,7 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
     const handoff = closeHandoff
     if (!handoff || handoff.matches(route)) return
     const value = pending
-    if (value?.token === handoff.token) clearPending(value)
+    if (value?.token === handoff.token) clearPending(value, { committed: true })
     else {
       clearCloseNavigation(handoff.token, "close-committed")
       setCloseHandoff(undefined)
@@ -411,15 +627,15 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
     if (handoff.type === "tabs") {
       ports.store.closeAll(handoff.closing)
       ports.cool(handoff.closing)
-    } else {
+    } else if (handoff.type === "draft") {
       if (handoff.tab) ports.store.moveDraftTabs(handoff.draft, handoff.tab)
       ports.store.closeDraft(handoff.draft.id)
       handoff.onCommit?.()
     }
-    console.debug(`[session-tabs] close transaction committed token=${handoff.token}`)
+    console.debug(`[session-tabs] close transaction committed token=${handoff.token} type=${handoff.type}`)
   }
 
-  const navigate = async (target: SessionTabsTarget, transaction: PendingClose) => {
+  const navigate = async (target: SessionTabsTarget, transaction: PendingClose, options?: { replace?: boolean }) => {
     const intent = beginNavigation(target, "close", { closeToken: transaction.token })
     try {
       await ports.prepare(target)
@@ -431,7 +647,7 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
         console.debug(`[session-tabs] close transaction superseded token=${transaction.token}`)
         return false
       }
-      ports.navigate(target, { source: intent.source })
+      ports.navigate(target, { replace: options?.replace, source: intent.source })
       console.debug(
         `[session-tabs] navigation intent navigated token=${intent.token} source=${intent.source} target=${targetKey(target)}`,
       )
@@ -476,6 +692,7 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
     observeRoute(route, meta) {
       commitPending(route)
       observeNavigation(route)
+      observePageRoute(route)
       if (!route.session || !route.directory) return
       if (!route.id) return
       if (!meta?.hidden) {
@@ -491,7 +708,62 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
       ports.store.openDraft(draft)
       return draft
     },
+    pages,
+    pageTab(kind) {
+      return pages()[kind]
+    },
+    openPage(kind) {
+      supersedePending(`open-page:${kind}`, (handoff) => handoff.type === "page" && handoff.kind === kind)
+      return coordinator.activate(pageTarget(kind))
+    },
+    async requestClosePage(kind) {
+      const route = ports.route()
+      const active = !route.session && pageKindFromPathname(route.pathname) === kind
+      const entry = pages()[kind] ?? {
+        kind,
+        href: route.href || route.pathname || (kind === "home" ? "/" : `/${kind}`),
+        directory: route.directory || undefined,
+      }
+      console.debug(
+        `[session-tabs] page close requested kind=${kind} active=${String(active)} pathname=${route.pathname ?? "none"}`,
+      )
+      if (!active) {
+        invalidatePageNavigation(kind, `target-page-closed:${kind}`)
+        setPageEntry(kind, undefined)
+        return true
+      }
+      const target = resolvePageReturnTarget(kind, entry.directory)
+      if (kind === "home" && target.type === "home") {
+        console.debug("[session-tabs] page close skipped kind=home reason=no-return-target")
+        return false
+      }
+      const transaction = startPending({
+        type: "page",
+        kind,
+        previous: entry,
+        matches: (value) => !value.session && pageKindFromPathname(value.pathname) === kind,
+      })
+      setPageEntry(kind, undefined)
+      console.debug(
+        `[session-tabs] page close transaction started token=${transaction.token} kind=${kind} target=${targetKey(target)}`,
+      )
+      const ok = await navigate(target, transaction, { replace: true })
+      if (!ok && kind === "config" && target.type !== "home") {
+        const fallbackTx = startPending({
+          type: "page",
+          kind,
+          previous: entry,
+          matches: (value) => !value.session && pageKindFromPathname(value.pathname) === kind,
+        })
+        setPageEntry(kind, undefined)
+        return navigate({ type: "home" }, fallbackTx, { replace: true })
+      }
+      return ok
+    },
     async activate(target, options) {
+      if (target.type === "home" || target.type === "project-tasks" || target.type === "scheduled" || target.type === "config") {
+        supersedePending(`activate-page:${target.type}`, (handoff) => handoff.type === "page" && handoff.kind === target.type)
+      }
       if (targetMatchesRoute(target, ports.route())) {
         const current = navigationIntent
         if (current) clearNavigation(current, "activate-route-already-active")
@@ -812,7 +1084,11 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
       const closing = ports.store.all().filter((tab) => directoryEqual(tab.directory, directory))
       const gone = ports.store.drafts().filter((item) => directoryEqual(item.directory, directory))
       supersedePending("directory-removed", (handoff) =>
-        handoff.type === "tabs" ? touchesTabs(handoff, closing) : gone.some((draft) => draft.id === handoff.draft.id),
+        handoff.type === "tabs"
+          ? touchesTabs(handoff, closing)
+          : handoff.type === "draft"
+            ? gone.some((draft) => draft.id === handoff.draft.id)
+            : false,
       )
       invalidateTabNavigation(closing, "target-directory-removed")
       for (const draft of gone) {
@@ -869,6 +1145,13 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
       pending = undefined
       setCloseHandoff(undefined)
       setNavigationIntent(undefined)
+      setPages({})
+      hasObservedRoute = false
+      lastObservedTarget = undefined
+      delete pageOrigins.home
+      delete pageOrigins["project-tasks"]
+      delete pageOrigins.scheduled
+      delete pageOrigins.config
       lifecycleTombstones.clear()
       workspaceEpochs.clear()
       reconcileEpochs.clear()
