@@ -35,7 +35,8 @@ import { ScheduledModelSelect } from "@/components/scheduled-model-select"
 import "./task-editor.css"
 import { projectOwner, workspaceKey } from "@/pages/layout/helpers"
 import { ScheduledTaskCard } from "@/pages/layout/scheduled-tasks-panel"
-import { sortScheduledTasks } from "@/pages/layout/task-sort"
+import { filterTasks } from "@/pages/layout/task-search"
+import { sortScheduledTasks, type TaskSort } from "@/pages/layout/task-sort"
 import { filterActiveProjects, filterTasksForActiveProjects } from "@/pages/scheduled-utils"
 import { formatDateTimeLocal, parseDateTimeLocal } from "@/utils/time"
 
@@ -86,6 +87,9 @@ export default function Scheduled() {
     runsTaskID: undefined as string | undefined,
     selectedID: undefined as string | undefined,
     projectID: "all",
+    status: "all" as "all" | "enabled" | "disabled",
+    query: "",
+    sort: "recent" as TaskSort,
     limit: TASK_LIST_PAGE_SIZE,
     loading: true,
     runsLoading: false,
@@ -144,6 +148,11 @@ export default function Scheduled() {
     { id: "all", label: language.t("scheduled.filter.all") },
     ...projects().map((project) => ({ id: project.id, label: project.name || getFilename(project.worktree) })),
   ])
+  const statusOptions = createMemo<Array<{ id: "all" | "enabled" | "disabled"; label: string }>>(() => [
+    { id: "all", label: language.t("projectTask.filter.allStatuses") },
+    { id: "enabled", label: language.t("scheduled.enabled") },
+    { id: "disabled", label: language.t("scheduled.disabled") },
+  ])
   createEffect(() => {
     if (state.projectID === "all" || activeProjectIDs().has(state.projectID)) return
     setState("projectID", "all")
@@ -151,17 +160,21 @@ export default function Scheduled() {
   const filtered = createMemo(() => {
     const directory = routeDirectory()
     const projectID = routeProject()?.id ?? state.projectID
-    const list = directory
+    const scoped = directory
       ? state.tasks
       : (() => {
           const active = filterTasksForActiveProjects(state.tasks, projects())
           return projectID === "all" ? active : active.filter((task) => task.projectID === projectID)
         })()
-    return sortScheduledTasks(list, "recent")
+    const byStatus =
+      state.status === "all"
+        ? scoped
+        : scoped.filter((task) => (state.status === "enabled" ? task.enabled : !task.enabled))
+    return sortScheduledTasks(filterTasks(byStatus, state.query, ["name", "prompt", "projectName", "directory"]), state.sort)
   })
   createEffect(
     on(
-      () => [routeDirectory(), state.projectID] as const,
+      () => [routeDirectory(), state.projectID, state.status, state.query, state.sort] as const,
       () => setState("limit", TASK_LIST_PAGE_SIZE),
       { defer: true },
     ),
@@ -452,18 +465,61 @@ export default function Scheduled() {
 
       <div class="grid h-[calc(100%-3.5rem)] min-h-0 grid-cols-1 lg:grid-cols-[400px_minmax(0,1fr)]">
         <aside class="task-manager-sidebar flex min-h-0 flex-col">
-          <Show when={!routeDirectory()}>
-            <div class="px-3 pt-3 pb-1">
+          <div class="flex shrink-0 flex-col gap-2 px-3 pt-3 pb-1">
+            <Show when={!routeDirectory()}>
               <Select
                 triggerVariant="field"
                 options={projectOptions()}
                 current={projectOptions().find((item) => item.id === state.projectID)}
                 value={(item) => item.id}
                 label={(item) => item.label}
+                triggerProps={{ "aria-label": language.t("scheduled.project") }}
                 onSelect={(item) => setState("projectID", item?.id ?? "all")}
               />
+            </Show>
+            <div class="flex min-w-0 items-center gap-2">
+              <div class="min-w-0 flex-1">
+                <Select
+                  triggerVariant="field"
+                  options={statusOptions()}
+                  current={statusOptions().find((item) => item.id === state.status)}
+                  value={(item) => item.id}
+                  label={(item) => item.label}
+                  triggerProps={{ "aria-label": language.t("projectTask.field.status") }}
+                  onSelect={(item) => setState("status", item?.id ?? "all")}
+                />
+              </div>
+              <Button
+                variant="secondary"
+                data-select-trigger="field"
+                data-action="scheduled-task-sort-toggle"
+                class="!w-auto shrink-0 gap-1.5 !px-2.5"
+                title={`${language.t(state.sort === "recent" ? "task.sort.recentRun" : "task.sort.created")} · ${language.t("task.sort.toggle")}`}
+                aria-label={`${language.t("task.sort.toggle")}: ${language.t(state.sort === "recent" ? "task.sort.recentRun" : "task.sort.created")}`}
+                aria-pressed={state.sort === "recent"}
+                onClick={() => setState("sort", state.sort === "recent" ? "created" : "recent")}
+              >
+                <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" class="shrink-0">
+                  <path
+                    d="M4 3v14m-2.5-3L4 17l2.5-3M9 4h8M9 9h6M9 14h3"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                <span class="truncate">
+                  {language.t(state.sort === "recent" ? "task.sort.recentRun" : "task.sort.created")}
+                </span>
+              </Button>
             </div>
-          </Show>
+            <TextField
+              value={state.query}
+              onChange={(query) => setState("query", query)}
+              placeholder={language.t("task.search.placeholder")}
+              aria-label={language.t("task.search.placeholder")}
+            />
+          </div>
           <div data-component="scheduled-task-manager-list" class="no-scrollbar min-h-0 flex-1 overflow-y-auto p-3">
             <Show
               when={!state.loading}
@@ -476,7 +532,9 @@ export default function Scheduled() {
               <Show
                 when={filtered().length > 0}
                 fallback={
-                  <div class="p-6 text-center text-13-regular text-text-weak">{language.t("scheduled.empty")}</div>
+                  <div class="p-6 text-center text-13-regular text-text-weak">
+                    {language.t(state.query.trim() || state.status !== "all" ? "task.search.empty" : "scheduled.empty")}
+                  </div>
                 }
               >
                 <div class="flex flex-col gap-2">
