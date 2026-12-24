@@ -183,66 +183,110 @@ export function ChannelToggles(props: {
           : item.id,
       ),
   )
+
+  let containerRef: HTMLDivElement | undefined
+  let barRef: HTMLDivElement | undefined
+  let fullWidth = 0
+  const [iconOnly, setIconOnly] = createSignal(false)
+
+  const measure = () => {
+    const container = containerRef
+    const bar = barRef
+    if (!container || !bar) return
+    const avail = container.clientWidth
+    if (avail <= 0) return
+    if (!iconOnly()) {
+      const needed = bar.scrollWidth + 2
+      if (needed > 2) fullWidth = needed
+      if (needed > avail) {
+        console.debug(`[channel-toggles] switching to icon-only avail=${avail} needed=${needed}`)
+        setIconOnly(true)
+      }
+    } else if (fullWidth > 0 && avail >= fullWidth + 12) {
+      console.debug(`[channel-toggles] restoring labels avail=${avail} fullWidth=${fullWidth}`)
+      setIconOnly(false)
+    }
+  }
+
+  const choicesKey = createMemo(() => choices().map((item) => `${item.id}:${item.kind}`).join(","))
+
+  createEffect(() => {
+    choicesKey()
+    fullWidth = 0
+    setIconOnly(false)
+    requestAnimationFrame(measure)
+  })
+
+  onMount(() => {
+    measure()
+    if (typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(() => measure())
+    if (containerRef) observer.observe(containerRef)
+    if (barRef) observer.observe(barRef)
+    onCleanup(() => observer.disconnect())
+  })
+
   return (
     <Show when={choices().length > 0}>
-      <div data-slot="prompt-channels" class="flex flex-wrap items-center justify-center gap-2">
-        <For each={choices()}>
-          {(item) => {
-            const active = () =>
-              item.id === "opencode"
-                ? !props.current
-                : item.id === props.current && (props.kind ?? "acp") === item.kind
-            const label = () => `${item.label}${item.kind === "cli" ? " · CLI" : ""}`
-            const profileID = () =>
-              item.id === props.current && isMultiAccountAdvisor(item.id) ? props.profileID : undefined
-            const quota = () =>
-              item.id === "opencode" || item.kind === "cli" ? undefined : quotas.quota(item.id, profileID())
-            const loading = () =>
-              item.id === "opencode" || item.kind === "cli" ? false : quotas.loading(item.id, profileID())
-            const hasQuota = () => Boolean(quota()?.available)
-            return (
-              <Tooltip
-                placement="top"
-                openDelay={180}
-                inactive={!hasQuota()}
-                contentClass="channel-quota-tooltip-content"
-                value={
-                  <Show when={quota()}>
-                    {(q) => <ChannelQuotaTooltipContent label={label()} quota={q()} loading={loading()} />}
-                  </Show>
-                }
-              >
-                <Button
-                  type="button"
-                  size="large"
-                  variant="ghost"
-                  class="rounded-full border transition-colors"
-                  style={{
-                    height: "40px",
-                    "padding-inline": "16px",
-                    "font-size": "15px",
-                    gap: "8px",
-                    "border-radius": "9999px",
-                  }}
-                  classList={{
-                    "border-border-weak-base bg-surface-base-active text-text-strong": active(),
-                    "border-transparent text-text-weak hover:bg-surface-base-hover hover:text-text-strong": !active(),
-                  }}
-                  aria-pressed={active()}
-                  data-channel-kind={item.id === "opencode" ? undefined : item.kind}
-                  title={hasQuota() ? undefined : language.t("prompt.channel.label")}
-                  onClick={() =>
-                    props.onSelect(item.id === "opencode" || active() ? undefined : item.id, item.kind)
+      <div ref={containerRef} data-slot="prompt-channels-wrap" class="flex w-full min-w-0 justify-center">
+        <div
+          ref={barRef}
+          data-slot="prompt-channels"
+          data-icon-only={iconOnly() ? "true" : undefined}
+          role="group"
+          aria-label={language.t("prompt.channel.label")}
+        >
+          <For each={choices()}>
+            {(item) => {
+              const active = () =>
+                item.id === "opencode"
+                  ? !props.current
+                  : item.id === props.current && (props.kind ?? "acp") === item.kind
+              const label = () => `${item.label}${item.kind === "cli" ? " · CLI" : ""}`
+              const profileID = () =>
+                item.id === props.current && isMultiAccountAdvisor(item.id) ? props.profileID : undefined
+              const quota = () =>
+                item.id === "opencode" || item.kind === "cli" ? undefined : quotas.quota(item.id, profileID())
+              const loading = () =>
+                item.id === "opencode" || item.kind === "cli" ? false : quotas.loading(item.id, profileID())
+              const hasQuota = () => Boolean(quota()?.available)
+              const showTooltip = () => hasQuota() || iconOnly()
+              return (
+                <Tooltip
+                  placement="top"
+                  openDelay={180}
+                  inactive={!showTooltip()}
+                  class="prompt-channel-segment"
+                  contentClass={hasQuota() ? "channel-quota-tooltip-content" : undefined}
+                  value={
+                    <Show when={hasQuota() ? quota() : undefined} fallback={<span>{label()}</span>}>
+                      {(q) => <ChannelQuotaTooltipContent label={label()} quota={q()} loading={loading()} />}
+                    </Show>
                   }
                 >
-                  <ChannelIcon id={item.id} />
-                  <span>{label()}</span>
-                  <ChannelQuotaRing quota={quota()} loading={loading()} size={15} />
-                </Button>
-              </Tooltip>
-            )
-          }}
-        </For>
+                  <button
+                    type="button"
+                    data-slot="prompt-channel-item"
+                    aria-pressed={active()}
+                    aria-label={label()}
+                    data-channel-id={item.id}
+                    data-channel-kind={item.id === "opencode" ? undefined : item.kind}
+                    title={showTooltip() ? undefined : language.t("prompt.channel.label")}
+                    onClick={() =>
+                      props.onSelect(item.id === "opencode" || active() ? undefined : item.id, item.kind)
+                    }
+                  >
+                    <ChannelIcon id={item.id} class="size-[17px] shrink-0" />
+                    <Show when={!iconOnly()}>
+                      <span data-slot="prompt-channel-label">{label()}</span>
+                    </Show>
+                    <ChannelQuotaRing quota={quota()} loading={loading()} size={13} />
+                  </button>
+                </Tooltip>
+              )
+            }}
+          </For>
+        </div>
       </div>
     </Show>
   )

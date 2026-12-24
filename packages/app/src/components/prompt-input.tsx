@@ -2936,7 +2936,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
             (channelState.pending || sessionOptions().length > 0)
           }
         >
-          <div data-slot="prompt-channels-row" class="flex justify-center px-3 pb-1.5">
+          <div data-slot="prompt-channels-row" class="flex justify-center px-3 pb-4">
             <Show
               when={!channelState.pending}
               fallback={

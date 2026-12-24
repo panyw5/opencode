@@ -1,3 +1,69 @@
+/* Horizontal grouped segmented bar for new-session external agent selection. */
+[data-slot="prompt-channels"] {
+  display: inline-flex;
+  align-items: stretch;
+  flex-wrap: nowrap;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  border: 1px solid var(--border-weak-base);
+  border-radius: 0.75rem;
+  background: color-mix(in srgb, var(--text-strong) 4.5%, var(--background-base));
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+
+  > * {
+    display: flex;
+    align-items: stretch;
+    flex-shrink: 0;
+  }
+}
+
+[data-slot="prompt-channel-item"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 40px;
+  padding-inline: 16px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-weak);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+
+  &:hover {
+    background: var(--surface-base-hover);
+    color: var(--text-strong);
+  }
+
+  &[aria-pressed="true"] {
+    background: var(--surface-base-active);
+    color: var(--text-strong);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: -2px;
+  }
+}
+
+[data-slot="prompt-channels"][data-icon-only="true"] [data-slot="prompt-channel-item"] {
+  padding-inline: 15px;
+  gap: 4px;
+}
+
 /* Quota hover tooltip card attached to ACP channel pills. */
 [data-component="tooltip"].channel-quota-tooltip-content {
   min-width: 224px;
