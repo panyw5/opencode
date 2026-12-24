@@ -59,8 +59,10 @@ function statusTone(status?: ScheduledTask["lastStatus"] | ScheduledTaskRun["sta
   return "text-text-weak"
 }
 
-function ScheduledTaskCard(props: {
+export function ScheduledTaskCard(props: {
   task: ScheduledTask
+  active?: boolean
+  projectName?: string
   enabledLabel: string
   disabledLabel: string
   lastRunLabel: string
@@ -81,7 +83,7 @@ function ScheduledTaskCard(props: {
       const style = getComputedStyle(card)
       const prompt = card.querySelector('[data-slot="scheduled-task-prompt"]')
       console.debug(
-        `[scheduled-panel] card mounted task=${props.task.id} border=${style.borderTopWidth} radius=${style.borderTopLeftRadius} promptLines=${prompt ? getComputedStyle(prompt).webkitLineClamp : "missing"} scheduleInFooter=${Boolean(card.querySelector('[data-slot="scheduled-task-footer"] [data-slot="scheduled-task-schedule"]'))} statusInHeader=${Boolean(card.querySelector('[data-slot="scheduled-task-header"] [data-slot="scheduled-task-status"]'))}`,
+        `[scheduled-panel] card mounted task=${props.task.id} active=${String(!!props.active)} border=${style.borderTopWidth} radius=${style.borderTopLeftRadius} promptLines=${prompt ? getComputedStyle(prompt).webkitLineClamp : "missing"} scheduleInFooter=${Boolean(card.querySelector('[data-slot="scheduled-task-footer"] [data-slot="scheduled-task-schedule"]'))} statusInHeader=${Boolean(card.querySelector('[data-slot="scheduled-task-header"] [data-slot="scheduled-task-status"]'))}`,
       )
     })
     onCleanup(() => cancelAnimationFrame(frame))
@@ -91,7 +93,10 @@ function ScheduledTaskCard(props: {
       ref={card}
       type="button"
       data-component="scheduled-task-card"
+      data-task-id={props.task.id}
+      aria-pressed={props.active}
       class="flex min-h-24 w-full flex-col gap-2 rounded-[var(--task-surface-radius)] border border-border-weak-base bg-surface-raised-base px-3 py-3 text-left transition-colors hover:bg-surface-raised-base-hover"
+      classList={{ "border-border-strong-base bg-surface-base-active": !!props.active }}
       onClick={props.onOpen}
     >
       <div data-slot="scheduled-task-header" class="flex w-full items-center gap-2">
@@ -101,6 +106,17 @@ function ScheduledTaskCard(props: {
         <div data-slot="task-card-content" class="min-w-0 flex-1">
           <div class="truncate text-16-medium !leading-5 text-text-strong">{props.task.name}</div>
         </div>
+        <Show when={props.projectName}>
+          {(name) => (
+            <span
+              data-slot="scheduled-task-project"
+              class="max-w-[32%] shrink-0 truncate rounded-full bg-surface-base/20 px-2 py-0.5 text-11-medium text-text-weak"
+              title={name()}
+            >
+              {name()}
+            </span>
+          )}
+        </Show>
         <span data-slot="scheduled-task-status" class="shrink-0 text-11-regular text-text-weaker">
           {props.task.enabled ? props.enabledLabel : props.disabledLabel}
         </span>

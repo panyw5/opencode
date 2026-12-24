@@ -55,7 +55,7 @@ const progressText = (task: Pick<ProjectTask, "progress">) => {
   return `${completed}/${total}${inProgress ? ` · ${inProgress} active` : ""}`
 }
 
-function newProjectTaskSession(
+export function newProjectTaskSession(
   taskID: string,
   directory: string,
   sessionTabs: ReturnType<typeof useSessionTabs>,
@@ -184,9 +184,13 @@ export function NewProjectTaskDialog(props: {
   )
 }
 
-function ProjectTaskCard(props: {
+export function ProjectTaskCard(props: {
   task: ProjectTask
   directory: string
+  active?: boolean
+  disabled?: boolean
+  badges?: string[]
+  projectName?: string
   onOpen: (task: ProjectTask) => void
   onArchive: (task: ProjectTask) => void | Promise<void>
   onNewSession: (task: ProjectTask, directory: string) => void
@@ -199,14 +203,25 @@ function ProjectTaskCard(props: {
       completedAt: props.task.time.archived != null ? String(props.task.time.archived) : null,
     }),
   )
+  const subtitle = createMemo(() => {
+    const desc = props.task.description.trim()
+    const project = props.projectName?.trim()
+    if (project && desc) return `${project} · ${desc}`
+    return desc || project || undefined
+  })
   const meta = createMemo(() => {
     return [language.t("projectTask.sessions.count", { count: props.task.sessionCount })]
   })
   return (
     <TaskCardShell
       data-component="project-task-item"
+      data-task-id={props.task.id}
+      aria-pressed={props.active}
       title={props.task.title}
-      subtitle={props.task.description.trim() || undefined}
+      subtitle={subtitle()}
+      active={props.active}
+      disabled={props.disabled}
+      badges={props.badges}
       progressKind={progressKind()}
       meta={meta()}
       onOpen={() => props.onOpen(props.task)}
@@ -252,7 +267,7 @@ function ProjectTaskDetailFrame(props: DialogProps & { embedded?: boolean }) {
   if (!props.embedded) return <Dialog {...props} />
   return (
     <section data-component="project-task-embedded" class="flex size-full min-h-0 min-w-0 flex-col overflow-hidden">
-      <header class="flex shrink-0 flex-wrap items-start justify-between gap-3 border-b border-border-weak-base p-4">
+      <header class="flex shrink-0 flex-wrap items-start justify-between gap-3 px-4 pt-4 pb-2">
         <div class="min-w-0 flex-1 text-18-medium text-text-strong">{props.title}</div>
         {props.action}
       </header>

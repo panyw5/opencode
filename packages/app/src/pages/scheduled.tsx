@@ -18,6 +18,8 @@ import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { useLocation, useNavigate, useParams } from "@solidjs/router"
 import { createEffect, createMemo, For, onCleanup, onMount, Show, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
+import { GlobalNewSessionPill } from "@/components/new-session-project-pill"
+import { TitlebarActionsPlaceholder } from "@/components/titlebar-actions-placeholder"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
 import { useLanguage } from "@/context/language"
@@ -32,6 +34,7 @@ import { MarkdownEditorField } from "@/components/markdown-editor-field"
 import { ScheduledModelSelect } from "@/components/scheduled-model-select"
 import "./task-editor.css"
 import { projectOwner, workspaceKey } from "@/pages/layout/helpers"
+import { ScheduledTaskCard } from "@/pages/layout/scheduled-tasks-panel"
 import { filterActiveProjects, filterTasksForActiveProjects } from "@/pages/scheduled-utils"
 import { formatDateTimeLocal, parseDateTimeLocal } from "@/utils/time"
 
@@ -410,7 +413,11 @@ export default function Scheduled() {
 
   return (
     <div class="size-full overflow-hidden bg-background-base">
-      <header class="flex h-14 items-center justify-between border-b border-border-weak-base px-5">
+      <TitlebarActionsPlaceholder surface="scheduled" />
+      <Show when={!params.dir}>
+        <GlobalNewSessionPill surface="scheduled" />
+      </Show>
+      <header class="task-manager-header flex h-14 items-center justify-between px-5">
         <div class="flex min-w-0 items-center gap-3">
           <Button icon="arrow-left" variant="ghost" class="shrink-0" onClick={goBack}>
             {language.t("command.session.back")}
@@ -426,10 +433,10 @@ export default function Scheduled() {
         </Show>
       </header>
 
-      <div class="grid h-[calc(100%-3.5rem)] min-h-0 grid-cols-1 lg:grid-cols-[340px_minmax(0,1fr)]">
-        <aside class="flex min-h-0 flex-col border-b border-border-weak-base lg:border-r lg:border-b-0">
+      <div class="grid h-[calc(100%-3.5rem)] min-h-0 grid-cols-1 lg:grid-cols-[400px_minmax(0,1fr)]">
+        <aside class="task-manager-sidebar flex min-h-0 flex-col">
           <Show when={!routeDirectory()}>
-            <div class="border-b border-border-weak-base p-3">
+            <div class="px-3 pt-3 pb-1">
               <Select
                 triggerVariant="field"
                 options={projectOptions()}
@@ -440,7 +447,7 @@ export default function Scheduled() {
               />
             </div>
           </Show>
-          <div class="min-h-0 flex-1 overflow-y-auto p-2">
+          <div data-component="scheduled-task-manager-list" class="no-scrollbar min-h-0 flex-1 overflow-y-auto p-3">
             <Show
               when={!state.loading}
               fallback={
@@ -455,31 +462,27 @@ export default function Scheduled() {
                   <div class="p-6 text-center text-13-regular text-text-weak">{language.t("scheduled.empty")}</div>
                 }
               >
-                <For each={filtered()}>
-                  {(task) => (
-                    <button
-                      type="button"
-                      class="mb-1 flex w-full flex-col gap-1 rounded-md px-3 py-2.5 text-left hover:bg-surface-base-hover"
-                      classList={{ "bg-surface-base-active": state.selectedID === task.id && !state.formOpen }}
-                      onClick={() => selectTask(task)}
-                    >
-                      <div class="flex w-full items-center gap-2">
-                        <span class="min-w-0 flex-1 truncate text-14-medium text-text-strong">{task.name}</span>
-                      </div>
-                      <div class="truncate text-11-regular text-text-weak">{task.projectName || task.directory}</div>
-                      <div class="flex items-center justify-between gap-2 text-11-regular text-text-weaker">
-                        <span class="truncate">{scheduleLabel(task.schedule, language.t)}</span>
-                        <span class="shrink-0">
-                          {task.lastRunAt
-                            ? `${language.t("scheduled.lastRun")} ${formatDate(task.lastRunAt)}`
-                            : task.enabled
-                              ? `${language.t("scheduled.nextRun")} ${formatDate(task.nextRunAt)}`
-                              : language.t("scheduled.disabled")}
-                        </span>
-                      </div>
-                    </button>
-                  )}
-                </For>
+                <div class="flex flex-col gap-2">
+                  <For each={filtered()}>
+                    {(task) => (
+                      <ScheduledTaskCard
+                        task={task}
+                        active={state.selectedID === task.id}
+                        projectName={
+                          !routeDirectory() && state.projectID === "all"
+                            ? task.projectName || getFilename(task.directory)
+                            : undefined
+                        }
+                        enabledLabel={language.t("scheduled.enabled")}
+                        disabledLabel={language.t("scheduled.disabled")}
+                        lastRunLabel={language.t("scheduled.lastRun")}
+                        nextRunLabel={language.t("scheduled.nextRun")}
+                        t={language.t}
+                        onOpen={() => selectTask(task)}
+                      />
+                    )}
+                  </For>
+                </div>
               </Show>
             </Show>
           </div>
@@ -499,7 +502,7 @@ export default function Scheduled() {
               >
                 {(task) => (
                   <div class="config-scrollbar flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-5 md:p-8">
-                    <header class="flex flex-col gap-2 border-b border-border-weak-base pb-4">
+                    <header class="flex flex-col gap-2 pb-4">
                       <h2 class="text-20-medium text-text-strong">{task().name}</h2>
                       <p class="text-12-regular text-text-weak">{language.t("scheduled.remoteReadOnly")}</p>
                     </header>
@@ -709,7 +712,7 @@ export default function Scheduled() {
                 </div>
               </div>
 
-              <div class="mt-4 flex shrink-0 items-center justify-between gap-2 border-t border-border-weak-base pt-4">
+              <div class="task-manager-footer -mx-5 -mb-5 mt-4 flex shrink-0 items-center justify-between gap-2 px-5 py-3 md:-mx-8 md:-mb-8 md:px-8">
                 <span class="text-12-regular text-text-weak">{dirty() ? "" : language.t("scheduled.saved")}</span>
                 <div class="flex justify-end gap-2">
                   <Button

@@ -10,14 +10,23 @@ import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { useBeforeLeave, useLocation, useNavigate, useParams } from "@solidjs/router"
 import { createEffect, createMemo, For, on, onCleanup, Show, untrack } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
+import { GlobalNewSessionPill } from "@/components/new-session-project-pill"
+import { TitlebarActionsPlaceholder } from "@/components/titlebar-actions-placeholder"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
 import { useLanguage } from "@/context/language"
 import { useServer } from "@/context/server"
+import { useSessionTabs } from "@/context/session-tabs"
 import { decode64 } from "@/utils/base64"
 import { projectOwner } from "./layout/helpers"
-import { NewProjectTaskDialog, ProjectTaskDetailDialog } from "./layout/project-tasks-panel"
+import {
+  NewProjectTaskDialog,
+  newProjectTaskSession,
+  ProjectTaskCard,
+  ProjectTaskDetailDialog,
+} from "./layout/project-tasks-panel"
 import { filterManagedProjectTasks, type ProjectTaskFilter } from "./project-tasks-utils"
+import "./task-editor.css"
 
 type TaskProject = { id: string; directory: string; label: string }
 
@@ -74,6 +83,7 @@ export default function ProjectTasks() {
   const server = useServer()
   const language = useLanguage()
   const dialog = useDialog()
+  const sessionTabs = useSessionTabs()
   const navigate = useNavigate()
   const location = useLocation()
   const params = useParams()
@@ -155,6 +165,20 @@ export default function ProjectTasks() {
     }
   }
 
+  async function archiveTask(task: RecentProjectTask) {
+    if (!window.confirm(language.t("projectTask.archive.confirm", { title: task.title }))) return
+    console.debug(`[project-task-manager] archive-start task=${task.id} directory=${task.directory}`)
+    try {
+      const client = sdk.createClient({ directory: task.directory, throwOnError: true })
+      await client.projectTask.archive({ taskID: task.id })
+      console.debug(`[project-task-manager] archive-end task=${task.id}`)
+      await load()
+    } catch (error) {
+      console.error(`[project-task-manager] archive-failed task=${task.id}`, error)
+      setState("error", error instanceof Error ? error.message : String(error))
+    }
+  }
+
   async function createTask() {
     if (guard && !(await guard())) return
     dialog.show(() => (
@@ -209,7 +233,11 @@ export default function ProjectTasks() {
       data-component="project-task-manager"
       class="flex size-full min-h-0 flex-col overflow-hidden bg-background-base"
     >
-      <header class="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border-weak-base px-4 sm:px-5">
+      <TitlebarActionsPlaceholder surface="project-tasks" />
+      <Show when={!params.dir}>
+        <GlobalNewSessionPill surface="project-tasks" />
+      </Show>
+      <header class="task-manager-header flex h-14 shrink-0 items-center justify-between gap-2 px-4 sm:px-5">
         <div class="flex min-w-0 items-center gap-3">
           <Button
             icon="arrow-left"
@@ -235,7 +263,7 @@ export default function ProjectTasks() {
       <Show when={state.error}>
         <div
           role="alert"
-          class="flex shrink-0 items-center justify-between gap-3 border-b border-border-weak-base px-4 py-2 text-12-regular text-text-danger"
+          class="flex shrink-0 items-center justify-between gap-3 bg-surface-critical-base/40 px-4 py-2 text-12-regular text-text-danger"
         >
           <span>{state.error}</span>
           <Button size="small" variant="ghost" onClick={() => void load()}>
@@ -243,9 +271,9 @@ export default function ProjectTasks() {
           </Button>
         </div>
       </Show>
-      <div class="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(180px,38%)_minmax(0,1fr)] lg:grid-cols-[340px_minmax(0,1fr)] lg:grid-rows-1">
-        <aside class="flex min-h-0 flex-col border-b border-border-weak-base lg:border-r lg:border-b-0">
-          <div class="flex shrink-0 flex-col gap-2 border-b border-border-weak-base p-3">
+      <div class="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(180px,38%)_minmax(0,1fr)] lg:grid-cols-[400px_minmax(0,1fr)] lg:grid-rows-1">
+        <aside class="task-manager-sidebar flex min-h-0 flex-col">
+          <div class="flex shrink-0 flex-col gap-2 px-3 pt-3 pb-1">
             <Show when={!routeDirectory()}>
               <Select
                 triggerVariant="field"
@@ -281,7 +309,7 @@ export default function ProjectTasks() {
               {filtered().length}
             </Button>
           </div>
-          <div data-component="project-task-manager-list" class="min-h-0 flex-1 overflow-y-auto p-2">
+          <div data-component="project-task-manager-list" class="no-scrollbar min-h-0 flex-1 overflow-y-auto p-3">
             <Show
               when={!state.loading}
               fallback={
@@ -296,31 +324,26 @@ export default function ProjectTasks() {
                   <div class="p-6 text-center text-13-regular text-text-weak">{language.t("task.search.empty")}</div>
                 }
               >
-                <For each={filtered()}>
-                  {(task) => (
-                    <button
-                      type="button"
-                      data-task-id={task.id}
-                      aria-pressed={task.id === state.selectedID}
-                      disabled={state.switching}
-                      class="mb-1 flex w-full flex-col gap-1 rounded-md px-3 py-2.5 text-left hover:bg-surface-base-hover"
-                      classList={{ "bg-surface-base-active": task.id === state.selectedID }}
-                      onClick={() => void select(task.id)}
-                    >
-                      <span class="w-full truncate text-14-medium text-text-strong">{task.title}</span>
-                      <span class="w-full truncate text-11-regular text-text-weak" title={task.directory}>
-                        {task.projectName || getFilename(task.directory)}
-                      </span>
-                      <span class="flex w-full justify-between gap-2 text-11-regular text-text-weaker">
-                        <span>
-                          {statusOptions().find((status) => status.id === task.status)?.label} ·{" "}
-                          {task.progress.completed}/{task.progress.total}
-                        </span>
-                        <span>{language.t("projectTask.sessions.count", { count: task.sessionCount })}</span>
-                      </span>
-                    </button>
-                  )}
-                </For>
+                <div class="flex flex-col gap-2">
+                  <For each={filtered()}>
+                    {(task) => (
+                      <ProjectTaskCard
+                        task={task}
+                        directory={task.directory}
+                        active={task.id === state.selectedID}
+                        disabled={state.switching}
+                        projectName={
+                          !routeDirectory() && state.projectID === "all"
+                            ? task.projectName || getFilename(task.directory)
+                            : undefined
+                        }
+                        onOpen={(item) => void select(item.id)}
+                        onArchive={() => archiveTask(task)}
+                        onNewSession={(item, directory) => newProjectTaskSession(item.id, directory, sessionTabs, navigate)}
+                      />
+                    )}
+                  </For>
+                </div>
               </Show>
             </Show>
           </div>

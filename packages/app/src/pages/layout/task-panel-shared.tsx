@@ -141,6 +141,7 @@ export function TaskCardShell(props: {
   subtitle?: string
   active?: boolean
   activeBadge?: string
+  disabled?: boolean
   progressKind: TaskProgressKind
   badges?: string[]
   /** Optional status capsule (e.g. Trellis). Prefer folding status into `meta` for project tasks. */
@@ -154,6 +155,8 @@ export function TaskCardShell(props: {
   onOpen: () => void
   actions?: JSX.Element
   "data-component"?: string
+  "data-task-id"?: string
+  "aria-pressed"?: boolean
 }): JSX.Element {
   const icon = () => progressIconName(props.progressKind)
   const iconColor = () => progressColorClass(props.progressKind, { active: props.active })
@@ -169,6 +172,7 @@ export function TaskCardShell(props: {
   const hasFooter = () => capsules().length > 0 || !!props.actions
 
   const onKeyDown: JSX.EventHandlerUnion<HTMLDivElement, KeyboardEvent> = (event) => {
+    if (props.disabled) return
     if (event.target !== event.currentTarget) return
     if (event.key !== "Enter" && event.key !== " ") return
     event.preventDefault()
@@ -178,11 +182,19 @@ export function TaskCardShell(props: {
   return (
     <div
       data-component={props["data-component"] ?? "task-list-item"}
+      data-task-id={props["data-task-id"]}
       role="button"
-      tabIndex={0}
+      tabIndex={props.disabled ? -1 : 0}
+      aria-pressed={props["aria-pressed"]}
+      aria-disabled={props.disabled ? "true" : undefined}
       class="group/task w-full rounded-[var(--task-surface-radius)] border border-border-weak-base bg-background-stronger px-3 py-3 text-left transition-colors hover:bg-surface-base-hover"
-      classList={{ "border-border-brand-base bg-surface-interactive-selected/40": !!props.active }}
-      onClick={() => props.onOpen()}
+      classList={{
+        "border-border-strong-base bg-surface-base-active": !!props.active,
+        "pointer-events-none opacity-60": !!props.disabled,
+      }}
+      onClick={() => {
+        if (!props.disabled) props.onOpen()
+      }}
       onKeyDown={onKeyDown}
     >
       <div class="flex items-start gap-3">
@@ -198,7 +210,10 @@ export function TaskCardShell(props: {
             <div class="min-w-0 truncate text-14-medium text-text-strong">{props.title}</div>
             <For each={props.badges ?? []}>
               {(badge) => (
-                <span class="shrink-0 rounded-full bg-surface-base/20 px-2 py-0.5 text-11-medium text-text-base">
+                <span
+                  class="max-w-[40%] shrink-0 truncate rounded-full bg-surface-base/20 px-2 py-0.5 text-11-medium text-text-base"
+                  title={badge}
+                >
                   {badge}
                 </span>
               )}

@@ -1,3 +1,15 @@
+.task-manager-header {
+  background-color: color-mix(in srgb, var(--text-strong) 3%, var(--background-base));
+}
+
+.task-manager-sidebar {
+  background-color: color-mix(in srgb, var(--background-weak) 55%, var(--background-base));
+}
+
+.task-manager-footer {
+  background-color: color-mix(in srgb, var(--text-strong) 3%, var(--background-base));
+}
+
 .task-editor-group {
   border-radius: var(--radius-2xl);
 }
