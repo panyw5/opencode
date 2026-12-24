@@ -10,6 +10,7 @@ import { cliAdvisors } from "@opencode-ai/util/cli-capabilities"
 import type {
   Config,
   OpencodeClient,
+  AgentBackendChannelOptionsResponse,
   AgentBackendPrepareResponse,
   AgentBackendProbeResponse,
 } from "@opencode-ai/sdk/v2/client"
@@ -68,6 +69,18 @@ const connectionKey = (config: AcpConfig) =>
     mode: config.mode?.trim() || undefined,
     permission: config.permission ?? "ask",
   })
+
+const ADAPTER_OPTIONS_CACHE_TTL_MS = 5 * 60 * 1000
+const adapterOptionsCache = new Map<string, { at: number; promise: Promise<AgentBackendChannelOptionsResponse> }>()
+
+function adapterOptionsKey(source: {
+  advisor: AdvisorID
+  managed?: { version: string }
+  command: string
+  env: string
+}) {
+  return JSON.stringify([source.advisor, source.managed?.version ?? "", source.command, source.env])
+}
 
 export function AgentBackendSettings(props: {
   advisor: AdvisorID
@@ -187,6 +200,34 @@ export function AgentBackendSettings(props: {
     command: state.command,
     env: state.env,
   }))
+  const loadAdapterOptions = (source: ReturnType<typeof modelSource>, signal?: AbortSignal) => {
+    const key = adapterOptionsKey(source)
+    const hit = adapterOptionsCache.get(key)
+    if (hit && Date.now() - hit.at < ADAPTER_OPTIONS_CACHE_TTL_MS) return hit.promise
+    const promise = source.client.agentBackend
+      .channelOptions({ advisor: source.advisor, config: draft() }, { ...(signal ? { signal } : {}), throwOnError: true })
+      .then((res) => res.data)
+      .catch((error) => {
+        if (adapterOptionsCache.get(key)?.promise === promise) adapterOptionsCache.delete(key)
+        throw error
+      })
+    adapterOptionsCache.set(key, { at: Date.now(), promise })
+    return promise
+  }
+  // Warm up adapter models/modes in the background when viewing an already-configured ACP agent.
+  createEffect(() => {
+    if (state.type !== "acp") return
+    const saved = active()
+    if (saved?.type !== "acp") return
+    const source = modelSource()
+    try {
+      const current = draft()
+      if (current.command.join("\0") !== saved.command.join("\0")) return
+    } catch {
+      return
+    }
+    void loadAdapterOptions(source).catch(() => {})
+  })
   const tested = () => {
     try {
       return state.tested === connectionKey(draft()) && state.result?.status === "ready"
@@ -672,9 +713,9 @@ export function AgentBackendSettings(props: {
                 <div class="flex min-w-0 flex-col gap-2">
                   <span data-slot="input-label">{t("agentBackend.model")}</span>
                   <Show when={modelSource()} keyed>
-                    {({ advisor, client }) => (
+                    {(source) => (
                       <ChannelModelSelect
-                        advisor={advisor}
+                        advisor={source.advisor}
                         draftModel={state.model}
                         onSelectModel={(model) => {
                           if (model !== state.model) change("model", model)
@@ -684,19 +725,29 @@ export function AgentBackendSettings(props: {
                           get disabled() {
                             return !!state.busy
                           },
-                          async load(signal) {
-                            const { data } = await client.agentBackend.channelOptions(
-                              { advisor, config: draft() },
-                              { signal, throwOnError: true },
-                            )
-                            return data
-                          },
+                          load: (signal) => loadAdapterOptions(source, signal),
                         }}
                       />
                     )}
                   </Show>
                 </div>
               </AgentSettingsField>
+              <div class="flex min-w-[160px] max-w-full flex-col gap-2">
+                <span data-slot="input-label">{t("agentBackend.mode")}</span>
+                <Show when={modelSource()} keyed>
+                  {(source) => (
+                    <AcpModeSelect
+                      value={state.mode}
+                      label={t("agentBackend.mode")}
+                      disabled={!!state.busy}
+                      load={(signal) => loadAdapterOptions(source, signal)}
+                      onSelect={(mode) => {
+                        if (mode !== state.mode) change("mode", mode)
+                      }}
+                    />
+                  )}
+                </Show>
+              </div>
               <div class="flex min-w-0 max-w-full flex-col gap-2">
                 <span data-slot="input-label">{t("agentBackend.permission")}</span>
                 <Select
@@ -722,16 +773,6 @@ export function AgentBackendSettings(props: {
         <Show when={state.type === "acp"}>
           <AgentSettingsCard size="wide">
             <AgentSettingsDetails title={t("agentBackend.advanced")}>
-              <AgentSettingsGrid>
-                <AgentSettingsField wide>
-                  <TextField
-                    label={t("agentBackend.mode")}
-                    value={state.mode}
-                    disabled={!!state.busy}
-                    onChange={(value) => change("mode", value)}
-                  />
-                </AgentSettingsField>
-              </AgentSettingsGrid>
               <TextField
                 multiline
                 label={t("agentBackend.environment")}
@@ -980,6 +1021,72 @@ export function AgentBackendSettings(props: {
         <Show when={state.type !== "acp"}>{props.cliSettings?.()}</Show>
       </div>
     </section>
+  )
+}
+
+const DEFAULT_MODE_VALUE = "__default__"
+
+function AcpModeSelect(props: {
+  value: string
+  label: string
+  disabled: boolean
+  load: (signal: AbortSignal) => Promise<AgentBackendChannelOptionsResponse>
+  onSelect: (mode: string) => void
+}) {
+  const { t } = useLanguage()
+  const abort = new AbortController()
+  onCleanup(() => abort.abort())
+  const [state, setState] = createStore<{
+    loading: boolean
+    loaded: boolean
+    modes: Array<{ id: string; name: string }>
+  }>({ loading: false, loaded: false, modes: [] })
+
+  const loadModes = async () => {
+    if (state.loading || (state.loaded && state.modes.length > 0)) return
+    setState("loading", true)
+    try {
+      const data = await props.load(abort.signal)
+      if (abort.signal.aborted) return
+      setState({ modes: data?.modes ?? [], loaded: true })
+    } catch {
+      if (!abort.signal.aborted) setState("loaded", false)
+    } finally {
+      if (!abort.signal.aborted) setState("loading", false)
+    }
+  }
+
+  const options = createMemo(() => {
+    const items: Array<{ id: string; name: string }> = [
+      { id: DEFAULT_MODE_VALUE, name: state.loading ? t("common.loading") : t("agentBackend.modeDefault") },
+      ...state.modes,
+    ]
+    const current = props.value.trim()
+    if (current && !items.some((item) => item.id === current)) {
+      items.push({ id: current, name: current })
+    }
+    return items
+  })
+
+  const currentOption = createMemo(() => {
+    const current = props.value.trim()
+    return (current ? options().find((item) => item.id === current) : undefined) ?? options()[0]
+  })
+
+  return (
+    <Select
+      triggerProps={{ "aria-label": props.label }}
+      options={options()}
+      current={currentOption()}
+      value={(o) => o.id}
+      label={(o) => (o.id === DEFAULT_MODE_VALUE && !state.loading ? t("common.default") : o.name)}
+      onOpenChange={(open) => {
+        if (open) void loadModes()
+      }}
+      onSelect={(o) => o && props.onSelect(o.id === DEFAULT_MODE_VALUE ? "" : o.id)}
+      disabled={props.disabled}
+      triggerVariant="field"
+    />
   )
 }
 

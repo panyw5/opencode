@@ -43,7 +43,7 @@ import { applyAdapterLease, managedAgents } from "./install"
 import { AcpTurn } from "./turn"
 import { acpMcpServers, type McpConfig } from "./mcp-servers"
 import { BRIDGE_SERVER_NAME, ToolExposure } from "./tool-exposure"
-import { commandOptions, modeOptions, modelOptions } from "./options"
+import { channelOptions, commandOptions, modeOptions, modelOptions } from "./options"
 import type { AcpConfig } from "./schema"
 
 const log = Log.create({ service: "agent-backend.channel" })
@@ -112,6 +112,7 @@ export interface Interface {
   readonly cancel: (sessionID: SessionID) => Effect.Effect<void>
   readonly recover: (sessionID: SessionID) => Effect.Effect<void>
   readonly options: (sessionID: SessionID) => Effect.Effect<ChannelOptions>
+  readonly cachedOptions: (advisor: Advisor) => Effect.Effect<ChannelOptions | undefined>
   readonly update: (input: { sessionID: SessionID; model?: string; mode?: string }) => Effect.Effect<void>
   readonly dispose: (sessionID: SessionID) => Effect.Effect<void>
 }
@@ -975,6 +976,22 @@ export const layer = Layer.effect(
       } satisfies ChannelOptions
     })
 
+    const cachedOptions = Effect.fn("SessionChannel.cachedOptions")(function* (advisor: Advisor) {
+      const current = yield* InstanceState.get(state)
+      let best: Entry | undefined
+      for (const entry of current.entries.values()) {
+        if (entry.retiring || entry.advisor !== advisor) continue
+        if (!best || entry.lastUsed > best.lastUsed) best = entry
+      }
+      if (!best) return undefined
+      const result = channelOptions(best.client, advisor, best.commands)
+      if (!result.models.length && !result.modes.length) return undefined
+      log.info(
+        `options reused from live channel advisor=${advisor} models=${result.models.length} modes=${result.modes.length}`,
+      )
+      return result
+    })
+
     const update = Effect.fn("SessionChannel.update")(function* (input: {
       sessionID: SessionID
       model?: string
@@ -1044,7 +1061,7 @@ export const layer = Layer.effect(
       }).pipe(Effect.ensuring(Effect.sync(() => current.lifecycle.reopen(sessionID))), Effect.uninterruptible)
     })
 
-    return Service.of({ prompt, cancel, recover, options, update, dispose })
+    return Service.of({ prompt, cancel, recover, options, cachedOptions, update, dispose })
   }),
 )
 

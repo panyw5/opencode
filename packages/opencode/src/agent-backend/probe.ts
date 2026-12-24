@@ -27,6 +27,34 @@ const normalized = (dir: string) => {
   }
 }
 
+function fastProbeConfig(advisor: Advisor, config: AcpConfig): AcpConfig {
+  if (advisor !== "codex") return config
+  // Codex initializes every configured MCP server during session/new, which can add 10-20s.
+  // Skipping MCP servers during read-only model/mode probing keeps startup fast without affecting advertised models/modes.
+  const existing = config.env?.CODEX_CONFIG?.trim()
+  let parsed: Record<string, unknown> = {}
+  if (existing) {
+    try {
+      const decoded = JSON.parse(existing)
+      if (decoded && typeof decoded === "object" && !Array.isArray(decoded)) {
+        parsed = { ...(decoded as Record<string, unknown>) }
+      } else {
+        return config
+      }
+    } catch {
+      return config
+    }
+  }
+  if ("mcp_servers" in parsed) return config
+  return {
+    ...config,
+    env: {
+      ...config.env,
+      CODEX_CONFIG: JSON.stringify({ ...parsed, mcp_servers: {} }),
+    },
+  }
+}
+
 /** Read a channel's models and modes without a session: spawns the ACP agent, negotiates, then stops it. */
 export async function probeChannelOptions(
   input: { advisor: Advisor; config: AcpConfig; cwd: string; signal: AbortSignal },
@@ -36,8 +64,10 @@ export async function probeChannelOptions(
   if (ref && ref.advisor !== input.advisor) throw new Error("Managed adapter does not match the selected advisor")
   const lease = ref ? await manager.acquire(ref.advisor, ref.version) : undefined
   const live = new AcpTranscript()
+  const started = Date.now()
+  const probeConfig = fastProbeConfig(input.advisor, applyAdapterLease(input.config, lease))
   const client = new AcpAgentClient({
-    config: applyAdapterLease(input.config, lease),
+    config: probeConfig,
     cwd: input.cwd,
     onEvent: (event) => live.apply(event),
     requestPermission: async () => ({ outcome: { outcome: "cancelled" } }),
@@ -47,7 +77,7 @@ export async function probeChannelOptions(
     await client.start(input.signal, {})
     const options = channelOptions(client, input.advisor, live.commands)
     log.info(
-      `options ready advisor=${input.advisor} models=${options.models.length} modes=${options.modes.length} model=${options.model ?? "none"} sessionImport=${options.sessionImport}`,
+      `options ready advisor=${input.advisor} models=${options.models.length} modes=${options.modes.length} model=${options.model ?? "none"} sessionImport=${options.sessionImport} ms=${Date.now() - started}`,
     )
     return options
   } finally {

@@ -71,6 +71,7 @@ export const dict = {
   "agentBackend.modelDefault": "使用适配器默认模型",
   "agentBackend.modelLoadFailed": "无法加载适配器模型。请检查连接后重新打开菜单。",
   "agentBackend.mode": "会话模式（可选）",
+  "agentBackend.modeDefault": "使用适配器默认模式",
   "agentBackend.permission": "ACP 权限请求",
   "agentBackend.deny": "默认拒绝",
   "agentBackend.ask": "使用 OpenCode 权限规则",

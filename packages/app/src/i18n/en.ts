@@ -70,6 +70,7 @@ export const dict = {
   "agentBackend.modelDefault": "Use adapter default",
   "agentBackend.modelLoadFailed": "Could not load adapter models. Check the connection and reopen the menu.",
   "agentBackend.mode": "Session mode (optional)",
+  "agentBackend.modeDefault": "Use adapter default",
   "agentBackend.permission": "ACP permission requests",
   "agentBackend.deny": "Deny by default",
   "agentBackend.ask": "Use OpenCode permission rules",
