@@ -8,7 +8,6 @@ import {
   type DragEvent,
 } from "@thisbeyond/solid-dnd"
 import { ConstrainDragXAxis } from "@/utils/solid-dnd"
-import { ContextMenu } from "@opencode-ai/ui/context-menu"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import type { IconName } from "@opencode-ai/ui/icon"
 import { Popover } from "@opencode-ai/ui/popover"
@@ -87,8 +86,23 @@ export const SidebarContent = (props: {
   const placement = () => (props.mobile ? "bottom" : "right")
   let panel: HTMLDivElement | undefined
 
-  // Home button context menu state
+  // Home button hover menu state
   const [homeMenuOpen, setHomeMenuOpen] = createSignal(false)
+  let homeCloseTimer: number | undefined
+
+  const handleHomeMenuMouseEnter = () => {
+    if (homeCloseTimer) {
+      clearTimeout(homeCloseTimer)
+      homeCloseTimer = undefined
+    }
+    setHomeMenuOpen(true)
+  }
+
+  const handleHomeMenuMouseLeave = () => {
+    homeCloseTimer = window.setTimeout(() => {
+      setHomeMenuOpen(false)
+    }, 200)
+  }
 
   // Extra agents menu state
   const [menuOpen, setMenuOpen] = createSignal(false)
@@ -158,6 +172,9 @@ export const SidebarContent = (props: {
   }
 
   onCleanup(() => {
+    if (homeCloseTimer) {
+      clearTimeout(homeCloseTimer)
+    }
     if (closeTimer) {
       clearTimeout(closeTimer)
     }
@@ -186,52 +203,73 @@ export const SidebarContent = (props: {
         class="relative z-20 w-16 shrink-0 bg-background-base flex flex-col items-center overflow-hidden arc-sidebar-scope"
       >
         <div data-slot="sidebar-rail-header" class="shrink-0 flex w-full flex-col items-center px-2 pt-3 pb-2">
-          <RailTooltip mobile={props.mobile} title={props.homeLabel()} inactive={props.homeActive() || homeMenuOpen()}>
-            <ContextMenu modal onOpenChange={setHomeMenuOpen}>
-              <ContextMenu.Trigger
-                as="button"
+          <Popover
+            open={homeMenuOpen()}
+            onOpenChange={setHomeMenuOpen}
+            placement={placement()}
+            trigger={
+              <div onMouseEnter={handleHomeMenuMouseEnter} onMouseLeave={handleHomeMenuMouseLeave}>
+                <RailTooltip
+                  mobile={props.mobile}
+                  title={props.homeLabel()}
+                  inactive={props.homeActive() || homeMenuOpen()}
+                >
+                  <button
+                    type="button"
+                    data-action="home-open"
+                    aria-label={props.homeLabel()}
+                    aria-current={props.homeActive() ? "page" : undefined}
+                    style={{ transform: props.homeActive() ? "translateY(-3px) scale(1.16)" : undefined }}
+                    class="flex size-10 items-center justify-center rounded-full outline-none transition-all duration-150 focus-visible:ring-2 focus-visible:ring-border-focus"
+                    classList={{
+                      "relative z-10 border-2 border-border-interactive-selected bg-surface-interactive-weak text-icon-strong shadow-md":
+                        props.homeActive(),
+                      "border border-transparent bg-transparent text-icon-weak hover:border-border-base hover:bg-surface-base-hover hover:text-icon-base active:scale-[0.96]":
+                        !props.homeActive(),
+                    }}
+                    onClick={() => {
+                      setHomeMenuOpen(false)
+                      props.onOpenHome()
+                    }}
+                  >
+                    <Mark class="size-5" />
+                  </button>
+                </RailTooltip>
+              </div>
+            }
+          >
+            <div
+              data-component="home-hover-menu"
+              class="flex flex-col gap-1 p-2 min-w-[160px]"
+              onMouseEnter={handleHomeMenuMouseEnter}
+              onMouseLeave={handleHomeMenuMouseLeave}
+            >
+              <button
                 type="button"
-                data-action="home-open"
-                aria-label={props.homeLabel()}
-                aria-current={props.homeActive() ? "page" : undefined}
-                style={{ transform: props.homeActive() ? "translateY(-3px) scale(1.16)" : undefined }}
-                class="flex size-10 items-center justify-center rounded-full outline-none transition-all duration-150 focus-visible:ring-2 focus-visible:ring-border-focus"
-                classList={{
-                  "relative z-10 border-2 border-border-interactive-selected bg-surface-interactive-weak text-icon-strong shadow-md":
-                    props.homeActive(),
-                  "border border-transparent bg-transparent text-icon-weak hover:border-border-base hover:bg-surface-base-hover hover:text-icon-base active:scale-[0.96]":
-                    !props.homeActive(),
+                data-action="home-open-project-tasks"
+                class="flex items-center gap-2 px-3 py-2 rounded-md text-text-base hover:bg-surface-base-hover transition-colors"
+                onClick={() => {
+                  setHomeMenuOpen(false)
+                  props.onOpenProjectTasks()
                 }}
-                onPointerDown={(event) => {
-                  if (event.button !== 2 && !(event.button === 0 && event.ctrlKey)) return
-                  event.preventDefault()
-                }}
-                onClick={props.onOpenHome}
               >
-                <Mark class="size-5" />
-              </ContextMenu.Trigger>
-              <ContextMenu.Portal>
-                <ContextMenu.Content>
-                  <ContextMenu.Item data-action="home-open-project-tasks" onSelect={props.onOpenProjectTasks}>
-                    <ContextMenu.Icon>
-                      <span class="flex shrink-0 text-icon-base">
-                        <Icon name="checklist" size="small" />
-                      </span>
-                    </ContextMenu.Icon>
-                    <ContextMenu.ItemLabel>{props.projectTasksLabel()}</ContextMenu.ItemLabel>
-                  </ContextMenu.Item>
-                  <ContextMenu.Item data-action="home-open-scheduled" onSelect={props.onOpenScheduled}>
-                    <ContextMenu.Icon>
-                      <span class="flex shrink-0 text-icon-base">
-                        <Icon name="clock" size="small" />
-                      </span>
-                    </ContextMenu.Icon>
-                    <ContextMenu.ItemLabel>{props.scheduledLabel()}</ContextMenu.ItemLabel>
-                  </ContextMenu.Item>
-                </ContextMenu.Content>
-              </ContextMenu.Portal>
-            </ContextMenu>
-          </RailTooltip>
+                <Icon name="checklist" size="small" class="shrink-0 text-icon-base" />
+                <span class="text-14-regular flex-1 text-left">{props.projectTasksLabel()}</span>
+              </button>
+              <button
+                type="button"
+                data-action="home-open-scheduled"
+                class="flex items-center gap-2 px-3 py-2 rounded-md text-text-base hover:bg-surface-base-hover transition-colors"
+                onClick={() => {
+                  setHomeMenuOpen(false)
+                  props.onOpenScheduled()
+                }}
+              >
+                <Icon name="clock" size="small" class="shrink-0 text-icon-base" />
+                <span class="text-14-regular flex-1 text-left">{props.scheduledLabel()}</span>
+              </button>
+            </div>
+          </Popover>
           <Show when={props.stashedEntries().length > 0}>
             <Popover
               open={stashMenuOpen()}

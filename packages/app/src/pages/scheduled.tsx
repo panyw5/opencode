@@ -16,7 +16,7 @@ import { Switch } from "@opencode-ai/ui/switch"
 import { TextField } from "@opencode-ai/ui/text-field"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { useLocation, useNavigate, useParams } from "@solidjs/router"
-import { createEffect, createMemo, For, onCleanup, onMount, Show, type JSX } from "solid-js"
+import { createEffect, createMemo, For, on, onCleanup, onMount, Show, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { GlobalNewSessionPill } from "@/components/new-session-project-pill"
 import { TitlebarActionsPlaceholder } from "@/components/titlebar-actions-placeholder"
@@ -35,8 +35,11 @@ import { ScheduledModelSelect } from "@/components/scheduled-model-select"
 import "./task-editor.css"
 import { projectOwner, workspaceKey } from "@/pages/layout/helpers"
 import { ScheduledTaskCard } from "@/pages/layout/scheduled-tasks-panel"
+import { sortScheduledTasks } from "@/pages/layout/task-sort"
 import { filterActiveProjects, filterTasksForActiveProjects } from "@/pages/scheduled-utils"
 import { formatDateTimeLocal, parseDateTimeLocal } from "@/utils/time"
+
+const TASK_LIST_PAGE_SIZE = 30
 
 type ScheduleKind = ScheduledTaskSchedule["kind"]
 type ExecutionMode = ScheduledTask["executionMode"]
@@ -83,6 +86,7 @@ export default function Scheduled() {
     runsTaskID: undefined as string | undefined,
     selectedID: undefined as string | undefined,
     projectID: "all",
+    limit: TASK_LIST_PAGE_SIZE,
     loading: true,
     runsLoading: false,
     saving: false,
@@ -147,10 +151,23 @@ export default function Scheduled() {
   const filtered = createMemo(() => {
     const directory = routeDirectory()
     const projectID = routeProject()?.id ?? state.projectID
-    if (directory) return state.tasks
-    const active = filterTasksForActiveProjects(state.tasks, projects())
-    return projectID === "all" ? active : active.filter((task) => task.projectID === projectID)
+    const list = directory
+      ? state.tasks
+      : (() => {
+          const active = filterTasksForActiveProjects(state.tasks, projects())
+          return projectID === "all" ? active : active.filter((task) => task.projectID === projectID)
+        })()
+    return sortScheduledTasks(list, "recent")
   })
+  createEffect(
+    on(
+      () => [routeDirectory(), state.projectID] as const,
+      () => setState("limit", TASK_LIST_PAGE_SIZE),
+      { defer: true },
+    ),
+  )
+  const visible = createMemo(() => filtered().slice(0, state.limit))
+  const hasMore = createMemo(() => filtered().length > state.limit)
   const selected = createMemo(() => state.tasks.find((task) => task.id === state.selectedID))
 
   function formSnapshot() {
@@ -463,7 +480,7 @@ export default function Scheduled() {
                 }
               >
                 <div class="flex flex-col gap-2">
-                  <For each={filtered()}>
+                  <For each={visible()}>
                     {(task) => (
                       <ScheduledTaskCard
                         task={task}
@@ -482,6 +499,19 @@ export default function Scheduled() {
                       />
                     )}
                   </For>
+                  <Show when={hasMore()}>
+                    <div class="pt-1">
+                      <Button
+                        variant="ghost"
+                        size="small"
+                        class="w-full"
+                        data-action="load-more-tasks"
+                        onClick={() => setState("limit", (value) => value + TASK_LIST_PAGE_SIZE)}
+                      >
+                        {language.t("common.loadMore")} ({visible().length}/{filtered().length})
+                      </Button>
+                    </div>
+                  </Show>
                 </div>
               </Show>
             </Show>

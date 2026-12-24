@@ -15,6 +15,7 @@ import { TitlebarActionsPlaceholder } from "@/components/titlebar-actions-placeh
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
 import { useLanguage } from "@/context/language"
+import { useLayout } from "@/context/layout"
 import { useServer } from "@/context/server"
 import { useSessionTabs } from "@/context/session-tabs"
 import { decode64 } from "@/utils/base64"
@@ -26,7 +27,10 @@ import {
   ProjectTaskDetailDialog,
 } from "./layout/project-tasks-panel"
 import { filterManagedProjectTasks, type ProjectTaskFilter } from "./project-tasks-utils"
+import { filterActiveProjects, filterTasksForActiveProjects } from "./scheduled-utils"
 import "./task-editor.css"
+
+const TASK_LIST_PAGE_SIZE = 30
 
 type TaskProject = { id: string; directory: string; label: string }
 
@@ -80,6 +84,7 @@ function CreateProjectTask(props: {
 export default function ProjectTasks() {
   const sdk = useGlobalSDK()
   const sync = useGlobalSync()
+  const layout = useLayout()
   const server = useServer()
   const language = useLanguage()
   const dialog = useDialog()
@@ -96,13 +101,16 @@ export default function ProjectTasks() {
     status: "active" as ProjectTaskFilter,
     query: "",
     sort: "recent" as "recent" | "created",
+    limit: TASK_LIST_PAGE_SIZE,
     switching: false,
     revision: 0,
   })
   const routeDirectory = createMemo(() => decode64(params.dir) ?? "")
   const projects = createMemo((): TaskProject[] =>
-    sync.data.project
-      .filter((project) => project.worktree)
+    filterActiveProjects(
+      sync.data.project.filter((project) => project.worktree),
+      layout.projects.list(),
+    )
       .map((project) => ({
         id: project.id,
         directory: project.worktree,
@@ -110,6 +118,11 @@ export default function ProjectTasks() {
       }))
       .sort((a, b) => a.label.localeCompare(b.label)),
   )
+  const activeProjectIDs = createMemo(() => new Set(projects().map((project) => project.id)))
+  createEffect(() => {
+    if (state.projectID === "all" || activeProjectIDs().has(state.projectID)) return
+    setState("projectID", "all")
+  })
   const projectID = createMemo(() => projectOwner(routeDirectory(), sync.data.project)?.project.id ?? state.projectID)
   const projectOptions = createMemo(() => [{ id: "all", label: language.t("scheduled.filter.all") }, ...projects()])
   const statusOptions = createMemo<Array<{ id: ProjectTaskFilter; label: string }>>(() => [
@@ -120,14 +133,24 @@ export default function ProjectTasks() {
     { id: "done", label: language.t("projectTask.status.done") },
     { id: "archived", label: language.t("projectTask.status.archived") },
   ])
-  const filtered = createMemo(() =>
-    filterManagedProjectTasks(state.tasks, {
+  const filtered = createMemo(() => {
+    const scoped = routeDirectory() ? state.tasks : filterTasksForActiveProjects(state.tasks, projects())
+    return filterManagedProjectTasks(scoped, {
       projectID: projectID(),
       status: state.status,
       query: state.query,
       sort: state.sort,
-    }),
+    })
+  })
+  createEffect(
+    on(
+      () => [projectID(), state.status, state.query, state.sort] as const,
+      () => setState("limit", TASK_LIST_PAGE_SIZE),
+      { defer: true },
+    ),
   )
+  const visible = createMemo(() => filtered().slice(0, state.limit))
+  const hasMore = createMemo(() => filtered().length > state.limit)
   const selected = createMemo(() => state.tasks.find((task) => task.id === state.selectedID))
   let request = 0
   let guard: (() => Promise<boolean>) | undefined
@@ -325,7 +348,7 @@ export default function ProjectTasks() {
                 }
               >
                 <div class="flex flex-col gap-2">
-                  <For each={filtered()}>
+                  <For each={visible()}>
                     {(task) => (
                       <ProjectTaskCard
                         task={task}
@@ -343,6 +366,19 @@ export default function ProjectTasks() {
                       />
                     )}
                   </For>
+                  <Show when={hasMore()}>
+                    <div class="pt-1">
+                      <Button
+                        variant="ghost"
+                        size="small"
+                        class="w-full"
+                        data-action="load-more-tasks"
+                        onClick={() => setState("limit", (value) => value + TASK_LIST_PAGE_SIZE)}
+                      >
+                        {language.t("common.loadMore")} ({visible().length}/{filtered().length})
+                      </Button>
+                    </div>
+                  </Show>
                 </div>
               </Show>
             </Show>
