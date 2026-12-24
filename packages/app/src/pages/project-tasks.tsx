@@ -308,29 +308,48 @@ export default function ProjectTasks() {
                 onSelect={(item) => setState("projectID", item?.id ?? "all")}
               />
             </Show>
-            <Select
-              triggerVariant="field"
-              options={statusOptions()}
-              current={statusOptions().find((item) => item.id === state.status)}
-              value={(item) => item.id}
-              label={(item) => item.label}
-              triggerProps={{ "aria-label": language.t("projectTask.field.status") }}
-              onSelect={(item) => setState("status", item?.id ?? "active")}
-            />
+            <div class="flex min-w-0 items-center gap-2">
+              <div class="min-w-0 flex-1">
+                <Select
+                  triggerVariant="field"
+                  options={statusOptions()}
+                  current={statusOptions().find((item) => item.id === state.status)}
+                  value={(item) => item.id}
+                  label={(item) => item.label}
+                  triggerProps={{ "aria-label": language.t("projectTask.field.status") }}
+                  onSelect={(item) => setState("status", item?.id ?? "active")}
+                />
+              </div>
+              <Button
+                variant="secondary"
+                data-select-trigger="field"
+                data-action="project-task-sort-toggle"
+                class="!w-auto shrink-0 gap-1.5 !px-2.5"
+                title={`${language.t(state.sort === "recent" ? "projectTask.sort.recent" : "task.sort.created")} · ${language.t("task.sort.toggle")}`}
+                aria-label={`${language.t("task.sort.toggle")}: ${language.t(state.sort === "recent" ? "projectTask.sort.recent" : "task.sort.created")}`}
+                aria-pressed={state.sort === "recent"}
+                onClick={() => setState("sort", state.sort === "recent" ? "created" : "recent")}
+              >
+                <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" class="shrink-0">
+                  <path
+                    d="M4 3v14m-2.5-3L4 17l2.5-3M9 4h8M9 9h6M9 14h3"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                <span class="truncate">
+                  {language.t(state.sort === "recent" ? "projectTask.sort.recent" : "task.sort.created")}
+                </span>
+              </Button>
+            </div>
             <TextField
               value={state.query}
               onChange={(query) => setState("query", query)}
               placeholder={language.t("projectTask.search.placeholder")}
               aria-label={language.t("projectTask.search.placeholder")}
             />
-            <Button
-              size="small"
-              variant="ghost"
-              onClick={() => setState("sort", state.sort === "recent" ? "created" : "recent")}
-            >
-              {language.t(state.sort === "recent" ? "projectTask.sort.recent" : "task.sort.created")} ·{" "}
-              {filtered().length}
-            </Button>
           </div>
           <div data-component="project-task-manager-list" class="no-scrollbar min-h-0 flex-1 overflow-y-auto p-3">
             <Show

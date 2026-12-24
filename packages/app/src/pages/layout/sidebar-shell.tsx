@@ -206,7 +206,8 @@ export const SidebarContent = (props: {
           <Popover
             open={homeMenuOpen()}
             onOpenChange={setHomeMenuOpen}
-            placement={placement()}
+            placement={props.mobile ? "bottom-start" : "right-start"}
+            class="!min-w-[160px] [&_[data-slot=popover-body]]:!p-1.5"
             trigger={
               <div onMouseEnter={handleHomeMenuMouseEnter} onMouseLeave={handleHomeMenuMouseLeave}>
                 <RailTooltip
@@ -240,33 +241,41 @@ export const SidebarContent = (props: {
           >
             <div
               data-component="home-hover-menu"
-              class="flex flex-col gap-1 p-2 min-w-[160px]"
+              class="flex flex-col gap-0.5"
               onMouseEnter={handleHomeMenuMouseEnter}
               onMouseLeave={handleHomeMenuMouseLeave}
             >
               <button
                 type="button"
                 data-action="home-open-project-tasks"
-                class="flex items-center gap-2 px-3 py-2 rounded-md text-text-base hover:bg-surface-base-hover transition-colors"
+                class="group flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-text-base transition-all duration-100 hover:bg-[color-mix(in_srgb,var(--text-strong)_11%,transparent)] hover:text-text-strong active:scale-[0.98] active:bg-[color-mix(in_srgb,var(--text-strong)_16%,transparent)]"
                 onClick={() => {
                   setHomeMenuOpen(false)
                   props.onOpenProjectTasks()
                 }}
               >
-                <Icon name="checklist" size="small" class="shrink-0 text-icon-base" />
-                <span class="text-14-regular flex-1 text-left">{props.projectTasksLabel()}</span>
+                <Icon
+                  name="checklist"
+                  size="normal"
+                  class="shrink-0 text-icon-base transition-colors group-hover:text-text-strong"
+                />
+                <span class="text-16-medium flex-1 text-left">{props.projectTasksLabel()}</span>
               </button>
               <button
                 type="button"
                 data-action="home-open-scheduled"
-                class="flex items-center gap-2 px-3 py-2 rounded-md text-text-base hover:bg-surface-base-hover transition-colors"
+                class="group flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-text-base transition-all duration-100 hover:bg-[color-mix(in_srgb,var(--text-strong)_11%,transparent)] hover:text-text-strong active:scale-[0.98] active:bg-[color-mix(in_srgb,var(--text-strong)_16%,transparent)]"
                 onClick={() => {
                   setHomeMenuOpen(false)
                   props.onOpenScheduled()
                 }}
               >
-                <Icon name="clock" size="small" class="shrink-0 text-icon-base" />
-                <span class="text-14-regular flex-1 text-left">{props.scheduledLabel()}</span>
+                <Icon
+                  name="clock"
+                  size="normal"
+                  class="shrink-0 text-icon-base transition-colors group-hover:text-text-strong"
+                />
+                <span class="text-16-medium flex-1 text-left">{props.scheduledLabel()}</span>
               </button>
             </div>
           </Popover>
