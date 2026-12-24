@@ -7,13 +7,14 @@ import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { getCACertificates, setDefaultCACertificates } from "node:tls"
 import type { Event } from "electron"
-import { app, BrowserWindow, ipcMain, net, powerMonitor } from "electron"
+import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor } from "electron"
 
 import contextMenu from "electron-context-menu"
 
 import type { InitStep, LocalBackendState, ServerReadyData, SqliteMigrationProgress, WslConfig } from "../preload/types"
 import { browserController, USER_PARTITION, warmupBrowserSession } from "./browser"
-import { prepareGptProQuit } from "./gpt-pro-runtime"
+import { activeGptProConsultationCount, prepareGptProQuit } from "./gpt-pro-runtime"
+import { confirmQuitIfActive, resolveQuitLocale } from "./quit-confirm"
 import { BridgeClient } from "./browser-bridge-client"
 import { checkAppExists, resolveAppPath, wslPath } from "./apps"
 import { CHANNEL, UPDATER_ENABLED } from "./constants"
@@ -87,6 +88,7 @@ let localBackendState: LocalBackendState = "ready"
 let remoteUpstream: { url: string; username: string; password: string } | undefined
 let remoteAccessController: ReturnType<typeof createRemoteAccessController> | undefined
 let quitCleanupComplete = false
+let quitConfirming = false
 let quitCleanup: Promise<void> | undefined
 
 const initEmitter = new EventEmitter()
@@ -282,15 +284,45 @@ const main = Effect.gen(function* () {
   app.on("before-quit", (event) => {
     if (quitCleanupComplete) return
     event.preventDefault()
-    if (quitCleanup) return
-    isQuitting = true
-    quitCleanup = quitBackends()
-      .catch(() => {
-        writeLog("lifecycle", "quit cleanup failed", undefined, "warn")
+    if (quitConfirming || quitCleanup) return
+    quitConfirming = true
+    const startCleanup = () => {
+      isQuitting = true
+      quitCleanup = quitBackends()
+        .catch(() => {
+          writeLog("lifecycle", "quit cleanup failed", undefined, "warn")
+        })
+        .finally(() => {
+          quitCleanupComplete = true
+          app.quit()
+        })
+    }
+    void confirmQuitIfActive({
+      getUpstream: () => (server ? remoteUpstream : undefined),
+      getExtraBackgroundTasks: () => activeGptProConsultationCount(),
+      getLocale: () =>
+        resolveQuitLocale(
+          getStore("opencode.global.dat").get("language") ?? getStore("default.dat").get("language.v1"),
+          app.getLocale(),
+        ),
+      showDialog: (options) => {
+        const parent = BrowserWindow.getFocusedWindow() ?? mainWindow
+        if (parent && !parent.isDestroyed()) return dialog.showMessageBox(parent, options)
+        return dialog.showMessageBox(options)
+      },
+      log: (message, meta, level) => writeLog("lifecycle", message, meta, level),
+    })
+      .catch((error) => {
+        writeLog("lifecycle", "quit confirmation failed; proceeding with quit", { error: String(error) }, "warn")
+        return true
       })
-      .finally(() => {
-        quitCleanupComplete = true
-        app.quit()
+      .then((confirmed) => {
+        quitConfirming = false
+        if (!confirmed) {
+          writeLog("lifecycle", "quit cancelled by user")
+          return
+        }
+        startCleanup()
       })
   })
 
@@ -393,7 +425,7 @@ const main = Effect.gen(function* () {
     }),
   )
   registerWslIpcHandlers(wslController)
-  app.on("before-quit", () => wslController.stopAll())
+  app.on("will-quit", () => wslController.stopAll())
 
   const sshKeys = createManagedSshKeys(join(app.getPath("userData"), "ssh-keys"))
   const sshController = createSshServersController(
@@ -428,7 +460,7 @@ const main = Effect.gen(function* () {
     },
   )
   registerSshIpcHandlers(sshController, sshKeys)
-  app.on("before-quit", () => sshController.stopAll())
+  app.on("will-quit", () => sshController.stopAll())
 
   registerExtensionArchiveIpcHandlers({
     server: (): ExtensionArchiveServer =>

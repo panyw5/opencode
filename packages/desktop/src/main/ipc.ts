@@ -142,7 +142,7 @@ function loginConnection() {
       await gptProProbe.open()
     },
   })
-  app.on("before-quit", () => gptProLogin?.cancel())
+  app.on("will-quit", () => gptProLogin?.cancel())
   return gptProLogin
 }
 
@@ -217,7 +217,7 @@ export function registerIpcHandlers(deps: Deps) {
         `${message} app=${app.getName()} packaged=${app.isPackaged} platform=${process.platform}`,
       ),
   })
-  app.on("before-quit", () => notifications.dispose())
+  app.on("will-quit", () => notifications.dispose())
   ipcMain.handle("export-session-document", (event, input: unknown) => {
     const parent = trustedRendererWindow(event)
     if (!parent) throw new Error("Untrusted export sender")
@@ -282,7 +282,7 @@ export function registerIpcHandlers(deps: Deps) {
         .catch(() => writeLog("gpt-pro", "retired profile cleanup deferred"))
     }),
   ]
-  app.once("before-quit", () => {
+  app.once("will-quit", () => {
     runtimeCleanup.forEach((cleanup) => cleanup())
     runtimeSubscriptions.forEach((cleanup) => cleanup())
     runtimeListeners.clear()

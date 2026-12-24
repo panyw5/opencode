@@ -17,6 +17,13 @@ import { createGptProBodyJournal } from "./gpt-pro-body-journal"
 let instance: GptProController | undefined
 let shutdown: (() => Promise<void>) | undefined
 let closing: Promise<void> | undefined
+
+const ACTIVE_GPT_PRO_PHASES = new Set(["queued", "preparing", "sending", "generating"])
+
+export function activeGptProConsultationCount(): number {
+  if (!instance) return 0
+  return instance.list().filter((job) => ACTIVE_GPT_PRO_PHASES.has(job.phase)).length
+}
 export function prepareGptProQuit() {
   if (!shutdown) return Promise.resolve()
   if (closing) return closing
