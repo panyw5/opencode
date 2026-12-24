@@ -18,6 +18,9 @@ import { RootHttpApi } from "../api"
 import { GlobalUpgradeInput } from "../groups/global"
 import { isRecord } from "@/util/record"
 import { Agent } from "@/agent/agent"
+import { SessionStatus } from "@/session/status"
+import { BackgroundShell } from "@/background/shell"
+import { BackgroundJob } from "@/background/job"
 
 const log = Log.create({ service: "server" })
 
@@ -91,8 +94,33 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
     const command = yield* Command.Service
     const agent = yield* Agent.Service
     const installation = yield* Installation.Service
+    const sessionStatus = yield* SessionStatus.Service
+    const backgroundShell = yield* BackgroundShell.Service
+    const backgroundJob = yield* BackgroundJob.Service
     const health = Effect.fn("GlobalHttpApi.health")(function* () {
       return { healthy: true as const, version: InstallationVersion }
+    })
+
+    const activity = Effect.fn("GlobalHttpApi.activity")(function* () {
+      const [runningJobs, runningShells, activeSessionEntries] = yield* Effect.all([
+        backgroundJob.listAllRunning(),
+        backgroundShell.listAllRunning(),
+        sessionStatus.listAll(),
+      ])
+      const backgroundJobs = runningJobs.filter(
+        (job) => job.type !== "session-content-search" && job.metadata?.background === true,
+      )
+      const backgroundTaskIDs = new Set(backgroundJobs.map((job) => job.id))
+      const activeSessions = activeSessionEntries.filter(
+        (entry) => entry.status.type !== "idle" && !backgroundTaskIDs.has(entry.sessionID),
+      ).length
+      const result = {
+        activeSessions,
+        backgroundShells: runningShells.length,
+        backgroundTasks: backgroundJobs.length,
+      }
+      log.info("global activity queried", result)
+      return result
     })
 
     const event = Effect.fn("GlobalHttpApi.event")(function* () {
@@ -235,6 +263,7 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
 
     return handlers
       .handle("health", health)
+      .handle("activity", activity)
       .handleRaw("event", event)
       .handle("configGet", configGet)
       .handle("configUpdate", configUpdate)

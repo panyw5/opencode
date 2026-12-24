@@ -12,6 +12,12 @@ const GlobalHealth = Schema.Struct({
   version: Schema.String,
 })
 
+const GlobalActivity = Schema.Struct({
+  activeSessions: Schema.Number,
+  backgroundShells: Schema.Number,
+  backgroundTasks: Schema.Number,
+})
+
 const GlobalEventSchema = Schema.Struct({
   directory: Schema.String,
   project: Schema.optional(Schema.String),
@@ -36,6 +42,7 @@ const GlobalUpgradeResult = Schema.Union([
 
 export const GlobalPaths = {
   health: "/global/health",
+  activity: "/global/activity",
   event: "/global/event",
   config: "/global/config",
   configProvider: "/global/config/provider/:providerID",
@@ -54,6 +61,16 @@ export const GlobalApi = HttpApi.make("global").add(
           identifier: "global.health",
           summary: "Get health",
           description: "Get health information about the OpenCode server.",
+        }),
+      ),
+      HttpApiEndpoint.get("activity", GlobalPaths.activity, {
+        success: described(GlobalActivity, "Global active workload summary"),
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.activity",
+          summary: "Get global activity",
+          description:
+            "Get counts of active sessions, running background shells, and running background tasks across all workspaces.",
         }),
       ),
       HttpApiEndpoint.get("event", GlobalPaths.event, {

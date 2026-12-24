@@ -74,6 +74,7 @@ export const Event = {
 export interface Interface {
   readonly get: (sessionID: SessionID) => Effect.Effect<Info>
   readonly list: () => Effect.Effect<Map<SessionID, Info>>
+  readonly listAll: () => Effect.Effect<Array<{ directory: string; sessionID: SessionID; status: Info }>>
   readonly set: (sessionID: SessionID, status: Info, state?: Execution) => Effect.Effect<void>
 }
 
@@ -111,6 +112,18 @@ export const layer = Layer.effect(
       return new Map(data ?? [])
     })
 
+    const listAll = Effect.fn("SessionStatus.listAll")(function* () {
+      const items: Array<{ directory: string; sessionID: SessionID; status: Info }> = []
+      for (const [directory, data] of globalState) {
+        for (const [sessionID, status] of data) {
+          if (status.type !== "idle") {
+            items.push({ directory, sessionID, status })
+          }
+        }
+      }
+      return items
+    })
+
     const set = Effect.fn("SessionStatus.set")(function* (sessionID: SessionID, status: Info, state?: Execution) {
       if (status.type === "idle") {
         const { directory, data } = yield* readState()
@@ -137,7 +150,7 @@ export const layer = Layer.effect(
       yield* bus.publish(Event.Status, { sessionID, status: event })
     })
 
-    return Service.of({ get, list, set })
+    return Service.of({ get, list, listAll, set })
   }),
 )
 

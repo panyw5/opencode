@@ -65,6 +65,7 @@ export type WaitResult = {
 
 export interface Interface {
   readonly list: () => Effect.Effect<Info[]>
+  readonly listAllRunning: () => Effect.Effect<Info[]>
   readonly get: (id: string) => Effect.Effect<Info | undefined>
   readonly start: (input: StartInput) => Effect.Effect<Info>
   readonly wait: (input: WaitInput) => Effect.Effect<WaitResult>
@@ -87,15 +88,21 @@ function errorText(error: unknown) {
   return String(error)
 }
 
+const liveStates = new Set<State>()
+
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const state = yield* InstanceState.make<State>(
       Effect.fn("BackgroundJob.state")(function* () {
-        return {
+        const scope = yield* Scope.Scope
+        const entry: State = {
           jobs: yield* SynchronizedRef.make(new Map()),
-          scope: yield* Scope.Scope,
+          scope,
         }
+        liveStates.add(entry)
+        yield* Scope.addFinalizer(scope, Effect.sync(() => liveStates.delete(entry)))
+        return entry
       }),
     )
 
@@ -322,7 +329,20 @@ export const layer = Layer.effect(
       )
     })
 
-    return Service.of({ list, get, start, wait, waitForPromotion, promote, cancel })
+    const listAllRunning: Interface["listAllRunning"] = Effect.fn("BackgroundJob.listAllRunning")(function* () {
+      const items: Info[] = []
+      for (const s of liveStates) {
+        const jobs = yield* SynchronizedRef.get(s.jobs)
+        for (const job of jobs.values()) {
+          if (job.info.status === "running") {
+            items.push(snapshot(job))
+          }
+        }
+      }
+      return items
+    })
+
+    return Service.of({ list, listAllRunning, get, start, wait, waitForPromotion, promote, cancel })
   }),
 )
 

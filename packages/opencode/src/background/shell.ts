@@ -103,6 +103,7 @@ export type WaitResult = {
 
 export interface Interface {
   readonly list: (input?: { sessionID?: SessionID }) => Effect.Effect<Info[]>
+  readonly listAllRunning: () => Effect.Effect<Info[]>
   readonly get: (id: string) => Effect.Effect<Info | undefined>
   readonly create: (input: CreateInput, options?: { shellEnvResolved?: true }) => Effect.Effect<Info>
   readonly upsertObserved: (input: ObservedInput) => Effect.Effect<Info>
@@ -128,6 +129,8 @@ function copy(info: Info): Info {
   return { ...info }
 }
 
+const liveWorkspaces = new Set<State>()
+
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -136,11 +139,19 @@ export const layer = Layer.effect(
     const pty = yield* Pty.Service
     const directories = yield* InstanceState.make(
       Effect.fn("BackgroundShell.state")(function* (ctx) {
+        const workspaces = new Map<string, State>()
+        const scope = yield* Scope.Scope
+        yield* Scope.addFinalizer(
+          scope,
+          Effect.sync(() => {
+            for (const ws of workspaces.values()) liveWorkspaces.delete(ws)
+          }),
+        )
         return {
-          scope: yield* Scope.Scope,
+          scope,
           directory: ctx.directoryKey,
           project: ctx.project.id,
-          workspaces: new Map<string, State>(),
+          workspaces,
         }
       }),
     )
@@ -152,6 +163,7 @@ export const layer = Layer.effect(
       const shared = registry(JSON.stringify([directory.directory, directory.project, workspace]))
       const next: State = { shells: new Map(), shared, scope: directory.scope, subscribed: false }
       directory.workspaces.set(workspace, next)
+      liveWorkspaces.add(next)
       return next
     })
 
@@ -451,7 +463,19 @@ export const layer = Layer.effect(
       return Effect.forever(Effect.sleep(750).pipe(Effect.andThen(tick)))
     }
 
-    return Service.of({ list, get, create, upsertObserved, setBackground, wait, stop, output })
+    const listAllRunning: Interface["listAllRunning"] = Effect.fn("BackgroundShell.listAllRunning")(function* () {
+      const items: Info[] = []
+      for (const s of liveWorkspaces) {
+        for (const active of s.shells.values()) {
+          if (active.info.background && active.info.status === "running") {
+            items.push(copy(active.info))
+          }
+        }
+      }
+      return items
+    })
+
+    return Service.of({ list, listAllRunning, get, create, upsertObserved, setBackground, wait, stop, output })
   }),
 )
 
