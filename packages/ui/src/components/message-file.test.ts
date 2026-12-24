@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import type { FilePart } from "@opencode-ai/sdk/v2"
-import { attached, inline, kind, lineReferences } from "./message-file"
+import {
+  attached,
+  clampAttachmentCarouselOffset,
+  inline,
+  kind,
+  lineReferences,
+  USER_MESSAGE_IMAGE_ATTACHMENT_VISIBLE,
+} from "./message-file"
 
 function file(part: Partial<FilePart> = {}): FilePart {
   return {
@@ -78,5 +85,15 @@ describe("message-file", () => {
   test("separates image and file attachment kinds", () => {
     expect(kind(file({ mime: "image/png" }))).toBe("image")
     expect(kind(file({ mime: "application/pdf" }))).toBe("file")
+  })
+
+  test("clamps image attachment carousel offset within valid window bounds", () => {
+    expect(USER_MESSAGE_IMAGE_ATTACHMENT_VISIBLE).toBe(5)
+    expect(clampAttachmentCarouselOffset(0, 5)).toBe(0)
+    expect(clampAttachmentCarouselOffset(2, 5)).toBe(0)
+    expect(clampAttachmentCarouselOffset(-1, 7)).toBe(0)
+    expect(clampAttachmentCarouselOffset(1, 7)).toBe(1)
+    expect(clampAttachmentCarouselOffset(2, 7)).toBe(2)
+    expect(clampAttachmentCarouselOffset(5, 7)).toBe(2)
   })
 })

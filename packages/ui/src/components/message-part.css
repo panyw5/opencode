@@ -173,6 +173,81 @@
     margin-left: auto;
   }
 
+  [data-slot="user-message-attachments"] {
+    flex-direction: column;
+    align-items: flex-end;
+  }
+
+  [data-slot="user-message-image-carousel"] {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+    max-width: 100%;
+  }
+
+  [data-slot="user-message-image-carousel-row"] {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    max-width: 100%;
+  }
+
+  [data-slot="user-message-image-list"] {
+    display: flex;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  [data-slot="user-message-attachment-nav"] {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    flex: none;
+    border-radius: 9999px;
+    border: 1px solid var(--border-weak-base);
+    background: var(--surface-weak);
+    color: var(--text-base);
+    cursor: pointer;
+    transition:
+      border-color 0.15s ease,
+      background-color 0.15s ease,
+      color 0.15s ease,
+      opacity 0.15s ease;
+
+    &:hover:not(:disabled) {
+      border-color: var(--border-strong-base);
+      background: var(--surface-base-hover);
+      color: var(--text-strong);
+    }
+
+    &:disabled {
+      opacity: 0.35;
+      cursor: default;
+    }
+  }
+
+  [data-slot="user-message-image-carousel-counter"] {
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--text-weak);
+    font-variant-numeric: tabular-nums;
+    padding-right: 34px;
+  }
+
+  [data-slot="user-message-file-attachments"] {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    max-width: 100%;
+  }
+
   [data-slot="user-message-attachment"] {
     display: flex;
     flex-direction: column;
@@ -197,8 +272,10 @@
     }
 
     &[data-type="image"] {
-      width: 48px;
-      height: 48px;
+      width: 96px;
+      max-width: 96px;
+      flex: 0 1 96px;
+      aspect-ratio: 1 / 1;
     }
 
     &[data-type="file"] {

@@ -25,6 +25,17 @@ export function kind(part: FilePart) {
   return part.mime.startsWith("image/") ? "image" : "file"
 }
 
+export const USER_MESSAGE_IMAGE_ATTACHMENT_VISIBLE = 5
+
+export function clampAttachmentCarouselOffset(
+  offset: number,
+  total: number,
+  visible = USER_MESSAGE_IMAGE_ATTACHMENT_VISIBLE,
+) {
+  const max = Math.max(0, total - visible)
+  return Math.min(Math.max(0, offset), max)
+}
+
 export function sessionAttachmentImages(parts: readonly Part[], fallback: string): PreviewImage[] {
   return parts.flatMap((part) =>
     part.type === "file" && attached(part) && kind(part) === "image"

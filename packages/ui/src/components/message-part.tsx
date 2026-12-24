@@ -70,7 +70,14 @@ import { AnimatedCountList } from "./tool-count-summary"
 import { ToolStatusTitle } from "./tool-status-title"
 import { previousTodoList, todoSnapshot } from "./message-todo"
 import { animate } from "motion"
-import { attached, kind, lineReferences, sessionAttachmentImages } from "./message-file"
+import {
+  attached,
+  clampAttachmentCarouselOffset,
+  kind,
+  lineReferences,
+  sessionAttachmentImages,
+  USER_MESSAGE_IMAGE_ATTACHMENT_VISIBLE,
+} from "./message-file"
 import { SessionAttachmentImagePreview } from "./session-attachment-image-preview"
 import { ExternalConsultStatusPanel } from "./external-consult-status-panel"
 import { externalConsultAdvisors, externalConsultPermission } from "./external-consult-status"
@@ -1412,6 +1419,31 @@ export function UserMessageDisplay(props: {
   const files = createMemo(() => (props.parts?.filter((p) => p.type === "file") as FilePart[]) ?? [])
 
   const attachments = createMemo(() => files().filter(attached))
+  const imageAttachments = createMemo(() => attachments().filter((file) => kind(file) === "image"))
+  const fileAttachments = createMemo(() => attachments().filter((file) => kind(file) === "file"))
+  const [imageOffset, setImageOffset] = createSignal(0)
+  const clampedImageOffset = createMemo(() => clampAttachmentCarouselOffset(imageOffset(), imageAttachments().length))
+  const hasImageCarousel = createMemo(() => imageAttachments().length > USER_MESSAGE_IMAGE_ATTACHMENT_VISIBLE)
+  const visibleImageAttachments = createMemo(() => {
+    const list = imageAttachments()
+    if (!hasImageCarousel()) return list
+    const start = clampedImageOffset()
+    return list.slice(start, start + USER_MESSAGE_IMAGE_ATTACHMENT_VISIBLE)
+  })
+  const canStepImagePrev = createMemo(() => clampedImageOffset() > 0)
+  const canStepImageNext = createMemo(
+    () => clampedImageOffset() + USER_MESSAGE_IMAGE_ATTACHMENT_VISIBLE < imageAttachments().length,
+  )
+  const stepImageCarousel = (delta: number) => {
+    const total = imageAttachments().length
+    const prev = clampedImageOffset()
+    const next = clampAttachmentCarouselOffset(prev + delta, total)
+    if (next === prev) return
+    setImageOffset(next)
+    console.debug(
+      `[user-message-attachments] carousel step message=${props.message.id} delta=${delta} offset=${next} total=${total}`,
+    )
+  }
 
   const references = createMemo(() => {
     const items = lineReferences(files())
@@ -1543,36 +1575,80 @@ export function UserMessageDisplay(props: {
       </Show>
       <Show when={attachments().length > 0}>
         <div data-slot="user-message-attachments">
-          <For each={attachments()}>
-            {(file) => {
-              const type = kind(file)
-              const name = file.filename ?? i18n.t("ui.message.attachment.alt")
-
-              return (
-                <div
-                  data-slot="user-message-attachment"
-                  data-type={type}
-                  data-clickable={type === "image" ? "true" : undefined}
-                  title={type === "file" ? name : undefined}
-                  onClick={() => {
-                    if (type === "image") openImagePreview(file, name)
-                  }}
-                >
-                  <Show
-                    when={type === "image"}
-                    fallback={
+          <Show when={imageAttachments().length > 0}>
+            <div data-slot="user-message-image-carousel" data-overflow={hasImageCarousel() ? "true" : undefined}>
+              <div data-slot="user-message-image-carousel-row">
+                <Show when={hasImageCarousel()}>
+                  <button
+                    type="button"
+                    data-slot="user-message-attachment-nav"
+                    data-direction="previous"
+                    aria-label={i18n.t("ui.imagePreview.previous")}
+                    title={i18n.t("ui.imagePreview.previous")}
+                    disabled={!canStepImagePrev()}
+                    onClick={() => stepImageCarousel(-1)}
+                  >
+                    <Icon name="chevron-left" size="small" />
+                  </button>
+                </Show>
+                <div data-slot="user-message-image-list">
+                  <For each={visibleImageAttachments()}>
+                    {(file) => {
+                      const name = file.filename ?? i18n.t("ui.message.attachment.alt")
+                      return (
+                        <div
+                          data-slot="user-message-attachment"
+                          data-type="image"
+                          data-clickable="true"
+                          title={name}
+                          onClick={() => openImagePreview(file, name)}
+                        >
+                          <img data-slot="user-message-attachment-image" src={file.url} alt={name} />
+                        </div>
+                      )
+                    }}
+                  </For>
+                </div>
+                <Show when={hasImageCarousel()}>
+                  <button
+                    type="button"
+                    data-slot="user-message-attachment-nav"
+                    data-direction="next"
+                    aria-label={i18n.t("ui.imagePreview.next")}
+                    title={i18n.t("ui.imagePreview.next")}
+                    disabled={!canStepImageNext()}
+                    onClick={() => stepImageCarousel(1)}
+                  >
+                    <Icon name="chevron-right" size="small" />
+                  </button>
+                </Show>
+              </div>
+              <Show when={hasImageCarousel()}>
+                <div data-slot="user-message-image-carousel-counter">
+                  {clampedImageOffset() + 1}–
+                  {Math.min(clampedImageOffset() + USER_MESSAGE_IMAGE_ATTACHMENT_VISIBLE, imageAttachments().length)} /{" "}
+                  {imageAttachments().length}
+                </div>
+              </Show>
+            </div>
+          </Show>
+          <Show when={fileAttachments().length > 0}>
+            <div data-slot="user-message-file-attachments">
+              <For each={fileAttachments()}>
+                {(file) => {
+                  const name = file.filename ?? i18n.t("ui.message.attachment.alt")
+                  return (
+                    <div data-slot="user-message-attachment" data-type="file" title={name}>
                       <div data-slot="user-message-attachment-file">
                         <FileIcon node={{ path: name, type: "file" }} />
                         <span data-slot="user-message-attachment-name">{name}</span>
                       </div>
-                    }
-                  >
-                    <img data-slot="user-message-attachment-image" src={file.url} alt={name} />
-                  </Show>
-                </div>
-              )
-            }}
-          </For>
+                    </div>
+                  )
+                }}
+              </For>
+            </div>
+          </Show>
         </div>
       </Show>
       <Show when={text()}>
