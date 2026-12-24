@@ -544,7 +544,7 @@ export const SidebarContent = (props: {
                 <span
                   data-slot="settings-update-dot"
                   aria-hidden="true"
-                  class="pointer-events-none absolute top-1 right-1 size-1.5 rounded-full bg-icon-critical-base"
+                  class="pointer-events-none absolute top-1 right-1 size-1.5 rounded-full bg-[var(--blue-light-9)]"
                 />
               </Show>
             </div>

@@ -8,6 +8,8 @@ import { createUpdaterBackend } from "./updater-backend"
 
 const { autoUpdater } = pkg
 const PERSISTENCE_KEY = "ready"
+const STARTUP_CHECK_DELAY_MS = 5_000
+const PERIODIC_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000
 
 let controller: UpdaterController | undefined
 
@@ -25,6 +27,8 @@ export function setupAutoUpdater(stop: () => Promise<void>): UpdaterController {
     allowDowngrade: autoUpdater.allowDowngrade,
     autoDownload: autoUpdater.autoDownload,
     autoInstallOnAppQuit: autoUpdater.autoInstallOnAppQuit,
+    startupDelayMs: STARTUP_CHECK_DELAY_MS,
+    checkIntervalMs: PERIODIC_CHECK_INTERVAL_MS,
     currentVersion: app.getVersion(),
   })
 
@@ -44,6 +48,8 @@ export function setupAutoUpdater(stop: () => Promise<void>): UpdaterController {
     },
     stop,
     log: (message, data) => logger.log(message, data),
+    startupDelayMs: STARTUP_CHECK_DELAY_MS,
+    checkIntervalMs: PERIODIC_CHECK_INTERVAL_MS,
   })
   return controller
 }

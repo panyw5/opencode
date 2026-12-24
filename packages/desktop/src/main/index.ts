@@ -486,10 +486,11 @@ const main = Effect.gen(function* () {
   registerRendererProtocol()
   setDockIcon()
   const updater = setupAutoUpdater(killBackends)
+  app.on("will-quit", () => updater.dispose())
   void updater
     .start()
     .then((state) => {
-      logger.log("updater initialized without automatic check", { status: state.status })
+      logger.log("updater initialized", { status: state.status })
     })
     .catch((error) => {
       logger.error("updater initialization failed", error)

@@ -34,11 +34,26 @@ export function createUpdaterController(input: {
   persistence: UpdaterPersistence
   stop: () => Promise<void>
   log?: (message: string, data?: object) => void
+  startupDelayMs?: number
+  checkIntervalMs?: number
 }) {
   let state: UpdaterState = input.enabled ? { status: "idle" } : { status: "disabled" }
   let pending: Promise<UpdaterState> | undefined
   let generation = 0
+  let startupTimer: ReturnType<typeof setTimeout> | undefined
+  let intervalTimer: ReturnType<typeof setInterval> | undefined
   const listeners = new Set<(state: UpdaterState) => void>()
+
+  const clearTimers = () => {
+    if (startupTimer) {
+      clearTimeout(startupTimer)
+      startupTimer = undefined
+    }
+    if (intervalTimer) {
+      clearInterval(intervalTimer)
+      intervalTimer = undefined
+    }
+  }
 
   const transition = (next: UpdaterState) => {
     input.log?.(`updater state changed from=${state.status} to=${next.status}`)
@@ -166,8 +181,41 @@ export function createUpdaterController(input: {
         input.log?.("updater persisted ready state cleared reason=matches-current-version")
         await input.persistence.clear()
       }
-      input.log?.("updater startup check skipped reason=manual-only")
-      return state
+      if (!input.enabled) {
+        input.log?.("updater startup check skipped reason=disabled")
+        return state
+      }
+
+      clearTimers()
+
+      const intervalMs = input.checkIntervalMs ?? 0
+      if (intervalMs > 0) {
+        input.log?.(`updater periodic check scheduled intervalMs=${intervalMs}`)
+        intervalTimer = setInterval(() => {
+          input.log?.("updater periodic check triggered")
+          void check()
+        }, intervalMs)
+        intervalTimer.unref?.()
+      }
+
+      const delayMs = input.startupDelayMs ?? 0
+      if (delayMs > 0) {
+        input.log?.(`updater startup check scheduled delayMs=${delayMs}`)
+        startupTimer = setTimeout(() => {
+          startupTimer = undefined
+          input.log?.("updater startup check triggered")
+          void check()
+        }, delayMs)
+        startupTimer.unref?.()
+        return state
+      }
+
+      input.log?.("updater startup check triggered")
+      return check()
+    },
+    dispose() {
+      clearTimers()
+      input.log?.("updater timers disposed")
     },
     check,
     async download() {

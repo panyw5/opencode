@@ -509,7 +509,7 @@ describe("createUpdaterController", () => {
   })
 
   describe("persistence", () => {
-    test("startup does not check or download even when a previous update is recorded", async () => {
+    test("startup checks for updates without downloading automatically", async () => {
       const persistence = createMockPersistence()
       await persistence.set({ version: "1.1.0" })
       let checks = 0
@@ -532,16 +532,68 @@ describe("createUpdaterController", () => {
         log: (message) => logs.push(message),
       })
 
-      expect(await ctrl.start()).toEqual({ status: "idle" })
-      expect(checks).toBe(0)
-      expect(downloads).toBe(0)
-      expect(logs).toContain("updater startup check skipped reason=manual-only")
-
-      expect(await ctrl.check()).toEqual({ status: "available", version: "1.1.0" })
+      expect(await ctrl.start()).toEqual({ status: "available", version: "1.1.0" })
       expect(checks).toBe(1)
       expect(downloads).toBe(0)
+      expect(logs).toContain("updater startup check triggered")
+
       expect(await ctrl.download()).toEqual({ status: "ready", version: "1.1.0" })
       expect(downloads).toBe(1)
+    })
+
+    test("startup skips check when disabled", async () => {
+      let checks = 0
+      const logs: string[] = []
+      const ctrl = createUpdaterController({
+        enabled: false,
+        currentVersion: "1.0.0",
+        backend: createMockBackend({
+          checkForUpdates: async () => {
+            checks++
+            return { isUpdateAvailable: true, updateInfo: { version: "1.1.0" } }
+          },
+        }),
+        persistence: createMockPersistence(),
+        stop: async () => {},
+        log: (message) => logs.push(message),
+      })
+
+      expect(await ctrl.start()).toEqual({ status: "disabled" })
+      expect(checks).toBe(0)
+      expect(logs).toContain("updater startup check skipped reason=disabled")
+    })
+
+    test("supports delayed startup check, periodic checks, and dispose", async () => {
+      let checks = 0
+      const ctrl = createUpdaterController({
+        enabled: true,
+        currentVersion: "1.0.0",
+        startupDelayMs: 25,
+        checkIntervalMs: 40,
+        backend: createMockBackend({
+          checkForUpdates: async () => {
+            checks++
+            return { isUpdateAvailable: true, updateInfo: { version: "1.2.0" } }
+          },
+        }),
+        persistence: createMockPersistence(),
+        stop: async () => {},
+      })
+
+      try {
+        expect(await ctrl.start()).toEqual({ status: "idle" })
+        expect(checks).toBe(0)
+
+        await new Promise((resolve) => setTimeout(resolve, 90))
+        expect(checks).toBeGreaterThanOrEqual(2)
+        expect(ctrl.getState()).toEqual({ status: "available", version: "1.2.0" })
+      } finally {
+        ctrl.dispose()
+      }
+
+      const afterDispose = checks
+      await new Promise((resolve) => setTimeout(resolve, 70))
+      expect(checks).toBe(afterDispose)
     })
 
     test("persists ready version after successful download", async () => {
