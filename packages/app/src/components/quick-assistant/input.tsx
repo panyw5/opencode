@@ -210,8 +210,9 @@ export function QuickAssistantInput(props: Props) {
               type: "button",
               variant: "ghost",
               size: "normal",
+              "data-select-trigger": "inline",
               style: control,
-              class: "prompt-pick min-w-0 max-w-[min(280px,42%)] shrink group",
+              class: "min-w-0 max-w-[min(280px,42%)] shrink group",
               "aria-label": language.t("command.model.choose"),
             }}
           >

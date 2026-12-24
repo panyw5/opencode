@@ -477,6 +477,7 @@ export function ChannelModelSelect(props: {
   }
   const ModeSelect = () => (
     <Select
+      triggerVariant="inline"
       size={props.compact ? "small" : "normal"}
       options={modes()}
       disabled={state.savingMode}
@@ -484,10 +485,9 @@ export function ChannelModelSelect(props: {
       value={(item) => item.id}
       label={(item) => item.name}
       onSelect={(item) => void selectMode(item?.id)}
-      class={props.modeClass ?? props.class ?? "prompt-pick prompt-agent"}
+      class={props.modeClass ?? props.class ?? "prompt-agent"}
       valueClass="truncate"
       triggerStyle={props.triggerStyle}
-      variant="ghost"
       triggerProps={{
         "aria-label": language.t("prompt.channel.mode"),
         "data-slot": "prompt-channel-mode",
@@ -507,7 +507,8 @@ export function ChannelModelSelect(props: {
             type="button"
             variant="ghost"
             size={props.compact ? "small" : "normal"}
-            class={props.class ?? "prompt-pick"}
+            data-select-trigger="inline"
+            class={props.class}
             style={props.triggerStyle}
             disabled
           >
@@ -532,9 +533,9 @@ export function ChannelModelSelect(props: {
             type="button"
             variant={props.settings ? "secondary" : "ghost"}
             size={props.settings ? "large" : props.compact ? "small" : "normal"}
-            class={props.settings ? undefined : (props.class ?? "prompt-pick")}
+            class={props.settings ? undefined : props.class}
             data-slot={props.settings ? "select-select-trigger" : undefined}
-            data-select-trigger={props.settings ? "field" : undefined}
+            data-select-trigger={props.settings ? "field" : "inline"}
             data-config-model-trigger={props.settings ? "" : undefined}
             style={props.triggerStyle}
             disabled={props.settings?.disabled}
@@ -804,7 +805,8 @@ export function ChannelSessionPicker(props: {
       type="button"
       variant="ghost"
       size={props.compact ? "small" : "normal"}
-      class={props.class ?? "prompt-pick"}
+      data-select-trigger="inline"
+      class={props.class}
       style={props.triggerStyle}
       aria-label={label()}
       data-action="prompt-session-import"

@@ -911,16 +911,15 @@ export function SessionQuickQA(props: {
                   <div class="quick-qa-composer-bar">
                     <Show when={sessionChannel() || activeItem()?.qaChannel}>
                       <Select
-                        size="normal"
+                        triggerVariant="inline"
                         options={["opencode", "session-channel"] as const}
                         current={activeChannel() ? "session-channel" : "opencode"}
                         label={channelLabel}
                         disabled={channelLocked()}
                         onSelect={(mode) => mode && setPopover("channelMode", mode)}
-                        class="prompt-pick min-w-0 max-w-[150px] shrink-0"
+                        class="min-w-0 max-w-[150px] shrink-0"
                         valueClass="truncate"
-                        triggerStyle={{ height: "28px", "max-width": "100%" }}
-                        variant="ghost"
+                        triggerStyle={{ "max-width": "100%" }}
                         triggerProps={{
                           "data-action": "quick-qa-channel-select",
                           "aria-label": "Channel",
@@ -937,15 +936,14 @@ export function SessionQuickQA(props: {
                     >
                       <Show when={availableAgents().length > 0}>
                         <Select
-                          size="normal"
+                          triggerVariant="inline"
                           options={availableAgents().map((a) => a.name)}
                           current={effectiveAgent()}
                           label={(name) => name.charAt(0).toUpperCase() + name.slice(1)}
                           onSelect={(name) => name && setPopover("selectedAgent", name)}
-                          class="prompt-pick min-w-0 max-w-[130px] shrink-0"
+                          class="min-w-0 max-w-[130px] shrink-0"
                           valueClass="truncate"
-                          triggerStyle={{ height: "28px", "max-width": "100%" }}
-                          variant="ghost"
+                          triggerStyle={{ "max-width": "100%" }}
                           triggerProps={{
                             "data-action": "quick-qa-agent-select",
                             "aria-label": language.t("command.agent.cycle"),
@@ -960,8 +958,8 @@ export function SessionQuickQA(props: {
                           type: "button",
                           variant: "ghost",
                           size: "normal",
-                          style: { height: "28px" },
-                          class: "prompt-pick min-w-0 max-w-[min(280px,52%)] shrink group",
+                          "data-select-trigger": "inline",
+                          class: "min-w-0 max-w-[min(280px,52%)] shrink group",
                           "data-action": "quick-qa-model-select",
                           "aria-label": language.t("command.model.choose"),
                         }}

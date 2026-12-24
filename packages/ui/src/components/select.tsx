@@ -36,7 +36,7 @@ export type SelectProps<T> = Omit<ComponentProps<typeof Kobalte<T>>, "value" | "
   classList?: ComponentProps<"div">["classList"]
   /** Extra classes applied to the trigger button only — the shared `class`
    * prop is intentionally spread across trigger, content panel and items
-   * (see `prompt-pick` styling in index.css), so trigger-only sizing like
+   * (see `prompt-agent` styling in index.css), so trigger-only sizing like
    * `h-9` must go here instead or it clamps the dropdown to one item. */
   triggerClass?: ComponentProps<"div">["class"]
   children?: (item: T | undefined) => JSX.Element

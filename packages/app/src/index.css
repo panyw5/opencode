@@ -1295,19 +1295,6 @@
     color: var(--markdown-code);
   }
 
-  [data-component="button"].prompt-pick {
-    height: 28px;
-    padding: 0 6px 0 8px;
-    gap: 6px;
-
-    font-family: var(--font-family-sans);
-    font-size: 13px;
-    font-style: normal;
-    font-weight: var(--font-weight-regular);
-    line-height: 20px;
-    letter-spacing: var(--letter-spacing-normal);
-  }
-
   [data-slot="select-select-trigger"].prompt-agent {
     width: fit-content;
     min-width: 0;

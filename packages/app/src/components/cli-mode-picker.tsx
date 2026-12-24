@@ -100,6 +100,7 @@ export function CliModePicker(props: {
   return (
     <Show when={modes().length > 0}>
       <Select
+        triggerVariant="inline"
         size={props.compact ? "small" : "normal"}
         options={modes()}
         current={current()}
@@ -107,10 +108,9 @@ export function CliModePicker(props: {
         label={label}
         onSelect={select}
         disabled={updating()}
-        class="prompt-pick prompt-agent"
+        class="prompt-agent"
         valueClass="truncate"
         triggerStyle={props.triggerStyle}
-        variant="ghost"
         triggerProps={{
           "aria-label": language.t("prompt.cliMode.label"),
           "aria-busy": updating(),

@@ -325,7 +325,8 @@ const GitContext = () => {
         triggerProps={{
           variant: "ghost",
           size: "normal",
-          class: "prompt-pick min-w-0 max-w-[320px] group",
+          "data-select-trigger": "inline",
+          class: "min-w-0 max-w-[320px] group",
         }}
         class="w-[560px] max-w-[calc(100vw-40px)]"
         trigger={
@@ -3215,14 +3216,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                         >
                           <Select
                             debugName={trace ? "agent-selector" : undefined}
-                            size="normal"
+                            triggerVariant="inline"
                             options={agentNames()}
                             current={local.agent.current()?.name ?? ""}
                             onSelect={local.agent.set}
-                            class="prompt-pick prompt-agent capitalize"
+                            class="prompt-agent capitalize"
                             valueClass="truncate"
                             triggerStyle={control()}
-                            variant="ghost"
                             triggerProps={{
                               disabled: !!lockedAgent(),
                               "aria-label": lockedAgent()
@@ -3280,10 +3280,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                                 as="div"
                                 variant="ghost"
                                 size="normal"
+                                data-select-trigger={compactComposer() ? undefined : "inline"}
                                 class={
                                   compactComposer()
                                     ? "prompt-model-trigger min-w-0 flex-1 h-11 justify-start gap-1 px-2"
-                                    : "prompt-pick min-w-0 max-w-[320px] group"
+                                    : "min-w-0 max-w-[320px] group"
                                 }
                                 style={compactComposer() ? undefined : control()}
                                 aria-label={language.t("command.model.choose")}
@@ -3345,10 +3346,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                               triggerProps={{
                                 variant: "ghost",
                                 size: "normal",
+                                "data-select-trigger": compactComposer() ? undefined : "inline",
                                 style: compactComposer() ? undefined : control(),
                                 class: compactComposer()
                                   ? "prompt-model-trigger min-w-0 flex-1 h-11 justify-start gap-1 px-2"
-                                  : "prompt-pick min-w-0 max-w-[320px] group",
+                                  : "min-w-0 max-w-[320px] group",
                                 "aria-label": language.t("command.model.choose"),
                                 ...(trace
                                   ? {
@@ -3452,7 +3454,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                       as="div"
                       variant="ghost"
                       size="normal"
-                      class="prompt-pick min-w-0 max-w-[160px]"
+                      data-select-trigger="inline"
+                      class="min-w-0 max-w-[160px]"
                       style={control()}
                     >
                       <span class="truncate">OpenClaw</span>
@@ -3461,7 +3464,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                       as="div"
                       variant="ghost"
                       size="normal"
-                      class="prompt-pick min-w-0 max-w-[220px]"
+                      data-select-trigger="inline"
+                      class="min-w-0 max-w-[220px]"
                       style={control()}
                     >
                       <span class="truncate">Claw</span>
