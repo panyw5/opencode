@@ -1,11 +1,31 @@
+import { lazy } from "solid-js"
+
+function configPerfSinceClick() {
+  const clickAt = (window as Window & { __configNavClickAt?: number }).__configNavClickAt
+  if (typeof clickAt !== "number") return "n/a"
+  return `${(performance.now() - clickAt).toFixed(1)}ms`
+}
+
+export const LazyConfigPage = lazy(() => {
+  const started = performance.now()
+  console.info(`[config-perf] lazy import start sinceClick=${configPerfSinceClick()}`)
+  return import("@/pages/config").then((mod) => {
+    const done = performance.now()
+    console.info(
+      `[config-perf] lazy import done loadMs=${(done - started).toFixed(1)} sinceClick=${configPerfSinceClick()}`,
+    )
+    return mod
+  })
+})
+
 let pending: Promise<unknown> | undefined
 
-/** Warm the lazy config page module without navigating. */
+/** Warm the lazy config page module and populate Solid's lazy cache without navigating. */
 export function prefetchConfigPage() {
   if (pending) return pending
   const started = performance.now()
   console.info("[config-perf] prefetch start")
-  pending = import("@/pages/config")
+  pending = LazyConfigPage.preload()
     .then(() => {
       console.info(`[config-perf] prefetch done ms=${(performance.now() - started).toFixed(1)}`)
     })

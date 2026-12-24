@@ -5,7 +5,7 @@ import { FileComponentProvider } from "@opencode-ai/ui/context/file"
 import { MarkedProvider } from "@opencode-ai/ui/context/marked"
 import { File } from "@opencode-ai/ui/file"
 import { Font } from "@opencode-ai/ui/font"
-import { Icon, IconPackProvider, type IconName } from "@opencode-ai/ui/icon"
+import { IconPackProvider } from "@opencode-ai/ui/icon"
 import { Splash } from "@opencode-ai/ui/logo"
 import { ThemeProvider } from "@opencode-ai/ui/theme/context"
 import { MetaProvider } from "@solidjs/meta"
@@ -56,7 +56,8 @@ import { SDKProvider } from "@/context/sdk"
 import { SyncProvider } from "@/context/sync"
 import { useGlobalSync } from "@/context/global-sync"
 import { TerminalProvider } from "@/context/terminal"
-import { SectionButton } from "@/pages/config-section-button"
+import { ConfigShellPending } from "@/pages/config-shell"
+import { LazyConfigPage, prefetchConfigPageWhenIdle } from "@/utils/prefetch-config"
 import DirectoryLayout from "@/pages/directory-layout"
 import Layout from "@/pages/layout"
 import { ErrorPage } from "./pages/error"
@@ -68,18 +69,6 @@ import { TitlebarActionsPlaceholder } from "@/components/titlebar-actions-placeh
 
 const HomeRoute = lazy(() => import("@/pages/home"))
 const Session = lazy(() => import("@/pages/session"))
-const Config = lazy(() => {
-  const started = performance.now()
-  const clickAt = (window as Window & { __configNavClickAt?: number }).__configNavClickAt
-  const sinceClick = typeof clickAt === "number" ? `${(started - clickAt).toFixed(1)}ms` : "n/a"
-  console.info(`[config-perf] lazy import start sinceClick=${sinceClick}`)
-  return import("@/pages/config").then((mod) => {
-    const done = performance.now()
-    const sinceClickDone = typeof clickAt === "number" ? `${(done - clickAt).toFixed(1)}ms` : "n/a"
-    console.info(`[config-perf] lazy import done loadMs=${(done - started).toFixed(1)} sinceClick=${sinceClickDone}`)
-    return mod
-  })
-})
 const Scheduled = lazy(() => import("@/pages/scheduled"))
 const ProjectTasks = lazy(() => import("@/pages/project-tasks"))
 const Loading = () => <div class="size-full" />
@@ -97,55 +86,16 @@ if (typeof window !== "undefined") {
       () => {
         console.info("[config-perf] startup interactive; scheduling deferred prefetch delayMs=5000")
         window.setTimeout(() => {
-          void import("@/utils/prefetch-config").then((m) => m.prefetchConfigPageWhenIdle())
+          prefetchConfigPageWhenIdle()
         }, 5000)
       },
       { once: true },
     )
   } else {
     // Keep the existing behavior for web and non-Windows desktop builds.
-    void import("@/utils/prefetch-config").then((m) => m.prefetchConfigPageWhenIdle())
+    prefetchConfigPageWhenIdle()
   }
 }
-
-const CONFIG_FALLBACK_SECTIONS = [
-  {
-    id: "providers",
-    key: "config.providers.title",
-    descriptionKey: "config.nav.providersDescription",
-    icon: "providers",
-  },
-  { id: "agents-md", label: "AGENTS.md", descriptionKey: "config.section.agentsMd", icon: "review" },
-  { id: "agents", key: "config.agents.title", descriptionKey: "config.nav.agentsDescription", icon: "robot" },
-  { id: "skills", key: "config.skills.title", descriptionKey: "config.nav.skillsDescription", icon: "book" },
-  { id: "plugins", key: "config.plugins.title", descriptionKey: "config.nav.pluginsDescription", icon: "code" },
-  {
-    id: "extensions",
-    key: "config.extensions.title",
-    descriptionKey: "config.nav.extensionsDescription",
-    icon: "dot-grid",
-  },
-  { id: "mcp", key: "config.mcp.title", descriptionKey: "config.nav.mcpDescription", icon: "mcp" },
-  {
-    id: "commands",
-    key: "config.commands.title",
-    descriptionKey: "config.nav.commandsDescription",
-    icon: "terminal",
-  },
-  {
-    id: "channels",
-    key: "config.channels.title",
-    descriptionKey: "config.nav.channelsDescription",
-    icon: "speech-bubble",
-  },
-  { id: "claws", key: "config.claws.title", descriptionKey: "config.nav.clawsDescription", icon: "openclaw" },
-] as const satisfies ReadonlyArray<{
-  id: string
-  icon: IconName
-  label?: string
-  key?: string
-  descriptionKey: string
-}>
 
 function configPerfSinceClick() {
   const clickAt = (window as Window & { __configNavClickAt?: number }).__configNavClickAt
@@ -177,96 +127,6 @@ function ConfigRouteFrame(props: ParentProps) {
       <TitlebarActionsPlaceholder surface="config" />
       {props.children}
     </>
-  )
-}
-
-// Skeleton shell shown while Config page lazy-loads.
-// MUST stay in sync with pages/config.tsx sidebar and middle column styles
-// (font sizes, titles, descriptions) to avoid a visual flash on first render.
-function ConfigLoadingShell(props: { source: "directory" | "suspense" }) {
-  const language = useLanguage()
-  const platform = usePlatform()
-  const showClawsSection = () => platform.platform === "desktop"
-
-  onMount(() => {
-    console.info(`[config-perf] loading-shell mount source=${props.source} sinceClick=${configPerfSinceClick()}`)
-  })
-
-  return (
-    <div
-      class="size-full overflow-hidden bg-background-base"
-      data-component="config-loading-shell"
-      data-loading-source={props.source}
-      aria-busy="true"
-    >
-      <div class="flex h-full min-h-0 flex-col bg-[radial-gradient(circle_at_5%_0%,color-mix(in_srgb,var(--surface-brand-base)_7%,transparent),transparent_32%),linear-gradient(135deg,color-mix(in_srgb,var(--surface-brand-base)_3%,var(--background-base)),var(--background-base)_45%)] xl:flex-row">
-        <aside class="shrink-0 border-b border-border-weak-base bg-[linear-gradient(165deg,color-mix(in_srgb,var(--surface-brand-base)_7%,var(--surface-base)),color-mix(in_srgb,var(--surface-brand-base)_3%,var(--background-base))_46%,var(--background-base))] xl:w-[236px] xl:border-r xl:border-b-0">
-          <div class="flex h-full min-h-0 flex-col">
-            <div class="relative flex items-center gap-3 border-b border-border-weak-base px-4 py-5">
-              <div
-                class="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border-weak-base bg-background-base/75 text-text-weak shadow-sm"
-                aria-hidden="true"
-              >
-                <Icon name="chevron-left" size="small" />
-              </div>
-              <div class="min-w-0 text-20-medium text-text-strong">{language.t("config.title")}</div>
-            </div>
-            <div class="config-scrollbar min-h-0 flex-1 overflow-y-auto p-3">
-              <div class="flex flex-col gap-1">
-                <For each={CONFIG_FALLBACK_SECTIONS.slice(0, 8)}>
-                  {(section) => (
-                    <SectionButton
-                      current={false}
-                      disabled
-                      title={"key" in section ? language.t(section.key) : section.label}
-                      description={language.t(section.descriptionKey)}
-                      icon={section.icon}
-                    />
-                  )}
-                </For>
-              </div>
-              <div class="mx-2 my-3 h-px bg-[linear-gradient(90deg,var(--border-weak-base),transparent)]" />
-              <div class="flex flex-col gap-1">
-                <For each={CONFIG_FALLBACK_SECTIONS.slice(8)}>
-                  {(section) => (
-                    <Show when={section.id !== "claws" || showClawsSection()}>
-                      <SectionButton
-                        current={false}
-                        disabled
-                        title={"key" in section ? language.t(section.key) : section.label}
-                        description={language.t(section.descriptionKey)}
-                        icon={section.icon}
-                      />
-                    </Show>
-                  )}
-                </For>
-              </div>
-            </div>
-          </div>
-        </aside>
-
-        <div class="flex min-h-0 min-w-0 flex-1 flex-col xl:flex-row">
-          <section class="shrink-0 border-b border-border-weak-base bg-[color-mix(in_srgb,var(--surface-brand-base)_3%,var(--surface-base))] backdrop-blur xl:w-[400px] xl:border-r xl:border-b-0">
-            <div class="relative overflow-hidden bg-[linear-gradient(135deg,color-mix(in_srgb,var(--surface-brand-base)_8%,var(--background-base)),color-mix(in_srgb,var(--surface-brand-base)_3%,var(--background-base)))] px-5 py-5">
-              <div class="flex items-start gap-3">
-                <div class="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border-weak-base bg-background-base text-text-weak">
-                  <Icon name="providers" size="medium" />
-                </div>
-                <div class="min-w-0 pt-0.5">
-                  <div class="text-18-medium text-text-strong">{language.t("config.providers.title")}</div>
-                  <div class="mt-1 text-12-regular text-text-weak">{language.t("config.providers.header")}</div>
-                </div>
-              </div>
-            </div>
-          </section>
-          <main class="min-h-0 min-w-0 flex-1 bg-[linear-gradient(155deg,color-mix(in_srgb,var(--surface-brand-base)_2%,var(--background-base)),var(--background-base)_38%)]">
-            <p role="status" class="p-5 text-13-regular text-text-weak">
-              {language.t("common.loading")}
-            </p>
-          </main>
-        </div>
-      </div>
-    </div>
   )
 }
 
@@ -365,8 +225,8 @@ const ConfigRoute = () => (
         return <ErrorPage error={error} />
       }}
     >
-      <Suspense fallback={<ConfigLoadingShell source="suspense" />}>
-        <Config />
+      <Suspense fallback={<ConfigShellPending source="suspense" />}>
+        <LazyConfigPage />
       </Suspense>
     </ErrorBoundary>
   </ConfigRouteFrame>
@@ -383,7 +243,7 @@ function GlobalConfigRoute() {
   })
 
   return (
-    <Show when={directory()} keyed fallback={<ConfigLoadingShell source="directory" />}>
+    <Show when={directory()} keyed fallback={<ConfigShellPending source="directory" />}>
       {(directory) => (
         <SDKProvider directory={() => directory}>
           <SyncProvider>

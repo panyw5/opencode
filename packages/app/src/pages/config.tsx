@@ -114,7 +114,12 @@ import {
   CONFIG_MIDDLE_ITEM_INACTIVE_CLASS,
 } from "./config-provider-list-shared"
 import { fetchSkillMarketFile, loadSkillMarketIndex } from "./config-skill-market"
-import { SectionButton } from "./config-section-button"
+import {
+  CONFIG_PANE_FOCUS_CLASS,
+  ConfigShellLayout,
+  CORE_CONFIG_SECTIONS,
+  type CoreConfigSection,
+} from "./config-shell"
 import { ConfigCreateMenu } from "./config-create-menu"
 import { findImChannelByDirectory } from "./layout/helpers"
 import { ServerConnection, useServer } from "@/context/server"
@@ -159,7 +164,6 @@ import {
   useChannelMiddleItems,
 } from "./config-channels"
 import { ConfigIM } from "./config-im"
-import "./config-surfaces.css"
 import { useExtensionHost } from "@/extensions/host"
 import { pendingCatalogEntries } from "@/extensions/catalog"
 import { ExtensionArchiveDropTarget } from "./config-extension-archive-drop"
@@ -176,20 +180,8 @@ import {
   parseExtensionPick,
 } from "./config-extensions"
 
-const CORE_SECTIONS = [
-  "providers",
-  "agents-md",
-  "agents",
-  "skills",
-  "plugins",
-  "extensions",
-  "mcp",
-  "commands",
-  "channels",
-  "im",
-  "claws",
-] as const
-type CoreSection = (typeof CORE_SECTIONS)[number]
+const CORE_SECTIONS = CORE_CONFIG_SECTIONS
+type CoreSection = CoreConfigSection
 type Section = CoreSection | (string & {})
 
 function isKnownSection(value: string): boolean {
@@ -1282,24 +1274,6 @@ function skillSearchMatch(fields: Array<string | undefined>, query: string) {
   return terms.every((term) => values.some((value) => skillSearchMatchField(value, term)))
 }
 
-function sectionIcon(section: Section): IconProps["name"] {
-  if (section === "agents-md") return "review"
-  if (section === "providers") return "providers"
-  if (section === "agents") return "robot"
-  if (section === "skills") return "book"
-  if (section === "plugins") return "code"
-  if (section === "extensions") return "dot-grid"
-  if (section === "mcp") return "mcp"
-  if (section === "commands") return "terminal"
-  if (section === "channels") return "speech-bubble"
-  if (section === "im") return "speech-bubble"
-  const agent = extraAgents.find((item) => item.configSection === section)
-  if (agent) return agent.icon
-  return "openclaw"
-}
-
-const CONFIG_PANE_FOCUS_CLASS = "relative z-[1] outline outline-1 -outline-offset-1 outline-border-focus"
-
 const ProviderEnabledBlock = lazy(() => import("./config-provider-enabled-block"))
 const ProviderDisabledBlock = lazy(() => import("./config-provider-disabled-block"))
 
@@ -1501,25 +1475,6 @@ function ConfigSearchBox(props: { value: string; placeholder: string; onInput: (
         class="min-w-0 flex-1 bg-transparent text-13-regular text-text-base outline-none placeholder:text-text-weak"
         onInput={(event) => props.onInput(event.currentTarget.value)}
       />
-    </div>
-  )
-}
-
-function ConfigPaneTitle(props: { title: string; description?: string; icon: IconProps["name"] }) {
-  const language = useLanguage()
-  return (
-    <div class="min-w-0">
-      <div class="flex items-center gap-2 text-14-medium text-text-weak">
-        <Icon name={props.icon} size="small" />
-        <span>{language.t("config.badge.config")}</span>
-        <span aria-hidden="true">/</span>
-        <h2 class="truncate text-text-strong">{props.title}</h2>
-      </div>
-      <div class="min-w-0">
-        <Show when={props.description}>
-          <div class="mt-1 line-clamp-2 text-12-regular leading-5 text-text-weak">{props.description}</div>
-        </Show>
-      </div>
     </div>
   )
 }
@@ -8595,297 +8550,136 @@ export default function ConfigPage() {
     void update({ plugin: next })
   }
 
-  // NOTE: Config page is lazy-loaded. When changing sidebar text/font sizes,
-  // middle column titles, or section descriptions here, also update
-  // ConfigLoadingShell in app.tsx to avoid a visual flash on first render.
   return (
-    <div data-component="config-page" class="size-full overflow-hidden bg-background-base">
-      <div class="flex h-full min-h-0 flex-col xl:flex-row">
-        <aside
-          class="shrink-0 xl:w-[204px]"
-          classList={{ [CONFIG_PANE_FOCUS_CLASS]: state.focusVisible && state.focusPane === "left" }}
-          data-config-pane="left"
-          data-focused={state.focusVisible && state.focusPane === "left" ? "true" : undefined}
-          onMouseDown={() => clearKeyboardFocus("left")}
-        >
-          <div class="flex h-full min-h-0 xl:flex-col">
-            <div class="flex shrink-0 items-center gap-2 px-2 xl:px-4 xl:py-4">
-              <button
-                type="button"
-                class="flex size-8 shrink-0 items-center justify-center rounded-lg text-text-weak hover:bg-surface-base-hover hover:text-text-strong"
-                onClick={back}
-                aria-label={language.t("common.goBack")}
-              >
-                <Icon name="chevron-left" size="small" />
-              </button>
-              <h1 class="hidden text-16-medium text-text-strong xl:block">{t("config.title")}</h1>
-            </div>
-            <div class="config-scrollbar flex min-h-0 min-w-0 flex-1 gap-1 overflow-auto p-2 xl:flex-col xl:px-3">
-              <div class="config-category">{t("command.category.workspace")}</div>
-              <SectionButton
-                current={state.section === "providers"}
-                title={t("config.providers.title")}
-                description={t("config.nav.providersDescription")}
-                icon={sectionIcon("providers")}
-                onClick={() => void jump("providers")}
-              />
-              <SectionButton
-                current={state.section === "agents-md"}
-                title="AGENTS.md"
-                description={t("config.section.agentsMd")}
-                icon={sectionIcon("agents-md")}
-                onClick={() => void jump("agents-md")}
-              />
-              <SectionButton
-                current={state.section === "agents"}
-                title={t("config.agents.title")}
-                description={t("config.nav.agentsDescription")}
-                icon={sectionIcon("agents")}
-                onClick={() => void jump("agents")}
-              />
-              <SectionButton
-                current={state.section === "skills"}
-                title={t("config.skills.title")}
-                description={t("config.nav.skillsDescription")}
-                icon={sectionIcon("skills")}
-                onClick={() => void jump("skills")}
-              />
-              <div class="config-category">{t("settings.permissions.section.tools")}</div>
-              <SectionButton
-                current={state.section === "plugins"}
-                title={t("config.plugins.title")}
-                description={t("config.nav.pluginsDescription")}
-                icon={sectionIcon("plugins")}
-                onClick={() => void jump("plugins")}
-              />
-              <SectionButton
-                current={state.section === "extensions"}
-                title={t("config.extensions.title")}
-                description={t("config.nav.extensionsDescription")}
-                icon={sectionIcon("extensions")}
-                onClick={() => void jump("extensions")}
-              />
-              <SectionButton
-                current={state.section === "mcp"}
-                title={t("config.mcp.title")}
-                description={t("config.nav.mcpDescription")}
-                icon={sectionIcon("mcp")}
-                onClick={() => void jump("mcp")}
-              />
-              <SectionButton
-                current={state.section === "commands"}
-                title={t("config.commands.title")}
-                description={t("config.nav.commandsDescription")}
-                icon={sectionIcon("commands")}
-                onClick={() => void jump("commands")}
-              />
-              <div class="config-category">{t("config.nav.connections")}</div>
-              <SectionButton
-                current={state.section === "channels"}
-                title={t("config.channels.title")}
-                description={t("config.nav.channelsDescription")}
-                icon={sectionIcon("channels")}
-                onClick={() => void jump("channels")}
-              />
-              <SectionButton
-                current={state.section === "im"}
-                title={t("config.im.title")}
-                description={t("config.nav.imDescription")}
-                icon={sectionIcon("im")}
-                onClick={() => void jump("im")}
-              />
-              {clawsSectionEnabled() && (
-                <SectionButton
-                  current={state.section === "claws"}
-                  title={t("config.claws.title")}
-                  description={t("config.nav.clawsDescription")}
-                  icon={sectionIcon("claws")}
-                  onClick={() => void jump("claws")}
-                />
-              )}
-            </div>
-          </div>
-        </aside>
-
-        <div class="flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row">
-          <section
-            class="h-[35%] shrink-0 lg:h-auto lg:w-[340px] 2xl:w-[380px]"
-            classList={{ [CONFIG_PANE_FOCUS_CLASS]: state.focusVisible && state.focusPane === "middle" }}
-            data-config-pane="middle"
-            data-focused={state.focusVisible && state.focusPane === "middle" ? "true" : undefined}
-            onMouseDown={() => clearKeyboardFocus("middle")}
+    <ConfigShellLayout
+      section={state.section}
+      clawsEnabled={clawsSectionEnabled()}
+      focusVisible={state.focusVisible}
+      focusPane={state.focusPane}
+      onPaneMouseDown={clearKeyboardFocus}
+      onBack={back}
+      onSelectSection={(section) => void jump(section)}
+      middle={
+        <div class="config-scrollbar flex h-full min-h-0 flex-col overflow-y-auto lg:overflow-hidden">
+          <Show
+            when={
+              state.section === "agents-md" ||
+              state.section === "providers" ||
+              state.section === "agents" ||
+              state.section === "mcp" ||
+              state.section === "commands" ||
+              state.section === "skills" ||
+              state.section === "extensions"
+            }
           >
-            <div class="config-scrollbar flex h-full min-h-0 flex-col overflow-y-auto lg:overflow-hidden">
-              <div class="config-toolbar config-scrollbar relative shrink-0 p-4 lg:max-h-[70%] lg:overflow-y-auto">
-                <Switch>
-                  <Match when={state.section === "agents-md"}>
-                    <ConfigPaneTitle
-                      title="AGENTS.md"
-                      description={t("config.agentsMd.header")}
-                      icon={sectionIcon("agents-md")}
+            <div class="config-toolbar config-scrollbar relative shrink-0 p-4 lg:max-h-[70%] lg:overflow-y-auto">
+              <Switch>
+                <Match when={state.section === "agents-md"}>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <ConfigCreateMenu
+                      kind="agents-md"
+                      label={t("config.agentsMd.create.action")}
+                      globalRoot={space()?.configRoot}
+                      projects={createProjects()}
+                      disabled={
+                        !platform.readLocalFile ||
+                        !platform.createLocalFile ||
+                        state.agentsMdCreating ||
+                        state.agentsMdSaving
+                      }
+                      onCreate={(root, label) => void createAgentsMd(root, label)}
                     />
-                    <div class="mt-4 flex flex-wrap items-center gap-2">
-                      <ConfigCreateMenu
-                        kind="agents-md"
-                        label={t("config.agentsMd.create.action")}
-                        globalRoot={space()?.configRoot}
-                        projects={createProjects()}
-                        disabled={
-                          !platform.readLocalFile ||
-                          !platform.createLocalFile ||
-                          state.agentsMdCreating ||
-                          state.agentsMdSaving
-                        }
-                        onCreate={(root, label) => void createAgentsMd(root, label)}
-                      />
-                    </div>
-                  </Match>
-                  <Match when={state.section === "providers"}>
-                    <ConfigPaneTitle
-                      title={t("config.providers.title")}
-                      description={t("config.providers.header")}
-                      icon={sectionIcon("providers")}
+                  </div>
+                </Match>
+                <Match when={state.section === "providers"}>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <Button size="large" variant="secondary" icon="plus-small" onClick={createCustomProvider}>
+                      {t("config.custom.new")}
+                    </Button>
+                    <Button
+                      size="large"
+                      variant="secondary"
+                      icon="arrow-sync"
+                      disabled={refreshing()}
+                      aria-label={t("settings.providers.refresh")}
+                      onClick={() => void refreshProviders()}
+                    >
+                      {t("settings.providers.refresh")}
+                    </Button>
+                  </div>
+                  <div class="mt-3">
+                    <ConfigSearchBox
+                      value={state.query}
+                      placeholder={t("dialog.provider.search.placeholder")}
+                      onInput={(value) => setState("query", value)}
                     />
-                    <div class="mt-4 flex flex-wrap items-center gap-2">
-                      <Button size="large" variant="secondary" icon="plus-small" onClick={createCustomProvider}>
-                        {t("config.custom.new")}
-                      </Button>
-                      <Button
-                        size="large"
-                        variant="secondary"
-                        icon="arrow-sync"
-                        disabled={refreshing()}
-                        aria-label={t("settings.providers.refresh")}
-                        onClick={() => void refreshProviders()}
-                      >
-                        {t("settings.providers.refresh")}
-                      </Button>
-                    </div>
-                    <div class="mt-3">
-                      <ConfigSearchBox
-                        value={state.query}
-                        placeholder={t("dialog.provider.search.placeholder")}
-                        onInput={(value) => setState("query", value)}
-                      />
-                    </div>
-                  </Match>
-                  <Match when={state.section === "agents"}>
-                    <ConfigPaneTitle
-                      title={t("config.agents.title")}
-                      description={t("config.agents.header")}
-                      icon={sectionIcon("agents")}
+                  </div>
+                </Match>
+                <Match when={state.section === "agents"}>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="large"
+                      variant="secondary"
+                      icon="folder-add-left"
+                      onClick={() => createAgent()}
+                      disabled={!space()?.agentsRoot || !platform.createLocalFile}
+                    >
+                      {t("config.agents.create.action")}
+                    </Button>
+                  </div>
+                </Match>
+                <Match when={state.section === "mcp"}>
+                  <div class="flex items-center gap-2">
+                    <ConfigCreateMenu
+                      kind="mcp"
+                      label={t("config.mcp.add")}
+                      globalRoot={space()?.configRoot}
+                      projects={createProjects()}
+                      disabled={!platform.listConfigFiles || !platform.readLocalFile || !platform.writeLocalFile}
+                      onCreate={createMcp}
                     />
-                    <div class="mt-4 flex flex-wrap items-center gap-2">
-                      <Button
-                        size="large"
-                        variant="secondary"
-                        icon="folder-add-left"
-                        onClick={() => createAgent()}
-                        disabled={!space()?.agentsRoot || !platform.createLocalFile}
-                      >
-                        {t("config.agents.create.action")}
-                      </Button>
-                    </div>
-                  </Match>
-                  <Match when={state.section === "claws" && clawsSectionEnabled()}>
-                    <ConfigPaneTitle
-                      title={t("config.claws.title")}
-                      description={t("config.claws.header")}
-                      icon={sectionIcon("claws")}
+                  </div>
+                </Match>
+                <Match when={state.section === "commands"}>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <ConfigCreateMenu
+                      kind="command"
+                      label={t("config.commands.create.action")}
+                      globalRoot={space()?.configRoot ? join(space()!.configRoot!, "commands") : undefined}
+                      projects={createProjects()}
+                      disabled={!platform.createLocalFile}
+                      onCreate={createCommand}
                     />
-                  </Match>
-                  <Match when={state.section === "mcp"}>
-                    <ConfigPaneTitle
-                      title={t("config.mcp.title")}
-                      description={t("config.mcp.header")}
-                      icon={sectionIcon("mcp")}
+                  </div>
+                </Match>
+                <Match when={state.section === "skills"}>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <ConfigCreateMenu
+                      kind="skill"
+                      label={t("config.skills.create.action")}
+                      globalRoot={space()?.skillsRoot}
+                      projects={createProjects()}
+                      disabled={!platform.createLocalFile}
+                      onCreate={createSkill}
                     />
-                    <div class="mt-4 flex items-center gap-2">
-                      <ConfigCreateMenu
-                        kind="mcp"
-                        label={t("config.mcp.add")}
-                        globalRoot={space()?.configRoot}
-                        projects={createProjects()}
-                        disabled={!platform.listConfigFiles || !platform.readLocalFile || !platform.writeLocalFile}
-                        onCreate={createMcp}
-                      />
-                    </div>
-                  </Match>
-                  <Match when={state.section === "channels"}>
-                    <ConfigPaneTitle
-                      title={t("config.channels.title")}
-                      description={t("config.channels.header")}
-                      icon={sectionIcon("channels")}
+                  </div>
+                </Match>
+                <Match when={state.section === "extensions"}>
+                  <ExtensionArchiveDropTarget />
+                  <div>
+                    <ConfigExtensionInstallActions
+                      operations={extensionHost}
+                      language={language}
+                      connection={() => globalSDK.client}
+                      enabled={extensionHost.enabled()}
+                      busy={extensionHost.mutating("@installation")}
+                      blocked={extensionHost.listError?.()}
                     />
-                  </Match>
-                  <Match when={state.section === "im"}>
-                    <ConfigPaneTitle
-                      title={t("config.im.title")}
-                      description={t("config.im.header")}
-                      icon={sectionIcon("im")}
-                    />
-                  </Match>
-                  <Match when={state.section === "commands"}>
-                    <ConfigPaneTitle
-                      title={t("config.commands.title")}
-                      description={t("config.commands.header")}
-                      icon={sectionIcon("commands")}
-                    />
-                    <div class="mt-4 flex flex-wrap items-center gap-2">
-                      <ConfigCreateMenu
-                        kind="command"
-                        label={t("config.commands.create.action")}
-                        globalRoot={space()?.configRoot ? join(space()!.configRoot!, "commands") : undefined}
-                        projects={createProjects()}
-                        disabled={!platform.createLocalFile}
-                        onCreate={createCommand}
-                      />
-                    </div>
-                  </Match>
-                  <Match when={state.section === "skills"}>
-                    <ConfigPaneTitle
-                      title={t("config.skills.title")}
-                      description={t("config.skills.header")}
-                      icon={sectionIcon("skills")}
-                    />
-                    <div class="mt-4 flex flex-wrap items-center gap-2">
-                      <ConfigCreateMenu
-                        kind="skill"
-                        label={t("config.skills.create.action")}
-                        globalRoot={space()?.skillsRoot}
-                        projects={createProjects()}
-                        disabled={!platform.createLocalFile}
-                        onCreate={createSkill}
-                      />
-                    </div>
-                  </Match>
-                  <Match when={state.section === "extensions"}>
-                    <ConfigPaneTitle
-                      title={t("config.extensions.title")}
-                      description={t("config.extensions.header")}
-                      icon={sectionIcon("extensions")}
-                    />
-                    <ExtensionArchiveDropTarget />
-                    <div class="mt-4">
-                      <ConfigExtensionInstallActions
-                        operations={extensionHost}
-                        language={language}
-                        connection={() => globalSDK.client}
-                        enabled={extensionHost.enabled()}
-                        busy={extensionHost.mutating("@installation")}
-                        blocked={extensionHost.listError?.()}
-                      />
-                    </div>
-                  </Match>
-                  <Match when={state.section === "plugins"}>
-                    <ConfigPaneTitle
-                      title={t("config.plugins.title")}
-                      description={t("config.plugins.header")}
-                      icon={sectionIcon("plugins")}
-                    />
-                  </Match>
-                </Switch>
-              </div>
+                  </div>
+                </Match>
+              </Switch>
+            </div>
+          </Show>
               <div
                 ref={(el) => {
                   skillsList = el
@@ -9769,15 +9563,8 @@ export default function ConfigPage() {
                 </div>
               </div>
             </div>
-          </section>
-
-          <main
-            class="min-h-0 min-w-0 flex-1 overflow-hidden bg-background-base"
-            classList={{ [CONFIG_PANE_FOCUS_CLASS]: state.focusVisible && state.focusPane === "right" }}
-            data-config-pane="right"
-            data-focused={state.focusVisible && state.focusPane === "right" ? "true" : undefined}
-            onMouseDown={() => clearKeyboardFocus("right")}
-          >
+      }
+      right={
             <Switch>
               <Match when={state.section === "providers"}>
                 <Show
@@ -10476,10 +10263,8 @@ export default function ConfigPage() {
                 </div>
               </Match>
             </Switch>
-          </main>
-        </div>
-      </div>
-    </div>
+      }
+    />
   )
 }
 function commandSafeName(title: string) {
