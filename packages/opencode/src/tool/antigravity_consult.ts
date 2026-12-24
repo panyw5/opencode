@@ -8,6 +8,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import { Config } from "@/config/config"
 import { externalTurnFailure, pickModel, resolveExternalCli } from "./external-cli"
+import { resolveAntigravityConsultRuntime } from "@/agent-backend/antigravity-profile"
 import { registerAdvisorIntervention } from "./advisor-intervention"
 import { attachExternalTranscript, type TranscriptItem } from "@/session/external"
 import * as Log from "@opencode-ai/core/util/log"
@@ -34,6 +35,10 @@ export const Parameters = Schema.Struct({
   model: Schema.optional(Schema.String).annotate({
     description: "Optional Antigravity model override (passed to `agy --model`).",
   }),
+  profile: Schema.optional(Schema.String).annotate({
+    description:
+      "Optional Antigravity account profile ID or display name configured in Settings > External agents. Defaults to the configured default profile.",
+  }),
   permission_mode: ConsultModeSchema,
   timeout_ms: Schema.optional(Schema.Number).annotate({
     description: `Timeout in milliseconds (default ${DEFAULT_TIMEOUT_MS}, max ${MAX_TIMEOUT_MS}).`,
@@ -46,6 +51,7 @@ export type AntigravityExecBuildInput = {
   prompt: string
   model?: string
   mode?: ConsultMode
+  extraArgs?: readonly string[]
 }
 
 export function buildAntigravityResumeArgs(input: AntigravityExecBuildInput & { sessionId: string }): string[] {
@@ -90,6 +96,7 @@ export function buildAntigravityExecArgs(input: AntigravityExecBuildInput & { se
   ]
   if (input.sessionId) args.push("--conversation", input.sessionId)
   if (input.model?.trim()) args.push("--model", input.model.trim())
+  if (input.extraArgs?.length) args.push(...input.extraArgs)
   return args
 }
 
@@ -272,14 +279,34 @@ export const AntigravityConsultTool = Tool.define(
           const workingDirectory = resolveWorkingDirectory(params.working_directory, ins.directory)
 
           const runtime = resolveExternalCli("antigravity", (yield* configs.get()).external_agents?.antigravity)
+          const profileRuntime = yield* Effect.promise(() =>
+            resolveAntigravityConsultRuntime({
+              profileID: params.profile,
+              fallbackHome: runtime.home,
+              strict: Boolean(params.profile?.trim()),
+            }),
+          )
           const bin = runtime.binary
           const model = pickModel(params.model, runtime.model)
-          log.info("runtime resolved advisor=antigravity binary=" + bin + " home=" + runtime.home)
+          const profileID = profileRuntime.profile.id
+          const profileName = profileRuntime.profile.displayName
+          log.info(
+            "runtime resolved advisor=antigravity binary=" +
+              bin +
+              " profile=" +
+              profileID +
+              " isolated=" +
+              profileRuntime.isolated +
+              " home=" +
+              profileRuntime.home,
+          )
 
           const mode = params.permission_mode ?? "read-only"
           const enforcement = "prompt"
           yield* askConsult(ctx, "antigravity", workingDirectory, mode, enforcement, {
             model,
+            profile: profileID,
+            profile_name: profileName,
             prompt_preview: params.prompt.slice(0, 200),
           })
 
@@ -295,6 +322,7 @@ export const AntigravityConsultTool = Tool.define(
             prompt,
             model,
             mode,
+            extraArgs: profileRuntime.extraArgs,
           })
 
           const live = createAntigravityLiveState()
@@ -312,7 +340,9 @@ export const AntigravityConsultTool = Tool.define(
                   : "Running Antigravity",
                 metadata: {
                   bin,
-                  config_home: runtime.home,
+                  config_home: profileRuntime.home,
+                  profile: profileID,
+                  profile_name: profileName,
                   working_directory: workingDirectory,
                   model,
                   timeout_ms: timeoutMs,
@@ -344,6 +374,8 @@ export const AntigravityConsultTool = Tool.define(
             bin,
             cwd: workingDirectory,
             model,
+            profile: profileID,
+            isolated: profileRuntime.isolated,
             timeoutMs,
             argCount: args.length,
             promptLength: prompt.length,
@@ -358,8 +390,8 @@ export const AntigravityConsultTool = Tool.define(
                 const handle = yield* spawner.spawn(
                   ChildProcess.make(bin, runArgs, {
                     cwd: workingDirectory,
-                    extendEnv: true,
-                    env: runtime.env,
+                    extendEnv: false,
+                    env: profileRuntime.env,
                     stdin: "ignore",
                   }),
                 )
@@ -494,6 +526,7 @@ export const AntigravityConsultTool = Tool.define(
                   prompt: command.message,
                   model,
                   mode,
+                  extraArgs: profileRuntime.extraArgs,
                 }),
               )
             } finally {
@@ -537,6 +570,7 @@ export const AntigravityConsultTool = Tool.define(
             `permission_mode: ${mode}`,
             `enforcement: ${enforcement}`,
             `working_directory: ${workingDirectory}`,
+            `profile: ${profileID}`,
             sessionId ? `session_id: ${sessionId}` : undefined,
             model ? `model: ${model}` : undefined,
             "</antigravity_consult>",
@@ -552,7 +586,9 @@ export const AntigravityConsultTool = Tool.define(
               working_directory: workingDirectory,
               prompt,
               session_id: sessionId,
-              config_home: runtime.home,
+              config_home: profileRuntime.home,
+              profile: profileID,
+              profile_name: profileName,
               model,
               usage: live.usage ?? parsed.usage,
               duration_ms: live.durationMs ?? parsed.durationMs,

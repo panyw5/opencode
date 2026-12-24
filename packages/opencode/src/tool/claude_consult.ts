@@ -8,6 +8,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import { Config } from "@/config/config"
 import { externalTurnFailure, pickModel, resolveExternalCli } from "./external-cli"
+import { resolveAgentProfileRuntime } from "@/agent-backend/agent-profiles"
 import { registerAdvisorIntervention } from "./advisor-intervention"
 import { askConsult, ConsultModeSchema, frameConsult, type ConsultMode } from "./consult-permission"
 import { attachExternalTranscript, type TranscriptItem } from "@/session/external"
@@ -42,6 +43,10 @@ export const Parameters = Schema.Struct({
   }),
   model: Schema.optional(Schema.String).annotate({
     description: "Optional Claude model override (passed to `claude --model`).",
+  }),
+  profile: Schema.optional(Schema.String).annotate({
+    description:
+      "Optional Claude account profile ID or display name configured in Settings > External agents. Defaults to the configured default profile.",
   }),
   timeout_ms: Schema.optional(Schema.Number).annotate({
     description: `Timeout in milliseconds (default ${DEFAULT_TIMEOUT_MS}, max ${MAX_TIMEOUT_MS}).`,
@@ -341,9 +346,28 @@ export const ClaudeConsultTool = Tool.define(
           const workingDirectory = resolveWorkingDirectory(params.working_directory, ins.directory)
 
           const runtime = resolveExternalCli("claude", (yield* configs.get()).external_agents?.claude)
+          const profileRuntime = yield* Effect.promise(() =>
+            resolveAgentProfileRuntime({
+              advisor: "claude",
+              profileID: params.profile,
+              fallbackHome: runtime.home,
+              strict: Boolean(params.profile?.trim()),
+            }),
+          )
           const bin = runtime.binary
           const model = pickModel(params.model, runtime.model)
-          log.info("runtime resolved advisor=claude binary=" + bin + " home=" + runtime.home)
+          const profileID = profileRuntime.profile.id
+          const profileName = profileRuntime.profile.displayName
+          log.info(
+            "runtime resolved advisor=claude binary=" +
+              bin +
+              " profile=" +
+              profileID +
+              " isolated=" +
+              profileRuntime.isolated +
+              " home=" +
+              profileRuntime.home,
+          )
 
           const mode = params.permission_mode ?? "read-only"
           const enforcement = "tools"
@@ -354,9 +378,12 @@ export const ClaudeConsultTool = Tool.define(
             enforcement,
             permissionMode,
             tools,
+            profile: profileID,
           })
           yield* askConsult(ctx, "claude", workingDirectory, mode, enforcement, {
             model,
+            profile: profileID,
+            profile_name: profileName,
             prompt_preview: params.prompt.slice(0, 200),
           })
 
@@ -392,6 +419,9 @@ export const ClaudeConsultTool = Tool.define(
                   bin,
                   working_directory: workingDirectory,
                   model,
+                  profile: profileID,
+                  profile_name: profileName,
+                  config_home: profileRuntime.home,
                   timeout_ms: timeoutMs,
                   tools,
                   permission_mode: mode,
@@ -425,6 +455,8 @@ export const ClaudeConsultTool = Tool.define(
             bin,
             cwd: workingDirectory,
             model,
+            profile: profileID,
+            isolated: profileRuntime.isolated,
             timeoutMs,
             argCount: args.length,
             promptLength: prompt.length,
@@ -441,6 +473,7 @@ export const ClaudeConsultTool = Tool.define(
                 log.info("spawning claude", {
                   bin,
                   cwd: workingDirectory,
+                  profile: profileID,
                   argCount: runArgs.length,
                   hasOptionTerminator: terminatorAt >= 0,
                   flags: terminatorAt >= 0 ? runArgs.slice(0, terminatorAt) : runArgs,
@@ -450,8 +483,8 @@ export const ClaudeConsultTool = Tool.define(
                   .spawn(
                     ChildProcess.make(bin, runArgs, {
                       cwd: workingDirectory,
-                      extendEnv: true,
-                      env: runtime.env,
+                      extendEnv: false,
+                      env: profileRuntime.env,
                       stdin: "ignore",
                     }),
                   )
@@ -653,6 +686,7 @@ export const ClaudeConsultTool = Tool.define(
             `cli_permission_mode: ${permissionMode}`,
             "safe_mode: true",
             `working_directory: ${workingDirectory}`,
+            `profile: ${profileID}`,
             sessionId ? `session_id: ${sessionId}` : undefined,
             model ? `model: ${model}` : undefined,
             typeof costUsd === "number" ? `cost_usd: ${costUsd}` : undefined,
@@ -674,6 +708,9 @@ export const ClaudeConsultTool = Tool.define(
               working_directory: workingDirectory,
               prompt,
               session_id: sessionId,
+              profile: profileID,
+              profile_name: profileName,
+              config_home: profileRuntime.home,
               model,
               usage,
               cost_usd: costUsd,

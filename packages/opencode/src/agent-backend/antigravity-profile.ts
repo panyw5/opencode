@@ -416,13 +416,35 @@ export async function listAntigravityProfilesPublic(): Promise<{
   return { defaultProfileID: store.defaultProfileID, profiles }
 }
 
-export async function resolveAntigravityAuthConfig(profileID?: string): Promise<AntigravityAuthConfig> {
+function findAntigravityProfile(
+  store: AntigravityProfilesStore,
+  requested: string,
+): AntigravityProfileRecord {
+  const query = requested.trim()
+  const lower = query.toLowerCase()
+  const match =
+    store.profiles.find((p) => p.id === query) ??
+    store.profiles.find((p) => p.id.toLowerCase() === lower) ??
+    store.profiles.find((p) => p.displayName.toLowerCase() === lower)
+  if (match) return match
+  const available = store.profiles.map((p) => (p.displayName && p.displayName !== p.id ? `${p.id} (${p.displayName})` : p.id))
+  throw new Error(`Unknown Antigravity profile "${query}". Available profiles: ${available.join(", ")}`)
+}
+
+export async function resolveAntigravityAuthConfig(
+  profileID?: string,
+  options?: { strict?: boolean },
+): Promise<AntigravityAuthConfig> {
   const store = await readAntigravityProfilesStore()
-  const target =
-    (profileID ? store.profiles.find((p) => p.id === profileID) : undefined) ??
-    store.profiles.find((p) => p.id === store.defaultProfileID) ??
-    store.profiles[0] ??
-    defaultProfileRecord()
+  const trimmed = profileID?.trim()
+  const target = trimmed
+    ? options?.strict
+      ? findAntigravityProfile(store, trimmed)
+      : (store.profiles.find((p) => p.id === trimmed) ??
+        store.profiles.find((p) => p.id === store.defaultProfileID) ??
+        store.profiles[0] ??
+        defaultProfileRecord())
+    : (store.profiles.find((p) => p.id === store.defaultProfileID) ?? store.profiles[0] ?? defaultProfileRecord())
   const apiKey = await readProfileApiKey(target.id)
   return { ...target, apiKey }
 }
@@ -728,6 +750,117 @@ export async function applyAntigravityProfileToAcpConfig(
     env,
     isolated: true,
     profileID: auth.id,
+  }
+}
+
+/**
+ * Resolve Antigravity CLI (`agy -p`) runtime env and flags for a selected (or default) profile.
+ * In isolated mode, prepares `<profileDir>/cli-home/.gemini -> <profileDir>` and links file-backed
+ * OAuth tokens from `antigravity-acp/` into `antigravity-cli/` because `agy -p` reads `$HOME/.gemini/antigravity-cli/`.
+ */
+export async function resolveAntigravityConsultRuntime(input?: {
+  profileID?: string
+  fallbackHome?: string
+  baseEnv?: NodeJS.ProcessEnv
+  strict?: boolean
+}): Promise<{
+  profile: AntigravityAuthConfig
+  home: string
+  env: Record<string, string>
+  isolated: boolean
+  extraArgs: string[]
+}> {
+  const baseEnv = input?.baseEnv ?? process.env
+  const requested = input?.profileID?.trim()
+  const auth = await resolveAntigravityAuthConfig(requested || undefined, {
+    strict: input?.strict ?? Boolean(requested),
+  })
+
+  if (!auth.isolated) {
+    const home = input?.fallbackHome || baseEnv.ANTIGRAVITY_GEMINI_DIR?.trim() || path.join(homedir(), ".gemini")
+    const env: Record<string, string> = {}
+    for (const [key, value] of Object.entries(baseEnv)) {
+      if (value !== undefined) env[key] = value
+    }
+    env.ANTIGRAVITY_GEMINI_DIR = home
+    if (auth.authMethod === "gemini-api-key" && auth.apiKey) {
+      env.GEMINI_API_KEY = auth.apiKey
+    } else if (auth.authMethod === "agent-platform" && auth.apiKey) {
+      env.GOOGLE_API_KEY = auth.apiKey
+    }
+    log.info(`consult runtime resolved advisor=antigravity profile=${auth.id} isolated=false home=${home}`)
+    return { profile: auth, home, env, isolated: false, extraArgs: [] }
+  }
+
+  const { profileDir, acpDir } = await prepareAntigravityProfile({ auth })
+  const cliDir = path.join(profileDir, "antigravity-cli")
+  const cliHome = path.join(profileDir, "cli-home")
+  for (const dir of [cliDir, cliHome]) {
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 })
+    if (process.platform !== "win32") {
+      await fs.chmod(dir, 0o700).catch(() => {})
+    }
+  }
+
+  // Link/copy file-backed OAuth tokens from antigravity-acp/ into antigravity-cli/ so `agy -p` sees them.
+  for (const name of ANTIGRAVITY_TOKEN_FILES) {
+    const source = path.join(acpDir, name)
+    const target = path.join(cliDir, name)
+    const hasSource = await fs
+      .stat(source)
+      .then((s) => s.isFile() && s.size > 2)
+      .catch(() => false)
+    if (!hasSource) continue
+    if (process.platform === "win32") {
+      await fs.copyFile(source, target).catch((err) => {
+        log.warn(`failed copying antigravity token ${name}: ${String(err)}`)
+      })
+    } else {
+      const currentLink = await fs.readlink(target).catch(() => undefined)
+      if (currentLink !== source) {
+        await fs.rm(target, { force: true }).catch(() => {})
+        await fs.symlink(source, target).catch((err) => {
+          log.warn(`failed linking antigravity token ${name}: ${String(err)}`)
+        })
+      }
+    }
+  }
+
+  // Point `<cliHome>/.gemini` at `<profileDir>` so `$HOME/.gemini` resolves to this isolated profile.
+  const geminiLink = path.join(cliHome, ".gemini")
+  const existingGemini = await fs.lstat(geminiLink).catch(() => undefined)
+  if (!existingGemini) {
+    await fs.symlink(profileDir, geminiLink, process.platform === "win32" ? "junction" : "dir")
+  } else if (existingGemini.isSymbolicLink()) {
+    const currentTarget = await fs.readlink(geminiLink).catch(() => undefined)
+    if (currentTarget !== profileDir) {
+      await fs.rm(geminiLink, { force: true }).catch(() => {})
+      await fs.symlink(profileDir, geminiLink, process.platform === "win32" ? "junction" : "dir")
+    }
+  }
+
+  const env = await buildAntigravityEnv({
+    auth,
+    profileDir,
+    baseEnv,
+  })
+  const origHome = baseEnv.HOME?.trim() || homedir()
+  if (!env.GIT_CONFIG_GLOBAL && origHome) {
+    const gitConfig = path.join(origHome, ".gitconfig")
+    if (await exists(gitConfig)) env.GIT_CONFIG_GLOBAL = gitConfig
+  }
+  env.HOME = cliHome
+  if (process.platform === "win32") env.USERPROFILE = cliHome
+
+  log.info(
+    `consult runtime resolved advisor=antigravity profile=${auth.id} displayName=${auth.displayName} isolated=true home=${profileDir} cliHome=${cliHome}`,
+  )
+  return {
+    profile: auth,
+    home: profileDir,
+    env,
+    isolated: true,
+    extraArgs: ["--no-server"],
   }
 }
 

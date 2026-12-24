@@ -68,7 +68,7 @@ import {
   CONSULT_MENTION_GUIDANCE_KIND,
   gptProBackgroundChoice,
   gptProMentionFiles,
-  isConsultMention,
+  isAnyConsultMention,
 } from "@/tool/consult-mention"
 import { SessionChannel } from "@/agent-backend/channel"
 import { SessionRunState } from "./run-state"
@@ -439,7 +439,7 @@ export const layer = Layer.effect(
 
           const info = yield* fsys.stat(filepath).pipe(Effect.option)
           if (Option.isNone(info)) {
-            if (isConsultMention(name)) {
+            if (isAnyConsultMention(name)) {
               parts.push({ type: "agent", name, source: mentionSource(match) })
               return
             }
@@ -1609,7 +1609,7 @@ export const layer = Layer.effect(
 
         if (part.type === "agent") {
           // External advisors are not subagents; never inject task-tool guidance for them.
-          if (isConsultMention(part.name)) {
+          if (isAnyConsultMention(part.name)) {
             return [{ ...part, messageID: info.id, sessionID: input.sessionID }]
           }
           const perm = Permission.evaluate("task", part.name, ag.permission)
@@ -2579,7 +2579,7 @@ export const layer = Layer.effect(
             yield* state.startStep(msg)
             const lastUserMsg = msgs.findLast((m) => m.info.role === "user")
             const bypassAgentCheck =
-              lastUserMsg?.parts.some((part) => part.type === "agent" && !isConsultMention(part.name)) ?? false
+              lastUserMsg?.parts.some((part) => part.type === "agent" && !isAnyConsultMention(part.name)) ?? false
             if (unattended) yield* slog.info("turn running unattended", { sessionID, imSource })
             const promptOps = yield* ops()
 

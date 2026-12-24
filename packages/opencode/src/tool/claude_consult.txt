@@ -15,6 +15,7 @@ Usage notes:
   - Provide a self-contained prompt: goal, relevant absolute paths, constraints, and desired output format
   - Claude starts cold - it cannot see this conversation unless you put the context in `prompt`
   - Defaults to the current project directory; optional `working_directory` overrides cwd
+  - Optional `profile` selects a specific Claude account profile configured in Settings > External Agents (defaults to the configured default profile)
   - Requires a working local Claude Code install (`claude` on PATH) and authenticated credentials
   - The executable must support `--safe-mode`, `--restricted`, `--strict-mcp-config`, `--tools`, `--permission-mode` (`dontAsk` or `acceptEdits`), `--permission-prompts none`, and headless `stream-json` output. Some builds hide switches from help, so compatibility is determined at launch with the complete arguments. If Claude rejects a required option, update the CLI or select a compatible executable. The tool keeps the restrictions on every launch, including resume.
   - Long-running: prefer concise scoped questions over "review the entire monorepo"

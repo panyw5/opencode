@@ -63,8 +63,45 @@ export const CONSULT_MENTIONS: Record<ConsultMentionID, { tool: ConsultMentionTo
   "gpt-pro": { tool: "gpt_pro_consult", label: "GPT-6 Pro (Chat)" },
 }
 
+export const PROFILE_CONSULT_MENTION_IDS = ["antigravity", "codex", "claude"] as const
+export type ProfileConsultMentionID = (typeof PROFILE_CONSULT_MENTION_IDS)[number]
+
+const PROFILE_CONSULT_ID_SET = new Set<string>(PROFILE_CONSULT_MENTION_IDS)
+
 export function isConsultMention(name: string): name is ConsultMentionID {
   return Object.hasOwn(CONSULT_MENTIONS, name)
+}
+
+export function isProfileConsultMentionID(name: string): name is ProfileConsultMentionID {
+  return PROFILE_CONSULT_ID_SET.has(name)
+}
+
+export type ParsedConsultMention = {
+  id: ConsultMentionID
+  tool: ConsultMentionTool
+  label: string
+  profile?: string
+}
+
+/**
+ * Parse a consult @-mention name, supporting both bare advisor names (`antigravity`)
+ * and account-scoped mentions (`antigravity:work`, `codex:personal`, `claude:team`).
+ */
+export function parseConsultMention(name: string): ParsedConsultMention | undefined {
+  if (isConsultMention(name)) {
+    return { id: name, ...CONSULT_MENTIONS[name] }
+  }
+  const colon = name.indexOf(":")
+  if (colon <= 0) return undefined
+  const base = name.slice(0, colon)
+  const profile = name.slice(colon + 1)
+  if (!isProfileConsultMentionID(base)) return undefined
+  if (!profile || /\s/.test(profile)) return undefined
+  return { id: base, ...CONSULT_MENTIONS[base], profile }
+}
+
+export function isAnyConsultMention(name: string): boolean {
+  return Boolean(parseConsultMention(name))
 }
 
 export function isConsultTool(tool: string): tool is ConsultMentionTool {
@@ -86,8 +123,7 @@ export function isConsultTool(tool: string): tool is ConsultMentionTool {
 }
 
 export function consultMentionFor(name: string) {
-  if (!isConsultMention(name)) return undefined
-  return { id: name as ConsultMentionID, ...CONSULT_MENTIONS[name] }
+  return parseConsultMention(name)
 }
 
 export const CONSULT_MENTION_GUIDANCE_KIND = "consult-mention-guidance"
@@ -156,17 +192,18 @@ export function buildConsultMentionGuidance(
   },
 ) {
   const instructions = [...new Set(names)].flatMap((name) => {
-    const mention = consultMentionFor(name)
+    const mention = parseConsultMention(name)
     if (!mention) return []
-    if (name === options?.currentAdvisor)
+    if (mention.id === options?.currentAdvisor && !mention.profile)
       return [`@${name} refers to the current agent; do not start a separate consultation for it.`]
     if (options?.availableTools && !options.availableTools.has(mention.tool))
       return [
         `@${name} requested ${mention.tool}, which is not exposed in this session. Explain that limitation; do not route around it.`,
       ]
-    if (name === "gpt-pro") return gptProGuidance(options)
+    if (mention.id === "gpt-pro") return gptProGuidance(options)
+    const profileDirective = mention.profile ? ` with profile="${mention.profile}"` : ""
     return [
-      `For @${name}, use the ${mention.tool} tool if available for the requested consultation. Evaluate the advisor's permission needs before calling: use read-only only when file reading/searching is sufficient (ACP automatically denies shell/execute commands and MCP tools in read-only mode). When the task requires shell commands, scripts, builds/tests, numerical computation, or file changes, request permission_mode=workspace-write explicitly.`,
+      `For @${name}, use the ${mention.tool} tool${profileDirective} if available for the requested consultation. Evaluate the advisor's permission needs before calling: use read-only only when file reading/searching is sufficient (ACP automatically denies shell/execute commands and MCP tools in read-only mode). When the task requires shell commands, scripts, builds/tests, numerical computation, or file changes, request permission_mode=workspace-write explicitly.`,
     ]
   })
   if (!instructions.length) return ""

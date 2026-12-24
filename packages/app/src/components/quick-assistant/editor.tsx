@@ -21,6 +21,7 @@ import {
 } from "../prompt-input/editor-dom"
 import { PromptImageAttachments } from "../prompt-input/image-attachments"
 import { PromptPopover, type AtOption, type SlashCommand } from "../prompt-input/slash-popover"
+import { fetchAgentProfilesSummary } from "../external-agent-profiles-card"
 import {
   filterAgentsForConsultMentions,
   loadReadyConsultMentions,
@@ -82,14 +83,15 @@ export function QuickAssistantEditor(props: {
     if (state.popover !== "at") return
     let cancelled = false
     const refresh = async () => {
-      const config = await sdk
-        .forDomain(mainDomain)
-        .createClient({ directory: props.directory })
-        .config.get()
+      const qaClient = sdk.forDomain(mainDomain).createClient({ directory: props.directory })
+      const config = await qaClient.config
+        .get()
         .then((result) => result.data)
         .catch(() => undefined)
       console.debug(`[agent-backend] loading quick-assistant mentions directory=${props.directory}`)
-      void loadReadyConsultMentions(platform.cliAgents, platform.gptPro, config).then((items) => {
+      void loadReadyConsultMentions(platform.cliAgents, platform.gptPro, config, (advisor) =>
+        fetchAgentProfilesSummary(qaClient, advisor),
+      ).then((items) => {
         if (!cancelled) setState("consults", items)
       })
     }
@@ -218,7 +220,7 @@ export function QuickAssistantEditor(props: {
         : item.type === "im"
           ? `im:${item.channelName ?? "all"}`
           : item.type === "consult"
-            ? `consult:${item.id}`
+            ? `consult:${item.name}`
             : `agent:${item.name}`
   const selectAt = (item: AtOption | undefined) => {
     if (item?.type === "file") addPart({ type: "file", path: item.path, content: `@${item.path}`, start: 0, end: 0 })

@@ -436,16 +436,40 @@ export async function listAgentProfilesPublic(
   return { defaultProfileID: store.defaultProfileID, profiles }
 }
 
+function findAgentProfile(
+  advisor: ManagedProfileAdvisor,
+  store: AgentProfilesStore,
+  requested: string,
+): AgentProfileRecord {
+  const query = requested.trim()
+  const lower = query.toLowerCase()
+  const match =
+    store.profiles.find((p) => p.id === query) ??
+    store.profiles.find((p) => p.id.toLowerCase() === lower) ??
+    store.profiles.find((p) => p.displayName.toLowerCase() === lower)
+  if (match) return match
+  const label = advisor === "codex" ? "Codex" : "Claude"
+  const available = store.profiles.map((p) =>
+    p.displayName && p.displayName !== p.id ? `${p.id} (${p.displayName})` : p.id,
+  )
+  throw new Error(`Unknown ${label} profile "${query}". Available profiles: ${available.join(", ")}`)
+}
+
 export async function resolveAgentProfileConfig(
   advisor: ManagedProfileAdvisor,
   profileID?: string,
+  options?: { strict?: boolean },
 ): Promise<AgentProfileConfig> {
   const store = await readAgentProfilesStore(advisor)
-  const target =
-    (profileID ? store.profiles.find((p) => p.id === profileID) : undefined) ??
-    store.profiles.find((p) => p.id === store.defaultProfileID) ??
-    store.profiles[0] ??
-    defaultProfileRecord()
+  const trimmed = profileID?.trim()
+  const target = trimmed
+    ? options?.strict
+      ? findAgentProfile(advisor, store, trimmed)
+      : (store.profiles.find((p) => p.id === trimmed) ??
+        store.profiles.find((p) => p.id === store.defaultProfileID) ??
+        store.profiles[0] ??
+        defaultProfileRecord())
+    : (store.profiles.find((p) => p.id === store.defaultProfileID) ?? store.profiles[0] ?? defaultProfileRecord())
   const secrets = await readProfileSecrets(advisor, target.id)
   return { ...target, ...secrets }
 }
@@ -663,13 +687,14 @@ export async function resolveAgentProfileRuntime(input: {
   profileID?: string
   fallbackHome?: string
   baseEnv?: NodeJS.ProcessEnv
+  strict?: boolean
 }): Promise<{
   profile: AgentProfileConfig
   home: string
   env: Record<string, string>
   isolated: boolean
 }> {
-  const profile = await resolveAgentProfileConfig(input.advisor, input.profileID)
+  const profile = await resolveAgentProfileConfig(input.advisor, input.profileID, { strict: input.strict })
   const home = resolveProfileConfigDir(input.advisor, profile, input.fallbackHome, input.baseEnv)
   if (profile.isolated) {
     await prepareIsolatedProfileDir(input.advisor, profile.id)
@@ -680,6 +705,9 @@ export async function resolveAgentProfileRuntime(input: {
     configDir: home,
     baseEnv: input.baseEnv,
   })
+  log.info(
+    `profile runtime resolved advisor=${input.advisor} profile=${profile.id} displayName=${profile.displayName} isolated=${profile.isolated} home=${home}`,
+  )
   return { profile, home, env, isolated: profile.isolated }
 }
 

@@ -62,7 +62,7 @@ import {
   sessionChoices,
   type ChannelID,
 } from "@/components/session-channel-picker"
-import { isMultiAccountAdvisor } from "@/components/external-agent-profiles-card"
+import { fetchAgentProfilesSummary, isMultiAccountAdvisor } from "@/components/external-agent-profiles-card"
 import { createChannelBrandIconElement } from "@/components/channel-brand-icon"
 import { composerControls } from "./prompt-input/composer-controls"
 import { DialogSelectModelUnpaid } from "@/components/dialog-select-model-unpaid"
@@ -1240,7 +1240,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       void loadLocalAgentToggles(api).then((local) => {
         if (!cancelled && id === request) setChannelState("local", local)
       })
-      void loadReadyConsultMentions(api, platform.gptPro, config).then((items) => {
+      void loadReadyConsultMentions(api, platform.gptPro, config, (advisor) =>
+        fetchAgentProfilesSummary(client, advisor),
+      ).then((items) => {
         if (!cancelled && id === request) setReadyConsults(items)
       })
     }
@@ -1497,7 +1499,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const atKey = (x: AtOption | undefined) => {
     if (!x) return ""
     if (x.type === "im") return `im:${x.channelName ?? "all"}`
-    if (x.type === "consult") return `consult:${x.id}`
+    if (x.type === "consult") return `consult:${x.name}`
     if (x.type === "agent") return `agent:${x.name}`
     if (x.type !== "file") return `${x.type}:${x.id}`
     return `file:${x.path}`

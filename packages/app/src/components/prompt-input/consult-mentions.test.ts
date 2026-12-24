@@ -146,4 +146,53 @@ describe("consult-mentions", () => {
     const ready = await loadReadyConsultMentions(api)
     expect(ready.map((r) => r.id)).toEqual(["claude"])
   })
+
+  test("loadReadyConsultMentions expands multi-account advisors when multiple profiles exist", async () => {
+    const config = {
+      agent_backends: {
+        antigravity: { type: "acp" as const, command: ["agy", "acp"] },
+        codex: { type: "acp" as const, command: ["codex-acp"] },
+      },
+      external_agents: {
+        antigravity: { enabled: true },
+        codex: { enabled: true },
+      },
+    }
+    const ready = await loadReadyConsultMentions(undefined, undefined, config, async (advisor) => {
+      if (advisor === "antigravity") {
+        return {
+          defaultProfileID: "default",
+          profiles: [
+            { id: "default", displayName: "airoswell666" },
+            { id: "fbisvlop02", displayName: "fbisvlop02" },
+          ],
+        }
+      }
+      if (advisor === "codex") {
+        return {
+          defaultProfileID: "default",
+          profiles: [{ id: "default", displayName: "Default" }],
+        }
+      }
+      return undefined
+    })
+    expect(ready).toEqual([
+      { id: "codex", name: "codex", display: "Codex (ACP)" },
+      { id: "antigravity", name: "antigravity", display: "Antigravity (ACP)" },
+      {
+        id: "antigravity",
+        name: "antigravity:default",
+        display: "Antigravity · airoswell666",
+        profile: "default",
+        profileLabel: "airoswell666",
+      },
+      {
+        id: "antigravity",
+        name: "antigravity:fbisvlop02",
+        display: "Antigravity · fbisvlop02",
+        profile: "fbisvlop02",
+        profileLabel: "fbisvlop02",
+      },
+    ])
+  })
 })

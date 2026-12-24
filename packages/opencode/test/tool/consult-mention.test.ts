@@ -6,8 +6,10 @@ import {
   gptProBackgroundChoice,
   gptProMentionFiles,
   CONSULT_MENTION_IDS,
+  isAnyConsultMention,
   isConsultMention,
   isConsultTool,
+  parseConsultMention,
 } from "../../src/tool/consult-mention"
 
 describe("consult-mention", () => {
@@ -102,6 +104,43 @@ describe("consult-mention", () => {
     expect(isConsultTool("antigravity_consult")).toBe(true)
     expect(isConsultTool("devin_consult")).toBe(true)
     expect(isConsultTool("task")).toBe(false)
+  })
+
+  test("parses account-scoped mentions for multi-account advisors and injects profile directive", () => {
+    expect(parseConsultMention("antigravity:fbisvlop02")).toEqual({
+      id: "antigravity",
+      tool: "antigravity_consult",
+      label: "Antigravity",
+      profile: "fbisvlop02",
+    })
+    expect(parseConsultMention("codex:work")).toEqual({
+      id: "codex",
+      tool: "codex_consult",
+      label: "Codex",
+      profile: "work",
+    })
+    expect(parseConsultMention("claude:team")).toEqual({
+      id: "claude",
+      tool: "claude_consult",
+      label: "Claude",
+      profile: "team",
+    })
+    expect(isAnyConsultMention("antigravity:fbisvlop02")).toBe(true)
+    expect(isConsultMention("antigravity:fbisvlop02")).toBe(false)
+    expect(parseConsultMention("grok:work")).toBeUndefined()
+    expect(parseConsultMention("antigravity:")).toBeUndefined()
+    expect(parseConsultMention("antigravity:has space")).toBeUndefined()
+
+    const guidance = buildConsultMentionGuidance(["antigravity:fbisvlop02", "codex:work"])
+    expect(guidance).toContain('For @antigravity:fbisvlop02, use the antigravity_consult tool with profile="fbisvlop02"')
+    expect(guidance).toContain('For @codex:work, use the codex_consult tool with profile="work"')
+
+    const crossAccount = buildConsultMentionGuidance(["antigravity:fbisvlop02"], { currentAdvisor: "antigravity" })
+    expect(crossAccount).toContain('antigravity_consult tool with profile="fbisvlop02"')
+    expect(crossAccount).not.toContain("refers to the current agent")
+
+    const sameBare = buildConsultMentionGuidance(["antigravity"], { currentAdvisor: "antigravity" })
+    expect(sameBare).toContain("refers to the current agent")
   })
 
   test("each CLI consultation describes the shared handoff and transcript-reading contract", async () => {

@@ -16,6 +16,7 @@ Usage notes:
   - Provide a self-contained prompt: goal, relevant absolute paths, constraints, and desired output format
   - Codex starts cold — it cannot see this conversation unless you put the context in `prompt`
   - Defaults to the current project directory; optional `working_directory` overrides cwd
+  - Optional `profile` selects a specific Codex account profile configured in Settings > External Agents (defaults to the configured default profile)
   - Requires a working local Codex install (`codex` on PATH) and authenticated credentials
   - Long-running: prefer concise scoped questions over "review the entire monorepo"
   - Follow-ups use the same sandbox and cannot request elevated CLI execution.

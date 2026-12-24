@@ -8,6 +8,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import { Config } from "@/config/config"
 import { externalTurnFailure, pickModel, resolveExternalCli } from "./external-cli"
+import { resolveAgentProfileRuntime } from "@/agent-backend/agent-profiles"
 import { registerAdvisorIntervention } from "./advisor-intervention"
 import { askConsult, ConsultModeSchema, frameConsult, type ConsultMode } from "./consult-permission"
 import { attachExternalTranscript, type TranscriptItem } from "@/session/external"
@@ -34,6 +35,10 @@ export const Parameters = Schema.Struct({
   }),
   model: Schema.optional(Schema.String).annotate({
     description: "Optional Codex model override (passed to `codex exec -m`).",
+  }),
+  profile: Schema.optional(Schema.String).annotate({
+    description:
+      "Optional Codex account profile ID or display name configured in Settings > External agents. Defaults to the configured default profile.",
   }),
   timeout_ms: Schema.optional(Schema.Number).annotate({
     description: `Timeout in milliseconds (default ${DEFAULT_TIMEOUT_MS}, max ${MAX_TIMEOUT_MS}).`,
@@ -424,15 +429,36 @@ export const CodexConsultTool = Tool.define(
           const workingDirectory = resolveWorkingDirectory(params.working_directory, ins.directory)
 
           const runtime = resolveExternalCli("codex", (yield* configs.get()).external_agents?.codex)
+          const profileRuntime = yield* Effect.promise(() =>
+            resolveAgentProfileRuntime({
+              advisor: "codex",
+              profileID: params.profile,
+              fallbackHome: runtime.home,
+              strict: Boolean(params.profile?.trim()),
+            }),
+          )
           const bin = runtime.binary
           const model = pickModel(params.model, runtime.model)
-          log.info("runtime resolved advisor=codex binary=" + bin + " home=" + runtime.home)
+          const profileID = profileRuntime.profile.id
+          const profileName = profileRuntime.profile.displayName
+          log.info(
+            "runtime resolved advisor=codex binary=" +
+              bin +
+              " profile=" +
+              profileID +
+              " isolated=" +
+              profileRuntime.isolated +
+              " home=" +
+              profileRuntime.home,
+          )
 
           const mode = params.permission_mode ?? "read-only"
           const enforcement = "sandbox"
-          log.info("authorizing Codex consultation", { cwd: workingDirectory, mode, enforcement })
+          log.info("authorizing Codex consultation", { cwd: workingDirectory, mode, enforcement, profile: profileID })
           yield* askConsult(ctx, "codex", workingDirectory, mode, enforcement, {
             model,
+            profile: profileID,
+            profile_name: profileName,
             prompt_preview: params.prompt.slice(0, 200),
           })
 
@@ -468,6 +494,9 @@ export const CodexConsultTool = Tool.define(
                   bin,
                   working_directory: workingDirectory,
                   model,
+                  profile: profileID,
+                  profile_name: profileName,
+                  config_home: profileRuntime.home,
                   timeout_ms: timeoutMs,
                   permission_mode: mode,
                   enforcement,
@@ -497,6 +526,8 @@ export const CodexConsultTool = Tool.define(
             bin,
             cwd: workingDirectory,
             model,
+            profile: profileID,
+            isolated: profileRuntime.isolated,
             timeoutMs,
           })
 
@@ -509,8 +540,8 @@ export const CodexConsultTool = Tool.define(
                 const handle = yield* spawner.spawn(
                   ChildProcess.make(bin, runArgs, {
                     cwd: workingDirectory,
-                    extendEnv: true,
-                    env: runtime.env,
+                    extendEnv: false,
+                    env: profileRuntime.env,
                     stdin: "ignore",
                   }),
                 )
@@ -728,6 +759,7 @@ export const CodexConsultTool = Tool.define(
             "<codex_consult>",
             `sandbox: ${mode}`,
             `working_directory: ${workingDirectory}`,
+            `profile: ${profileID}`,
             threadId ? `thread_id: ${threadId}` : undefined,
             model ? `model: ${model}` : undefined,
             usage
@@ -748,6 +780,9 @@ export const CodexConsultTool = Tool.define(
               working_directory: workingDirectory,
               prompt,
               thread_id: threadId,
+              profile: profileID,
+              profile_name: profileName,
+              config_home: profileRuntime.home,
               model,
               usage,
               exit_code: exitCode,

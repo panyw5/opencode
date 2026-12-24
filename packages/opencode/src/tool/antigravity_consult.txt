@@ -2,7 +2,7 @@
 - Use when a locally authenticated Antigravity (`agy`) session is useful as an independent agent.
 - Defaults to `read-only` with Antigravity's plan mode. Request `workspace-write` explicitly for implementation, which uses `accept-edits` mode. The workspace scope is conveyed in the prompt and applies to follow-ups.
 - Antigravity's request-review policy applies. The optional OS sandbox covers terminal commands on supported hosts. Operations requiring interactive approval can be denied in headless mode.
-- Uses the `agy`/`antigravity` executable and ~/.gemini/antigravity-cli configuration configured in Settings > External Agents.
+- Uses the `agy`/`antigravity` executable and configured account profile in Settings > External Agents. Pass `profile` (profile ID or display name) to target a specific account, or omit it to use the default profile.
 - Runs `agy -p` headlessly. Only a zero exit code and a successful result terminal event count as success. Interrupted, limited, refused, incomplete, and failed turns retain diagnostics.
 
 Result handoff:
