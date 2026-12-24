@@ -6,6 +6,7 @@ import { SegmentedControl } from "@opencode-ai/ui/segmented-control"
 import { Select } from "@opencode-ai/ui/select"
 import { TextField } from "@opencode-ai/ui/text-field"
 import { acpCommands } from "@opencode-ai/util/acp-command"
+import { cliAdvisors } from "@opencode-ai/util/cli-capabilities"
 import type {
   Config,
   OpencodeClient,
@@ -131,10 +132,18 @@ export function AgentBackendSettings(props: {
   const installDisabled = () => !!state.busy || !!installed() || !recipe()?.releases.includes(state.version)
   const cliType = () => (props.advisor === "pi" ? "native-rpc" : "cli-json")
   const acpInstalled = createMemo(() => (recipe()?.installed.length ?? 0) > 0 || active()?.type === "acp")
+  const supportsCliSessions = () => cliAdvisors.some((id) => id === props.advisor)
   const tabs = createMemo(() => [
     {
       value: cliType(),
-      label: props.advisor === "pi" ? t("agentBackend.transportRpc") : t("agentBackend.transportCli"),
+      label:
+        props.advisor === "pi"
+          ? supportsCliSessions()
+            ? t("agentBackend.transportRpcSessions")
+            : t("agentBackend.transportRpc")
+          : supportsCliSessions()
+            ? t("agentBackend.transportCliSessions")
+            : t("agentBackend.transportCli"),
       installed: props.cliInstalled === true,
     },
     { value: "acp", label: t("agentBackend.transportAcp"), installed: acpInstalled() },
