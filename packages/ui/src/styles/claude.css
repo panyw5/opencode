@@ -20,17 +20,10 @@ html[data-theme="claude"] {
     "Hiragino Sans GB", "Noto Sans CJK SC", "Source Han Sans SC", ui-monospace, SFMono-Regular, Menlo, monospace;
   --claude-code-font-family: "Fira Code", "Fira Code Nerd Font", ui-monospace, SFMono-Regular, Menlo, monospace;
   --claude-message-font-size: calc(var(--font-size-base) + 1px);
-  --claude-session-radius-lg: 16px;
-  --claude-session-radius-md: 10px;
-  --claude-session-radius-sm: 8px;
   --font-family-sans: var(--claude-font-family);
   --font-family-mono: var(--claude-code-font-family);
   --font-family-sans--font-feature-settings: "calt" 1, "liga" 1;
   --font-family-mono--font-feature-settings: "calt" 1, "liga" 1;
-}
-
-html[data-theme="claude"] [data-component="button"] {
-  border-radius: var(--claude-session-radius-sm);
 }
 
 html[data-theme="claude"] [data-component="button"][data-size="small"] {
@@ -93,12 +86,8 @@ html[data-theme="claude"][data-color-scheme="light"]
   background-color: var(--surface-raised-base-active);
 }
 
-html[data-theme="claude"] [data-component="icon-button"] {
-  border-radius: var(--claude-session-radius-sm);
-}
-
-/* Same specificity as the rule above, but later — keeps the quick assistant
-   and quick Q&A send buttons circular, mirroring the session prompt submit button. */
+/* Keeps the quick assistant and quick Q&A send buttons circular,
+   mirroring the session prompt submit button. */
 html[data-theme="claude"] [data-action="quick-assistant-submit"],
 html[data-theme="claude"] [data-action="quick-qa-submit"] {
   border-radius: 50%;
@@ -112,7 +101,7 @@ html[data-theme="claude"] [data-component="icon"] [data-slot="icon-svg"] * {
 html[data-theme="claude"] [data-component="sidebar-rail"] [data-component="icon-button"][data-size="large"] {
   width: 40px;
   height: 40px;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
 }
 
 html[data-theme="claude"] [data-action="project-switch"] {
@@ -121,11 +110,11 @@ html[data-theme="claude"] [data-action="project-switch"] {
 
 html[data-theme="claude"] [data-component="project-rail-label"] {
   padding: 5px 10px;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
 }
 
 html[data-theme="claude"] [data-component="project-rail-label"] [data-slot="rail-tooltip-mark"] {
-  border-radius: 6px;
+  border-radius: var(--radius-xs);
 }
 
 html[data-theme="claude"] [data-component="user-message"] {
@@ -140,7 +129,6 @@ html[data-theme="claude"] [data-component="user-message"] [data-slot="user-messa
 
 html[data-theme="claude"] [data-component="user-message"] [data-slot="user-message-text"] {
   padding: 10px 14px;
-  border-radius: var(--claude-session-radius-lg);
   border-color: light-dark(#e8e6dc, #30302e);
   background: light-dark(#f0eee6, #1f1e1d);
   box-shadow: 0 10px 24px -22px light-dark(rgba(48, 48, 46, 0.26), rgba(0, 0, 0, 0.48));
@@ -179,42 +167,6 @@ html[data-theme="claude"] [data-timeline-row] [data-component="text-part"] [data
   font-weight: 700;
   margin-top: 1.75rem;
   margin-bottom: 0.65rem;
-}
-
-html[data-theme="claude"] [data-component="collapsible"].tool-collapsible,
-html[data-theme="claude"] [data-component="card"][data-kind="tool-error-card"],
-html[data-theme="claude"] [data-component="card"].error-card,
-html[data-theme="claude"] [data-component="bash-output"],
-html[data-theme="claude"] [data-component="diagnostics"],
-html[data-theme="claude"] [data-component="injected-prompt"],
-html[data-theme="claude"] [data-component="markdown"] .shiki,
-html[data-theme="claude"] [data-component="markdown"] img,
-html[data-theme="claude"] [data-slot="answer-image-thumbnail"] {
-  border-radius: var(--claude-session-radius-md);
-}
-
-html[data-theme="claude"] [data-component="user-message"] [data-slot="user-message-attachment"],
-html[data-theme="claude"] [data-component="user-message"] [data-slot="user-message-attachment-image"] {
-  border-radius: var(--claude-session-radius-sm);
-}
-
-html[data-theme="claude"] [data-component="session-prompt-dock"] [data-dock-surface="shell"],
-html[data-theme="claude"] [data-component="session-prompt-dock"] [data-dock-surface="tray"] {
-  --dock-shell-radius: 24px;
-}
-
-/* Keep floating dialogs on the same 24px radius as the prompt dock so
-   large surfaces read as one family (the settings window especially). */
-html[data-theme="claude"] [data-slot="dialog-content"].settings-dialog {
-  border-radius: 24px;
-}
-
-/* Keep the dock-prompt wrapper concentric with its shell/tray so its
-   background does not fill in their corners */
-html[data-theme="claude"] [data-component="session-prompt-dock"] [data-component="dock-prompt"] {
-  border-radius: 24px;
-  /* Question options derive their radius from this */
-  --question-radius: 24px;
 }
 
 html[data-theme="claude"] [data-component="session-prompt-dock"] [data-slot="prompt-editor-scroll"] {
@@ -325,14 +277,4 @@ html[data-theme="claude"] [data-component="session-prompt-dock"] [data-action="p
   height: 36px;
   border-radius: 50%;
   margin: 2px;
-}
-
-html[data-theme="claude"] [data-component="dropdown-menu-content"],
-html[data-theme="claude"] [data-component="dropdown-menu-sub-content"],
-html[data-theme="claude"] [data-component="context-menu-content"],
-html[data-theme="claude"] [data-component="context-menu-sub-content"],
-html[data-theme="claude"] [data-component="popover-content"],
-html[data-theme="claude"] [data-component="hover-card-content"],
-html[data-theme="claude"] [data-component="select-content"] {
-  border-radius: 10px;
 }

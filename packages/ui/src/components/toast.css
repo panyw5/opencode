@@ -45,7 +45,7 @@
 }
 
 [data-component="toast"] {
-  --toast-radius: calc(var(--radius-lg) * 2);
+  --toast-radius: var(--radius-xl);
   --toast-bg: rgb(12 12 14 / 0.34);
   --toast-border: rgb(255 255 255 / 0.1);
   --toast-title: var(--text-invert-strong);

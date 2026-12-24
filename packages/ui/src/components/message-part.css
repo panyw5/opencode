@@ -98,7 +98,7 @@
     max-width: 100%;
     padding: 12px;
     border: 1px solid color-mix(in srgb, var(--border-weak-base) 70%, transparent);
-    border-radius: 12px;
+    border-radius: var(--radius-lg);
     background: var(--background-stronger);
     color: var(--text-base);
     text-decoration: none;
@@ -179,7 +179,7 @@
     align-items: center;
     justify-content: center;
     min-width: 0;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     overflow: hidden;
     background: var(--surface-weak);
     border: 1px solid var(--border-weak-base);
@@ -290,7 +290,7 @@
     background: light-dark(var(--apple-light-alpha-3), var(--surface-weak));
     border: 1px solid var(--border-weak-base);
     padding: 8px 12px;
-    border-radius: 6px;
+    border-radius: var(--radius-2xl);
     color: light-dark(var(--text-base), #cdef62);
 
     [data-highlight="file"] {
@@ -1639,15 +1639,14 @@ html[data-color-scheme="dark"] [data-component="reasoning-part"] [data-component
     var(--amber-light-3),
     color-mix(in srgb, var(--background-stronger) 88%, transparent)
   );
-  /* Single source of truth for the dock's radius. Themes that widen the dock
-     (arc/aether/chatgpt -> 4xl, claude -> 24px) override this too, so the
-     options below stay visually concentric instead of hard-coded. */
-  --question-radius: 12px;
+  /* Single source of truth for the dock's radius across all themes so the
+     options below stay visually concentric. */
+  --question-radius: var(--radius-4xl);
   /* Options sit 14px inside the shell: 4px shell padding + 1px body border
      + 8px body padding + 1px options padding. Inner radius = outer - 14 would
      be exactly parallel; we ride 4px rounder than that for a softer option, so
-     the offset is 10px. Small shells clamp to 6px (the default theme's look). */
-  --question-option-radius: max(6px, calc(var(--question-radius) - 10px));
+     the offset is 10px. */
+  --question-option-radius: max(12px, calc(var(--question-radius) - 10px));
   background-color: var(--question-background);
   border-radius: var(--question-radius);
   padding: 4px;

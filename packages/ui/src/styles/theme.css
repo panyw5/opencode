@@ -42,14 +42,14 @@
   --container-6xl: 72rem;
   --container-7xl: 80rem;
 
-  --radius-xs: 0.125rem;
-  --radius-sm: 0.25rem;
-  --radius-md: 0.375rem;
-  --radius-lg: 0.5rem;
-  --radius-xl: 0.625rem;
-  --radius-2xl: 1.25rem; /* 20px — for floating panel cards (Arc-style modernization) */
-  --radius-3xl: 1.5rem; /* 24px — user message bubbles (ChatGPT-style) */
-  --radius-4xl: 1.75rem; /* 28px — composer / input box (ChatGPT-style) */
+  --radius-xs: 0.25rem; /*  4px — tiny badges, checkboxes, keycaps */
+  --radius-sm: 0.5rem; /*  8px — small chips, tags, compact icon buttons */
+  --radius-md: 0.75rem; /* 12px — buttons, inputs, field selects, menu items */
+  --radius-lg: 1rem; /* 16px — cards, collapsibles, code blocks, tooltips */
+  --radius-xl: 1.25rem; /* 20px — large cards, floating menus, popovers */
+  --radius-2xl: 1.5rem; /* 24px — dialogs, modals, major containers */
+  --radius-3xl: 1.75rem; /* 28px — user message bubbles, large surfaces */
+  --radius-4xl: 1.75rem; /* 28px — composer / prompt dock / floating trays */
 
   --shadow-xs:
     0 1px 2px -0.5px light-dark(hsl(0 0% 0% / 0.04), hsl(0 0% 0% / 0.06)),

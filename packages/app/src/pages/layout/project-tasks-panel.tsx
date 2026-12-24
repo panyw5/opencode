@@ -670,7 +670,7 @@ export function ProjectTaskDetailDialog(props: {
               >
                 <input
                   data-slot="project-task-title"
-                  class="min-w-0 w-full rounded border border-border-weak-base bg-transparent px-2 py-1 text-16-medium outline-none focus:border-border-focus sm:w-0 sm:flex-1"
+                  class="min-w-0 w-full rounded-md border border-border-weak-base bg-transparent px-3 py-1 text-16-medium outline-none focus:border-border-focus sm:w-0 sm:flex-1"
                   aria-label={language.t("projectTask.field.title")}
                   title={state.titleDraft}
                   value={state.titleDraft}

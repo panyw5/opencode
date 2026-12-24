@@ -1,20 +1,9 @@
 html {
-  --task-surface-radius: var(--radius-3xl);
-}
-
-html[data-theme="claude"] {
-  --task-surface-radius: calc(var(--claude-session-radius-lg) + 4px);
-}
-
-html[data-theme="chatgpt"] {
-  --task-surface-radius: var(--radius-4xl);
-}
-
-html[data-theme="arc"] {
-  --task-surface-radius: var(--radius-4xl);
+  --task-surface-radius: var(--radius-2xl);
 }
 
 [data-component="presented-task-card"] {
+  --presented-task-card-inset-radius: var(--radius-md);
   position: relative;
   width: min(100%, 840px);
   display: flex;
@@ -30,18 +19,6 @@ html[data-theme="arc"] {
     border-color 0.15s ease,
     background-color 0.15s ease,
     box-shadow 0.15s ease;
-}
-
-html[data-theme="claude"] [data-component="presented-task-card"] {
-  --presented-task-card-inset-radius: var(--claude-session-radius-sm);
-}
-
-html[data-theme="chatgpt"] [data-component="presented-task-card"] {
-  --presented-task-card-inset-radius: var(--chatgpt-session-radius-sm, var(--radius-md));
-}
-
-html[data-theme="arc"] [data-component="presented-task-card"] {
-  --presented-task-card-inset-radius: var(--arc-session-radius-sm, var(--radius-md));
 }
 
 /* Hover affordance only when the card is clickable: the overlay button exists. */

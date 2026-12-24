@@ -259,7 +259,7 @@ export const SettingsSsh: Component = () => {
         answer(prompt.kind === "host" ? true : value ?? null)
       }}>
         <p>{prompt.target}</p>
-        <Show when={prompt.kind === "host"} fallback={<label>{text("Remote account password (not saved)", "远端账户密码（不保存）")} <input class="rounded border border-border-base bg-surface-base px-2 py-1" type="password" autocomplete="off" required maxLength={4096} ref={(el) => queueMicrotask(() => el.focus())} /></label>}>
+        <Show when={prompt.kind === "host"} fallback={<label>{text("Remote account password (not saved)", "远端账户密码（不保存）")} <input class="rounded-md border border-border-base bg-surface-base px-2.5 py-1" type="password" autocomplete="off" required maxLength={4096} ref={(el) => queueMicrotask(() => el.focus())} /></label>}>
           <p>{text("Verify this host fingerprint independently before trusting it:", "请通过独立渠道核对主机指纹，再确认信任：")} <code class="select-text break-all">{prompt.fingerprint}</code></p>
         </Show>
         <div class="flex gap-2"><Button type="button" onClick={() => answer(null)}>{language.t("common.cancel")}</Button><Button type="submit" variant="primary">{prompt.kind === "host" ? text("Trust host", "信任主机") : text("Authenticate", "认证")}</Button></div>

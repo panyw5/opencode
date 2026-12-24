@@ -59,7 +59,7 @@
         display: none;
       }
 
-      border-radius: var(--radius-xl);
+      border-radius: var(--radius-2xl);
       border: 1px solid color-mix(in oklch, var(--border-strong-base) 88%, transparent);
       background-color: var(--dialog-frosted-bg);
       background-clip: padding-box;

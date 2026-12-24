@@ -9,7 +9,7 @@
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.06);
   position: relative;
   z-index: 10;
-  border-radius: var(--dock-shell-radius, 12px);
+  border-radius: var(--dock-shell-radius, var(--radius-4xl));
   overflow: clip;
 }
 
@@ -24,7 +24,7 @@ html[data-platform="desktop"][data-os="windows"] [data-dock-surface="shell"] {
   border: 1px solid var(--border-weak-base);
   position: relative;
   z-index: 0;
-  border-radius: var(--dock-shell-radius, 12px);
+  border-radius: var(--dock-shell-radius, var(--radius-4xl));
   overflow: clip;
 }
 
@@ -32,7 +32,7 @@ html[data-platform="desktop"][data-os="windows"] [data-dock-surface="shell"] {
    top corners rounded to the same radius — the two arcs then coincide, so no
    square corner of the tray can peek out beside the shell's curve. */
 [data-dock-surface="tray"][data-dock-attach="top"] {
-  margin-top: calc(-1 * var(--dock-shell-radius, 12px));
-  border-top-left-radius: var(--dock-shell-radius, 12px);
-  border-top-right-radius: var(--dock-shell-radius, 12px);
+  margin-top: calc(-1 * var(--dock-shell-radius, var(--radius-4xl)));
+  border-top-left-radius: var(--dock-shell-radius, var(--radius-4xl));
+  border-top-right-radius: var(--dock-shell-radius, var(--radius-4xl));
 }

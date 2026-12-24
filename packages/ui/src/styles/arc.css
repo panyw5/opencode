@@ -564,36 +564,12 @@ html[data-theme="arc"][data-color-scheme="light"] [data-component="trellis-task-
   background-color: rgba(0, 0, 0, 0.165);
 }
 
-/* Dock-prompt: sync radius with cards + override hardcoded translucent dark
-   background that becomes muddy grey on light canvases */
+/* Dock-prompt: override hardcoded translucent dark background that becomes muddy grey on light canvases */
 html[data-theme="arc"] [data-dock-surface="shell"] {
-  --dock-shell-radius: var(--radius-2xl);
   background-color: var(--permission-background, var(--dock-shell-bg));
 }
 
-html[data-theme="arc"] [data-dock-surface="tray"] {
-  --dock-shell-radius: var(--radius-2xl);
-}
-
-/* Composer tray attaches to the 4xl prompt shell, so match its radius */
-html[data-theme="arc"] [data-dock-surface="tray"][data-dock-attach="top"] {
-  --dock-shell-radius: var(--radius-4xl);
-}
-
-/* The followup dock tucks under the 4xl prompt shell as well */
-html[data-theme="arc"] [data-component="session-followup-dock"] {
-  --dock-shell-radius: var(--radius-4xl);
-}
-
-/* Keep the dock-prompt wrapper concentric with its shell/tray */
-html[data-theme="arc"] [data-component="dock-prompt"] {
-  border-radius: var(--radius-2xl);
-  /* Question options derive their radius from this */
-  --question-radius: var(--radius-2xl);
-}
-
 html[data-theme="arc"] [data-dock-surface="shell"][data-slot="prompt-shell"] {
-  border-radius: var(--radius-4xl);
   /* Beat generic prompt-shell fill; keep Arc's deep solid panel. */
   background-color: var(--dock-shell-bg) !important;
   backdrop-filter: none !important;
@@ -666,23 +642,6 @@ html[data-theme="arc"][data-color-scheme="light"] [data-component="dock-prompt"]
   }
 }
 
-/* Buttons / cards / dialogs: bump radii to feel softer under arc — aligned with ChatGPT-style radii */
-html[data-theme="arc"] [data-component="button"] {
-  border-radius: var(--radius-lg);
-}
-
-html[data-theme="arc"] [data-component="card"] {
-  border-radius: var(--radius-2xl);
-}
-
-html[data-theme="arc"] [data-component="dialog"] {
-  border-radius: var(--radius-2xl);
-}
-
-html[data-theme="arc"] [data-component="user-message"] [data-slot="user-message-text"] {
-  border-radius: var(--radius-3xl);
-}
-
 /* ───────────────────────────────────────────────────────────── */
 /* Per-project rail hues — soft color identity                   */
 /* Applied only when the project tile is NOT selected/active,    */
@@ -737,7 +696,6 @@ html[data-theme="arc"] [data-component="context-menu-sub-content"],
 html[data-theme="arc"] [data-component="popover-content"],
 html[data-theme="arc"] [data-component="hover-card-content"],
 html[data-theme="arc"] [data-component="select-content"] {
-  border-radius: var(--radius-2xl);
   background-color: color-mix(in srgb, var(--background-stronger) 82%, transparent);
   backdrop-filter: blur(60px) saturate(180%);
   -webkit-backdrop-filter: blur(60px) saturate(180%);
@@ -746,9 +704,8 @@ html[data-theme="arc"] [data-component="select-content"] {
     0 6px 14px -10px rgba(0, 0, 0, 0.35);
 }
 
-/* Tooltip — match the same softness, smaller radius proportional */
+/* Tooltip — match the same softness */
 html[data-theme="arc"] [data-component="tooltip"] {
-  border-radius: var(--radius-lg);
   backdrop-filter: blur(40px) saturate(180%);
   -webkit-backdrop-filter: blur(40px) saturate(180%);
 }
@@ -772,7 +729,6 @@ html[data-theme="arc"][data-color-scheme="light"] [data-component="project-rail-
 /* Dialog (command palette / settings dialogs) — even bigger,
    visually the most prominent floating surface */
 html[data-theme="arc"] [data-component="dialog"] [data-slot="dialog-content"] {
-  border-radius: var(--radius-2xl);
   background-color: color-mix(in srgb, var(--background-stronger) 82%, transparent);
   backdrop-filter: blur(72px) saturate(180%);
   -webkit-backdrop-filter: blur(72px) saturate(180%);
@@ -1019,11 +975,10 @@ html[data-theme="arc"] [data-component="sidebar-session"][data-active="true"] {
 }
 
 /* ───────────────────────────────────────────────────────────── */
-/* List search input — generous radius + softer focus ring       */
+/* List search input — softer focus ring                         */
 /* ───────────────────────────────────────────────────────────── */
 
 html[data-theme="arc"] [data-component="list"] [data-slot="list-search"] {
-  border-radius: var(--radius-xl);
   background: color-mix(in oklch, var(--surface-base) 78%, transparent);
   transition:
     background-color 160ms ease-out,
@@ -1033,13 +988,4 @@ html[data-theme="arc"] [data-component="list"] [data-slot="list-search"] {
 html[data-theme="arc"] [data-component="list"] [data-slot="list-search"]:focus-within {
   background: var(--surface-raised-base);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border-interactive-active) 50%, transparent);
-}
-
-/* ───────────────────────────────────────────────────────────── */
-/* Inline input / text-field — softer corners + subtle focus     */
-/* ───────────────────────────────────────────────────────────── */
-
-html[data-theme="arc"] [data-component="text-field"] [data-slot="text-field-input"],
-html[data-theme="arc"] [data-component="inline-input"] {
-  border-radius: var(--radius-lg);
 }

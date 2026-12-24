@@ -70,7 +70,6 @@ html[data-theme="aether"] [data-component="markdown"] a[data-file-link]:hover {
 html[data-theme="aether"] [data-component="collapsible"].tool-collapsible {
   background-color: #fdf1eb;
   border: 1px solid #f0cfc1;
-  border-radius: var(--radius-xl);
 }
 
 html[data-theme="aether"] [data-dock-surface="shell"] {
@@ -82,20 +81,11 @@ html[data-theme="aether"] [data-dock-surface="shell"] {
     0 0 0 0.5px rgba(193, 95, 60, 0.06),
     0 2px 8px -2px rgba(193, 95, 60, 0.08),
     0 4px 16px -4px rgba(193, 95, 60, 0.06);
-  --dock-shell-radius: var(--radius-4xl);
 }
 
 html[data-theme="aether"] [data-dock-surface="tray"] {
   background-color: var(--permission-background, #faf9f5);
   border: 1px solid #e8e2d8;
-  --dock-shell-radius: var(--radius-4xl);
-}
-
-/* Keep the dock-prompt wrapper concentric with its shell/tray */
-html[data-theme="aether"] [data-component="dock-prompt"] {
-  border-radius: var(--radius-4xl);
-  /* Question options derive their radius from this */
-  --question-radius: var(--radius-4xl);
 }
 
 html[data-theme="aether"][data-color-scheme="dark"] [data-component="collapsible"].tool-collapsible {

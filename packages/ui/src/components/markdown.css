@@ -206,7 +206,7 @@
   .shiki {
     font-size: var(--font-size-base);
     padding: 8px 12px;
-    border-radius: 6px;
+    border-radius: var(--radius-lg);
     border: 0.5px solid var(--border-weak-base);
   }
 

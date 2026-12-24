@@ -3127,7 +3127,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         <DockTray attach="top">
           <div
             data-slot="prompt-toolbar"
-            class="px-1.75 pb-2 flex items-center gap-2 min-w-0 pt-[calc(8px+var(--dock-shell-radius,12px))]"
+            class="px-1.75 pb-2 flex items-center gap-2 min-w-0 pt-[calc(8px+var(--dock-shell-radius,var(--radius-4xl)))]"
           >
             <div class="flex items-center gap-1.5 min-w-0 flex-1 relative">
               <div

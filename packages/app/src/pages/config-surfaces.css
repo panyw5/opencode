@@ -19,7 +19,7 @@
       [data-slot="select-select-trigger"],
       [data-select-trigger="field"]
     ) {
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     box-shadow: none;
     transition:
       background-color 120ms ease,
@@ -59,7 +59,7 @@
     &[data-size="small"] {
       height: 28px;
       padding-inline: 8px;
-      border-radius: 7px;
+      border-radius: var(--radius-sm);
     }
 
     &:is([data-size="large"], .config-toolbar *) {
@@ -192,7 +192,7 @@
   [data-select-trigger="field"] {
     height: 40px;
     padding: 0 12px;
-    border-radius: var(--radius-xl);
+    border-radius: var(--radius-lg);
     background-color: var(--config-control-bg, var(--background-base));
   }
 }

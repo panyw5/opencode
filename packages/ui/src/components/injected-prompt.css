@@ -7,7 +7,7 @@
   flex-direction: column;
   align-items: stretch;
   border: 1px solid var(--border-weaker-base);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   background: var(--surface-inset-base);
   overflow: hidden;
 }

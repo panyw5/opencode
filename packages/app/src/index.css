@@ -1047,17 +1047,9 @@
     border-color: light-dark(rgba(142, 120, 98, 0.34), rgba(166, 141, 111, 0.34));
   }
 
-  /* The Git commit box follows the prompt composer silhouette of each theme:
-     28px top corners like the prompt shell, bottom corners like the dock tray
-     (12px default, 24px Claude, 28px Arc / Aether / ChatGPT). */
+  /* The Git commit box follows the unified prompt composer silhouette across all themes. */
   [data-component="session-git-panel"] [data-slot="git-commit-box"] {
-    border-radius: 28px 28px var(--git-commit-bottom-radius, 12px) var(--git-commit-bottom-radius, 12px);
-  }
-  html[data-theme="claude"] [data-component="session-git-panel"] {
-    --git-commit-bottom-radius: 24px;
-  }
-  html:is([data-theme="arc"], [data-theme="aether"], [data-theme="chatgpt"]) [data-component="session-git-panel"] {
-    --git-commit-bottom-radius: var(--radius-4xl);
+    border-radius: var(--radius-4xl);
   }
 
   html:is(
@@ -1105,91 +1097,33 @@
   }
 
   html[data-theme="aether"][data-platform="desktop"] [data-component="user-message"] [data-slot="user-message-text"] {
-    border-radius: 16px;
     border-color: light-dark(rgba(201, 138, 109, 0.22), rgba(201, 138, 109, 0.18));
     box-shadow: 0 10px 24px -18px light-dark(rgba(193, 95, 60, 0.3), rgba(0, 0, 0, 0.34));
   }
 
-  html[data-theme="chatgpt"] {
-    --chatgpt-session-radius-lg: 24px;
-    --chatgpt-session-radius-md: 18px;
-    --chatgpt-session-radius-sm: 16px;
+  /* Unified large-radius session surfaces across all themes */
+  [data-component="collapsible"].tool-collapsible,
+  [data-component="card"][data-kind="tool-error-card"],
+  [data-component="card"].error-card,
+  [data-component="bash-output"],
+  [data-component="diagnostics"],
+  [data-component="injected-prompt"],
+  [data-component="markdown"] img,
+  [data-slot="answer-image-thumbnail"] {
+    border-radius: var(--radius-lg);
   }
 
-  html[data-theme="chatgpt"] [data-component="user-message"] [data-slot="user-message-text"] {
-    border-radius: var(--chatgpt-session-radius-lg);
+  [data-component="user-message"] [data-slot="user-message-attachment"],
+  [data-component="user-message"] [data-slot="user-message-attachment-image"] {
+    border-radius: var(--radius-md);
   }
 
-  html[data-theme="chatgpt"] [data-component="user-message"] [data-slot="user-message-attachment"],
-  html[data-theme="chatgpt"] [data-component="user-message"] [data-slot="user-message-attachment-image"] {
-    border-radius: var(--chatgpt-session-radius-sm);
-  }
-
-  html[data-theme="chatgpt"] [data-component="collapsible"].tool-collapsible,
-  html[data-theme="chatgpt"] [data-component="card"][data-kind="tool-error-card"],
-  html[data-theme="chatgpt"] [data-component="card"].error-card,
-  html[data-theme="chatgpt"] [data-component="bash-output"],
-  html[data-theme="chatgpt"] [data-component="diagnostics"],
-  html[data-theme="chatgpt"] [data-component="injected-prompt"] {
-    border-radius: var(--chatgpt-session-radius-md);
-  }
-
-  html[data-theme="chatgpt"] [data-component="tool-input"],
-  html[data-theme="chatgpt"] [data-component="tool-output"][data-scrollable],
-  html[data-theme="chatgpt"] [data-component="edit-content"],
-  html[data-theme="chatgpt"] [data-component="write-content"],
-  html[data-theme="chatgpt"] [data-component="apply-patch-file-diff"] {
+  [data-component="tool-input"],
+  [data-component="tool-output"][data-scrollable],
+  [data-component="edit-content"],
+  [data-component="write-content"],
+  [data-component="apply-patch-file-diff"] {
     border-radius: inherit;
-  }
-
-  html[data-theme="chatgpt"] [data-component="markdown"] .shiki {
-    border-radius: var(--chatgpt-session-radius-md);
-  }
-
-  html[data-theme="chatgpt"] [data-component="markdown"] img,
-  html[data-theme="chatgpt"] [data-slot="answer-image-thumbnail"] {
-    border-radius: var(--chatgpt-session-radius-md);
-  }
-
-  html[data-theme="arc"] {
-    --arc-session-radius-lg: 24px;
-    --arc-session-radius-md: 18px;
-    --arc-session-radius-sm: 16px;
-  }
-
-  html[data-theme="arc"] [data-component="user-message"] [data-slot="user-message-text"] {
-    border-radius: var(--arc-session-radius-lg);
-  }
-
-  html[data-theme="arc"] [data-component="user-message"] [data-slot="user-message-attachment"],
-  html[data-theme="arc"] [data-component="user-message"] [data-slot="user-message-attachment-image"] {
-    border-radius: var(--arc-session-radius-sm);
-  }
-
-  html[data-theme="arc"] [data-component="collapsible"].tool-collapsible,
-  html[data-theme="arc"] [data-component="card"][data-kind="tool-error-card"],
-  html[data-theme="arc"] [data-component="card"].error-card,
-  html[data-theme="arc"] [data-component="bash-output"],
-  html[data-theme="arc"] [data-component="diagnostics"],
-  html[data-theme="arc"] [data-component="injected-prompt"] {
-    border-radius: var(--arc-session-radius-md);
-  }
-
-  html[data-theme="arc"] [data-component="tool-input"],
-  html[data-theme="arc"] [data-component="tool-output"][data-scrollable],
-  html[data-theme="arc"] [data-component="edit-content"],
-  html[data-theme="arc"] [data-component="write-content"],
-  html[data-theme="arc"] [data-component="apply-patch-file-diff"] {
-    border-radius: inherit;
-  }
-
-  html[data-theme="arc"] [data-component="markdown"] .shiki {
-    border-radius: var(--arc-session-radius-md);
-  }
-
-  html[data-theme="arc"] [data-component="markdown"] img,
-  html[data-theme="arc"] [data-slot="answer-image-thumbnail"] {
-    border-radius: var(--arc-session-radius-md);
   }
 
   [data-component="quick-assistant-panel"][data-state] {

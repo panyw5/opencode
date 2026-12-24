@@ -14,7 +14,7 @@
   min-width: 200px;
   max-width: 320px;
   max-height: calc(100vh - 1rem);
-  border-radius: 8px;
+  border-radius: var(--radius-xl);
   background-color: var(--hover-card-frosted-bg);
   pointer-events: auto;
   border: 1px solid color-mix(in oklch, var(--border-strong-base) 88%, transparent);
