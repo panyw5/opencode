@@ -630,6 +630,30 @@ export function groupSessionsWithForks(sessions: readonly Session[], now: number
   return groups
 }
 
+/**
+ * Collect a top-level session together with all active forked sessions grouped under it
+ * (direct forks and forks-of-forks, excluding transfer-copies and archived sessions).
+ */
+export function collectForkGroupSessions(root: Session, sessions: readonly Session[]): Session[] {
+  const byId = new Map<string, Session>()
+  byId.set(root.id, root)
+  for (const session of sessions) {
+    if (session.parentID || session.time.archived) continue
+    byId.set(session.id, session)
+  }
+
+  const seen = new Set<string>([root.id])
+  const result: Session[] = [root]
+  for (const session of byId.values()) {
+    if (seen.has(session.id)) continue
+    const ancestor = findVisibleForkRoot(session, byId)
+    if (ancestor?.id !== root.id) continue
+    seen.add(session.id)
+    result.push(session)
+  }
+  return result
+}
+
 /** Returns a Map from root session ID to its time-group key, using each group's latest activity. */
 export function sessionForkGroupBoundaries(
   groups: readonly SessionForkGroup[],

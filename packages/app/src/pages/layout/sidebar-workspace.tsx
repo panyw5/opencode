@@ -54,7 +54,7 @@ export type WorkspaceSidebarContext = {
   nav: Accessor<HTMLElement | undefined>
   selectSession: (session: Session) => void
   prefetchSession: (session: Session, priority?: "high" | "low") => void
-  archiveSession: (session: Session) => Promise<void>
+  archiveSession: (session: Session, extraSessions?: readonly Session[]) => Promise<void>
   transferSession: (session: Session) => void
   workspaceName: (directory: string, projectId?: string, branch?: string) => string | undefined
   renameWorkspace: (directory: string, next: string, projectId?: string, branch?: string) => void
@@ -275,6 +275,7 @@ const WorkspaceSessionList = (props: {
   loading: Accessor<boolean>
   issue: Accessor<string | undefined>
   groups: Accessor<SessionForkGroup[]>
+  allGroups?: Accessor<SessionForkGroup[]>
   forceExpandForks?: Accessor<boolean>
   hasMore: Accessor<boolean>
   loadMore: () => Promise<void>
@@ -288,6 +289,13 @@ const WorkspaceSessionList = (props: {
   const [expandedForkRoots, setExpandedForkRoots] = createSignal<Record<string, boolean>>({})
   const boundaries = createMemo(() => sessionForkGroupBoundaries(props.groups(), props.sortNow()))
   const flatSessions = createMemo(() => props.groups().flatMap((group) => [group.session, ...group.forks]))
+  const allForksByRoot = createMemo(() => {
+    const map = new Map<string, Session[]>()
+    for (const group of props.allGroups?.() ?? props.groups()) {
+      map.set(group.session.id, group.forks)
+    }
+    return map
+  })
   const isForkGroupExpanded = (rootID: string) => !!props.forceExpandForks?.() || !!expandedForkRoots()[rootID]
   const toggleForkGroup = (rootID: string) => {
     setExpandedForkRoots((prev) => {
@@ -395,6 +403,7 @@ const WorkspaceSessionList = (props: {
                 openEditor={props.ctx.openEditor}
                 InlineEditor={props.ctx.InlineEditor}
                 forkCount={group.forks.length}
+                forkSessions={allForksByRoot().get(group.session.id) ?? group.forks}
                 forksExpanded={expanded()}
                 onToggleForks={() => toggleForkGroup(group.session.id)}
               />
@@ -624,6 +633,7 @@ export const SortableWorkspace = (props: {
             loading={loading}
             issue={() => workspaceStore.session_error}
             groups={groups}
+            allGroups={allGroups}
             hasMore={hasMore}
             loadMore={loadMore}
             language={language}
@@ -769,6 +779,7 @@ export const ImChannelSidebar = (props: {
           loading={loading}
           issue={issue}
           groups={displayGroups}
+          allGroups={allGroups}
           forceExpandForks={() => !!searchQuery().trim()}
           hasMore={hasMore}
           loadMore={async () => {
@@ -932,6 +943,7 @@ export const LocalWorkspace = (props: {
         loading={loading}
         issue={issue}
         groups={groups}
+        allGroups={allGroups}
         forceExpandForks={() => !!searchQuery().trim()}
         hasMore={hasMore}
         loadMore={loadMore}

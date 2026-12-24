@@ -21,6 +21,7 @@ import {
   expandHomePath,
   filterImChannelSessions,
   findImChannelByDirectory,
+  collectForkGroupSessions,
   groupSessionsWithForks,
   imChannelMetaKey,
   hasProjectPermissions,
@@ -1066,5 +1067,45 @@ describe("groupSessionsWithForks", () => {
     const boundaries = sessionForkGroupBoundaries(groups, now)
     expect(boundaries.get("root")).toBe("today")
     expect(boundaries.get("old")).toBe("yesterday")
+  })
+})
+
+describe("collectForkGroupSessions", () => {
+  const forkMeta = (sourceSessionID: string, rootSessionID = sourceSessionID, origin: "fork" | "transfer-copy" = "fork") => ({
+    id: `fork_${sourceSessionID}`,
+    status: "ready" as const,
+    phase: "ready",
+    sourceSessionID,
+    rootSessionID,
+    origin,
+  })
+  const item = (input: Partial<Session> & { id: string }) => session({ directory: "/repo", ...input })
+
+  test("collects root with direct forks and forks-of-forks, skipping unrelated, archived, and transfer-copy sessions", () => {
+    const root = item({ id: "root", time: { created: 100, updated: 100 } })
+    const fork1 = item({ id: "fork1", time: { created: 200, updated: 200 }, fork: forkMeta("root", "root") })
+    const fork2 = item({ id: "fork2", time: { created: 300, updated: 300 }, fork: forkMeta("fork1", "root") })
+    const archivedFork = item({
+      id: "fork_archived",
+      time: { created: 350, updated: 350, archived: 360 },
+      fork: forkMeta("root", "root"),
+    })
+    const transferCopy = item({
+      id: "copy",
+      time: { created: 400, updated: 400 },
+      fork: forkMeta("root", "root", "transfer-copy"),
+    })
+    const other = item({ id: "other", time: { created: 500, updated: 500 } })
+
+    const collected = collectForkGroupSessions(root, [other, fork2, archivedFork, transferCopy, fork1, root])
+    expect(collected.map((s) => s.id)).toEqual(["root", "fork2", "fork1"])
+  })
+
+  test("returns only root when no subordinate forks exist", () => {
+    const root = item({ id: "root", time: { created: 100, updated: 100 } })
+    const other = item({ id: "other", time: { created: 200, updated: 200 } })
+
+    const collected = collectForkGroupSessions(root, [root, other])
+    expect(collected.map((s) => s.id)).toEqual(["root"])
   })
 })

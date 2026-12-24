@@ -1,5 +1,6 @@
 import type { Session, SessionListItem } from "@opencode-ai/sdk/v2/client"
 import { Avatar } from "@opencode-ai/ui/avatar"
+import { Button } from "@opencode-ai/ui/button"
 import { ContextMenu } from "@opencode-ai/ui/context-menu"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { SessionShareDialog } from "@/components/session/session-share-dialog"
@@ -27,6 +28,7 @@ import {
   Switch,
 } from "solid-js"
 import { createStore } from "solid-js/store"
+import { Portal } from "solid-js/web"
 import { useCommand } from "@/context/command"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
@@ -75,6 +77,141 @@ const [titleShimmerById, setTitleShimmerById] = createSignal<Record<string, bool
 const [userMessageCountByKey, setUserMessageCountByKey] = createSignal<Record<string, number>>({})
 const userMessageCountInflight = new Set<string>()
 let activeSidebarSessionHoverClose: (() => void) | undefined
+let activeSidebarArchiveConfirmClose: (() => void) | undefined
+
+const SessionArchiveCapsule = (props: {
+  sessionID: string
+  forkCount: number
+  closing: boolean
+  pending: boolean
+  anchor: () => HTMLElement | undefined
+  onConfirm: () => void
+  onCancel: () => void
+}): JSX.Element => {
+  const language = useLanguage()
+  const [pos, setPos] = createStore({
+    left: 8,
+    top: 8,
+    positioned: false,
+  })
+  let capsuleEl: HTMLDivElement | undefined
+  let lastPosition = ""
+
+  const promptText = createMemo(() =>
+    language.t(
+      props.forkCount === 1
+        ? "sidebar.session.archiveGroup.prompt.one"
+        : "sidebar.session.archiveGroup.prompt.other",
+      { count: props.forkCount },
+    ),
+  )
+
+  const position = () => {
+    const anchor = props.anchor()
+    if (!anchor || !capsuleEl) return
+    const rect = anchor.getBoundingClientRect()
+    const width = capsuleEl.offsetWidth
+    const height = capsuleEl.offsetHeight
+    const preferredLeft = rect.right - width
+    const left = Math.min(Math.max(8, preferredLeft), Math.max(8, window.innerWidth - width - 8))
+    const belowTop = rect.bottom + 6
+    const top =
+      belowTop + height <= window.innerHeight - 8 ? belowTop : Math.max(8, rect.top - height - 6)
+    const next = `${Math.round(left)}:${Math.round(top)}`
+    if (next === lastPosition) return
+    lastPosition = next
+    setPos({ left, top, positioned: true })
+    console.debug(
+      `[sidebar-archive-capsule] position session=${props.sessionID} left=${Math.round(left)} top=${Math.round(top)} width=${width}`,
+    )
+  }
+
+  createEffect(() => {
+    const frame = window.requestAnimationFrame(position)
+    const anchor = props.anchor()
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(position)
+    if (anchor) observer?.observe(anchor)
+    if (capsuleEl) observer?.observe(capsuleEl)
+
+    const onPointerDown = (event: PointerEvent) => {
+      if (props.pending) return
+      const target = event.target as Node | null
+      if (!target) return
+      if (capsuleEl?.contains(target)) return
+      if (props.anchor()?.contains(target)) return
+      console.debug(`[sidebar-archive-capsule] dismiss outside session=${props.sessionID}`)
+      props.onCancel()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || props.pending) return
+      event.preventDefault()
+      event.stopPropagation()
+      console.debug(`[sidebar-archive-capsule] dismiss escape session=${props.sessionID}`)
+      props.onCancel()
+    }
+
+    window.addEventListener("resize", position)
+    window.addEventListener("scroll", position, true)
+    document.addEventListener("pointerdown", onPointerDown, true)
+    document.addEventListener("keydown", onKeyDown, true)
+    onCleanup(() => {
+      window.cancelAnimationFrame(frame)
+      observer?.disconnect()
+      window.removeEventListener("resize", position)
+      window.removeEventListener("scroll", position, true)
+      document.removeEventListener("pointerdown", onPointerDown, true)
+      document.removeEventListener("keydown", onKeyDown, true)
+    })
+  })
+
+  return (
+    <Portal>
+      <div
+        ref={capsuleEl}
+        data-component="sidebar-archive-capsule"
+        data-session-id={props.sessionID}
+        data-fork-count={String(props.forkCount)}
+        data-state={props.closing ? "closing" : "open"}
+        data-positioned={pos.positioned ? "true" : "false"}
+        role="alertdialog"
+        aria-label={promptText()}
+        class="fixed z-[60] flex items-center gap-1.5 rounded-full border px-2 py-1 text-text-strong"
+        style={{
+          left: `${pos.left}px`,
+          top: `${pos.top}px`,
+          visibility: pos.positioned ? "visible" : "hidden",
+        }}
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <span class="flex shrink-0 text-text-warning-base" aria-hidden="true">
+          <Icon name="archive" size="small" />
+        </span>
+        <span class="whitespace-nowrap px-0.5 text-12-medium">{promptText()}</span>
+        <Button
+          data-action="sidebar-archive-confirm"
+          size="small"
+          variant="primary"
+          class="rounded-full"
+          disabled={props.pending}
+          onClick={props.onConfirm}
+        >
+          {language.t("sidebar.session.archiveGroup.confirm")}
+        </Button>
+        <Button
+          data-action="sidebar-archive-cancel"
+          size="small"
+          variant="ghost"
+          class="rounded-full"
+          disabled={props.pending}
+          onClick={props.onCancel}
+        >
+          {language.t("common.cancel")}
+        </Button>
+      </div>
+    </Portal>
+  )
+}
 
 const userMessageCountKey = (directory: string, sessionID: string) => `${directory}\n${sessionID}`
 
@@ -285,6 +422,7 @@ export type SessionItemProps = {
   dense?: boolean
   isFork?: boolean
   forkCount?: number
+  forkSessions?: Session[]
   forksExpanded?: boolean
   onToggleForks?: () => void
   reduced?: boolean
@@ -292,7 +430,7 @@ export type SessionItemProps = {
   pendingSelection: Accessor<{ directory: string; id: string } | undefined>
   selectSession: (session: Session) => void
   prefetchSession: (session: Session, priority?: "high" | "low") => void
-  archiveSession: (session: Session) => Promise<void>
+  archiveSession: (session: Session, extraSessions?: readonly Session[]) => Promise<void>
   transferSession: (session: Session) => void
   editorOpen: (id: string) => boolean
   openEditor: (id: string, value: string) => void
@@ -408,14 +546,6 @@ const SessionRow = (props: {
             style={props.active ? { color: "var(--sidebar-session-accent)" } : undefined}
           />
         </Show>
-        <Show when={scheduled()}>
-          <Icon
-            name="clock"
-            size="small"
-            class="shrink-0 text-icon-weak"
-            style={props.active ? { color: "var(--sidebar-session-accent)" } : undefined}
-          />
-        </Show>
         <span
           data-slot="session-channel"
           title={channelLabel()}
@@ -424,6 +554,14 @@ const SessionRow = (props: {
         >
           <ChannelIcon id={channelID()} class="size-4" />
         </span>
+        <Show when={scheduled()}>
+          <Icon
+            name="clock"
+            size="small"
+            class="shrink-0 text-icon-weak"
+            style={props.active ? { color: "var(--sidebar-session-accent)" } : undefined}
+          />
+        </Show>
         <Show
           when={props.editingTitle()}
           fallback={
@@ -625,7 +763,7 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
     setHoverCard("open", false)
   }
   const openHoverNow = () => {
-    if (!hoverCardEnabled() || contextMenuOpen || editingTitle()) return
+    if (!hoverCardEnabled() || contextMenuOpen || editingTitle() || archiveConfirm.open) return
     cancelHoverOpen()
     cancelHoverClose()
     if (activeSidebarSessionHoverClose && activeSidebarSessionHoverClose !== closeHoverNow) {
@@ -637,7 +775,7 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
     setHoverCard("open", true)
   }
   const scheduleHoverOpen = () => {
-    if (!hoverCardEnabled() || contextMenuOpen || editingTitle()) return
+    if (!hoverCardEnabled() || contextMenuOpen || editingTitle() || archiveConfirm.open) return
     if (hoverCard.open) {
       cancelHoverClose()
       return
@@ -891,9 +1029,97 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
     }, 80)
   }
 
+  const archiveTargets = createMemo(() => (props.isFork ? [] : (props.forkSessions ?? [])))
+  const needsArchiveConfirm = createMemo(() => archiveTargets().length > 0)
+  const [archiveConfirm, setArchiveConfirm] = createStore({
+    open: false,
+    closing: false,
+    pending: false,
+  })
+  let archiveButtonEl: HTMLSpanElement | undefined
+  let rowEl: HTMLElement | undefined
+  let archiveCloseTimer: ReturnType<typeof setTimeout> | undefined
+
+  const closeArchiveConfirmImmediate = () => {
+    if (archiveCloseTimer) {
+      clearTimeout(archiveCloseTimer)
+      archiveCloseTimer = undefined
+    }
+    if (activeSidebarArchiveConfirmClose === closeArchiveConfirmImmediate) {
+      activeSidebarArchiveConfirmClose = undefined
+    }
+    if (!archiveConfirm.open && !archiveConfirm.closing) return
+    console.debug(`[sidebar-archive-capsule] close immediate session=${props.session.id}`)
+    setArchiveConfirm({ open: false, closing: false })
+  }
+
+  const closeArchiveConfirm = () => {
+    if (!archiveConfirm.open || archiveConfirm.closing) return
+    if (activeSidebarArchiveConfirmClose === closeArchiveConfirmImmediate) {
+      activeSidebarArchiveConfirmClose = undefined
+    }
+    console.debug(`[sidebar-archive-capsule] close start session=${props.session.id}`)
+    setArchiveConfirm("closing", true)
+    if (archiveCloseTimer) clearTimeout(archiveCloseTimer)
+    archiveCloseTimer = setTimeout(() => {
+      archiveCloseTimer = undefined
+      setArchiveConfirm({ open: false, closing: false })
+    }, 160)
+  }
+
+  const openArchiveConfirm = () => {
+    closeHoverNow()
+    if (activeSidebarArchiveConfirmClose && activeSidebarArchiveConfirmClose !== closeArchiveConfirmImmediate) {
+      activeSidebarArchiveConfirmClose()
+    }
+    activeSidebarArchiveConfirmClose = closeArchiveConfirmImmediate
+    if (archiveCloseTimer) {
+      clearTimeout(archiveCloseTimer)
+      archiveCloseTimer = undefined
+    }
+    console.debug(
+      `[sidebar-archive-capsule] open session=${props.session.id} forks=${archiveTargets().length}`,
+    )
+    setArchiveConfirm({ open: true, closing: false })
+  }
+
+  const requestArchive = () => {
+    if (!needsArchiveConfirm()) {
+      void props.archiveSession(props.session)
+      return
+    }
+    if (archiveConfirm.open && !archiveConfirm.closing) {
+      closeArchiveConfirm()
+      return
+    }
+    openArchiveConfirm()
+  }
+
+  const confirmArchive = () => {
+    if (archiveConfirm.pending) return
+    const forks = archiveTargets()
+    console.info(
+      `[sidebar-archive-capsule] confirm session=${props.session.id} forks=${forks.length}`,
+    )
+    setArchiveConfirm("pending", true)
+    void props.archiveSession(props.session, forks).finally(() => {
+      setArchiveConfirm("pending", false)
+      closeArchiveConfirmImmediate()
+    })
+  }
+
+  const archiveAnchor = () => {
+    if (archiveButtonEl) {
+      const rect = archiveButtonEl.getBoundingClientRect()
+      if (rect.width > 0 && rect.height > 0) return archiveButtonEl
+    }
+    return rowEl
+  }
+
   onCleanup(() => {
     cancelHoverPrefetch()
     closeHoverNow()
+    closeArchiveConfirmImmediate()
     if (copiedTimer) clearTimeout(copiedTimer)
   })
   const item = (
@@ -953,6 +1179,9 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
         trigger={
           <ContextMenu.Trigger
             as="div"
+            ref={(el: HTMLElement) => {
+              rowEl = el
+            }}
             data-session-id={props.session.id}
             data-component="sidebar-session"
             data-active={isSelected() ? "true" : "false"}
@@ -1037,8 +1266,8 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
               data-slot="session-meta"
               class="absolute inset-0 flex items-center justify-end gap-2 transition-opacity duration-150"
               classList={{
-                "opacity-0": !!props.mobile,
-                "opacity-100 group-hover/session:opacity-0": !props.mobile,
+                "opacity-0": !!props.mobile || archiveConfirm.open,
+                "opacity-100 group-hover/session:opacity-0": !props.mobile && !archiveConfirm.open,
               }}
             >
               <Show when={messageCount() !== undefined}>
@@ -1059,9 +1288,9 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
               data-slot="session-actions"
               class="absolute inset-0 flex items-center justify-end gap-1 bg-transparent transition-opacity duration-150"
               classList={{
-                "opacity-100 pointer-events-auto": !!props.mobile,
+                "opacity-100 pointer-events-auto": !!props.mobile || archiveConfirm.open,
                 "opacity-0 pointer-events-none group-hover/session:opacity-100 group-hover/session:pointer-events-auto":
-                  !props.mobile,
+                  !props.mobile && !archiveConfirm.open,
               }}
             >
               <Tooltip value={favoriteLabel()} placement="top">
@@ -1109,17 +1338,23 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
                 />
               </Tooltip>
               <Tooltip value={language.t("common.archive")} placement="top">
-                <IconButton
-                  icon="archive"
-                  variant="ghost"
-                  class="size-6 shrink-0 rounded-md"
-                  aria-label={language.t("common.archive")}
-                  onClick={(event) => {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    void props.archiveSession(props.session)
-                  }}
-                />
+                <span ref={archiveButtonEl} class="inline-flex">
+                  <IconButton
+                    data-action="session-archive"
+                    data-session-id={props.session.id}
+                    icon="archive"
+                    variant="ghost"
+                    class="size-6 shrink-0 rounded-md"
+                    classList={{ "bg-surface-base-hover text-icon-strong-base": archiveConfirm.open }}
+                    aria-label={language.t("common.archive")}
+                    aria-expanded={needsArchiveConfirm() ? (archiveConfirm.open ? "true" : "false") : undefined}
+                    onClick={(event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      requestArchive()
+                    }}
+                  />
+                </span>
               </Tooltip>
             </div>
           </div>
@@ -1244,6 +1479,10 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
             data-action="session-archive"
             data-session={base64Encode(props.session.id)}
             onSelect={() => {
+              if (needsArchiveConfirm()) {
+                setTimeout(() => openArchiveConfirm(), 180)
+                return
+              }
               void props.archiveSession(props.session)
             }}
           >
@@ -1256,6 +1495,17 @@ export const SessionItem = (props: SessionItemProps): JSX.Element => {
           </ContextMenu.Item>
         </ContextMenu.Content>
       </ContextMenu.Portal>
+      <Show when={archiveConfirm.open}>
+        <SessionArchiveCapsule
+          sessionID={props.session.id}
+          forkCount={archiveTargets().length}
+          closing={archiveConfirm.closing}
+          pending={archiveConfirm.pending}
+          anchor={archiveAnchor}
+          onConfirm={confirmArchive}
+          onCancel={closeArchiveConfirm}
+        />
+      </Show>
     </ContextMenu>
   )
 }

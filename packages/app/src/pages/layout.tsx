@@ -113,6 +113,7 @@ import {
   effectiveWorkspaceOrder,
   errorMessage,
   findImChannelByDirectory,
+  collectForkGroupSessions,
   groupSessionsWithForks,
   imChannelMetaKey,
   imChannelProject,
@@ -1436,23 +1437,87 @@ export default function Layout(props: ParentProps) {
     }
   }
 
-  async function archiveSession(session: Session) {
-    const [store, setStore] = globalSync.child(session.directory)
-    await globalSDK.client.session.update({
-      directory: session.directory,
-      sessionID: session.id,
-      time: { archived: Date.now() },
-    })
-    setStore(
-      produce((draft) => {
-        const match = Binary.search(draft.session, session.id, (s) => s.id)
-        if (match.found) draft.session.splice(match.index, 1)
+  async function archiveSession(session: Session, extraSessions: readonly Session[] = []) {
+    const [rootStore] = globalSync.child(session.directory, { bootstrap: false })
+    const candidates = new Map<string, Session>()
+    candidates.set(session.id, session)
+    for (const extra of extraSessions) {
+      if (!candidates.has(extra.id)) candidates.set(extra.id, extra)
+    }
+    if (extraSessions.length > 0) {
+      for (const item of collectForkGroupSessions(session, rootStore.session)) {
+        if (!candidates.has(item.id)) candidates.set(item.id, item)
+      }
+    }
+    const targets = Array.from(candidates.values())
+    const archivedAt = Date.now()
+    console.info(
+      `[session-archive] start root=${session.id} dir=${session.directory} count=${targets.length} ids=${targets.map((t) => t.id).join(",")}`,
+    )
+
+    const results = await Promise.allSettled(
+      targets.map(async (target) => {
+        await globalSDK.client.session.update(
+          {
+            directory: target.directory,
+            sessionID: target.id,
+            time: { archived: archivedAt },
+          },
+          { throwOnError: true },
+        )
+        return target
       }),
     )
-    await sessionTabs.remove(
-      { directory: session.directory, id: session.id, title: session.title, parentID: session.parentID },
-      "archived",
-    )
+
+    const archived: Session[] = []
+    const failed: { target: Session; reason: unknown }[] = []
+    for (let i = 0; i < results.length; i++) {
+      const result = results[i]
+      const target = targets[i]
+      if (result.status === "fulfilled") {
+        archived.push(result.value)
+      } else {
+        failed.push({ target, reason: result.reason })
+        console.error(
+          `[session-archive] failed id=${target.id} dir=${target.directory} error=${result.reason instanceof Error ? result.reason.message : String(result.reason)}`,
+          result.reason,
+        )
+      }
+    }
+
+    const byDir = new Map<string, Set<string>>()
+    for (const item of archived) {
+      const set = byDir.get(item.directory)
+      if (set) set.add(item.id)
+      else byDir.set(item.directory, new Set([item.id]))
+    }
+
+    for (const [directory, ids] of byDir) {
+      const [, setStore] = globalSync.child(directory)
+      setStore(
+        produce((draft) => {
+          for (const id of ids) {
+            const match = Binary.search(draft.session, id, (s) => s.id)
+            if (match.found) draft.session.splice(match.index, 1)
+          }
+        }),
+      )
+    }
+
+    for (const item of archived) {
+      await sessionTabs.remove(
+        { directory: item.directory, id: item.id, title: item.title, parentID: item.parentID },
+        "archived",
+      )
+    }
+
+    console.info(`[session-archive] done root=${session.id} archived=${archived.length} failed=${failed.length}`)
+
+    if (failed.length > 0) {
+      const first = failed[0].reason
+      const description = first instanceof Error ? first.message : String(first)
+      showToast({ variant: "error", title: language.t("common.requestFailed"), description })
+    }
   }
 
   function transferSession(session: Session) {

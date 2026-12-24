@@ -1822,6 +1822,9 @@ export const dict = {
   "sidebar.session.messageCount.other": "{{count}} 条消息",
   "sidebar.session.forks.expand": "展开 {{count}} 个分叉会话",
   "sidebar.session.forks.collapse": "折叠 {{count}} 个分叉会话",
+  "sidebar.session.archiveGroup.prompt.one": "同时归档此会话及 {{count}} 个分叉会话？",
+  "sidebar.session.archiveGroup.prompt.other": "同时归档此会话及 {{count}} 个分叉会话？",
+  "sidebar.session.archiveGroup.confirm": "确认归档",
 
   "app.name.desktop": "OpenCode Desktop",
 

@@ -1971,6 +1971,9 @@ export const dict = {
   "sidebar.session.messageCount.other": "{{count}} messages",
   "sidebar.session.forks.expand": "Expand {{count}} forked sessions",
   "sidebar.session.forks.collapse": "Collapse {{count}} forked sessions",
+  "sidebar.session.archiveGroup.prompt.one": "Archive this session and {{count}} fork?",
+  "sidebar.session.archiveGroup.prompt.other": "Archive this session and {{count}} forks?",
+  "sidebar.session.archiveGroup.confirm": "Archive all",
 
   "debugBar.ariaLabel": "Development performance diagnostics",
   "debugBar.na": "n/a",
