@@ -47,6 +47,7 @@ export const CHANNEL_IDS = [
   "antigravity",
   "devin",
   "kiro",
+  "vibe",
 ] as const
 export type ChannelID = (typeof CHANNEL_IDS)[number]
 export const CHANNEL_LABELS: Record<string, string> = {
@@ -61,6 +62,7 @@ export const CHANNEL_LABELS: Record<string, string> = {
   antigravity: "Antigravity",
   devin: "Devin",
   kiro: "Kiro",
+  vibe: "Mistral Vibe",
 }
 
 const CHANNEL_ICONS: Record<string, string> = {
@@ -68,6 +70,7 @@ const CHANNEL_ICONS: Record<string, string> = {
   claude: "anthropic",
   grok: "xai",
   dsh: "deepseek",
+  vibe: "mistral",
 }
 
 /** Vendor brand colors; monochrome marks without one keep the surrounding text color. */
@@ -78,6 +81,7 @@ const CHANNEL_COLORS: Record<string, string> = {
   cline: "#A78BFA",
   droid: "#EF6F2E",
   qoder: "#2ADB5C",
+  vibe: "#FA500F",
   antigravity: "#3186FF",
 }
 

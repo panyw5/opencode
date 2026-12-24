@@ -15,6 +15,7 @@ export type AdvisorKind =
   | "antigravity"
   | "devin"
   | "kiro"
+  | "vibe"
 
 export type AdvisorInterventionSnapshot = {
   available: true

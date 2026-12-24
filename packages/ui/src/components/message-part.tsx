@@ -629,6 +629,12 @@ export function getToolInfo(tool: string, input: any = {}, metadata: any = {}): 
         title: i18n.t("ui.tool.kiro"),
         subtitle: text(metadata.preview) ?? text(input.prompt) ?? text(metadata.session_id),
       }
+    case "vibe_consult":
+      return {
+        icon: "brain",
+        title: i18n.t("ui.tool.vibe"),
+        subtitle: text(metadata.preview) ?? text(input.prompt) ?? text(metadata.session_id),
+      }
     case "bash":
     case "hook":
     case "exec":
@@ -4013,7 +4019,10 @@ for (const advisor of externalConsultAdvisors) {
     render(props) {
       const data = useData()
       const i18n = useI18n()
-      const actionLabels = advisor === "kiro" || advisor === "devin" || advisor === "antigravity" ? "codex" : advisor
+      const actionLabels =
+        advisor === "kiro" || advisor === "devin" || advisor === "antigravity" || advisor === "vibe"
+          ? "codex"
+          : advisor
       const [requesting, setRequesting] = createSignal(false)
       const [expanded, setExpanded] = createSignal(false)
       const running = () => props.status === "pending" || props.status === "running"

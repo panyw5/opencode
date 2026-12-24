@@ -9,6 +9,7 @@ const commands: Partial<Record<string, readonly (readonly [string, ...string[]])
   antigravity: [["agy", "acp"], ["antigravity", "acp"]],
   devin: [["devin", "acp"]],
   kiro: [["kiro-cli", "acp", "--agent-engine", "v3"], ["kiro-cli", "acp"]],
+  vibe: [["vibe-acp"]],
 }
 
 export function acpCommands(advisor: string) {

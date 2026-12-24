@@ -14,6 +14,7 @@ export const CONSULT_MENTION_IDS = [
   "antigravity",
   "devin",
   "kiro",
+  "vibe",
   "gpt-pro",
 ] as const satisfies readonly (CliAgentID | "gpt-pro")[]
 
@@ -58,6 +59,7 @@ export async function loadReadyConsultMentions(
     "antigravity",
     "devin",
     "kiro",
+    "vibe",
   ] as const) {
     const backend = configuration?.agent_backends?.[id]
     if (backend?.type !== "acp" || !backend.command[0]?.trim()) continue
@@ -82,6 +84,7 @@ export async function loadReadyConsultMentions(
       antigravity: "Antigravity",
       devin: "Devin",
       kiro: "Kiro",
+      vibe: "Mistral Vibe",
     }
     ready.push({ id, name: id, display: `${labels[id]} (ACP)` })
   }

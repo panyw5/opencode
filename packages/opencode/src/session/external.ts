@@ -43,6 +43,7 @@ const advisors: Record<string, Advisor> = {
   antigravity_consult: "antigravity",
   devin_consult: "devin",
   kiro_consult: "kiro",
+  vibe_consult: "vibe",
 }
 
 export function externalSessionID(parentID: string, partID: string) {

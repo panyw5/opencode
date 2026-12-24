@@ -47,6 +47,7 @@ import { QoderConsultTool } from "./qoder_consult"
 import { AntigravityConsultTool } from "./antigravity_consult"
 import { DevinConsultTool } from "./devin_consult"
 import { KiroConsultTool } from "./kiro_consult"
+import { VibeConsultTool } from "./vibe_consult"
 import { GptProConsultTool } from "./gpt_pro_consult"
 import { RepoCloneTool } from "./repo_clone"
 import { RepoOverviewTool } from "./repo_overview"
@@ -195,6 +196,7 @@ const BUILTINS = {
   antigravity_consult: AntigravityConsultTool,
   devin_consult: DevinConsultTool,
   kiro_consult: KiroConsultTool,
+  vibe_consult: VibeConsultTool,
   gpt_pro_consult: GptProConsultTool,
   skill: SkillTool,
   apply_patch: ApplyPatchTool,
@@ -460,6 +462,7 @@ export const layer: Layer.Layer<
           "antigravity_consult",
           "devin_consult",
           "kiro_consult",
+          "vibe_consult",
         ] as const) {
           const advisor = id.replace("_consult", "") as Advisor
           defs[id] = external.wrap(routeAgentBackend(advisor, defs[id], config)) as (typeof defs)[typeof id]

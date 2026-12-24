@@ -2,7 +2,7 @@
 
 The external advisor tools (`codex_consult`, `claude_consult`, `grok_consult`,
 `dsh_consult`, `pi_consult`, `cline_consult`, `droid_consult`, `qoder_consult`,
-`antigravity_consult`, `devin_consult`, `kiro_consult`) share one boundary:
+`antigravity_consult`, `devin_consult`, `kiro_consult`, `vibe_consult`) share one boundary:
 
 ```text
 Session / UI
@@ -69,6 +69,7 @@ then choose **Save and enable backend**. The connection test does not send a mod
 | Qoder CLI     | `["qodercli", "--acp"]`                       | `qodercli login` with the same configuration directory as the ACP process                              |
 | Antigravity   | `["agy", "acp"]`                              | Sign in to Antigravity on the backend machine (see `https://antigravity.google/docs/cli/reference.md`) |
 | Devin         | `["devin", "acp"]`                            | `devin auth login` or `WINDSURF_API_KEY` in the backend environment                                    |
+| Mistral Vibe  | `["vibe-acp"]`                                | `vibe --setup` or `MISTRAL_API_KEY` in the backend environment                                         |
 
 The executable must be on the backend's `PATH`, or you can provide an absolute path.
 An unauthenticated Droid may return an authentication error before advertising any login methods;

@@ -65,4 +65,10 @@
     --provider-chip-fg: light-dark(#24485f, #daefff);
     --provider-chip-border: light-dark(#9abed9, #618aa7);
   }
+
+  [data-component="provider-chip"][data-tone="vibe"] {
+    --provider-chip-bg: light-dark(#fff2e0, #5b3114);
+    --provider-chip-fg: light-dark(#8a3405, #ffe2c2);
+    --provider-chip-border: light-dark(#f0a65b, #c27229);
+  }
 }

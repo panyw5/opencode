@@ -39,6 +39,7 @@ export const KNOWN_AGENT_PERMISSION_KEYS = new Set([
   "antigravity_consult",
   "devin_consult",
   "kiro_consult",
+  "vibe_consult",
   "gpt_pro_consult",
   "repo_clone",
   "repo_overview",

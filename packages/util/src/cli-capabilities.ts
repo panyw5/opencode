@@ -20,6 +20,7 @@ export const cliCapabilities = {
   devin: { ...unavailable, reason: "identity-unverified" },
   kiro: { ...text, tools: "disabled", modes: ["restricted", "vendor-default", "full-access"] },
   antigravity: { ...unavailable, reason: "permissions-unverified" },
+  vibe: { ...text, tools: "disabled", modes: ["restricted", "workspace-write", "vendor-default", "full-access"] },
 } as const
 
 type Advisor = keyof typeof cliCapabilities

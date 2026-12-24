@@ -38,6 +38,7 @@ export const AgentBackends = Schema.Struct({
   antigravity: Schema.optional(BackendConfig),
   devin: Schema.optional(BackendConfig),
   kiro: Schema.optional(BackendConfig),
+  vibe: Schema.optional(BackendConfig),
 })
 
 export const AgentChannels = Schema.Struct({

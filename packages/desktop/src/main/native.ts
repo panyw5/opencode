@@ -32,6 +32,7 @@ import {
   HERMES_CONFIG_KEY,
   GROK_CONFIG_KEY,
   KIRO_CONFIG_KEY,
+  VIBE_CONFIG_KEY,
   OPENCLAW_CONFIG_KEY,
   PI_CONFIG_KEY,
   QODER_CONFIG_KEY,
@@ -425,6 +426,7 @@ const cliAgentConfigKeys: Record<CliAgentID, string> = {
   antigravity: ANTIGRAVITY_CONFIG_KEY,
   devin: DEVIN_CONFIG_KEY,
   kiro: KIRO_CONFIG_KEY,
+  vibe: VIBE_CONFIG_KEY,
 }
 
 export function getCliAgentConfig(id: CliAgentID): CliAgentConfig {

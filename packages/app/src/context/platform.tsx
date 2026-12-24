@@ -137,6 +137,7 @@ export type CliAgentID =
   | "antigravity"
   | "devin"
   | "kiro"
+  | "vibe"
 
 export type CliAgentConfig = {
   enabled: boolean

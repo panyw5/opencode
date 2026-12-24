@@ -371,6 +371,7 @@ export const dict: Record<string, string> = {
   "ui.tool.antigravity": "Antigravity consult",
   "ui.tool.devin": "Devin consult",
   "ui.tool.kiro": "Kiro consult",
+  "ui.tool.vibe": "Mistral Vibe consult",
   "ui.tool.qoder.running": "Consulting…",
   "ui.tool.qoder.streaming": "streaming",
   "ui.tool.qoder.view": "View session",

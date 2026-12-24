@@ -18,6 +18,7 @@ export type ProviderChipTone =
   | "antigravity"
   | "devin"
   | "kiro"
+  | "vibe"
 
 export type ProviderChipProps = {
   label: string

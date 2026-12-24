@@ -37,6 +37,7 @@ export type AdvisorID =
   | "antigravity"
   | "devin"
   | "kiro"
+  | "vibe"
 type AcpConfig = Extract<NonNullable<NonNullable<Config["agent_backends"]>["claude"]>, { type: "acp" }>
 
 function backendSignature(backend: NonNullable<Config["agent_backends"]>[AdvisorID], advisor: AdvisorID) {
@@ -118,6 +119,7 @@ export function AgentBackendSettings(props: {
     if (props.advisor === "antigravity") return t("agentBackend.loginHelp.antigravity")
     if (props.advisor === "devin") return t("agentBackend.loginHelp.devin")
     if (props.advisor === "kiro") return t("agentBackend.loginHelp.kiro")
+    if (props.advisor === "vibe") return t("agentBackend.loginHelp.vibe")
     return recipe()?.loginHelp ?? t("agentBackend.loginHelp")
   }
   const installed = createMemo(() => recipe()?.installed.find((item) => item.version === state.version))
@@ -985,10 +987,11 @@ export function RemoteAgentBackendSettings() {
       "antigravity",
       "devin",
       "kiro",
+      "vibe",
     ] satisfies AdvisorID[]
   ).map((id) => ({
     value: id,
-    label: id === "kiro" ? "Kiro" : id,
+    label: id === "kiro" ? "Kiro" : id === "vibe" ? "Mistral Vibe" : id,
   }))
   const [state, setState] = createStore({
     advisor: "claude" as AdvisorID,

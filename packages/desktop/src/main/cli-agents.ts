@@ -27,6 +27,7 @@ import { getQoderInfo, testQoderConfig } from "./qoder-status"
 import { getAntigravityInfo, testAntigravityConfig } from "./antigravity-status"
 import { getDevinInfo, testDevinConfig } from "./devin-status"
 import { getKiroInfo, KIRO_SOURCE_URL, testKiroConfig } from "./kiro-status"
+import { getVibeInfo, testVibeConfig, VIBE_SOURCE_URL } from "./vibe-status"
 import { parseDshConsultDefaults } from "@opencode-ai/util/dsh-config"
 
 type CliAgentDefinition = {
@@ -166,6 +167,18 @@ const cliAgents: Record<CliAgentID, CliAgentDefinition> = {
     },
     getInfo: getKiroInfo,
     test: testKiroConfig,
+  },
+  vibe: {
+    descriptor: {
+      id: "vibe",
+      label: "Mistral Vibe",
+      command: "vibe",
+      sourceUrl: VIBE_SOURCE_URL,
+      configHomeLabel: "VIBE_HOME",
+      configHomePlaceholder: "~/.vibe",
+    },
+    getInfo: getVibeInfo,
+    test: testVibeConfig,
   },
 }
 

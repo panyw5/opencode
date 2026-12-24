@@ -15,6 +15,7 @@ export const AdvisorID = Schema.Literals([
   "antigravity",
   "devin",
   "kiro",
+  "vibe",
 ])
 export const InstallAction = Schema.Literals(["install", "remove"])
 export const PrepareInput = Schema.Struct({ advisor: ManagedAdvisor, version: Schema.String, action: InstallAction })

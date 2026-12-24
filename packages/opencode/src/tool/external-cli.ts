@@ -17,6 +17,7 @@ export type ExternalCliID =
   | "antigravity"
   | "devin"
   | "kiro"
+  | "vibe"
 export type ExternalCliConfig = {
   enabled?: boolean
   binaryPath?: string
@@ -39,6 +40,7 @@ const homes = {
   // convention only — the consult tool maps the home to `--config <home>/config.json`.
   devin: ["DEVIN_CONFIG_DIR", ".config/devin"],
   kiro: ["KIRO_HOME", ".kiro"],
+  vibe: ["VIBE_HOME", ".vibe"],
 } as const
 
 export function resolveExternalAgentConfig(

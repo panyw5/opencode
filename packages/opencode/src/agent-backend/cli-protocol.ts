@@ -4,6 +4,7 @@ import { cliAdvisors, cliMode, type CliAdvisor } from "@opencode-ai/util/cli-cap
 import { builders } from "./cli-builders"
 import { droid } from "./cli-droid"
 import { kiro } from "./cli-kiro"
+import { vibe } from "./cli-vibe"
 export { cliAdvisors, type CliAdvisor }
 
 export type CommandInput = { advisor: CliAdvisor; cwd: string; prompt: string; sessionID?: string; forkFrom?: string; model?: string; mode?: string; stdin?: boolean; transcript?: string }
@@ -16,6 +17,7 @@ export function validID(advisor: CliAdvisor, id: string) {
   if (advisor === "grok") return builders.grok.validID(id)
   if (advisor === "droid") return droid.validID(id)
   if (advisor === "kiro") return kiro.validID(id)
+  if (advisor === "vibe") return vibe.validID(id)
   return id.length <= 160 && id === id.trim() && (advisor === "dsh" ? dshID : uuid).test(id)
 }
 
@@ -36,6 +38,8 @@ export function cliCommand({ advisor, cwd, prompt, sessionID, forkFrom, model, m
       return [...builders.grok.command({ advisor, cwd, prompt, sessionID, model, mode }), ...(forkFrom ? [`--resume=${forkFrom}`, "--fork-session"] : [])]
     case "kiro":
       return kiro.command({ advisor, cwd, prompt, sessionID, model, mode })
+    case "vibe":
+      return vibe.command({ advisor, cwd, prompt, sessionID, model, mode, stdin })
     case "droid":
       return [...droid.command({ advisor, cwd, prompt, sessionID, model, mode }), ...(forkFrom ? ["--fork", forkFrom] : [])]
     case "codex": {
@@ -297,7 +301,16 @@ function dsh(state: ParserState): Apply {
   }
 }
 
-const adapters = { codex, claude, pi, dsh, grok: builders.grok.parse, droid: droid.parse, kiro: kiro.parse }
+const adapters = {
+  codex,
+  claude,
+  pi,
+  dsh,
+  grok: builders.grok.parse,
+  droid: droid.parse,
+  kiro: kiro.parse,
+  vibe: vibe.parse,
+}
 
 export function cliInput(advisor: CliAdvisor, text: string) {
   return advisor === "grok" ? builders.grok.encode(text) : text
