@@ -1347,13 +1347,21 @@ html[data-color-scheme="dark"] [data-component="reasoning-part"] [data-component
 
   [data-component="checkbox"] {
     --checkbox-align: flex-start;
-    --checkbox-offset: 0.5px;
+    --checkbox-offset: max(0px, calc((1lh - 16px) / 2));
+    font-size: var(--font-size-small);
+    line-height: var(--line-height-large);
     min-width: 0;
+
+    [data-slot="checkbox-checkbox-content"] {
+      min-width: 0;
+    }
+
+    [data-slot="checkbox-checkbox-label"] {
+      display: block;
+    }
   }
 
   [data-slot="message-part-todo-content"] {
-    line-height: var(--line-height-normal);
-
     &[data-completed="completed"] {
       text-decoration: line-through;
       color: var(--text-weaker);

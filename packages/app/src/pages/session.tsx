@@ -2745,6 +2745,16 @@ export default function Page() {
     console.debug(`[session] resume-scroll following=${String(viewportIntent()?.kind === "live")}`)
   }
 
+  const resumeScrollIfFollowing = (source: string) => {
+    const intent = viewportIntent()?.kind ?? "none"
+    if (intent !== "live") {
+      console.debug(`[session] keep-viewport-on-action source=${source} intent=${intent}`)
+      return
+    }
+    console.debug(`[session] resume-scroll-on-action source=${source} intent=${intent}`)
+    resumeScroll()
+  }
+
   // "Send and keep view" is an explicit reading intent, independent of overflow.
   const holdViewportForSend = (source: string) => {
     console.debug(`[session] hold-viewport source=${source} following=${String(viewportIntent()?.kind === "live")}`)
@@ -3297,7 +3307,7 @@ export default function Page() {
       if (!ok) return
 
       setFollowup("items", input.sessionID, (items) => (items ?? []).filter((entry) => entry.id !== input.id))
-      if (input.manual) resumeScroll()
+      if (input.manual) resumeScrollIfFollowing("followup")
     },
   }))
 
@@ -3924,7 +3934,7 @@ export default function Page() {
                 holdViewportForSend("submit")
                 return
               }
-              resumeScroll()
+              resumeScrollIfFollowing("submit")
             }}
             onSubmitFailed={(sessionID) => {
               if (mathMode.initializingSessionID !== sessionID) return
@@ -3934,7 +3944,7 @@ export default function Page() {
             onUserMessageCreated={markUserMessageForAnimation}
             onSubmitted={(options) => {
               if (options?.keepViewport) return
-              resumeScroll()
+              resumeScrollIfFollowing("submitted")
             }}
             onAbort={stopCurrentMathWorkerOnAbort}
             transformPromptText={(problem) => {
@@ -3942,7 +3952,7 @@ export default function Page() {
                 mathMode.prepared && !mathMode.initializingSessionID ? mathMode.initializationConfig : undefined
               return config ? buildMathInitializationPrompt({ ...config, problem }) : problem
             }}
-            onResponseSubmit={resumeScroll}
+            onResponseSubmit={() => resumeScrollIfFollowing("response")}
             onScrollToBottom={resumeScroll}
             showJumpToLatest={ui.scroll.overflow && !navigationState.following}
             followup={
