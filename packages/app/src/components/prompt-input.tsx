@@ -3482,7 +3482,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     keybind={command.keybind("permissions.autoaccept")}
                   >
                     <div
-                      class="shrink-0"
+                      class="flex items-center shrink-0"
                       classList={{
                         "rounded-md border border-border-success-base bg-surface-success-base": approval() === "auto-internal",
                         "rounded-md border border-border-critical-base bg-surface-critical-base": approval() === "auto-all",
@@ -3493,7 +3493,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                         current={approval()}
                         onSelect={chooseApproval}
                         action="prompt-permissions"
-                        triggerClass="h-7"
+                        triggerVariant="inline"
+                        triggerStyle={approval() === "user" ? { height: "28px" } : undefined}
+                        triggerClass={approval() === "user" ? undefined : "!h-full"}
                       />
                     </div>
                   </TooltipKeybind>

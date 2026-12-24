@@ -1,5 +1,6 @@
+import type { JSX } from "solid-js"
 import { Icon, type IconProps } from "@opencode-ai/ui/icon"
-import { Select } from "@opencode-ai/ui/select"
+import { Select, type SelectProps } from "@opencode-ai/ui/select"
 import { useLanguage } from "@/context/language"
 import { APPROVAL_MODES, type ApprovalMode } from "@/context/permission-auto-respond"
 
@@ -24,6 +25,8 @@ export function ApprovalModeSelect(props: {
   /** Advisor of the external delegation that raised the card's request. */
   advisor?: string
   disabled?: boolean
+  triggerVariant?: SelectProps<ApprovalChoice>["triggerVariant"]
+  triggerStyle?: JSX.CSSProperties
   triggerClass?: string
   action?: string
 }) {
@@ -37,8 +40,9 @@ export function ApprovalModeSelect(props: {
       options={approvalChoices(props.advisor !== undefined)}
       current={props.current}
       label={label}
+      valueClass="flex items-center min-w-0"
       renderValue={(choice) => (
-        <span class="inline-flex min-w-0 items-center gap-1.5">
+        <span class="flex min-w-0 items-center gap-1.5">
           <Icon name={CHOICE_META[choice].icon} size="small" class={CHOICE_META[choice].iconClass} />
           <span class="truncate">{label(choice)}</span>
         </span>
@@ -50,7 +54,9 @@ export function ApprovalModeSelect(props: {
       }}
       disabled={props.disabled}
       variant="ghost"
-      size="small"
+      size={props.triggerVariant ? undefined : "small"}
+      triggerVariant={props.triggerVariant}
+      triggerStyle={props.triggerStyle}
       triggerClass={props.triggerClass}
       triggerProps={{
         "aria-label": `${language.t("session.permission.mode.label")}: ${label(props.current)}`,
