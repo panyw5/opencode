@@ -301,6 +301,18 @@ const api: ElectronAPI = {
     ipcRenderer.on("notification-click", handler)
     return () => ipcRenderer.removeListener("notification-click", handler)
   },
+  onQuitConfirmRequest: (cb) => {
+    const handler = (_: unknown, request: Parameters<typeof cb>[0]) => cb(request)
+    ipcRenderer.on("quit-confirm-request", handler)
+    return () => ipcRenderer.removeListener("quit-confirm-request", handler)
+  },
+  onQuitConfirmDismiss: (cb) => {
+    const handler = (_: unknown, id: string) => cb(id)
+    ipcRenderer.on("quit-confirm-dismiss", handler)
+    return () => ipcRenderer.removeListener("quit-confirm-dismiss", handler)
+  },
+  ackQuitConfirm: (id) => ipcRenderer.invoke("quit-confirm-ack", id),
+  answerQuitConfirm: (id, confirmed) => ipcRenderer.invoke("quit-confirm-answer", id, confirmed),
   getWindowFocused: () => ipcRenderer.invoke("get-window-focused"),
   getLocalBackendState: () => ipcRenderer.invoke("get-local-backend-state"),
   onLocalBackendState: (listener) => {

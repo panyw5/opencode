@@ -12,10 +12,20 @@ const GlobalHealth = Schema.Struct({
   version: Schema.String,
 })
 
+const GlobalActivityItem = Schema.Struct({
+  kind: Schema.Literals(["session", "shell", "task"]),
+  id: Schema.String,
+  sessionID: Schema.optional(Schema.String),
+  sessionTitle: Schema.optional(Schema.String),
+  directory: Schema.optional(Schema.String),
+  project: Schema.optional(Schema.String),
+  detail: Schema.optional(Schema.String),
+})
 const GlobalActivity = Schema.Struct({
   activeSessions: Schema.Number,
   backgroundShells: Schema.Number,
   backgroundTasks: Schema.Number,
+  items: Schema.Array(GlobalActivityItem),
 })
 
 const GlobalEventSchema = Schema.Struct({
@@ -70,7 +80,7 @@ export const GlobalApi = HttpApi.make("global").add(
           identifier: "global.activity",
           summary: "Get global activity",
           description:
-            "Get counts of active sessions, running background shells, and running background tasks across all workspaces.",
+            "Get counts and details (project, session title) of active sessions, running background shells, and running background tasks across all workspaces.",
         }),
       ),
       HttpApiEndpoint.get("event", GlobalPaths.event, {

@@ -4,6 +4,30 @@ import type { RemoteAccessApi } from "@opencode-ai/app/remote/types"
 export type InitStep = { phase: "server_waiting" } | { phase: "sqlite_waiting" } | { phase: "done" }
 export type LocalBackendState = "restarting" | "ready" | "failed" | "stopping"
 
+export type QuitActivityKind = "session" | "shell" | "task" | "consultation"
+export type QuitConfirmViewItem = {
+  kind: QuitActivityKind
+  kindLabel: string
+  title: string
+  detail?: string
+}
+export type QuitConfirmViewGroup = {
+  project: string
+  directory?: string
+  items: QuitConfirmViewItem[]
+}
+export type QuitConfirmView = {
+  title: string
+  message: string
+  warning: string
+  cancelLabel: string
+  confirmLabel: string
+  summary: Array<{ kind: QuitActivityKind; label: string }>
+  groups: QuitConfirmViewGroup[]
+  moreLabel?: string
+}
+export type QuitConfirmRequest = { id: string; view: QuitConfirmView }
+
 export type ServerReadyData = {
   url: string
   username: string | null
@@ -445,6 +469,10 @@ export type ElectronAPI = {
   claimNotification: (key: string) => Promise<boolean>
   openNotificationSettings: () => Promise<void>
   onNotificationClick: (cb: (href?: string) => void) => () => void
+  onQuitConfirmRequest?: (cb: (request: QuitConfirmRequest) => void) => () => void
+  onQuitConfirmDismiss?: (cb: (id: string) => void) => () => void
+  ackQuitConfirm?: (id: string) => Promise<void>
+  answerQuitConfirm?: (id: string, confirmed: boolean) => Promise<void>
   getWindowFocused: () => Promise<boolean>
   setWindowFocus: () => Promise<void>
   showWindow: () => Promise<void>

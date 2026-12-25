@@ -13,8 +13,9 @@ import contextMenu from "electron-context-menu"
 
 import type { InitStep, LocalBackendState, ServerReadyData, SqliteMigrationProgress, WslConfig } from "../preload/types"
 import { browserController, USER_PARTITION, warmupBrowserSession } from "./browser"
-import { activeGptProConsultationCount, prepareGptProQuit } from "./gpt-pro-runtime"
+import { activeGptProConsultations, prepareGptProQuit } from "./gpt-pro-runtime"
 import { confirmQuitIfActive, resolveQuitLocale } from "./quit-confirm"
+import { registerQuitConfirmIpc, showRendererQuitConfirm } from "./quit-confirm-ipc"
 import { BridgeClient } from "./browser-bridge-client"
 import { checkAppExists, resolveAppPath, wslPath } from "./apps"
 import { CHANNEL, UPDATER_ENABLED } from "./constants"
@@ -299,12 +300,13 @@ const main = Effect.gen(function* () {
     }
     void confirmQuitIfActive({
       getUpstream: () => (server ? remoteUpstream : undefined),
-      getExtraBackgroundTasks: () => activeGptProConsultationCount(),
+      getConsultations: () => activeGptProConsultations(),
       getLocale: () =>
         resolveQuitLocale(
           getStore("opencode.global.dat").get("language") ?? getStore("default.dat").get("language.v1"),
           app.getLocale(),
         ),
+      showRendererDialog: (view) => showRendererQuitConfirm(mainWindow, view),
       showDialog: (options) => {
         const parent = BrowserWindow.getFocusedWindow() ?? mainWindow
         if (parent && !parent.isDestroyed()) return dialog.showMessageBox(parent, options)
@@ -366,6 +368,7 @@ const main = Effect.gen(function* () {
   yield* Effect.promise(() => app.whenReady())
 
   ipcMain.handle("get-local-backend-state", () => localBackendState)
+  registerQuitConfirmIpc()
   registerIpcHandlers({
     killSidecar: () => killBackends(),
     reloadBackend: () => reloadBackend(),

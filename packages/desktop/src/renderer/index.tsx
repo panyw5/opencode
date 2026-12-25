@@ -26,6 +26,7 @@ import { findInPage } from "../find-in-page"
 import { desktopApi } from "./api"
 import { initI18n, t } from "./i18n"
 import { createLocalBackendTransport } from "./local-backend-transport"
+import { QuitConfirmHost } from "./quit-confirm"
 import { convertWslPath } from "./wsl/path"
 import { readySshConnections } from "./ssh/connections"
 import { resetZoom, setPinchZoomEnabled, webviewZoom, zoomIn, zoomOut } from "./webview-zoom"
@@ -860,6 +861,7 @@ render(() => {
                 router={DesktopMemoryRouter}
               >
                 <Inner />
+                <QuitConfirmHost />
               </AppInterface>
             )
           }}

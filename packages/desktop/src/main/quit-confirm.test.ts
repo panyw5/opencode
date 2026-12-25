@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   buildQuitConfirmDialogOptions,
+  buildQuitConfirmView,
   confirmQuitIfActive,
   fetchGlobalActivity,
   hasActiveWork,
@@ -9,27 +10,41 @@ import {
 } from "./quit-confirm"
 
 describe("quit-confirm", () => {
+  const empty = { activeSessions: 0, backgroundShells: 0, backgroundTasks: 0, items: [] }
   test("hasActiveWork returns false when all counts are zero or null", () => {
     expect(hasActiveWork(null)).toBe(false)
-    expect(hasActiveWork({ activeSessions: 0, backgroundShells: 0, backgroundTasks: 0 })).toBe(false)
-    expect(hasActiveWork({ activeSessions: 1, backgroundShells: 0, backgroundTasks: 0 })).toBe(true)
-    expect(hasActiveWork({ activeSessions: 0, backgroundShells: 1, backgroundTasks: 0 })).toBe(true)
-    expect(hasActiveWork({ activeSessions: 0, backgroundShells: 0, backgroundTasks: 2 })).toBe(true)
+    expect(hasActiveWork(empty)).toBe(false)
+    expect(hasActiveWork({ ...empty, activeSessions: 1 })).toBe(true)
+    expect(hasActiveWork({ ...empty, backgroundShells: 1 })).toBe(true)
+    expect(hasActiveWork({ ...empty, backgroundTasks: 2 })).toBe(true)
+    expect(hasActiveWork({ ...empty, consultations: 1 })).toBe(true)
   })
-
-  test("mergeQuitActivity combines backend counts and extra background tasks", () => {
-    expect(mergeQuitActivity(null, 2)).toEqual({
-      activeSessions: 0,
-      backgroundShells: 0,
-      backgroundTasks: 2,
+  test("mergeQuitActivity appends GPT-Pro consultations and borrows the owner session title", () => {
+    expect(mergeQuitActivity(null, [{ kind: "consultation", id: "c1", directory: "/work/alpha" }])).toEqual({
+      ...empty,
+      consultations: 1,
+      items: [{ kind: "consultation", id: "c1", directory: "/work/alpha", project: "alpha" }],
     })
-    expect(mergeQuitActivity({ activeSessions: 1, backgroundShells: 2, backgroundTasks: 1 }, 3)).toEqual({
-      activeSessions: 1,
-      backgroundShells: 2,
-      backgroundTasks: 4,
+    const merged = mergeQuitActivity(
+      {
+        ...empty,
+        activeSessions: 1,
+        items: [
+          { kind: "session", id: "s1", sessionID: "s1", sessionTitle: "Fix bug", directory: "/w/b", project: "Beta" },
+        ],
+      },
+      [{ kind: "consultation", id: "c2", sessionID: "s1", detail: "Prove lemma" }],
+    )
+    expect(merged.items[1]).toEqual({
+      kind: "consultation",
+      id: "c2",
+      sessionID: "s1",
+      sessionTitle: "Fix bug",
+      directory: "/w/b",
+      project: "Beta",
+      detail: "Prove lemma",
     })
   })
-
   test("resolveQuitLocale prefers stored language over OS fallback", () => {
     expect(resolveQuitLocale(JSON.stringify({ locale: "zh" }), "en-US")).toBe("zh")
     expect(resolveQuitLocale(JSON.stringify({ locale: "zht" }), "en-US")).toBe("zh")
@@ -38,26 +53,38 @@ describe("quit-confirm", () => {
     expect(resolveQuitLocale(undefined, "en-US")).toBe("en")
   })
 
-  test("buildQuitConfirmDialogOptions formats only non-zero items in zh and en", () => {
-    const zh = buildQuitConfirmDialogOptions(
-      { activeSessions: 2, backgroundShells: 1, backgroundTasks: 0 },
-      "zh",
-    )
-    expect(zh.buttons).toEqual(["取消", "仍然退出"])
-    expect(zh.cancelId).toBe(0)
-    expect(zh.detail).toContain("活动会话：2 个")
-    expect(zh.detail).toContain("背景 Shell：1 个")
-    expect(zh.detail).not.toContain("背景任务")
-
-    const en = buildQuitConfirmDialogOptions(
-      { activeSessions: 0, backgroundShells: 0, backgroundTasks: 1 },
-      "en",
-    )
-    expect(en.buttons).toEqual(["Cancel", "Quit Anyway"])
-    expect(en.detail).toContain("Background task: 1")
-    expect(en.detail).not.toContain("Active session")
+  test("buildQuitConfirmView groups items by project with session titles in zh and en", () => {
+    const activity = {
+      activeSessions: 2,
+      backgroundShells: 1,
+      backgroundTasks: 0,
+      items: [
+        { kind: "session" as const, id: "s1", sessionTitle: "Fix bug", directory: "/w/a", project: "Alpha" },
+        { kind: "shell" as const, id: "sh1", sessionTitle: "Fix bug", directory: "/w/a", project: "Alpha", detail: "bun dev" },
+        { kind: "session" as const, id: "s2", directory: "/w/b", project: "Beta" },
+      ],
+    }
+    const zh = buildQuitConfirmView(activity, "zh")
+    expect(zh.cancelLabel).toBe("取消")
+    expect(zh.confirmLabel).toBe("仍然退出")
+    expect(zh.summary.map((item) => item.label)).toEqual(["2 个活动会话", "1 个后台 Shell"])
+    expect(zh.groups.map((group) => group.project)).toEqual(["Alpha", "Beta"])
+    expect(zh.groups[0].items).toEqual([
+      { kind: "session", kindLabel: "会话", title: "Fix bug" },
+      { kind: "shell", kindLabel: "Shell", title: "Fix bug", detail: "bun dev" },
+    ])
+    expect(zh.groups[1].items[0].title).toBe("未命名会话")
+    expect(zh.moreLabel).toBeUndefined()
+    const en = buildQuitConfirmView({ ...activity, activeSessions: 5 }, "en")
+    expect(en.summary[0].label).toBe("5 active sessions")
+    expect(en.moreLabel).toBe("3 more not listed")
+    const native = buildQuitConfirmDialogOptions(en)
+    expect(native.buttons).toEqual(["Cancel", "Quit Anyway"])
+    expect(native.cancelId).toBe(0)
+    expect(native.detail).toContain("Alpha")
+    expect(native.detail).toContain("[Shell] Fix bug — bun dev")
+    expect(native.detail).toContain("3 more not listed")
   })
-
   test("fetchGlobalActivity sends basic auth and parses response", async () => {
     let seenUrl = ""
     let seenAuth = ""
@@ -67,16 +94,29 @@ describe("quit-confirm", () => {
         fetchImpl: (async (input, init) => {
           seenUrl = String(input)
           seenAuth = new Headers(init?.headers).get("authorization") ?? ""
-          return new Response(JSON.stringify({ activeSessions: 1, backgroundShells: 2, backgroundTasks: 3 }), {
+          return new Response(
+            JSON.stringify({
+              activeSessions: 1,
+              backgroundShells: 2,
+              backgroundTasks: 3,
+              items: [{ kind: "session", id: "s1", sessionTitle: "T", project: "P", bogus: 1 }, { kind: "nope", id: "x" }],
+            }),
+            {
             status: 200,
-            headers: { "content-type": "application/json" },
-          })
+              headers: { "content-type": "application/json" },
+            },
+          )
         }) as typeof fetch,
       },
     )
     expect(seenUrl).toBe("http://127.0.0.1:4096/global/activity")
     expect(seenAuth).toBe(`Basic ${Buffer.from("opencode:secret").toString("base64")}`)
-    expect(activity).toEqual({ activeSessions: 1, backgroundShells: 2, backgroundTasks: 3 })
+    expect(activity).toEqual({
+      activeSessions: 1,
+      backgroundShells: 2,
+      backgroundTasks: 3,
+      items: [{ kind: "session", id: "s1", sessionTitle: "T", project: "P" }],
+    })
   })
 
   test("confirmQuitIfActive skips dialog when idle", async () => {
@@ -135,5 +175,37 @@ describe("quit-confirm", () => {
     })
     expect(confirmed).toBe(true)
     expect(dialogCalls).toBe(0)
+  })
+  test("confirmQuitIfActive prefers the in-app dialog and falls back to native when unavailable", async () => {
+    const fetchActive = (async () =>
+      new Response(JSON.stringify({ activeSessions: 1, backgroundShells: 0, backgroundTasks: 0, items: [] }), {
+        status: 200,
+      })) as typeof fetch
+    const base = {
+      getUpstream: () => ({ url: "http://127.0.0.1:4096", username: "opencode", password: "secret" }),
+      getLocale: () => "en" as const,
+      fetchImpl: fetchActive,
+    }
+    let native = 0
+    const inApp = await confirmQuitIfActive({
+      ...base,
+      showRendererDialog: async () => true,
+      showDialog: async () => {
+        native++
+        return { response: 0 }
+      },
+    })
+    expect(inApp).toBe(true)
+    expect(native).toBe(0)
+    const fallback = await confirmQuitIfActive({
+      ...base,
+      showRendererDialog: async () => undefined,
+      showDialog: async () => {
+        native++
+        return { response: 1 }
+      },
+    })
+    expect(fallback).toBe(true)
+    expect(native).toBe(1)
   })
 })

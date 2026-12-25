@@ -21,8 +21,48 @@ import { Agent } from "@/agent/agent"
 import { SessionStatus } from "@/session/status"
 import { BackgroundShell } from "@/background/shell"
 import { BackgroundJob } from "@/background/job"
+import { Database, eq, inArray } from "@/storage/db"
+import { SessionTable } from "@/session/session.sql"
+import { ProjectTable } from "@/project/project.sql"
+import type { SessionID } from "@/session/schema"
+import path from "path"
 
 const log = Log.create({ service: "server" })
+const ACTIVITY_ITEM_LIMIT = 50
+type ActivitySession = {
+  title: string
+  directory: string
+  projectName: string | null
+  worktree: string | null
+}
+const lookupActivitySessions = Effect.fnUntraced(function* (ids: string[]) {
+  if (ids.length === 0) return new Map<string, ActivitySession>()
+  return yield* Effect.try({
+    try: () =>
+      new Map(
+        Database.use((db) =>
+          db
+            .select({
+              id: SessionTable.id,
+              title: SessionTable.title,
+              directory: SessionTable.directory,
+              projectName: ProjectTable.name,
+              worktree: ProjectTable.worktree,
+            })
+            .from(SessionTable)
+            .leftJoin(ProjectTable, eq(SessionTable.project_id, ProjectTable.id))
+            .where(inArray(SessionTable.id, ids as SessionID[]))
+            .all(),
+        ).map((row) => [row.id as string, row] as const),
+      ),
+    catch: (error) => error,
+  }).pipe(
+    Effect.catch((error) => {
+      log.warn("global activity session lookup failed", { error: String(error), count: ids.length })
+      return Effect.succeed(new Map<string, ActivitySession>())
+    }),
+  )
+})
 
 function eventData(data: unknown): Sse.Event {
   return {
@@ -111,15 +151,68 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
         (job) => job.type !== "session-content-search" && job.metadata?.background === true,
       )
       const backgroundTaskIDs = new Set(backgroundJobs.map((job) => job.id))
-      const activeSessions = activeSessionEntries.filter(
+      const activeSessionList = activeSessionEntries.filter(
         (entry) => entry.status.type !== "idle" && !backgroundTaskIDs.has(entry.sessionID),
-      ).length
+      )
+      const taskOwner = (job: (typeof backgroundJobs)[number]) => {
+        const parent = job.metadata?.parentSessionId
+        return typeof parent === "string" && parent ? parent : job.id
+      }
+      const lookupIDs = [
+        ...new Set([
+          ...activeSessionList.map((entry) => entry.sessionID as string),
+          ...runningShells.map((shell) => shell.sessionID as string),
+          ...backgroundJobs.map(taskOwner),
+        ]),
+      ]
+      const sessions = yield* lookupActivitySessions(lookupIDs)
+      const describe = (sessionID: string, fallbackDirectory?: string) => {
+        const row = sessions.get(sessionID)
+        const directory = row?.directory ?? fallbackDirectory
+        const project =
+          row?.projectName ||
+          (row?.worktree && row.worktree !== "/" ? path.basename(row.worktree) : undefined) ||
+          (directory ? path.basename(directory) : undefined)
+        return {
+          sessionID,
+          ...(row?.title ? { sessionTitle: row.title } : {}),
+          ...(directory ? { directory } : {}),
+          ...(project ? { project } : {}),
+        }
+      }
+      const items = [
+        ...activeSessionList.map((entry) => ({
+          kind: "session" as const,
+          id: entry.sessionID as string,
+          ...describe(entry.sessionID, entry.directory),
+        })),
+        ...runningShells.map((shell) => ({
+          kind: "shell" as const,
+          id: shell.id,
+          ...describe(shell.sessionID, shell.cwd),
+          detail: shell.description || shell.command.split("\n")[0].slice(0, 200),
+        })),
+        ...backgroundJobs.map((job) => ({
+          kind: "task" as const,
+          id: job.id,
+          ...describe(taskOwner(job)),
+          ...(job.title ? { detail: job.title } : {}),
+        })),
+      ].slice(0, ACTIVITY_ITEM_LIMIT)
       const result = {
-        activeSessions,
+        activeSessions: activeSessionList.length,
         backgroundShells: runningShells.length,
         backgroundTasks: backgroundJobs.length,
+        items,
       }
-      log.info("global activity queried", result)
+      log.info("global activity queried", {
+        activeSessions: result.activeSessions,
+        backgroundShells: result.backgroundShells,
+        backgroundTasks: result.backgroundTasks,
+        items: items.length,
+        resolvedSessions: sessions.size,
+        requestedSessions: lookupIDs.length,
+      })
       return result
     })
 

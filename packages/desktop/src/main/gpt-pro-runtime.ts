@@ -13,6 +13,7 @@ import path from "node:path"
 import { createGptProResultArchive } from "./gpt-pro-result-archive"
 import { createGptProExecutionStore } from "./gpt-pro-execution-store"
 import { createGptProBodyJournal } from "./gpt-pro-body-journal"
+import type { QuitActivityItem } from "./quit-confirm"
 
 let instance: GptProController | undefined
 let shutdown: (() => Promise<void>) | undefined
@@ -20,9 +21,18 @@ let closing: Promise<void> | undefined
 
 const ACTIVE_GPT_PRO_PHASES = new Set(["queued", "preparing", "sending", "generating"])
 
-export function activeGptProConsultationCount(): number {
-  if (!instance) return 0
-  return instance.list().filter((job) => ACTIVE_GPT_PRO_PHASES.has(job.phase)).length
+export function activeGptProConsultations(): QuitActivityItem[] {
+  if (!instance) return []
+  return instance
+    .list()
+    .filter((job) => ACTIVE_GPT_PRO_PHASES.has(job.phase))
+    .map((job) => ({
+      kind: "consultation" as const,
+      id: job.id,
+      ...(job.ownerPage?.sessionID ? { sessionID: job.ownerPage.sessionID } : {}),
+      ...(job.ownerPage?.directory ? { directory: job.ownerPage.directory } : {}),
+      ...(job.prompt.trim() ? { detail: job.prompt.trim().split("\n")[0].slice(0, 120) } : {}),
+    }))
 }
 export function prepareGptProQuit() {
   if (!shutdown) return Promise.resolve()
