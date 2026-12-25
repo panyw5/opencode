@@ -39,6 +39,8 @@ export const AgentBackends = Schema.Struct({
   devin: Schema.optional(BackendConfig),
   kiro: Schema.optional(BackendConfig),
   vibe: Schema.optional(BackendConfig),
+  codebuddy: Schema.optional(BackendConfig),
+  copilot: Schema.optional(BackendConfig),
 })
 
 export const AgentChannels = Schema.Struct({

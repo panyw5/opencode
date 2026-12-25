@@ -18,6 +18,8 @@ export type ExternalCliID =
   | "devin"
   | "kiro"
   | "vibe"
+  | "codebuddy"
+  | "copilot"
 export type ExternalCliConfig = {
   enabled?: boolean
   binaryPath?: string
@@ -41,6 +43,8 @@ const homes = {
   devin: ["DEVIN_CONFIG_DIR", ".config/devin"],
   kiro: ["KIRO_HOME", ".kiro"],
   vibe: ["VIBE_HOME", ".vibe"],
+  codebuddy: ["CODEBUDDY_CONFIG_DIR", ".codebuddy"],
+  copilot: ["COPILOT_HOME", ".copilot"],
 } as const
 
 export function resolveExternalAgentConfig(

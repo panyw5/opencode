@@ -101,6 +101,8 @@ describe("unified AgentBackend routing", () => {
     "devin",
     "kiro",
     "vibe",
+    "codebuddy",
+    "copilot",
   ] as const) {
     it.live(`keeps ${advisor}'s default backend and propagates normalized metadata`, () =>
       Effect.gen(function* () {

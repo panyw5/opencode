@@ -1,0 +1,12 @@
+- Delegate implementation, debugging, review, research, or verification work to the local GitHub Copilot CLI or ACP backend.
+- Use when a locally authenticated GitHub Copilot session is useful as an independent agent.
+- Defaults to read-only. Request workspace-write for edits. In CLI mode, shell and memory tools are denied in both scopes; read-only also denies file writes and workspace-write allows them (`--allow-tool=write`). File access stays limited to the working directory, and the scope is also framed as a prompt instruction.
+- Uses the `copilot` executable and `~/.copilot` (`COPILOT_HOME`) configuration configured in Settings > External Agents, or `copilot --acp` when ACP is enabled.
+- Runs `copilot -p` headless in CLI mode. A zero exit code and non-empty printed response are required for success. Interrupted, limited, refused, incomplete, and failed turns retain diagnostics.
+
+Result handoff:
+  - Successful calls include a versioned `external_consultation` block with the OpenCode child `task_id`, summary previews, and intervention flags. The task_id is not the GitHub Copilot native session_id.
+  - If `read_before_summary` is true, call `task_transcript` with `read_transcript.arguments` BEFORE summarizing. Follow next_cursor to inspect earlier relevant answers, not just the last intervention reply.
+  - Summary fields are previews. The complete conversation is persisted in the child session; use task_list to rediscover it if needed.
+  - Reading a transcript does not rerun GitHub Copilot. Do not use task to resume this external session or repeat the consultation to recover history.
+  - If `delivery` is `inline_fallback`, transcript reading is unavailable for this turn and the full text history is supplied inline instead.

@@ -71,4 +71,14 @@
     --provider-chip-fg: light-dark(#8a3405, #ffe2c2);
     --provider-chip-border: light-dark(#f0a65b, #c27229);
   }
+  [data-component="provider-chip"][data-tone="codebuddy"] {
+    --provider-chip-bg: light-dark(#ede9ff, #2f2763);
+    --provider-chip-fg: light-dark(#4a33b8, #e2dcff);
+    --provider-chip-border: light-dark(#ab9cf5, #7462d6);
+  }
+  [data-component="provider-chip"][data-tone="copilot"] {
+    --provider-chip-bg: light-dark(#eef1f4, #2b3138);
+    --provider-chip-fg: light-dark(#24292f, #e6edf3);
+    --provider-chip-border: light-dark(#b6bfc8, #6e7781);
+  }
 }

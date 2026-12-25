@@ -28,6 +28,8 @@ import { getAntigravityInfo, testAntigravityConfig } from "./antigravity-status"
 import { getDevinInfo, testDevinConfig } from "./devin-status"
 import { getKiroInfo, KIRO_SOURCE_URL, testKiroConfig } from "./kiro-status"
 import { getVibeInfo, testVibeConfig, VIBE_SOURCE_URL } from "./vibe-status"
+import { CODEBUDDY_SOURCE_URL, getCodebuddyInfo, testCodebuddyConfig } from "./codebuddy-status"
+import { COPILOT_SOURCE_URL, getCopilotInfo, testCopilotConfig } from "./copilot-status"
 import { parseDshConsultDefaults } from "@opencode-ai/util/dsh-config"
 
 type CliAgentDefinition = {
@@ -179,6 +181,30 @@ const cliAgents: Record<CliAgentID, CliAgentDefinition> = {
     },
     getInfo: getVibeInfo,
     test: testVibeConfig,
+  },
+  codebuddy: {
+    descriptor: {
+      id: "codebuddy",
+      label: "CodeBuddy Code",
+      command: "codebuddy",
+      sourceUrl: CODEBUDDY_SOURCE_URL,
+      configHomeLabel: "CODEBUDDY_CONFIG_DIR",
+      configHomePlaceholder: "~/.codebuddy",
+    },
+    getInfo: getCodebuddyInfo,
+    test: testCodebuddyConfig,
+  },
+  copilot: {
+    descriptor: {
+      id: "copilot",
+      label: "GitHub Copilot",
+      command: "copilot",
+      sourceUrl: COPILOT_SOURCE_URL,
+      configHomeLabel: "COPILOT_HOME",
+      configHomePlaceholder: "~/.copilot",
+    },
+    getInfo: getCopilotInfo,
+    test: testCopilotConfig,
   },
 }
 

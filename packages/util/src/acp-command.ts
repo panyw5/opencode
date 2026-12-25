@@ -10,6 +10,8 @@ const commands: Partial<Record<string, readonly (readonly [string, ...string[]])
   devin: [["devin", "acp"]],
   kiro: [["kiro-cli", "acp", "--agent-engine", "v3"], ["kiro-cli", "acp"]],
   vibe: [["vibe-acp"]],
+  codebuddy: [["codebuddy", "--acp"]],
+  copilot: [["copilot", "--acp"]],
 }
 
 export function acpCommands(advisor: string) {

@@ -41,6 +41,8 @@ export type AdvisorID =
   | "devin"
   | "kiro"
   | "vibe"
+  | "codebuddy"
+  | "copilot"
 type AcpConfig = Extract<NonNullable<NonNullable<Config["agent_backends"]>["claude"]>, { type: "acp" }>
 type ActionAnchor = "update" | "install" | "remove" | "recommend" | "refresh" | "test" | "message" | "save"
 
@@ -138,6 +140,8 @@ export function AgentBackendSettings(props: {
     if (props.advisor === "devin") return t("agentBackend.loginHelp.devin")
     if (props.advisor === "kiro") return t("agentBackend.loginHelp.kiro")
     if (props.advisor === "vibe") return t("agentBackend.loginHelp.vibe")
+    if (props.advisor === "codebuddy") return t("agentBackend.loginHelp.codebuddy")
+    if (props.advisor === "copilot") return t("agentBackend.loginHelp.copilot")
     return recipe()?.loginHelp ?? t("agentBackend.loginHelp")
   }
   const installed = createMemo(() => recipe()?.installed.find((item) => item.version === state.version))
@@ -1237,10 +1241,21 @@ export function RemoteAgentBackendSettings() {
       "devin",
       "kiro",
       "vibe",
+      "codebuddy",
+      "copilot",
     ] satisfies AdvisorID[]
   ).map((id) => ({
     value: id,
-    label: id === "kiro" ? "Kiro" : id === "vibe" ? "Mistral Vibe" : id,
+    label:
+      id === "kiro"
+        ? "Kiro"
+        : id === "vibe"
+          ? "Mistral Vibe"
+          : id === "codebuddy"
+            ? "CodeBuddy Code"
+            : id === "copilot"
+              ? "GitHub Copilot"
+              : id,
   }))
   const [state, setState] = createStore({
     advisor: "claude" as AdvisorID,

@@ -358,6 +358,8 @@ export const dict = {
   "ui.tool.devin": "Devin 参谋",
   "ui.tool.kiro": "Kiro 参谋",
   "ui.tool.vibe": "Mistral Vibe 参谋",
+  "ui.tool.codebuddy": "CodeBuddy Code 参谋",
+  "ui.tool.copilot": "GitHub Copilot 参谋",
   "ui.tool.qoder.running": "会诊中…",
   "ui.tool.qoder.streaming": "输出中",
   "ui.tool.qoder.view": "查看会话",

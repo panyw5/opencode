@@ -1474,6 +1474,8 @@ export class AgentBackend extends HeyApiClient {
         | "devin"
         | "kiro"
         | "vibe"
+        | "codebuddy"
+        | "copilot"
       config?:
         | {
             type: "cli-json"
@@ -1548,6 +1550,8 @@ export class AgentBackend extends HeyApiClient {
         | "devin"
         | "kiro"
         | "vibe"
+        | "codebuddy"
+        | "copilot"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -1599,6 +1603,8 @@ export class AgentBackend extends HeyApiClient {
         | "devin"
         | "kiro"
         | "vibe"
+        | "codebuddy"
+        | "copilot"
       config?:
         | {
             type: "cli-json"
@@ -1673,6 +1679,8 @@ export class AgentBackend extends HeyApiClient {
         | "devin"
         | "kiro"
         | "vibe"
+        | "codebuddy"
+        | "copilot"
       profileID?: string
       force?: boolean
     },
@@ -1724,6 +1732,8 @@ export class AgentBackend extends HeyApiClient {
         | "devin"
         | "kiro"
         | "vibe"
+        | "codebuddy"
+        | "copilot"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -1775,6 +1785,8 @@ export class AgentBackend extends HeyApiClient {
         | "devin"
         | "kiro"
         | "vibe"
+        | "codebuddy"
+        | "copilot"
       sessionID?: string
     },
     options?: Options<never, ThrowOnError>,
@@ -1856,6 +1868,8 @@ export class AgentBackend extends HeyApiClient {
         | "devin"
         | "kiro"
         | "vibe"
+        | "codebuddy"
+        | "copilot"
       sessionID?: string
       depth?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
     },
@@ -1911,6 +1925,8 @@ export class AgentBackend extends HeyApiClient {
         | "devin"
         | "kiro"
         | "vibe"
+        | "codebuddy"
+        | "copilot"
       sessionID?: string
       depth?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
       connection?: string
@@ -5626,6 +5642,8 @@ export class Session2 extends HeyApiClient {
           | "devin"
           | "kiro"
           | "vibe"
+          | "codebuddy"
+          | "copilot"
         model?: string
         mode?: string
       }
@@ -6739,6 +6757,8 @@ export class Session2 extends HeyApiClient {
           | "devin"
           | "kiro"
           | "vibe"
+          | "codebuddy"
+          | "copilot"
         model?: string
         mode?: string
       }

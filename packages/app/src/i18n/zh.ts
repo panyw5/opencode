@@ -109,6 +109,9 @@ export const dict = {
   "agentBackend.loginHelp.kiro": "请在后端机器运行 `kiro-cli login`，然后重新测试。",
   "agentBackend.loginHelp.vibe":
     "请在后端机器运行 `vibe --setup`，或在后端进程环境中设置 MISTRAL_API_KEY，然后重新测试。",
+  "agentBackend.loginHelp.codebuddy": "请在后端机器运行 `codebuddy` 并通过 `/login` 登录，然后重新测试。",
+  "agentBackend.loginHelp.copilot":
+    "请在后端机器运行 `copilot login`，或在后端进程环境中设置 COPILOT_GITHUB_TOKEN，然后重新测试。",
   "agentBackend.confirmation": "确认适配器操作",
   "agentBackend.installNotice": "本次操作仅影响所示的托管版本。全局 CLI 和账号凭据会保留。安装后需保存后端设置才能启用。",
   "agentBackend.confirm": "确认执行",

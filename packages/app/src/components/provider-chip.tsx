@@ -19,6 +19,8 @@ export type ProviderChipTone =
   | "devin"
   | "kiro"
   | "vibe"
+  | "codebuddy"
+  | "copilot"
 
 export type ProviderChipProps = {
   label: string

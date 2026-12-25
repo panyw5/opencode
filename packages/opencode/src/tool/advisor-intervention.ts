@@ -16,6 +16,8 @@ export type AdvisorKind =
   | "devin"
   | "kiro"
   | "vibe"
+  | "codebuddy"
+  | "copilot"
 
 export type AdvisorInterventionSnapshot = {
   available: true

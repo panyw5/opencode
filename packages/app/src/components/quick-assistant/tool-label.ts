@@ -32,6 +32,8 @@ const labels = new Map<string, keyof typeof dict>([
   ["devin_consult", "ui.tool.devin"],
   ["kiro_consult", "ui.tool.kiro"],
   ["vibe_consult", "ui.tool.vibe"],
+  ["codebuddy_consult", "ui.tool.codebuddy"],
+  ["copilot_consult", "ui.tool.copilot"],
 ])
 
 export function quickAssistantToolName(tool: string, t: (key: keyof typeof dict) => string) {

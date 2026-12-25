@@ -69,6 +69,8 @@ const externalAdvisorIcons = {
   devin: "devin",
   kiro: "kiro",
   vibe: "mistral",
+  codebuddy: "codebuddy",
+  copilot: "github-copilot",
 } satisfies Record<NonNullable<Session["external"]>["advisor"], string>
 
 const externalAdvisorNames = {
@@ -84,6 +86,8 @@ const externalAdvisorNames = {
   devin: "Devin",
   kiro: "Kiro",
   vibe: "Mistral Vibe",
+  codebuddy: "CodeBuddy Code",
+  copilot: "GitHub Copilot",
 } satisfies Record<NonNullable<Session["external"]>["advisor"], string>
 
 function ComposerDockExit(props: {

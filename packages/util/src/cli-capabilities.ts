@@ -21,6 +21,8 @@ export const cliCapabilities = {
   kiro: { ...text, tools: "disabled", modes: ["restricted", "vendor-default", "full-access"] },
   antigravity: { ...unavailable, reason: "permissions-unverified" },
   vibe: { ...text, tools: "disabled", modes: ["restricted", "workspace-write", "vendor-default", "full-access"] },
+  codebuddy: { ...text, tools: "disabled", modes: ["restricted", "workspace-write", "vendor-default", "full-access"] },
+  copilot: { ...text, tools: "disabled", modes: ["restricted", "workspace-write", "vendor-default", "full-access"] },
 } as const
 
 type Advisor = keyof typeof cliCapabilities

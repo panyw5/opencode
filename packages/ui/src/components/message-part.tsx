@@ -642,6 +642,18 @@ export function getToolInfo(tool: string, input: any = {}, metadata: any = {}): 
         title: i18n.t("ui.tool.vibe"),
         subtitle: text(metadata.preview) ?? text(input.prompt) ?? text(metadata.session_id),
       }
+    case "codebuddy_consult":
+      return {
+        icon: "brain",
+        title: i18n.t("ui.tool.codebuddy"),
+        subtitle: text(metadata.preview) ?? text(input.prompt) ?? text(metadata.session_id),
+      }
+    case "copilot_consult":
+      return {
+        icon: "brain",
+        title: i18n.t("ui.tool.copilot"),
+        subtitle: text(metadata.preview) ?? text(input.prompt) ?? text(metadata.session_id),
+      }
     case "bash":
     case "hook":
     case "exec":
@@ -4096,7 +4108,12 @@ for (const advisor of externalConsultAdvisors) {
       const data = useData()
       const i18n = useI18n()
       const actionLabels =
-        advisor === "kiro" || advisor === "devin" || advisor === "antigravity" || advisor === "vibe"
+        advisor === "kiro" ||
+        advisor === "devin" ||
+        advisor === "antigravity" ||
+        advisor === "vibe" ||
+        advisor === "codebuddy" ||
+        advisor === "copilot"
           ? "codex"
           : advisor
       const [requesting, setRequesting] = createSignal(false)

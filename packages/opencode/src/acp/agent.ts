@@ -1574,6 +1574,8 @@ function toToolKind(toolName: string): ToolKind {
     case "devin_consult":
     case "kiro_consult":
     case "vibe_consult":
+    case "codebuddy_consult":
+    case "copilot_consult":
       return "search"
 
     case "read":

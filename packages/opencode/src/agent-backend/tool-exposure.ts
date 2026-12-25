@@ -47,6 +47,8 @@ const GROUPS: Record<ToolGroup, readonly string[]> = {
     "devin_consult",
     "kiro_consult",
     "vibe_consult",
+    "codebuddy_consult",
+    "copilot_consult",
     "gpt_pro_consult",
   ],
 }

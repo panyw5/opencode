@@ -16,6 +16,8 @@ const brands: Record<ConsultMentionID, Pick<ProviderChipProps, "icon" | "tone">>
   devin: { icon: () => <ExtraAgentBrandIcon id="devin" />, tone: "devin" },
   kiro: { icon: () => <ExtraAgentBrandIcon id="kiro" />, tone: "kiro" },
   vibe: { icon: () => <ExtraAgentBrandIcon id="vibe" />, tone: "vibe" },
+  codebuddy: { icon: () => <ExtraAgentBrandIcon id="codebuddy" />, tone: "codebuddy" },
+  copilot: { icon: "github-copilot", tone: "copilot" },
 }
 
 export function AgentBrandChip(props: { name: string; label: string; compact?: boolean }) {

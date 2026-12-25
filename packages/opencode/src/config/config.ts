@@ -218,6 +218,8 @@ export const Info = Schema.Struct({
       devin: Schema.optional(ExternalAgentConfig),
       kiro: Schema.optional(ExternalAgentConfig),
       vibe: Schema.optional(ExternalAgentConfig),
+      codebuddy: Schema.optional(ExternalAgentConfig),
+      copilot: Schema.optional(ExternalAgentConfig),
       pi: Schema.optional(ExternalAgentConfig),
     }),
   ).annotate({ description: "Local external advisor executables and configuration directories" }),

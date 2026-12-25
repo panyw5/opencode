@@ -1016,6 +1016,8 @@ export type SessionFork = {
       | "devin"
       | "kiro"
       | "vibe"
+      | "codebuddy"
+      | "copilot"
     model?: string
     mode?: string
   }
@@ -1073,7 +1075,7 @@ export type SessionFork = {
 }
 
 export type ExternalSession = {
-  advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe"
+  advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe" | "codebuddy" | "copilot"
   sourceMessageID: string
   sourcePartID: string
   callID: string
@@ -1083,7 +1085,7 @@ export type ExternalSession = {
 
 export type SessionChannel = {
   kind: "acp" | "cli"
-  advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe"
+  advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe" | "codebuddy" | "copilot"
   profileID?: string
   model?: string
   mode?: string
@@ -1472,6 +1474,8 @@ export type PermissionConfig =
       devin_consult?: PermissionActionConfig
       kiro_consult?: PermissionActionConfig
       vibe_consult?: PermissionActionConfig
+      codebuddy_consult?: PermissionActionConfig
+      copilot_consult?: PermissionActionConfig
       gpt_pro_consult?: PermissionActionConfig
       repo_clone?: PermissionRuleConfig
       repo_overview?: PermissionRuleConfig
@@ -2018,6 +2022,50 @@ export type Config = {
           permission?: "deny" | "ask"
           tools?: Array<string>
         }
+    codebuddy?:
+      | {
+          type: "cli-json"
+        }
+      | {
+          type: "native-rpc"
+        }
+      | {
+          type: "acp"
+          command: Array<string>
+          managed?: {
+            advisor: "claude" | "codex" | "pi" | "cline" | "droid" | "qoder" | "devin"
+            version: string
+          }
+          env?: {
+            [key: string]: string
+          }
+          model?: string
+          mode?: string
+          permission?: "deny" | "ask"
+          tools?: Array<string>
+        }
+    copilot?:
+      | {
+          type: "cli-json"
+        }
+      | {
+          type: "native-rpc"
+        }
+      | {
+          type: "acp"
+          command: Array<string>
+          managed?: {
+            advisor: "claude" | "codex" | "pi" | "cline" | "droid" | "qoder" | "devin"
+            version: string
+          }
+          env?: {
+            [key: string]: string
+          }
+          model?: string
+          mode?: string
+          permission?: "deny" | "ask"
+          tools?: Array<string>
+        }
   }
   agent_channels?: AgentChannels
   $schema?: string
@@ -2111,6 +2159,20 @@ export type Config = {
       context?: "none" | "files" | "skills" | "task" | "recent"
     }
     vibe?: {
+      enabled?: boolean
+      binaryPath?: string
+      configHome?: string
+      model?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
+    }
+    codebuddy?: {
+      enabled?: boolean
+      binaryPath?: string
+      configHome?: string
+      model?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
+    }
+    copilot?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
@@ -2423,7 +2485,7 @@ export type ChannelCommand = {
 }
 
 export type ChannelOptions = {
-  advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe"
+  advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe" | "codebuddy" | "copilot"
   model?: string
   mode?: string
   models: Array<{
@@ -2448,7 +2510,7 @@ export type AgentQuotaWindow = {
 }
 
 export type AgentQuota = {
-  advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe"
+  advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe" | "codebuddy" | "copilot"
   available: boolean
   status: "ok" | "warning" | "critical" | "unknown"
   remainingPercent?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -3477,6 +3539,8 @@ export type SessionFork1 = {
       | "devin"
       | "kiro"
       | "vibe"
+      | "codebuddy"
+      | "copilot"
     model?: string
     mode?: string
   }
@@ -3817,6 +3881,50 @@ export type Config8 = {
           permission?: "deny" | "ask"
           tools?: Array<string>
         }
+    codebuddy?:
+      | {
+          type: "cli-json"
+        }
+      | {
+          type: "native-rpc"
+        }
+      | {
+          type: "acp"
+          command: Array<string>
+          managed?: {
+            advisor: "claude" | "codex" | "pi" | "cline" | "droid" | "qoder" | "devin"
+            version: string
+          }
+          env?: {
+            [key: string]: string
+          }
+          model?: string
+          mode?: string
+          permission?: "deny" | "ask"
+          tools?: Array<string>
+        }
+    copilot?:
+      | {
+          type: "cli-json"
+        }
+      | {
+          type: "native-rpc"
+        }
+      | {
+          type: "acp"
+          command: Array<string>
+          managed?: {
+            advisor: "claude" | "codex" | "pi" | "cline" | "droid" | "qoder" | "devin"
+            version: string
+          }
+          env?: {
+            [key: string]: string
+          }
+          model?: string
+          mode?: string
+          permission?: "deny" | "ask"
+          tools?: Array<string>
+        }
   }
   agent_channels?: AgentChannels
   $schema?: string
@@ -3910,6 +4018,20 @@ export type Config8 = {
       context?: "none" | "files" | "skills" | "task" | "recent"
     }
     vibe?: {
+      enabled?: boolean
+      binaryPath?: string
+      configHome?: string
+      model?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
+    }
+    codebuddy?: {
+      enabled?: boolean
+      binaryPath?: string
+      configHome?: string
+      model?: string
+      context?: "none" | "files" | "skills" | "task" | "recent"
+    }
+    copilot?: {
       enabled?: boolean
       binaryPath?: string
       configHome?: string
@@ -7649,7 +7771,7 @@ export type AgentBackendCommitResponse = AgentBackendCommitResponses[keyof Agent
 
 export type AgentBackendProbeData = {
   body?: {
-    advisor: "claude" | "codex" | "pi" | "grok" | "dsh" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe"
+    advisor: "claude" | "codex" | "pi" | "grok" | "dsh" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe" | "codebuddy" | "copilot"
     config:
       | {
           type: "cli-json"
@@ -7726,7 +7848,7 @@ export type AgentBackendProbeResponse = AgentBackendProbeResponses[keyof AgentBa
 
 export type AgentBackendRecommendCommandData = {
   body?: {
-    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe"
+    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe" | "codebuddy" | "copilot"
   }
   path?: never
   query?: {
@@ -7774,7 +7896,7 @@ export type AgentBackendRecommendCommandResponse =
 
 export type AgentBackendChannelOptionsData = {
   body?: {
-    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe"
+    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe" | "codebuddy" | "copilot"
     config?:
       | {
           type: "cli-json"
@@ -7839,7 +7961,7 @@ export type AgentBackendChannelOptionsResponse =
 
 export type AgentBackendQuotaData = {
   body?: {
-    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe"
+    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe" | "codebuddy" | "copilot"
     profileID?: string
     force?: boolean
   }
@@ -7883,7 +8005,7 @@ export type AgentBackendQuotaResponse = AgentBackendQuotaResponses[keyof AgentBa
 
 export type AgentBackendAgentSessionsData = {
   body?: {
-    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe"
+    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe" | "codebuddy" | "copilot"
   }
   path?: never
   query?: {
@@ -7926,7 +8048,7 @@ export type AgentBackendAgentSessionsResponse =
 
 export type AgentBackendAgentSessionPreviewData = {
   body?: {
-    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe"
+    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe" | "codebuddy" | "copilot"
     sessionID: string
   }
   path?: never
@@ -8015,7 +8137,7 @@ export type AgentBackendToolsResponse = AgentBackendToolsResponses[keyof AgentBa
 
 export type AgentBackendBridgeToolsData = {
   body?: {
-    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe"
+    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe" | "codebuddy" | "copilot"
     sessionID: string
     depth?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
   }
@@ -8063,7 +8185,7 @@ export type AgentBackendBridgeToolsResponse = AgentBackendBridgeToolsResponses[k
 
 export type AgentBackendBridgeCallData = {
   body?: {
-    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe"
+    advisor: "codex" | "claude" | "grok" | "dsh" | "pi" | "cline" | "droid" | "qoder" | "antigravity" | "devin" | "kiro" | "vibe" | "codebuddy" | "copilot"
     sessionID: string
     depth?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
     connection?: string
@@ -11446,6 +11568,8 @@ export type SessionForkPreviewData = {
         | "devin"
         | "kiro"
         | "vibe"
+        | "codebuddy"
+        | "copilot"
       model?: string
       mode?: string
     }
@@ -12686,6 +12810,8 @@ export type SessionForkData = {
         | "devin"
         | "kiro"
         | "vibe"
+        | "codebuddy"
+        | "copilot"
       model?: string
       mode?: string
     }

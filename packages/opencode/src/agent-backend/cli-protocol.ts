@@ -5,6 +5,7 @@ import { builders } from "./cli-builders"
 import { droid } from "./cli-droid"
 import { kiro } from "./cli-kiro"
 import { vibe } from "./cli-vibe"
+import { copilot } from "./cli-copilot"
 export { cliAdvisors, type CliAdvisor }
 
 export type CommandInput = { advisor: CliAdvisor; cwd: string; prompt: string; sessionID?: string; forkFrom?: string; model?: string; mode?: string; stdin?: boolean; transcript?: string }
@@ -40,6 +41,18 @@ export function cliCommand({ advisor, cwd, prompt, sessionID, forkFrom, model, m
       return kiro.command({ advisor, cwd, prompt, sessionID, model, mode })
     case "vibe":
       return vibe.command({ advisor, cwd, prompt, sessionID, model, mode, stdin })
+    case "copilot":
+      return copilot.command({ advisor, cwd, prompt, sessionID, model, mode, stdin })
+    case "codebuddy": {
+      // CodeBuddy Code's print mode follows Claude Code's stream-json protocol.
+      const args = ["codebuddy", "-p", "--verbose", "--output-format", "stream-json", "--include-partial-messages"]
+      if (mode === "restricted") args.push("--permission-mode", "dontAsk", "--strict-mcp-config", "--tools", "")
+      if (mode === "workspace-write") args.push("--permission-mode", "acceptEdits", "--strict-mcp-config", "--tools", "Read,Glob,Grep,Edit,Write")
+      if (mode === "full-access") args.push("--permission-mode", "bypassPermissions")
+      if (sessionID) args.push("--resume", sessionID)
+      if (model) args.push("--model", model)
+      return stdin ? args : [...args, "--", prompt]
+    }
     case "droid":
       return [...droid.command({ advisor, cwd, prompt, sessionID, model, mode }), ...(forkFrom ? ["--fork", forkFrom] : [])]
     case "codex": {
@@ -310,6 +323,8 @@ const adapters = {
   droid: droid.parse,
   kiro: kiro.parse,
   vibe: vibe.parse,
+  codebuddy: claude,
+  copilot: copilot.parse,
 }
 
 export function cliInput(advisor: CliAdvisor, text: string) {

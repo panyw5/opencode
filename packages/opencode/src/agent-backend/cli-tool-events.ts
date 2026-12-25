@@ -51,7 +51,7 @@ export function createCliToolEvents(advisor: CliAdvisor) {
       update(item.id, item.tool ?? item.type, item, failed ? "error" : type === "item.completed" ? "completed" : "running", item.aggregated_output ?? changes ?? row(item.result).content ?? row(item.error).message)
       return
     }
-    if (advisor === "claude") {
+    if (advisor === "claude" || advisor === "codebuddy") {
       if (type !== "assistant" && type !== "user") return
       const blocks = row(event.message).content
       if (!Array.isArray(blocks)) return
@@ -60,6 +60,13 @@ export function createCliToolEvents(advisor: CliAdvisor) {
         if (block.type === "tool_use") update(block.id, block.name, block.input, "running")
         if (block.type === "tool_result") update(block.tool_use_id, undefined, undefined, block.is_error ? "error" : "completed", block.content)
       }
+      return
+    }
+    if (advisor === "copilot") {
+      const data = row(event.data)
+      if (type === "tool.execution_start") update(data.toolCallId, data.toolName, data.arguments, "running")
+      if (type === "tool.execution_complete")
+        update(data.toolCallId, undefined, undefined, data.success === false ? "error" : "completed", row(data.result).content ?? row(data.error).message)
       return
     }
     if (advisor === "pi") {

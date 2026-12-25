@@ -111,6 +111,9 @@ export const dict = {
   "agentBackend.loginHelp.kiro": "Run `kiro-cli login` on the backend machine, then test again.",
   "agentBackend.loginHelp.vibe":
     "Run `vibe --setup` on the backend machine or set MISTRAL_API_KEY in the backend process environment, then test again.",
+  "agentBackend.loginHelp.codebuddy": "Run `codebuddy` on the backend machine and sign in with `/login`, then test again.",
+  "agentBackend.loginHelp.copilot":
+    "Run `copilot login` on the backend machine or set COPILOT_GITHUB_TOKEN in the backend process environment, then test again.",
   "agentBackend.confirmation": "Confirm adapter operation",
   "agentBackend.installNotice":
     "This only affects the managed version shown. Global CLIs and account credentials are preserved. Save the backend settings to activate an installed version.",

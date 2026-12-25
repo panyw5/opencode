@@ -45,6 +45,8 @@ export async function runCli(input: {
     throw new Error("Invalid CLI timeout")
   const signal = AbortSignal.any([input.signal, AbortSignal.timeout(input.timeout)])
   signal.throwIfAborted()
+  // The prompt travels over stdin, so argv holds only flags, the model and the native session ID.
+  log.info(`CLI spawn advisor=${input.advisor} binary=${input.binary} args=${JSON.stringify(args)}`)
   const child = spawn(input.binary, args, {
     cwd: input.cwd, env, shell: false, detached: process.platform !== "win32", windowsHide: true,
     stdio: ["pipe", "pipe", "ignore"],
@@ -135,8 +137,13 @@ export async function runCli(input: {
     if (signal.aborted) throw new Error(input.signal.aborted ? "CLI cancelled" : "CLI timed out")
     const result = parser.snapshot()
     if (bound && input.tools && tools.snapshot().length) await input.tools(tools.snapshot())
-    if (exit !== 0 || result.error || !result.completed || !result.text.trim() || !bound)
+    if (exit !== 0 || result.error || !result.completed || !result.text.trim() || !bound) {
+      log.warn(
+        `CLI turn rejected advisor=${input.advisor} exit=${exit ?? "unavailable"} completed=${result.completed} ` +
+          `bound=${!!bound} textLength=${result.text.length} error=${(result.error ?? "none").slice(0, 500)}`,
+      )
       throw new Error(`${input.advisor} CLI failed (exit ${exit ?? "unavailable"}). Check installation, login and session availability.`)
+    }
     if (input.forkFrom) await input.bind(bound)
     return result.text
   } finally {
