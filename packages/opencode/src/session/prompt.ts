@@ -2,6 +2,7 @@ import path from "path"
 import os from "os"
 import { SessionID, MessageID, PartID } from "./schema"
 import { MessageV2 } from "./message-v2"
+import { SessionPromptCompletion } from "./prompt-completion"
 import * as Log from "@opencode-ai/core/util/log"
 import { SessionRevert } from "./revert"
 import * as Session from "./session"
@@ -140,6 +141,22 @@ const STRUCTURED_OUTPUT_SYSTEM_PROMPT = `IMPORTANT: The user has requested struc
 const log = Log.create({ service: "session.prompt" })
 const elog = EffectLogger.create({ service: "session.prompt" })
 
+type CompletionModelRef = { providerID: ProviderID; modelID: ModelID }
+export type CompleteInput = {
+  text: string
+  sessionID?: SessionID
+  /** Explicit model chosen in settings. When set, only this model is tried. */
+  model?: CompletionModelRef
+  /** The composer's current model, used by the automatic choice. */
+  sessionModel?: CompletionModelRef
+  /** Suggestions already shown; a refresh asks for something different. */
+  avoid?: readonly string[]
+}
+export type CompleteResult = {
+  text: string
+  providerID?: string
+  modelID?: string
+}
 export interface Interface {
   readonly cancel: (sessionID: SessionID, opts?: { readonly mode?: SessionRunState.StopMode }) => Effect.Effect<void>
   readonly flush: (sessionID: SessionID) => Effect.Effect<void>
@@ -153,6 +170,7 @@ export interface Interface {
     sessionID: SessionID
     force?: boolean
   }) => Effect.Effect<Session.Info, Session.NotFound | InstanceType<typeof NamedError.Unknown>>
+  readonly complete: (input: CompleteInput) => Effect.Effect<CompleteResult>
   readonly prepareStopAfterStep: (sessionID: SessionID, messageID?: string) => Effect.Effect<void>
   readonly clearStopAfterStep: (sessionID: SessionID) => Effect.Effect<void>
 }
@@ -736,6 +754,131 @@ export const layer = Layer.effect(
         return yield* Effect.fail(new NamedError.Unknown({ message: "Failed to generate session title" }))
       }
       return yield* sessions.get(input.sessionID)
+    })
+
+    const complete = Effect.fn("SessionPrompt.complete")(function* (input: CompleteInput) {
+      const started = Date.now()
+      const draft = input.text.replace(/\r\n?/g, "\n")
+      yield* elog.info("complete start", {
+        sessionID: input.sessionID,
+        draftLength: draft.length,
+        avoid: input.avoid?.length ?? 0,
+        model: input.model ? `${input.model.providerID}/${input.model.modelID}` : "auto",
+        sessionModel: input.sessionModel ? `${input.sessionModel.providerID}/${input.sessionModel.modelID}` : undefined,
+      })
+      const base = yield* agents.get("title")
+      if (!base) {
+        yield* elog.warn("complete skipped: title agent unavailable", { sessionID: input.sessionID })
+        return { text: "" } satisfies CompleteResult
+      }
+      const agent: Agent.Info = {
+        ...base,
+        name: "autocomplete",
+        temperature: input.avoid?.length ? 0.8 : 0.2,
+        prompt: SessionPromptCompletion.SYSTEM,
+      }
+      const history = input.sessionID
+        ? yield* sessions
+            .messages({ sessionID: input.sessionID, limit: SessionPromptCompletion.HISTORY_LIMIT })
+            .pipe(Effect.orElseSucceed(() => [] as MessageV2.WithParts[]))
+        : []
+      const context = SessionPromptCompletion.transcript(history)
+      const tools = SessionPromptCompletion.toolSummary(history)
+      const optionalModel = (ref: CompletionModelRef) =>
+        provider
+          .getModel(ref.providerID, ref.modelID)
+          .pipe(Effect.catchCause(() => Effect.succeed(undefined as Provider.Model | undefined)))
+      const candidates: Provider.Model[] = []
+      const add = (model?: Provider.Model) => {
+        if (!model) return
+        if (candidates.some((item) => item.providerID === model.providerID && item.id === model.id)) return
+        candidates.push(model)
+      }
+      if (input.model) {
+        add(yield* optionalModel(input.model))
+      } else {
+        if (input.sessionModel) {
+          add(yield* provider.getSmallModel(input.sessionModel.providerID))
+          add(yield* optionalModel(input.sessionModel))
+        }
+        if (candidates.length === 0) {
+          const fallback = yield* provider.defaultModel().pipe(Effect.option)
+          if (Option.isSome(fallback)) {
+            add(yield* provider.getSmallModel(fallback.value.providerID))
+            add(yield* optionalModel(fallback.value))
+          }
+        }
+      }
+      yield* elog.info("complete context prepared", {
+        sessionID: input.sessionID,
+        historyCount: history.length,
+        contextLength: context.length,
+        toolSummaryLength: tools.length,
+        toolSummaryLines: tools ? tools.split("\n").length : 0,
+        toolSummaryPreview: tools.slice(-600).replaceAll("\n", " | "),
+        candidates: candidates.map((m) => `${m.providerID}/${m.id}`),
+      })
+      if (candidates.length === 0) {
+        yield* elog.warn("complete no model candidates", { sessionID: input.sessionID })
+        return { text: "" } satisfies CompleteResult
+      }
+      const sessionID = input.sessionID ?? SessionID.descending()
+      // Two attempts at most: completion is latency-sensitive.
+      for (const mdl of candidates.slice(0, 2)) {
+        const user: MessageV2.User = {
+          id: MessageID.ascending(),
+          sessionID,
+          role: "user",
+          time: { created: Date.now() },
+          agent: agent.name,
+          model: { providerID: mdl.providerID, modelID: mdl.id },
+        }
+        const raw = yield* llm
+          .stream({
+            agent,
+            user,
+            system: [],
+            small: true,
+            tools: {},
+            model: mdl,
+            sessionID,
+            retries: 0,
+            messages: [{ role: "user", content: SessionPromptCompletion.request(draft, context, input.avoid, tools) }],
+          })
+          .pipe(
+            Stream.filter(LLMEvent.is.textDelta),
+            Stream.map((e) => e.text),
+            Stream.mkString,
+            Effect.map((text) => ({ ok: true as const, text })),
+            Effect.catchCause((cause) =>
+              elog
+                .warn("complete attempt failed", {
+                  sessionID: input.sessionID,
+                  providerID: mdl.providerID,
+                  modelID: mdl.id,
+                  error: Cause.squash(cause),
+                })
+                .pipe(Effect.as({ ok: false as const, text: "" })),
+            ),
+          )
+        if (!raw.ok) continue
+        const cleaned = SessionPromptCompletion.clean(raw.text, draft)
+        const text = input.avoid?.includes(cleaned) ? "" : cleaned
+        yield* elog.info("complete finished", {
+          sessionID: input.sessionID,
+          providerID: mdl.providerID,
+          modelID: mdl.id,
+          rawLength: raw.text.length,
+          textLength: text.length,
+          elapsedMs: Date.now() - started,
+        })
+        return { text, providerID: mdl.providerID, modelID: mdl.id } satisfies CompleteResult
+      }
+      yield* elog.warn("complete all candidates failed", {
+        sessionID: input.sessionID,
+        elapsedMs: Date.now() - started,
+      })
+      return { text: "" } satisfies CompleteResult
     })
 
     const handleSubtask = Effect.fn("SessionPrompt.handleSubtask")(function* (input: {
@@ -3148,6 +3291,7 @@ export const layer = Layer.effect(
       command,
       resolvePromptParts,
       generateTitle,
+      complete,
       prepareStopAfterStep: (sessionID, messageID) =>
         RunRequest.forward(sessionID, { action: "after-step", messageID }).pipe(
           Effect.flatMap((sent) => (sent ? Effect.void : state.armStopAfterStep(sessionID, messageID))),

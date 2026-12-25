@@ -2175,6 +2175,14 @@ export const dict = {
   "settings.assistant.smallModel.option.auto": "自动",
   "settings.assistant.smallModel.toast.saved": "轻量模型已更新",
   "settings.assistant.smallModel.toast.failed": "更新轻量模型失败",
+  "settings.assistant.autocomplete.title": "输入框智能补全",
+  "settings.assistant.autocomplete.description":
+    "根据会话上下文在输入框中显示灰色建议文本，按 Tab 接受。每次生成建议都会把最近的消息发送给所选模型。",
+  "settings.assistant.autocomplete.model.title": "补全模型",
+  "settings.assistant.autocomplete.model.description": "自动：优先使用输入框当前服务商的轻量模型，其次使用当前模型。",
+  "settings.assistant.autocomplete.model.option.auto": "自动",
+  "prompt.autocomplete.accept": "接受建议（Tab）",
+  "prompt.autocomplete.refresh": "换一个建议",
 
   "settings.agents.title": "智能体",
   "settings.agents.description": "智能体设置将在此处可配置。",

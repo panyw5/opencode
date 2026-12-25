@@ -362,6 +362,8 @@ import type {
   SessionForkResponses,
   SessionForkRetryErrors,
   SessionForkRetryResponses,
+  SessionCompleteErrors,
+  SessionCompleteResponses,
   SessionGenerateTitleErrors,
   SessionGenerateTitleResponses,
   SessionGetErrors,
@@ -7213,6 +7215,57 @@ export class Session2 extends HeyApiClient {
     )
     return (options?.client ?? this.client).post<SessionSummarizeResponses, SessionSummarizeErrors, ThrowOnError>({
       url: "/session/{sessionID}/summarize",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Complete composer draft
+   *
+   * Predict ghost text for the message composer from the draft and recent session context. An empty draft predicts the next user message.
+   */
+  public complete<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      text?: string
+      sessionID?: string
+      model?: {
+        providerID: string
+        modelID: string
+      }
+      sessionModel?: {
+        providerID: string
+        modelID: string
+      }
+      avoid?: Array<string>
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "text" },
+            { in: "body", key: "sessionID" },
+            { in: "body", key: "model" },
+            { in: "body", key: "sessionModel" },
+            { in: "body", key: "avoid" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<SessionCompleteResponses, SessionCompleteErrors, ThrowOnError>({
+      url: "/session/complete",
       ...options,
       ...params,
       headers: {

@@ -2359,6 +2359,15 @@ export const dict = {
   "settings.assistant.smallModel.option.auto": "Auto",
   "settings.assistant.smallModel.toast.saved": "Light model updated",
   "settings.assistant.smallModel.toast.failed": "Failed to update light model",
+  "settings.assistant.autocomplete.title": "Composer autocomplete",
+  "settings.assistant.autocomplete.description":
+    "Show ghost-text suggestions in the message box based on the session context. Press Tab to accept. Each suggestion sends recent messages to the selected model.",
+  "settings.assistant.autocomplete.model.title": "Autocomplete model",
+  "settings.assistant.autocomplete.model.description":
+    "Auto uses the light model of the composer's current provider, then the current model.",
+  "settings.assistant.autocomplete.model.option.auto": "Auto",
+  "prompt.autocomplete.accept": "Accept suggestion (Tab)",
+  "prompt.autocomplete.refresh": "New suggestion",
   "settings.agents.title": "Agents",
   "settings.agents.description": "Agent settings will be configurable here.",
   "settings.commands.title": "Commands",

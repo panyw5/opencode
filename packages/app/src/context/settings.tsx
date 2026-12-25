@@ -25,6 +25,7 @@ type ModelKey = {
 }
 
 type AssistantModel = ModelKey | "auto" | "disabled"
+export type AutocompleteModel = ModelKey | "auto"
 
 export interface Settings {
   general: {
@@ -49,6 +50,11 @@ export interface Settings {
   }
   assistant: {
     model: AssistantModel
+  }
+  autocomplete: {
+    /** Composer ghost-text completion from session context. */
+    enabled: boolean
+    model: AutocompleteModel
   }
   notifications: NotificationSettings
   sounds: SoundSettings
@@ -99,6 +105,10 @@ const defaultSettings: Settings = {
   },
   assistant: {
     model: "disabled",
+  },
+  autocomplete: {
+    enabled: false,
+    model: "auto",
   },
   notifications: {
     agent: true,
@@ -298,6 +308,22 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         model: withFallback(() => store.assistant?.model, defaultSettings.assistant.model),
         setModel(value: AssistantModel) {
           setStore("assistant", "model", value)
+        },
+      },
+      autocomplete: {
+        enabled: withFallback(() => store.autocomplete?.enabled, defaultSettings.autocomplete.enabled),
+        setEnabled(value: boolean) {
+          console.debug(`[settings] setAutocompleteEnabled next=${value}`)
+          if (!store.autocomplete) setStore("autocomplete", { ...defaultSettings.autocomplete })
+          setStore("autocomplete", "enabled", value)
+        },
+        model: withFallback(() => store.autocomplete?.model, defaultSettings.autocomplete.model),
+        setModel(value: AutocompleteModel) {
+          console.debug(
+            `[settings] setAutocompleteModel next=${typeof value === "object" ? `${value.providerID}/${value.modelID}` : value}`,
+          )
+          if (!store.autocomplete) setStore("autocomplete", { ...defaultSettings.autocomplete })
+          setStore("autocomplete", "model", value)
         },
       },
       notifications: {

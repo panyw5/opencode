@@ -24,7 +24,7 @@ export function isSessionTransferRoute(method: string, path: string) {
 
 export function getWorkspaceRouteSessionID(url: URL) {
   if (
-    ["/session/status", "/session/graph", "/session/quick-qa"].includes(url.pathname) ||
+    ["/session/status", "/session/graph", "/session/quick-qa", "/session/complete"].includes(url.pathname) ||
     url.pathname.startsWith("/session/fork/") ||
     url.pathname.startsWith("/session/quick-qa/")
   )

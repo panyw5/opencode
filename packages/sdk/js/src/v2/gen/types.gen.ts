@@ -13160,6 +13160,53 @@ export type SessionSummarizeResponses = {
 
 export type SessionSummarizeResponse = SessionSummarizeResponses[keyof SessionSummarizeResponses]
 
+export type SessionCompleteResult = {
+  text: string
+  providerID?: string
+  modelID?: string
+}
+
+export type SessionCompleteData = {
+  body?: {
+    text: string
+    sessionID?: string
+    model?: {
+      providerID: string
+      modelID: string
+    }
+    sessionModel?: {
+      providerID: string
+      modelID: string
+    }
+    avoid?: Array<string>
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/complete"
+}
+
+export type SessionCompleteErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+}
+
+export type SessionCompleteError = SessionCompleteErrors[keyof SessionCompleteErrors]
+
+export type SessionCompleteResponses = {
+  /**
+   * Inline completion for the composer draft
+   */
+  200: SessionCompleteResult
+}
+
+export type SessionCompleteResponse = SessionCompleteResponses[keyof SessionCompleteResponses]
+
+
 export type SessionGenerateTitleData = {
   body?: never
   path: {

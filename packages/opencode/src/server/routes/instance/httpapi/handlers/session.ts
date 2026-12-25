@@ -99,6 +99,7 @@ import {
   ShellPayload,
   StopAfterStepPayload,
   SummarizePayload,
+  CompletePayload,
   UpdatePayload,
 } from "../groups/session"
 import { ConflictError, InvalidRequestError, PermissionNotFoundError, notFound, SessionBusyError } from "../errors"
@@ -1677,6 +1678,9 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       return yield* session.updatePart(payload)
     })
 
+    const complete = Effect.fn("SessionHttpApi.complete")(function* (ctx: { payload: typeof CompletePayload.Type }) {
+      return yield* promptSvc.complete(ctx.payload)
+    })
     const generateTitle = Effect.fn("SessionHttpApi.generateTitle")(function* (ctx: {
       params: { sessionID: SessionID }
     }) {
@@ -1695,6 +1699,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       .handle("forkRetry", forkRetry)
       .handle("forkCancel", forkCancel)
       .handle("status", status)
+      .handle("complete", complete)
       .handle("get", get)
       .handle("children", children)
       .handle("mathWorkers", mathWorkers)

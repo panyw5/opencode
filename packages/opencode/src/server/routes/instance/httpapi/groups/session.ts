@@ -246,6 +246,19 @@ export const SummarizePayload = Schema.Struct({
   modelID: ModelID,
   auto: Schema.optional(Schema.Boolean),
 })
+const CompleteModelRef = Schema.Struct({ providerID: ProviderID, modelID: ModelID })
+export const CompletePayload = Schema.Struct({
+  text: Schema.String.check(Schema.isMaxLength(20_000)),
+  sessionID: Schema.optional(SessionID),
+  model: Schema.optional(CompleteModelRef),
+  sessionModel: Schema.optional(CompleteModelRef),
+  avoid: Schema.optional(Schema.Array(Schema.String.check(Schema.isMaxLength(1000))).check(Schema.isMaxLength(10))),
+})
+export const CompleteResult = Schema.Struct({
+  text: Schema.String,
+  providerID: Schema.optional(Schema.String),
+  modelID: Schema.optional(Schema.String),
+}).annotate({ identifier: "SessionCompleteResult" })
 export const PromptPayload = Schema.Struct(Struct.omit(SessionPrompt.PromptInput.fields, ["sessionID"]))
 export const CommandPayload = Schema.Struct(Struct.omit(SessionPrompt.CommandInput.fields, ["sessionID"]))
 export const ShellPayload = Schema.Struct(Struct.omit(SessionPrompt.ShellInput.fields, ["sessionID"]))
@@ -279,6 +292,7 @@ export const QuickQAListQuery = Schema.Struct({
 export const SessionPaths = {
   list: root,
   status: `${root}/status`,
+  complete: `${root}/complete`,
   quickQAList: `${root}/quick-qa`,
   quickQAItem: `${root}/quick-qa/:qaID`,
   get: `${root}/:sessionID`,
@@ -444,6 +458,19 @@ export const SessionApi = HttpApi.make("session")
             identifier: "session.status",
             summary: "Get session status",
             description: "Retrieve the current status of all sessions, including active, idle, and completed states.",
+          }),
+        ),
+        HttpApiEndpoint.post("complete", SessionPaths.complete, {
+          query: WorkspaceRoutingQuery,
+          payload: CompletePayload,
+          success: described(CompleteResult, "Inline completion for the composer draft"),
+          error: HttpApiError.BadRequest,
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "session.complete",
+            summary: "Complete composer draft",
+            description:
+              "Predict ghost text for the message composer from the draft and recent session context. An empty draft predicts the next user message.",
           }),
         ),
         HttpApiEndpoint.get("get", SessionPaths.get, {

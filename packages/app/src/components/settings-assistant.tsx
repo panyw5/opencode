@@ -1,11 +1,12 @@
 import { Button } from "@opencode-ai/ui/button"
 import { Icon } from "@opencode-ai/ui/icon"
 import { ProviderIcon } from "@opencode-ai/ui/provider-icon"
+import { Switch } from "@opencode-ai/ui/switch"
 import { showToast } from "@opencode-ai/ui/toast"
 import type { Component } from "solid-js"
 import { createMemo, createSignal, Show } from "solid-js"
 import { useLanguage } from "@/context/language"
-import { useSettings } from "@/context/settings"
+import { type AutocompleteModel, useSettings } from "@/context/settings"
 import { useGlobalSync } from "@/context/global-sync"
 import { ModelSelectorPopover, parseModelRef, useBoundModelState } from "./dialog-select-model"
 import { SettingsList } from "./settings-list"
@@ -104,6 +105,61 @@ const AssistantModelSelector: Component<{
   )
 }
 
+const AutocompleteModelSelector: Component<{
+  value: AutocompleteModel
+  disabled: boolean
+  onChange: (next: AutocompleteModel) => void
+}> = (props) => {
+  const language = useLanguage()
+  const model = useBoundModelState({
+    value: () => (typeof props.value === "object" ? `${props.value.providerID}/${props.value.modelID}` : ""),
+    onChange: (next) => props.onChange(parseModelRef(next) ?? "auto"),
+  })
+  const current = () => model.current()
+  const label = () => {
+    const value = props.value
+    if (value === "auto") return language.t("settings.assistant.autocomplete.model.option.auto")
+    const item = current()
+    if (item) return `${item.provider.name} - ${item.name}`
+    return `${value.providerID}/${value.modelID}`
+  }
+  return (
+    <ModelSelectorPopover
+      model={model}
+      showSummary={typeof props.value === "object"}
+      header={({ close }) => (
+        <div class="mx-1 mb-2 flex flex-col gap-0.5">
+          <PinnedOptionRow
+            label={language.t("settings.assistant.autocomplete.model.option.auto")}
+            active={props.value === "auto"}
+            dataAction="settings-autocomplete-model-auto"
+            onSelect={() => {
+              props.onChange("auto")
+              close()
+            }}
+          />
+        </div>
+      )}
+      triggerAs={Button}
+      triggerProps={{
+        type: "button",
+        variant: "secondary",
+        size: "small",
+        "data-action": "settings-autocomplete-model",
+        class: "min-w-[260px] justify-between gap-2",
+        disabled: props.disabled,
+      }}
+    >
+      <div class="flex min-w-0 items-center gap-2">
+        <Show when={current()?.provider.id}>
+          <ProviderIcon id={current()!.provider.id} class="size-4 shrink-0" />
+        </Show>
+        <span class="truncate">{label()}</span>
+      </div>
+      <Icon name="selector" size="small" class="shrink-0 text-text-weak" />
+    </ModelSelectorPopover>
+  )
+}
 const SmallModelSelector: Component<{
   value: SmallModelValue
   saving: boolean
@@ -264,6 +320,37 @@ export const SettingsAssistant: Component = () => {
                 value={smallConfigured()}
                 saving={savingSmall()}
                 onChange={(next) => void saveSmallModel(next)}
+              />
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-4 py-3 border-b border-border-weak-base last:border-none sm:flex-nowrap">
+            <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span class="text-14-medium text-text-strong">{language.t("settings.assistant.autocomplete.title")}</span>
+              <span class="text-12-regular text-text-weak">
+                {language.t("settings.assistant.autocomplete.description")}
+              </span>
+            </div>
+            <div class="flex w-full justify-end sm:w-auto sm:shrink-0" data-action="settings-autocomplete-enabled">
+              <Switch
+                checked={settings.autocomplete.enabled()}
+                onChange={(checked) => settings.autocomplete.setEnabled(checked)}
+              />
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-4 py-3 border-b border-border-weak-base last:border-none sm:flex-nowrap">
+            <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span class="text-14-medium text-text-strong">
+                {language.t("settings.assistant.autocomplete.model.title")}
+              </span>
+              <span class="text-12-regular text-text-weak">
+                {language.t("settings.assistant.autocomplete.model.description")}
+              </span>
+            </div>
+            <div class="flex w-full justify-end sm:w-auto sm:shrink-0">
+              <AutocompleteModelSelector
+                value={settings.autocomplete.model()}
+                disabled={!settings.autocomplete.enabled()}
+                onChange={(next) => settings.autocomplete.setModel(next)}
               />
             </div>
           </div>

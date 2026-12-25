@@ -1070,6 +1070,10 @@ const scenarios: Scenario[] = [
     .seeded((ctx) => ctx.session({ title: "Status session" }))
     .json(200, object),
   http.protected
+    .post("/session/complete", "session.complete")
+    .at((ctx) => ({ path: "/session/complete", headers: ctx.headers(), body: { text: 1 } }))
+    .status(400),
+  http.protected
     .post("/session", "session.create")
     .mutating()
     .at((ctx) => ({ path: "/session", headers: ctx.headers(), body: { title: "Created session" } }))

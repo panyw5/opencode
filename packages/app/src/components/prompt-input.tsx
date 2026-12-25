@@ -132,7 +132,7 @@ import { promptPlaceholder, promptPlaceholderSuggestions } from "./prompt-input/
 import { usePromptSurface } from "./prompt-input/surface"
 import { PromptImagePreview } from "./prompt-input/image-preview"
 import { createPromptPair } from "./prompt-input/autocomplete-pair"
-import { createModelAutocomplete, createAutocompleteSettings } from "./prompt-input/autocomplete-model"
+import { createModelAutocomplete } from "./prompt-input/autocomplete-model"
 import { GhostText } from "./prompt-input/ghost-text"
 import { createEditorSync, shouldRender } from "./prompt-input/sync"
 import { DialogPromptEditor } from "@/components/dialog-prompt-editor"
@@ -2040,9 +2040,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     mirror.input = true
     prompt.set([...rawParts, ...images], cursorPosition)
     queueScroll()
-
-    // Schedule model prediction after user stops typing (500ms debounce)
-    schedulePrediction()
   }
 
   const addPart = (part: ContentPart) => {
@@ -2277,18 +2274,50 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     addPart,
   })
 
-  const { settings: autocompleteSettings } = createAutocompleteSettings()
-
-  const { ghostText, schedulePrediction, handleGhostKeyDown } = createModelAutocomplete({
-    enabled: () => autocompleteSettings.enabled,
-    predictionModel: () => autocompleteSettings.model,
-    getCurrentPromptText: () =>
-      prompt
-        .current()
-        .map((p) => ("content" in p ? p.content : ""))
-        .join(""),
-    addPart,
+  const autocompleteDraft = createMemo(() => value(prompt.current()))
+  const autocompleteContextKey = createMemo(() => messages().at(-1)?.id ?? "")
+  const autocompleteActive = createMemo(
+    () =>
+      settings.autocomplete.enabled() &&
+      store.mode === "normal" &&
+      !store.popover &&
+      !props.edit &&
+      // Predicting the next message only makes sense once the agent is idle.
+      (autocompleteDraft() !== "" || !working()),
+  )
+  const autocomplete = createModelAutocomplete({
+    enabled: () => settings.autocomplete.enabled(),
+    model: () => {
+      const model = settings.autocomplete.model()
+      return typeof model === "object" ? model : undefined
+    },
+    sessionModel: () => {
+      const model = local.model.current()
+      return model?.provider?.id ? { providerID: model.provider.id, modelID: model.id } : undefined
+    },
+    sessionID: () => params.id,
+    contextKey: autocompleteContextKey,
+    draft: autocompleteDraft,
+    eligible: () => {
+      if (!autocompleteActive() || composing()) return false
+      // Kept-alive background composers must not spend model calls.
+      if (!editorRef?.isConnected || !editorRef.checkVisibility()) return false
+      const length = promptLength(prompt.current())
+      // Only complete at the end of the draft.
+      if (editorRef && document.activeElement === editorRef) return getCursorPosition(editorRef) === length
+      return (prompt.cursor() ?? length) === length
+    },
+    request: (body, signal) => sdk.client.session.complete(body, { signal }).then((result) => result.data ?? undefined),
+    insert: (text) => {
+      addPart({ type: "text", content: text, start: 0, end: 0 })
+      queueScroll()
+    },
   })
+  createEffect(
+    on([autocompleteDraft, autocompleteActive, autocompleteContextKey, () => settings.autocomplete.model()], () =>
+      autocomplete.schedule("prompt-change"),
+    ),
+  )
 
   const apply = (raw: string, base: Prompt) => {
     const text = raw.replace(/\r\n?/g, "\n")
@@ -2299,7 +2328,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     syncInputUndo(next, cursor)
     prompt.set(next, cursor)
     queueScroll()
-    schedulePrediction()
     setTimeout(() => {
       if (!mayFocusComposer(editorRef)) return
       editorRef?.focus()
@@ -2330,7 +2358,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     syncInputUndo(next, newCursor)
     prompt.set(next, newCursor)
     queueScroll()
-    schedulePrediction()
     requestAnimationFrame(() => {
       if (!mayFocusComposer(editorRef)) return
       editorRef?.focus()
@@ -2559,6 +2586,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   }
 
   const handleKeyDown = (event: KeyboardEvent) => {
+    // Popovers own Tab; otherwise ghost text can accept it.
+    if (!store.popover && autocomplete.handleKeyDown(event)) return
     const mod = event.metaKey || event.ctrlKey
 
     if (mod && !event.altKey && event.key.toLowerCase() === "z") {
@@ -2647,12 +2676,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       }
     }
 
-    // The @ menu owns Tab; otherwise ghost text can accept it.
-    if (ghostText() && store.popover !== "at") {
-      handleGhostKeyDown(event)
-      // If Tab was consumed by ghost text, stop here
-      if (event.defaultPrevented) return
-    }
 
     // Pair auto-completion - call before other key logic
     // The pair handler skips when metaKey/ctrlKey/altKey are held or IME is composing
@@ -3086,7 +3109,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     if (next instanceof Node && store.hoveredFile?.contains(next)) return
                     setStore("hoveredFile", undefined)
                   }}
-                  onPointerDown={() => setStore("hoveredFile", undefined)}
+                  onPointerDown={() => {
+                    setStore("hoveredFile", undefined)
+                    // A click may move the caret away from the end of the draft.
+                    if (autocompleteDraft()) autocomplete.dismiss("pointer")
+                  }}
                   onInput={handleInput}
                   onPaste={handlePaste}
                   onCompositionStart={handleCompositionStart}
@@ -3108,7 +3135,26 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 <Show keyed when={store.hoveredFile}>
                   {(pill) => <PromptFileHoverPreview anchor={pill} path={pill.dataset.path ?? ""} />}
                 </Show>
-                <Show keyed when={!prompt.dirty() ? placeholder() : undefined}>
+                <GhostText
+                  editor={store.editor}
+                  text={autocomplete.state.text}
+                  draft={autocomplete.state.draft}
+                  loading={autocomplete.state.loading}
+                  mono={!compactComposer()}
+                  acceptLabel={language.t("prompt.autocomplete.accept")}
+                  refreshLabel={language.t("prompt.autocomplete.refresh")}
+                  onAccept={() => autocomplete.accept()}
+                  onRefresh={() => autocomplete.refresh()}
+                />
+                <Show
+                  keyed
+                  when={
+                    // Autocomplete replaces the rotating hint placeholder in normal mode.
+                    !prompt.dirty() && !(settings.autocomplete.enabled() && store.mode === "normal")
+                      ? placeholder()
+                      : undefined
+                  }
+                >
                   {(text) => (
                     <div
                       data-slot="prompt-placeholder"
