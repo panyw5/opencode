@@ -20,6 +20,7 @@ import { useServer } from "@/context/server"
 import { mainDomain } from "@/pages/layout/extra-agents"
 import { parseAcpCommand, parseAcpEnvironment } from "./agent-backend-config"
 import { createAgentBackendStatus, managedAcpLatest, managedAcpSelection, managedAcpVersions } from "./agent-backend-status"
+import { ActionStatusPopover, type ActionStatusPopoverPlacement } from "./action-status-popover"
 import { AgentSettingsCard, AgentSettingsDetails, AgentSettingsField, AgentSettingsGrid } from "./agent-settings-layout"
 import { AgentToolsExposure } from "./agent-tools-exposure"
 import { AntigravityAuthCard } from "./antigravity-auth-card"
@@ -41,6 +42,7 @@ export type AdvisorID =
   | "kiro"
   | "vibe"
 type AcpConfig = Extract<NonNullable<NonNullable<Config["agent_backends"]>["claude"]>, { type: "acp" }>
+type ActionAnchor = "update" | "install" | "remove" | "recommend" | "refresh" | "test" | "message" | "save"
 
 function backendSignature(backend: NonNullable<Config["agent_backends"]>[AdvisorID], advisor: AdvisorID) {
   if (backend?.type !== "acp")
@@ -116,6 +118,8 @@ export function AgentBackendSettings(props: {
     error: "",
     upgradeNotice: "",
     saved: false,
+    activeAnchor: undefined as ActionAnchor | undefined,
+    popoverOpen: false,
   })
   let controller: AbortController | undefined
   let generation = 0
@@ -166,7 +170,15 @@ export function AgentBackendSettings(props: {
   const customMode = () => state.source === "custom" || (!!status.latest && !recipe() && !managedMode())
   const invalidate = () => {
     setState("confirmMessage", false)
-    setState({ tested: "", result: undefined, saved: false, confirmation: undefined, recommendation: "", upgradeNotice: "" })
+    setState({
+      tested: "",
+      result: undefined,
+      saved: false,
+      confirmation: undefined,
+      recommendation: "",
+      upgradeNotice: "",
+      popoverOpen: false,
+    })
   }
   const change = (
     key: "type" | "source" | "version" | "command" | "env" | "model" | "mode" | "permission",
@@ -380,13 +392,216 @@ export function AgentBackendSettings(props: {
           result: undefined,
           tested: "",
           saved: false,
+          activeAnchor: undefined,
+          popoverOpen: false,
         })
         console.info(`[agent-backend.settings] draft initialized advisor=${advisor}`)
       },
     ),
   )
-  const recommend = () =>
-    perform("recommend", async (signal, current) => {
+  const openAnchor = (anchor: ActionAnchor) => {
+    setState({ activeAnchor: anchor, popoverOpen: true })
+    console.info(`[agent-backend.settings] anchor open advisor=${props.advisor} anchor=${anchor}`)
+  }
+  const dismissPopover = () => {
+    if (cardBusy()) return
+    console.info(
+      `[agent-backend.settings] anchor dismiss advisor=${props.advisor} anchor=${state.activeAnchor ?? "none"}`,
+    )
+    setState({
+      popoverOpen: false,
+      confirmation: undefined,
+      confirmMessage: false,
+      error: "",
+      upgradeNotice: "",
+      recommendation: "",
+    })
+  }
+  const anchorOpen = (anchor: ActionAnchor) => {
+    if (!state.popoverOpen || state.activeAnchor !== anchor) return false
+    if (cardBusy()) return true
+    if (state.confirmation) return true
+    if (state.confirmMessage && tested() && !state.busy) return true
+    if (state.error) return true
+    if (anchor === "refresh" && status.error) return true
+    if (state.upgradeNotice) return true
+    if (anchor === "recommend" && state.recommendation) return true
+    if (state.result && (anchor === "test" || anchor === "message" || anchor === "save")) return true
+    if (state.saved && anchor === "save") return true
+    return false
+  }
+  const anchorTitle = (anchor: ActionAnchor) => {
+    if (cardBusy()) return t("agentBackend.working")
+    if (state.confirmation) return t("agentBackend.confirmation")
+    if (state.confirmMessage && tested() && !state.busy) return t("agentBackend.messageTest")
+    if (state.error || (anchor === "refresh" && status.error)) return t("agentBackend.failed")
+    if (state.result && (anchor === "test" || anchor === "message" || anchor === "save")) return resultTitle()
+    if (state.saved && anchor === "save") return t("agentBackend.saved")
+    if (state.upgradeNotice) return t("agentSettings.adapter")
+    if (anchor === "recommend" && state.recommendation) return t("agentBackend.suggestedCommand")
+    return undefined
+  }
+  const anchorRole = (anchor: ActionAnchor): "alertdialog" | undefined =>
+    !cardBusy() && state.confirmation && state.activeAnchor === anchor ? "alertdialog" : undefined
+  const renderAnchorPopover = (
+    anchor: ActionAnchor,
+    placement: ActionStatusPopoverPlacement,
+    trigger: JSX.Element,
+  ) => (
+    <ActionStatusPopover
+      anchor={anchor}
+      open={anchorOpen(anchor)}
+      title={anchorTitle(anchor)}
+      placement={placement}
+      busy={cardBusy()}
+      role={anchorRole(anchor)}
+      ariaLabel={anchorRole(anchor) === "alertdialog" ? t("agentBackend.confirmation") : anchorTitle(anchor)}
+      onClose={dismissPopover}
+      trigger={trigger}
+    >
+      <div class="flex flex-col gap-3 whitespace-pre-wrap break-words text-12-regular">
+        <Show when={cardBusy()}>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span role="status" class="flex min-w-0 items-center gap-2 text-12-regular text-text-weak">
+              <Icon name="refresh" size="small" class="shrink-0 animate-spin" />
+              <span class="text-text-base">{busyLabel()}</span>
+              <Show when={busyDetailLabel()}>
+                <span class="text-text-weak">· {busyDetailLabel()}</span>
+              </Show>
+            </span>
+            <Button size="small" variant="ghost" onClick={() => controller?.abort()}>
+              {t("common.cancel")}
+            </Button>
+          </div>
+        </Show>
+        <Show when={!cardBusy() && state.confirmation}>
+          {(confirmation) => (
+            <div class="flex flex-col gap-2 break-all text-12-regular">
+              <strong>
+                {t("agentBackend.confirmation")}: {confirmation().action} {confirmation().package}@
+                {confirmation().version}
+              </strong>
+              <p>
+                {t("agentBackend.target")}: {confirmation().target}
+              </p>
+              <p>{confirmation().directory}</p>
+              <p>{confirmation().source}</p>
+              <code class="text-11-regular">{confirmation().integrity}</code>
+              <p class="text-text-weak">{t("agentBackend.installNotice")}</p>
+              <div class="flex justify-end gap-2 pt-1">
+                <Button size="small" variant="ghost" disabled={!!state.busy} onClick={dismissPopover}>
+                  {t("common.cancel")}
+                </Button>
+                <Button
+                  size="small"
+                  variant="primary"
+                  disabled={!!state.busy}
+                  onClick={() => void commit(confirmation())}
+                >
+                  {t("agentBackend.confirm")}
+                </Button>
+              </div>
+            </div>
+          )}
+        </Show>
+        <Show when={!cardBusy() && state.confirmMessage && tested()}>
+          <div role="group" aria-label={t("agentBackend.messageTest")} class="flex flex-col gap-3">
+            <p class="text-12-regular text-text-warning-base" role="status">
+              {t("agentBackend.messageConsent")}
+            </p>
+            <div class="flex justify-end gap-2">
+              <Button size="small" variant="ghost" onClick={dismissPopover}>
+                {t("common.cancel")}
+              </Button>
+              <Button
+                size="small"
+                variant="secondary"
+                onClick={() => {
+                  if (state.confirmMessage && tested()) void probe(true)
+                }}
+              >
+                {t("agentBackend.confirmMessage")}
+              </Button>
+            </div>
+          </div>
+        </Show>
+        <Show when={!cardBusy() && anchor === "refresh" && status.error}>
+          <p role="alert" class="text-12-regular text-text-danger-base whitespace-pre-wrap break-words">
+            {status.error}
+          </p>
+        </Show>
+        <Show when={!cardBusy() && state.error}>
+          <p role="alert" class="text-12-regular text-text-danger-base whitespace-pre-wrap break-words">
+            {state.error}
+          </p>
+        </Show>
+        <Show when={!cardBusy() && state.upgradeNotice}>
+          <p class="text-12-regular text-text-base break-words" role="status">
+            {state.upgradeNotice}
+          </p>
+        </Show>
+        <Show when={!cardBusy() && anchor === "recommend" && state.recommendation}>
+          <p class="text-12-regular text-text-weak break-words" role="status">
+            {state.recommendation}
+          </p>
+        </Show>
+        <Show when={!cardBusy() && state.result && (anchor === "test" || anchor === "message" || anchor === "save")}>
+          <div role="status" class="flex flex-col gap-2">
+            <Show when={state.result?.status === "ready" && !state.result?.response}>
+              <span class="flex items-center gap-2 text-text-base">
+                <Icon name="circle-check" size="small" class="shrink-0 text-icon-success-base" />
+                {state.result?.message || t("agentBackend.ready")}
+              </span>
+            </Show>
+            <Show when={state.result?.status !== "ready" && state.result?.message}>
+              <p>{state.result?.message}</p>
+            </Show>
+            <Show when={state.result?.response}>
+              <pre class="whitespace-pre-wrap rounded-md bg-surface-base/70 p-2 font-mono text-11-regular">
+                {state.result?.response}
+              </pre>
+            </Show>
+            <Show when={state.result?.status === "authentication_required"}>
+              <p>{loginHelp()}</p>
+              <For each={state.result?.authMethods}>
+                {(method) => (
+                  <div class="flex flex-col gap-1.5 rounded-md border border-border-weak-base/70 p-2">
+                    <Show when={method.description}>
+                      <p class="text-text-weak">{method.description}</p>
+                    </Show>
+                    <Show when={method.environment?.length}>
+                      <p class="text-text-weak">
+                        {t("agentBackend.environmentNames")}: {method.environment.join(", ")}
+                      </p>
+                    </Show>
+                    <div>
+                      <Button
+                        size="small"
+                        variant="secondary"
+                        disabled={!!state.busy || !!props.remote || method.type !== "agent"}
+                        onClick={() => void probe(false, method.id)}
+                      >
+                        {t("agentBackend.login")}: {method.name}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </For>
+            </Show>
+          </div>
+        </Show>
+        <Show when={!cardBusy() && state.saved && anchor === "save"}>
+          <span role="status" class="flex items-center gap-2 text-text-base">
+            <Icon name="circle-check" size="small" class="shrink-0 text-icon-success-base" />
+            {t("agentBackend.saved")}
+          </span>
+        </Show>
+      </div>
+    </ActionStatusPopover>
+  )
+  const recommend = () => {
+    openAnchor("recommend")
+    return perform("recommend", async (signal, current) => {
       setState("recommendation", "")
       const { data } = await props.client.agentBackend.recommendCommand(
         { advisor: props.advisor },
@@ -402,10 +617,15 @@ export function AgentBackendSettings(props: {
       console.info(
         `[agent-backend.settings] recommendation selected advisor=${props.advisor} list=${data.list} load=${data.load}`,
       )
-      if (!data.list || !data.load) setState("recommendation", t("agentBackend.recommendation.limited"))
+      if (!data.list || !data.load) {
+        openAnchor("recommend")
+        setState("recommendation", t("agentBackend.recommendation.limited"))
+      }
     })
-  const prepare = (action: "install" | "remove", version = state.version) =>
-    perform(version === "latest" ? "latest" : action === "remove" ? "remove" : "prepare", async (signal, current) => {
+  }
+  const prepare = (action: "install" | "remove", version = state.version) => {
+    openAnchor(version === "latest" ? "update" : action === "remove" ? "remove" : "install")
+    return perform(version === "latest" ? "latest" : action === "remove" ? "remove" : "prepare", async (signal, current) => {
       setState({ confirmation: undefined, upgradeNotice: "" })
       const adapter = recipe()
       if (!adapter) throw new Error(t("agentBackend.customOnly"))
@@ -432,6 +652,7 @@ export function AgentBackendSettings(props: {
         }
         if (decision === "installed") {
           if (state.version !== confirmation.version) change("version", confirmation.version)
+          openAnchor("update")
           setState("upgradeNotice", t("agentBackend.latestInstalled", { version: confirmation.version }))
           return
         }
@@ -439,8 +660,11 @@ export function AgentBackendSettings(props: {
       if (!confirmation?.token) throw new Error(t("agentBackend.operationFailed"))
       setState("confirmation", confirmation)
     })
-  const commit = (confirmation: AgentBackendPrepareResponse) =>
-    perform(confirmation.action === "remove" ? "uninstall" : "commit", async (signal, current) => {
+  }
+  const commit = (confirmation: AgentBackendPrepareResponse) => {
+    const anchor = state.activeAnchor ?? (confirmation.action === "remove" ? "remove" : "install")
+    openAnchor(anchor)
+    return perform(confirmation.action === "remove" ? "uninstall" : "commit", async (signal, current) => {
       const { token, action, version, advisor } = confirmation
       setState("confirmation", undefined)
       const { data } = await props.client.agentBackend.commit({ token }, { signal, throwOnError: true })
@@ -448,15 +672,17 @@ export function AgentBackendSettings(props: {
       if (!data?.adapters) throw new Error(t("agentBackend.operationFailed"))
       status.replace(data)
       if (action === "remove") {
-        setState({ tested: "", result: undefined })
+        setState({ tested: "", result: undefined, popoverOpen: false })
         return
       }
       if (!data.adapters.find((item) => item.advisor === advisor)?.installed.some((item) => item.version === version)) {
         throw new Error(t("agentBackend.notInstalled"))
       }
       change("version", version)
+      openAnchor(anchor)
       setState("upgradeNotice", t("agentBackend.installedSelected", { version }))
     })
+  }
   const testConnection = async (
     config: AcpConfig,
     signal: AbortSignal,
@@ -479,12 +705,15 @@ export function AgentBackendSettings(props: {
     console.info(`[agent-backend.settings] probe result advisor=${advisor} status=${result.data.status}`)
     return result.data.status === "ready"
   }
-  const probe = (message = false, authMethod?: string) =>
-    perform(authMethod ? "login" : message ? "message" : "probe", async (signal, current) => {
+  const probe = (message = false, authMethod?: string) => {
+    openAnchor(authMethod ? (state.activeAnchor ?? "test") : message ? "message" : "test")
+    return perform(authMethod ? "login" : message ? "message" : "probe", async (signal, current) => {
       await testConnection(draft(), signal, current, message, authMethod)
     })
-  const save = () =>
-    perform("save", async (signal, current) => {
+  }
+  const save = () => {
+    openAnchor("save")
+    return perform("save", async (signal, current) => {
       const advisor = props.advisor
       const backend =
         state.type === "acp" ? draft() : { type: advisor === "pi" ? ("native-rpc" as const) : ("cli-json" as const) }
@@ -513,6 +742,7 @@ export function AgentBackendSettings(props: {
       console.info(`[agent-backend.settings] save completed advisor=${advisor} current=${current()}`)
       if (current()) setState("saved", true)
     })
+  }
   const sourceOptions = createMemo(() => [
     ...(recipe() || managedMode() ? [{ value: "managed", label: t("agentBackend.managed") }] : []),
     { value: "custom", label: t("agentBackend.custom") },
@@ -624,40 +854,47 @@ export function AgentBackendSettings(props: {
                     triggerStyle={{ height: "2.25rem" }}
                   />
                   <div class="flex min-w-0 flex-wrap items-center gap-2">
-                    <Button
-                      size="small"
-                      style={{ height: "2.25rem" }}
-                      variant="secondary"
-                      disabled={!!state.busy || !recipe()}
-                      onClick={() => void prepare("install", "latest")}
-                    >
-                      {t("agentBackend.update")}
-                    </Button>
-                    <Button
-                      size="small"
-                      style={{ height: "2.25rem" }}
-                      variant="secondary"
-                      disabled={installDisabled()}
-                      onClick={() => void prepare("install")}
-                    >
-                      {t("agentBackend.install")}
-                    </Button>
-                    <Button
-                      size="small"
-                      style={{ height: "2.25rem" }}
-                      variant="ghost"
-                      disabled={!!state.busy || !installed() || activeVersion() === state.version}
-                      onClick={() => void prepare("remove")}
-                    >
-                      {t("agentBackend.remove")}
-                    </Button>
+                    {renderAnchorPopover(
+                      "update",
+                      "bottom-start",
+                      <Button
+                        size="small"
+                        style={{ height: "2.25rem" }}
+                        variant="secondary"
+                        disabled={!!state.busy || !recipe()}
+                        onClick={() => void prepare("install", "latest")}
+                      >
+                        {t("agentBackend.update")}
+                      </Button>,
+                    )}
+                    {renderAnchorPopover(
+                      "install",
+                      "bottom-start",
+                      <Button
+                        size="small"
+                        style={{ height: "2.25rem" }}
+                        variant="secondary"
+                        disabled={installDisabled()}
+                        onClick={() => void prepare("install")}
+                      >
+                        {t("agentBackend.install")}
+                      </Button>,
+                    )}
+                    {renderAnchorPopover(
+                      "remove",
+                      "bottom-start",
+                      <Button
+                        size="small"
+                        style={{ height: "2.25rem" }}
+                        variant="ghost"
+                        disabled={!!state.busy || !installed() || activeVersion() === state.version}
+                        onClick={() => void prepare("remove")}
+                      >
+                        {t("agentBackend.remove")}
+                      </Button>,
+                    )}
                   </div>
                 </div>
-                <Show when={state.upgradeNotice}>
-                  <p class="text-12-regular text-text-weak break-words" role="status">
-                    {state.upgradeNotice}
-                  </p>
-                </Show>
                 <Show when={status.latest && (!status.latest.node || !status.latest.npm)}>
                   <p class="text-12-regular text-text-danger-base" role="alert">
                     {t("agentBackend.dependencies")}: {!status.latest?.node ? "Node.js " : ""}
@@ -677,26 +914,25 @@ export function AgentBackendSettings(props: {
                   placeholder={JSON.stringify(acpCommands(props.advisor)[0] ?? ["/path/to/adapter", "--acp"])}
                   suffix={
                     <Show when={acpCommands(props.advisor).length > 0}>
-                      <Button
-                        size="small"
-                        variant="secondary"
-                        disabled={!!state.busy}
-                        aria-busy={recommending()}
-                        onClick={() => void recommend()}
-                      >
-                        <Show when={recommending()}>
-                          <Icon name="refresh" size="small" class="shrink-0 animate-spin motion-reduce:animate-none" />
-                        </Show>
-                        {t("agentBackend.suggestedCommand")}
-                      </Button>
+                      {renderAnchorPopover(
+                        "recommend",
+                        "bottom-end",
+                        <Button
+                          size="small"
+                          variant="secondary"
+                          disabled={!!state.busy}
+                          aria-busy={recommending()}
+                          onClick={() => void recommend()}
+                        >
+                          <Show when={recommending()}>
+                            <Icon name="refresh" size="small" class="shrink-0 animate-spin motion-reduce:animate-none" />
+                          </Show>
+                          {t("agentBackend.suggestedCommand")}
+                        </Button>,
+                      )}
                     </Show>
                   }
                 />
-                <Show when={state.recommendation}>
-                  <p class="text-12-regular text-text-weak" role="status">
-                    {state.recommendation}
-                  </p>
-                </Show>
               </AgentSettingsCard>
             </Show>
           </Show>
@@ -839,183 +1075,76 @@ export function AgentBackendSettings(props: {
             </AgentSettingsDetails>
           </AgentSettingsCard>
         </Show>
-        <Show when={state.confirmation}>
-          {(confirmation) => (
-            <div
-              role="alertdialog"
-              tabIndex={-1}
-              ref={(element) => requestAnimationFrame(() => {
-                if (!element.isConnected) return
-                element.focus({ preventScroll: true })
-                element.scrollIntoView({ block: "nearest" })
-              })}
-              aria-label={t("agentBackend.confirmation")}
-              class="rounded-lg border border-border-strong-base p-4 text-12-regular break-all flex flex-col gap-2"
-            >
-              <strong>
-                {t("agentBackend.confirmation")}: {confirmation().action} {confirmation().package}@
-                {confirmation().version}
-              </strong>
-              <p>
-                {t("agentBackend.target")}: {confirmation().target}
-              </p>
-              <p>{confirmation().directory}</p>
-              <p>{confirmation().source}</p>
-              <code>{confirmation().integrity}</code>
-              <p>{t("agentBackend.installNotice")}</p>
-              <div class="flex gap-2">
-                <Button
-                  size="small"
-                  variant="primary"
-                  disabled={!!state.busy}
-                  onClick={() => void commit(confirmation())}
-                >
-                  {t("agentBackend.confirm")}
-                </Button>
-                <Button
-                  size="small"
-                  variant="ghost"
-                  disabled={!!state.busy}
-                  onClick={() => setState("confirmation", undefined)}
-                >
-                  {t("common.cancel")}
-                </Button>
-              </div>
-            </div>
-          )}
-        </Show>
-        <Show when={status.error}>
+        <Show when={status.error && (!state.popoverOpen || state.activeAnchor !== "refresh")}>
           <p role="alert" class="text-12-regular text-text-danger-base">
             {status.error}
           </p>
         </Show>
-        <Show when={state.error}>
-          <p role="alert" class="text-12-regular text-text-danger-base whitespace-pre-wrap break-words">
-            {state.error}
-          </p>
-        </Show>
-        <Show when={cardBusy() || state.result || state.saved}>
-          <AgentSettingsCard
-            title={cardBusy() ? t("agentBackend.working") : state.result ? resultTitle() : t("agentBackend.saved")}
-            size="wide"
-          >
-            <div class="flex flex-col gap-3 whitespace-pre-wrap break-words text-12-regular">
-              <Show when={state.result && !cardBusy()}>
-                <div role="status">
-                  <Show when={state.result?.status !== "ready" && state.result?.message}>
-                    <p>{state.result?.message}</p>
-                  </Show>
-                  <Show when={state.result?.response}>
-                    <pre class="whitespace-pre-wrap">{state.result?.response}</pre>
-                  </Show>
-                  <Show when={state.result?.status === "authentication_required"}>
-                    <p class="mt-2">{loginHelp()}</p>
-                    <For each={state.result?.authMethods}>
-                      {(method) => (
-                        <div class="mt-2">
-                          <Show when={method.description}>
-                            <p>{method.description}</p>
-                          </Show>
-                          <Show when={method.environment?.length}>
-                            <p>
-                              {t("agentBackend.environmentNames")}: {method.environment.join(", ")}
-                            </p>
-                          </Show>
-                          <Button
-                            size="small"
-                            variant="secondary"
-                            disabled={!!state.busy || !!props.remote || method.type !== "agent"}
-                            onClick={() => void probe(false, method.id)}
-                          >
-                            {t("agentBackend.login")}: {method.name}
-                          </Button>
-                        </div>
-                      )}
-                    </For>
-                  </Show>
-                </div>
-              </Show>
-              <Show when={state.saved && !cardBusy() && state.result}>
-                <span role="status" class="flex items-center gap-2">
-                  <Icon name="circle-check" size="small" class="shrink-0 text-icon-success-base" />
-                  {t("agentBackend.saved")}
-                </span>
-              </Show>
-              <Show when={cardBusy()}>
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <span role="status" class="flex min-w-0 items-center gap-2 text-12-regular text-text-weak">
-                    <Icon name="refresh" size="small" class="shrink-0 animate-spin" />
-                    <span class="text-text-base">{busyLabel()}</span>
-                    <Show when={busyDetailLabel()}>
-                      <span class="text-text-weak">· {busyDetailLabel()}</span>
-                    </Show>
-                  </span>
-                  <Button size="small" variant="ghost" onClick={() => controller?.abort()}>
-                    {t("common.cancel")}
-                  </Button>
-                </div>
-              </Show>
-            </div>
-          </AgentSettingsCard>
-        </Show>
         <Show when={state.type === "acp" || !props.cliSettings}>
-          <Show when={state.confirmMessage && tested() && !state.busy}>
-            <div role="group" aria-label={t("agentBackend.messageTest")} class="flex flex-wrap items-center gap-2">
-              <p class="text-12-regular text-text-warning-base" role="status">{t("agentBackend.messageConsent")}</p>
-              <Button size="small" variant="ghost" onClick={() => setState("confirmMessage", false)}>
-                {t("common.cancel")}
-              </Button>
-              <Button size="small" variant="secondary" onClick={() => {
-                if (state.confirmMessage && tested()) void probe(true)
-              }}>
-                {t("agentBackend.confirmMessage")}
-              </Button>
-            </div>
-          </Show>
           <div class="flex w-full flex-wrap items-center justify-end gap-2 border-t border-border-weak-base pt-3">
-            <Button
-              size="small"
-              variant="ghost"
-              icon="refresh"
-              disabled={!!state.busy || status.loading}
-              onClick={() => {
-                setState({ upgradeNotice: "", confirmMessage: false })
-                void status.refresh()
-              }}
-            >
-              {t("agentBackend.refresh")}
-            </Button>
+            {renderAnchorPopover(
+              "refresh",
+              "top-end",
+              <Button
+                size="small"
+                variant="ghost"
+                icon="refresh"
+                disabled={!!state.busy || status.loading}
+                onClick={() => {
+                  setState({ upgradeNotice: "", confirmMessage: false, error: "" })
+                  openAnchor("refresh")
+                  void status.refresh()
+                }}
+              >
+                {t("agentBackend.refresh")}
+              </Button>,
+            )}
             <Show when={state.type === "acp"}>
-              <Button
-                size="small"
-                variant="ghost"
-                icon="link"
-                disabled={!!state.busy || !status.latest || (managedMode() && !installed())}
-                onClick={() => void probe()}
-              >
-                {t("agentBackend.test")}
-              </Button>
-              <Button
-                size="small"
-                variant="ghost"
-                icon="comment"
-                disabled={!!state.busy || !tested() || state.confirmMessage}
-                onClick={() => setState("confirmMessage", true)}
-              >
-                {t("agentBackend.messageTest")}
-              </Button>
+              {renderAnchorPopover(
+                "test",
+                "top-end",
+                <Button
+                  size="small"
+                  variant="ghost"
+                  icon="link"
+                  disabled={!!state.busy || !status.latest || (managedMode() && !installed())}
+                  onClick={() => void probe()}
+                >
+                  {t("agentBackend.test")}
+                </Button>,
+              )}
+              {renderAnchorPopover(
+                "message",
+                "top-end",
+                <Button
+                  size="small"
+                  variant="ghost"
+                  icon="comment"
+                  disabled={!!state.busy || !tested() || state.confirmMessage}
+                  onClick={() => {
+                    setState("confirmMessage", true)
+                    openAnchor("message")
+                  }}
+                >
+                  {t("agentBackend.messageTest")}
+                </Button>,
+              )}
             </Show>
-            <Button
-              size="small"
-              variant="secondary"
-              icon="save"
-              disabled={saveDisabled()}
-              onClick={() => void save()}
-              class="config-save-button"
-              data-config-save-state={saveDisabled() ? "disabled" : "active"}
-            >
-              {t("agentBackend.activate")}
-            </Button>
+            {renderAnchorPopover(
+              "save",
+              "top-end",
+              <Button
+                size="small"
+                variant="secondary"
+                icon="save"
+                disabled={saveDisabled()}
+                onClick={() => void save()}
+                class="config-save-button"
+                data-config-save-state={saveDisabled() ? "disabled" : "active"}
+              >
+                {t("agentBackend.activate")}
+              </Button>,
+            )}
           </div>
         </Show>
         <Show when={state.type !== "acp"}>{props.cliSettings?.()}</Show>

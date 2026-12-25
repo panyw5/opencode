@@ -20,6 +20,7 @@ import { Button } from "@opencode-ai/ui/button"
 import { GptProSettings } from "@/components/gpt-pro-settings"
 import { DshDefaultsEditor } from "@/components/dsh-defaults-editor"
 import { AgentBackendSettings, RemoteAgentBackendSettings } from "@/components/agent-backend-settings"
+import { ActionStatusPopover } from "@/components/action-status-popover"
 import { cliAdvisors } from "@opencode-ai/util/cli-capabilities"
 import { createAgentBackendStatus, managedAcpUpgrade } from "@/components/agent-backend-status"
 import { DirectoryInput } from "@/components/directory-input"
@@ -2120,12 +2121,29 @@ function ClawFormActions(props: {
   saving: boolean
   testing: boolean
   detecting?: boolean
+  testResult?: { ok: boolean; logs: string[] }
+  testingLogText?: string
+  resetKey?: string
   onSave: () => void
   onTest: () => void
   onDetect?: () => void
   onAbort?: () => void
 }) {
   const language = useLanguage()
+  const settings = useSettings()
+  const [testPopoverOpen, setTestPopoverOpen] = createSignal(false)
+
+  createEffect(
+    on(
+      () => props.resetKey,
+      () => setTestPopoverOpen(false),
+      { defer: true },
+    ),
+  )
+
+  createEffect(() => {
+    if (props.testing) setTestPopoverOpen(true)
+  })
 
   return (
     <div class="flex flex-wrap items-center justify-end gap-2">
@@ -2145,20 +2163,50 @@ function ClawFormActions(props: {
           </Show>
         </Button>
       </Show>
-      <Button
-        size="small"
-        variant="ghost"
-        icon="reset"
-        onClick={props.onTest}
-        disabled={!props.canTest || props.busy || props.saving || props.testing || props.detecting}
+      <ActionStatusPopover
+        anchor="claw-test"
+        open={testPopoverOpen() && (props.testing || !!props.testResult)}
+        title={language.t("config.claws.debug.title")}
+        placement="top-end"
+        busy={props.testing}
+        onClose={() => setTestPopoverOpen(false)}
+        trigger={
+          <Button
+            size="small"
+            variant="ghost"
+            icon="reset"
+            onClick={() => {
+              setTestPopoverOpen(true)
+              props.onTest()
+            }}
+            disabled={!props.canTest || props.busy || props.saving || props.testing || props.detecting}
+          >
+            {language.t("config.claws.action.test")}
+          </Button>
+        }
       >
-        {language.t("config.claws.action.test")}
-      </Button>
-      <Show when={props.testing && props.onAbort}>
-        <Button size="small" variant="ghost" icon="stop" onClick={() => props.onAbort?.()}>
-          {language.t("config.claws.action.abort")}
-        </Button>
-      </Show>
+        <div class="flex flex-col gap-3">
+          <ConnectionTestStatus testing={props.testing} result={props.testResult} />
+          <Show when={props.testing && props.onAbort}>
+            <div class="flex justify-end">
+              <Button size="small" variant="ghost" icon="stop" onClick={() => props.onAbort?.()}>
+                {language.t("config.claws.action.abort")}
+              </Button>
+            </div>
+          </Show>
+          <AgentSettingsDetails title={language.t("config.claws.debug.logs")}>
+            <p>{language.t("config.claws.debug.description")}</p>
+            <pre
+              class="mt-2 overflow-x-auto whitespace-pre-wrap break-all text-12-regular text-text-weak"
+              style={{ "font-family": monoFontFamily(settings.appearance.font()) }}
+            >
+              {props.testing
+                ? (props.testingLogText ?? language.t("config.claws.status.testing"))
+                : props.testResult?.logs.join("\n") || ""}
+            </pre>
+          </AgentSettingsDetails>
+        </div>
+      </ActionStatusPopover>
       <SaveButton
         label={language.t("config.claws.action.save")}
         onClick={props.onSave}
@@ -2269,7 +2317,7 @@ function InfoCell(props: {
 function ConnectionTestStatus(props: { testing: boolean; result?: { ok: boolean } }) {
   const language = useLanguage()
   return (
-    <div class="mt-4" role="status">
+    <div role="status">
       <AgentStatusCard
         kind="connection-test"
         title={language.t("config.claws.debug.status")}
@@ -2377,29 +2425,14 @@ function ClawEditor(props: {
               saving={props.form.saving}
               testing={props.form.testing}
               detecting={props.form.detecting}
+              testResult={props.form.test}
+              testingLogText={language.t("config.claws.logs.testing", { url: props.form.url.trim() || "-" })}
+              resetKey={props.item?.id}
               onSave={props.onSave}
               onTest={props.onTest}
               onDetect={props.onDetect}
               onAbort={props.onAbort}
             />
-
-            <Show when={props.form.testing || !!props.form.test}>
-              <div class="rounded-2xl border border-border-weak-base bg-surface-base p-5">
-                <div class="text-13-medium text-text-strong">{language.t("config.claws.debug.title")}</div>
-                <ConnectionTestStatus testing={props.form.testing} result={props.form.test} />
-                <AgentSettingsDetails title={language.t("config.claws.debug.logs")}>
-                  <p>{language.t("config.claws.debug.description")}</p>
-                  <pre
-                    class="mt-2 overflow-x-auto whitespace-pre-wrap break-all text-12-regular text-text-weak"
-                    style={{ "font-family": monoFontFamily(settings.appearance.font()) }}
-                  >
-                    {props.form.testing
-                      ? language.t("config.claws.logs.testing", { url: props.form.url.trim() || "-" })
-                      : props.form.test?.logs.join("\n") || ""}
-                  </pre>
-                </AgentSettingsDetails>
-              </div>
-            </Show>
           </div>
         </div>
       </Show>
@@ -2486,30 +2519,15 @@ function GenericAgentEditor(props: {
               canTest={props.canTest}
               saving={props.form.saving}
               testing={props.form.testing}
+              testResult={props.form.test}
+              testingLogText={language.t("config.claws.logs.testingGa", {
+                dir: props.form.genericAgentDir.trim() || "-",
+              })}
+              resetKey={props.item?.id}
               onSave={props.onSave}
               onTest={props.onTest}
               onAbort={props.onAbort}
             />
-
-            <Show when={props.form.testing || !!props.form.test}>
-              <div class="rounded-2xl border border-border-weak-base bg-surface-base p-5">
-                <div class="text-13-medium text-text-strong">{language.t("config.claws.debug.title")}</div>
-                <ConnectionTestStatus testing={props.form.testing} result={props.form.test} />
-                <AgentSettingsDetails title={language.t("config.claws.debug.logs")}>
-                  <p>{language.t("config.claws.debug.description")}</p>
-                  <pre
-                    class="mt-2 overflow-x-auto whitespace-pre-wrap break-all text-12-regular text-text-weak"
-                    style={{ "font-family": monoFontFamily(settings.appearance.font()) }}
-                  >
-                    {props.form.testing
-                      ? language.t("config.claws.logs.testingGa", {
-                          dir: props.form.genericAgentDir.trim() || "-",
-                        })
-                      : props.form.test?.logs.join("\n") || ""}
-                  </pre>
-                </AgentSettingsDetails>
-              </div>
-            </Show>
           </div>
         </div>
       </Show>
@@ -3142,26 +3160,13 @@ function CliAgentEditor(props: {
           canTest={props.canTest}
           saving={props.form.saving}
           testing={props.form.testing}
+          testResult={props.form.test}
+          testingLogText={language.t("config.claws.status.testing")}
+          resetKey={props.item?.id}
           onSave={props.onSave}
           onTest={props.onTest}
         />
       </div>
-
-      <Show when={props.form.testing || !!props.form.test}>
-        <div class="rounded-2xl border border-border-weak-base bg-surface-base p-5">
-          <div class="text-13-medium text-text-strong">{language.t("config.claws.debug.title")}</div>
-          <ConnectionTestStatus testing={props.form.testing} result={props.form.test} />
-          <AgentSettingsDetails title={language.t("config.claws.debug.logs")}>
-            <p>{language.t("config.claws.debug.description")}</p>
-            <pre
-              class="mt-2 overflow-x-auto whitespace-pre-wrap break-all text-12-regular text-text-weak"
-              style={{ "font-family": monoFontFamily(settings.appearance.font()) }}
-            >
-              {props.form.testing ? language.t("config.claws.status.testing") : props.form.test?.logs.join("\n") || ""}
-            </pre>
-          </AgentSettingsDetails>
-        </div>
-      </Show>
     </div>
   )
 
@@ -3282,31 +3287,16 @@ function HermesEditor(props: {
               canTest={props.canTest}
               saving={props.form.saving}
               testing={props.form.testing}
+              testResult={props.form.test}
+              testingLogText={language.t("config.claws.logs.testingHermes", {
+                dir: props.form.hermesDir.trim() || "-",
+                home: props.form.hermesHome.trim() || "~/.hermes",
+              })}
+              resetKey={props.item?.id}
               onSave={props.onSave}
               onTest={props.onTest}
               onAbort={props.onAbort}
             />
-
-            <Show when={props.form.testing || !!props.form.test}>
-              <div class="rounded-2xl border border-border-weak-base bg-surface-base p-5">
-                <div class="text-13-medium text-text-strong">{language.t("config.claws.debug.title")}</div>
-                <ConnectionTestStatus testing={props.form.testing} result={props.form.test} />
-                <AgentSettingsDetails title={language.t("config.claws.debug.logs")}>
-                  <p>{language.t("config.claws.debug.description")}</p>
-                  <pre
-                    class="mt-2 overflow-x-auto whitespace-pre-wrap break-all text-12-regular text-text-weak"
-                    style={{ "font-family": monoFontFamily(settings.appearance.font()) }}
-                  >
-                    {props.form.testing
-                      ? language.t("config.claws.logs.testingHermes", {
-                          dir: props.form.hermesDir.trim() || "-",
-                          home: props.form.hermesHome.trim() || "~/.hermes",
-                        })
-                      : props.form.test?.logs.join("\n") || ""}
-                  </pre>
-                </AgentSettingsDetails>
-              </div>
-            </Show>
           </div>
         </div>
       </Show>
