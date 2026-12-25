@@ -40,14 +40,15 @@
     "@types/bun": "catalog:",
     "@types/luxon": "catalog:",
     "@types/node": "catalog:",
+    "@types/qrcode": "1.5.6",
     "@types/semver": "catalog:",
     "@types/turndown": "5.0.5",
     "@typescript/native-preview": "catalog:",
+    "fast-check": "5.0.1",
     "typescript": "catalog:",
     "vite": "catalog:",
     "vite-plugin-icons-spritesheet": "3.0.1",
-    "vite-plugin-solid": "catalog:",
-    "@types/qrcode": "1.5.6"
+    "vite-plugin-solid": "catalog:"
   },
   "dependencies": {
     "@opencode-ai/util": "workspace:*",

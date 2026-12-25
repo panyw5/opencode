@@ -26,13 +26,16 @@ import {
 } from "@opencode-ai/ui/file-viewer-registry"
 import { Icon } from "@opencode-ai/ui/icon"
 import { showToast } from "@opencode-ai/ui/toast"
-import { cloneSelectedLineRange, lineInSelectedRange, previewSelectedLines } from "@opencode-ai/ui/pierre/selection-bridge"
+import {
+  cloneSelectedLineRange,
+  lineInSelectedRange,
+  previewSelectedLines,
+} from "@opencode-ai/ui/pierre/selection-bridge"
 import { createLineCommentController } from "@opencode-ai/ui/line-comment-annotations"
 import { DropdownMenu } from "@opencode-ai/ui/dropdown-menu"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Tabs } from "@opencode-ai/ui/tabs"
 import { ScrollView } from "@opencode-ai/ui/scroll-view"
-import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { selectionFromLines, useFile, type FileSelection, type SelectedLineRange } from "@/context/file"
 import { useComments } from "@/context/comments"
 import { useLanguage } from "@/context/language"
@@ -41,8 +44,11 @@ import { usePlatform } from "@/context/platform"
 import { useSDK } from "@/context/sdk"
 import { useServer } from "@/context/server"
 import { authTokenFromCredentials } from "@/utils/server"
+import { getFilename } from "@opencode-ai/core/util/path"
 import { getSessionHandoff } from "@/pages/session/handoff"
 import { useSessionLayout } from "@/pages/session/session-layout"
+import { useLayout } from "@/context/layout"
+import { FilePreviewToolbar, type FilePreviewViewerKind } from "@/pages/session/file-preview-toolbar"
 import { fileContentCacheKey } from "@/pages/session/file-cache-key"
 import { openInBrowserTab } from "@/pages/session/browser-panel"
 import { createFileViewerContent } from "@/pages/session/file-viewer-content"
@@ -101,7 +107,8 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
   const server = useServer()
   const sdk = useSDK()
   const fileComponent = useFileComponent()
-  const { sessionKey, view } = useSessionLayout()
+  const layout = useLayout()
+  const { sessionKey, tabs, view } = useSessionLayout()
 
   let scroll: HTMLDivElement | undefined
   const [actionsMount, setActionsMount] = createSignal<HTMLDivElement>()
@@ -109,12 +116,47 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
   let restoreFrame: number | undefined
   let pending: { x: number; y: number } | undefined
   let codeScroll: HTMLElement[] = []
-  let find: FileSearchHandle | null = null
 
+  const [ui, setUi] = createStore({
+    search: false,
+    maximize: false,
+    downloading: false,
+    mode: "source" as "preview" | "source",
+  })
+  // The maximized dialog mounts a second File that registers its own handles and unregisters them on
+  // close. Stacking keeps the outer viewer's handle alive. Unregister names the handle it drops, so a
+  // remount of the outer viewer while the dialog is open removes its own entry, never the dialog's.
+  const finds: FileSearchHandle[] = []
+  const maximizers: (() => void)[] = []
+  const find = () => finds[finds.length - 1]
+  const maximizeOpen = () => maximizers[maximizers.length - 1]
+  const unstack = <T,>(stack: T[], previous: T | undefined) => {
+    const index = previous === undefined ? stack.length - 1 : stack.lastIndexOf(previous)
+    if (index >= 0) stack.splice(index, 1)
+  }
   const search = {
-    register: (handle: FileSearchHandle | null) => {
-      find = handle
+    register: (handle: FileSearchHandle | null, previous?: FileSearchHandle) => {
+      if (handle) finds.push(handle)
+      else unstack(finds, previous)
+      setUi("search", finds.length > 0)
+      console.debug(
+        `[file-preview] search-register path=${path() ?? ""} op=${handle ? "push" : "drop"} named=${!!previous} handles=${finds.length}`,
+      )
     },
+  }
+  const maximizeControl = {
+    register: (open: (() => void) | null, previous?: () => void) => {
+      if (open) maximizers.push(open)
+      else unstack(maximizers, previous)
+      setUi("maximize", maximizers.length > 0)
+      console.debug(
+        `[file-preview] maximize-register path=${path() ?? ""} op=${open ? "push" : "drop"} named=${!!previous} handles=${maximizers.length}`,
+      )
+    },
+  }
+  const onModeChange = (mode: "preview" | "source") => {
+    console.debug(`[file-preview] mode=${mode} path=${path() ?? ""}`)
+    setUi("mode", mode)
   }
 
   const path = createMemo(() => file.pathFromTab(props.tab))
@@ -129,6 +171,23 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
     return kind === "image" || kind === "svg"
   })
   const contents = createMemo(() => state()?.content?.content ?? "")
+  // Images arrive as `type: "text"` with base64 bytes. Raster images are not copyable text (Requirement 6.3);
+  // SVG is text even when the preview ships it base64-encoded.
+  const textContent = createMemo(() => {
+    const content = state()?.content
+    if (pdf() || content?.type !== "text") return false
+    return content.encoding !== "base64" || mediaKindFromPath(path()) === "svg"
+  })
+  const decodedText = () => {
+    const content = state()?.content
+    if (content?.encoding !== "base64") return contents()
+    return new TextDecoder().decode(Uint8Array.from(atob(content.content), (char) => char.charCodeAt(0)))
+  }
+  createEffect(() =>
+    console.debug(
+      `[file-preview] copy-content ready=${textContent()} path=${path() ?? ""} type=${state()?.content?.type ?? "none"} encoding=${state()?.content?.encoding ?? "none"}`,
+    ),
+  )
   const fullPath = createMemo(() => {
     const p = path()
     if (!p) return
@@ -145,20 +204,6 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
       `[file-preview] refresh complete path=${target} loaded=${!!result?.loaded} error=${result?.error ?? "none"}`,
     )
   }
-  const refreshAction = () => (
-    <Tooltip value={language.t("common.refresh")} placement="bottom">
-      <IconButton
-        icon="refresh-small"
-        variant="ghost"
-        class="h-8 w-8 rounded-md"
-        onClick={() => void refresh()}
-        disabled={state()?.loading}
-        aria-busy={!!state()?.loading}
-        aria-label={language.t("common.refresh")}
-        data-action="file-preview-refresh"
-      />
-    </Tooltip>
-  )
   // Hand the file to the embedded browser panel: it renders the page natively
   // (the preview here shows source). Opening the panel first matters — tab
   // visibility follows opened() + active(), and the side panel docks are
@@ -170,7 +215,15 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
     view().browser.open()
     openInBrowserTab(target)
   }
-  const openWithAction = <OpenInApp path={fullPath()} logPrefix="file-preview" />
+  // Mirrors dialog-select-file.tsx `open()`: picker selections open (or focus) a preview tab.
+  const openFile = (target: string) => {
+    const tab = file.tab(target)
+    console.debug(`[file-preview] open-file path=${target} tab=${tab} from=${path() ?? ""}`)
+    void tabs().open(tab)
+    if (!view().filePreview.opened()) view().filePreview.open()
+    tabs().setActive(tab)
+    requestAnimationFrame(() => void file.preparePreview(target))
+  }
 
   // Replace-mode viewers (registered by extensions) can take over the whole tab.
   // The default viewer is always available through the "Open with" menu.
@@ -189,6 +242,17 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
     return list.find((entry) => entry.id === choice) ?? list[0]
   })
   const selfReading = createMemo(() => (activeViewer() ? fileViewerReadsSelf(activeViewer()) : pdf()))
+  // Toolbar viewer kind: only path-derived and mode flags, never the file text (Requirement 7.1).
+  const viewerKind = createMemo<FilePreviewViewerKind>(() => {
+    if (activeViewer()) return "extension"
+    const kind = mediaKindFromPath(path())
+    if (kind === "pdf") return "pdf"
+    // Only the Markdown/SVG layout of the UI File reports "preview" through onModeChange.
+    if (ui.mode === "preview") return "preview"
+    if (kind === "image" || kind === "audio" || state()?.content?.type === "binary") return "media"
+    return "source"
+  })
+  createEffect(() => console.debug(`[file-preview] viewer-kind=${viewerKind()} path=${path() ?? ""}`))
   // A self reader must never checksum a possibly cached notebook JSON. Text
   // viewers and Source keep the existing cache identity/revision contract.
   const cacheKey = createMemo(() => {
@@ -258,6 +322,61 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
     return new Uint8Array(await response.arrayBuffer())
   }
   const readText = async () => new TextDecoder().decode(await readBytes())
+  // Bytes are fetched only on demand (Requirement 7.7) and handed to the browser download flow.
+  const download = async () => {
+    const target = path()
+    if (!target || ui.downloading) {
+      console.debug(`[file-preview] download skipped path=${target ?? ""} busy=${ui.downloading}`)
+      return
+    }
+    const name = getFilename(target)
+    setUi("downloading", true)
+    console.debug(`[file-preview] download start path=${target} name=${name}`)
+    let url: string | undefined
+    try {
+      const bytes = await readBytes()
+      console.debug(`[file-preview] download bytes path=${target} size=${bytes.byteLength}`)
+      url = URL.createObjectURL(new Blob([bytes]))
+      const link = document.createElement("a")
+      link.href = url
+      link.download = name
+      link.style.display = "none"
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      console.debug(`[file-preview] download saved path=${target} name=${name} size=${bytes.byteLength}`)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.warn(`[file-preview] download failed path=${target} err=${message}`)
+      showToast({
+        variant: "error",
+        title: language.t("session.fileTab.toolbar.downloadFailed"),
+        description: message,
+      })
+    } finally {
+      const created = url
+      if (created) setTimeout(() => URL.revokeObjectURL(created), 0)
+      setUi("downloading", false)
+    }
+  }
+  const reveal = () => {
+    const target = fullPath()
+    if (!target || !platform.openInFinder) return
+    console.debug(`[file-preview] reveal path=${target} os=${platform.os ?? "unknown"}`)
+    Promise.resolve(platform.openInFinder(target)).then(
+      () => console.debug(`[file-preview] revealed path=${target}`),
+      (error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error)
+        console.debug(`[file-preview] reveal failed path=${target} err=${message}`)
+        showToast({ variant: "error", title: language.t("common.requestFailed"), description: message })
+      },
+    )
+  }
+  const focusSearch = () => {
+    const handle = find()
+    console.debug(`[file-preview] search focus path=${path() ?? ""} handles=${finds.length} found=${!!handle}`)
+    handle?.focus()
+  }
   const showSource = () => selectViewer(DEFAULT_VIEWER)
 
   // The tab strip and the mounted viewer share save state until the tab closes.
@@ -280,8 +399,8 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
         <DropdownMenu.Trigger
           as={IconButton}
           icon="layout-right"
-          variant="secondary"
-          class="pointer-events-auto h-8 w-8 rounded-md"
+          variant="ghost"
+          class="h-8 w-8 rounded-md"
           aria-label={language.t("session.fileTab.viewer.openWith")}
         />
         <DropdownMenu.Portal>
@@ -314,31 +433,6 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
       </DropdownMenu>
     </Show>
   )
-  const fileActions = (
-    <>
-      {viewerMenu()}
-      {refreshAction()}
-      <Show when={html()}>
-        <Tooltip value={language.t("panel.browser.openFile")} placement="bottom">
-          <IconButton
-            icon="globe"
-            variant="ghost"
-            class="h-8 w-8 rounded-md"
-            onClick={openInEmbeddedBrowser}
-            aria-label={language.t("panel.browser.openFile")}
-          />
-        </Tooltip>
-      </Show>
-      {openWithAction}
-    </>
-  )
-  const [copyState, setCopyState] = createStore({ kind: "" as "path" | "content" | "" })
-  let copiedTimer: ReturnType<typeof setTimeout> | undefined
-  const markCopied = (kind: "path" | "content") => {
-    setCopyState("kind", kind)
-    if (copiedTimer) clearTimeout(copiedTimer)
-    copiedTimer = setTimeout(() => setCopyState("kind", ""), 1_200)
-  }
   const copyPath = () => {
     const target = fullPath()
     if (!target) return
@@ -354,7 +448,7 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
     void clipboard.writeText(target).then(
       () => {
         console.debug(`[file-preview] copied path path=${target}`)
-        markCopied("path")
+        showToast({ variant: "success", title: language.t("session.fileTab.toolbar.copiedPath") })
       },
       (err: unknown) => {
         console.debug(
@@ -370,8 +464,11 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
   }
   const copyContent = () => {
     const target = path()
-    const text = state()?.content?.type === "text" ? contents() : undefined
-    if (!target || text === undefined) return
+    const text = textContent() ? decodedText() : undefined
+    if (!target || text === undefined) {
+      console.debug(`[file-preview] copy content skipped path=${target ?? ""} text=${text !== undefined}`)
+      return
+    }
 
     const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard
     console.debug(`[file-preview] copy content path=${target}`)
@@ -393,7 +490,7 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
       .then(
         () => {
           console.debug(`[file-preview] copied content path=${target}`)
-          markCopied("content")
+          showToast({ variant: "success", title: language.t("session.fileTab.toolbar.copiedContent") })
         },
         (err: unknown) => {
           console.debug(
@@ -407,9 +504,6 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
         },
       )
   }
-  onCleanup(() => {
-    if (copiedTimer) clearTimeout(copiedTimer)
-  })
   const selectedLines = createMemo<SelectedLineRange | null>(() => {
     const p = path()
     if (!p) return null
@@ -590,7 +684,14 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
       {
         label: language.t("session.selection.copyContent"),
         icon: "copy-content",
-        onSelect: () => void copy(contents().split("\n").slice(startLine - 1, endLine).join("\n").replace(/\r$/, "")),
+        onSelect: () =>
+          void copy(
+            contents()
+              .split("\n")
+              .slice(startLine - 1, endLine)
+              .join("\n")
+              .replace(/\r$/, ""),
+          ),
       },
       {
         label: language.t("session.selection.copyLineNumber"),
@@ -625,7 +726,7 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
       if (key === "f") {
         event.preventDefault()
         event.stopPropagation()
-        find?.focus()
+        find()?.focus()
         return
       }
 
@@ -674,14 +775,13 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
     requestAnimationFrame(() => comments.clearFocus())
   })
 
+  const codeRoot = () => {
+    const host = scroll?.querySelector("diffs-container")
+    return host instanceof HTMLElement ? host.shadowRoot : null
+  }
+
   const getCodeScroll = () => {
-    const el = scroll
-    if (!el) return []
-
-    const host = el.querySelector("diffs-container")
-    if (!(host instanceof HTMLElement)) return []
-
-    const root = host.shadowRoot
+    const root = codeRoot()
     if (!root) return []
 
     return Array.from(root.querySelectorAll("[data-code]")).filter(
@@ -732,12 +832,129 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
     }
   }
 
+  // Wrap toggle anchor (Requirement 5.5): the first visible line and its offset from the viewport top,
+  // captured before the toggle and restored on the next render. Pending anchors expire so a viewer that
+  // never reports a render (preview mode, extension viewers) cannot block the persisted restore forever.
+  // Virtualized files may not render the anchor line after the toggle (the new virtualizer window
+  // follows the unchanged scrollTop under different line heights): jump to the virtualizer's estimate
+  // of the line's top, then correct against the rendered row until the error is below 1px.
+  const ANCHOR_TTL = 3000
+  const ANCHOR_FRAMES = 60
+  const ANCHOR_FIXES = 4
+  let anchor: { line: number; offset: number; at: number; fixes: number } | undefined
+  let anchorFrame: number | undefined
+  const anchorPending = () => {
+    if (anchor && performance.now() - anchor.at > ANCHOR_TTL) {
+      console.debug(`[file-preview] wrap-anchor expired line=${anchor.line} path=${path() ?? ""}`)
+      anchor = undefined
+    }
+    return !!anchor
+  }
+
+  const captureWrapAnchor = () => {
+    const el = scroll
+    const root = codeRoot()
+    if (!el || !root) {
+      console.debug(`[file-preview] wrap-anchor capture skipped path=${path() ?? ""} scroll=${!!el} root=${!!root}`)
+      return
+    }
+    const top = el.getBoundingClientRect().top
+    const row = Array.from(root.querySelectorAll<HTMLElement>("[data-line]")).find(
+      (node) => node.getBoundingClientRect().bottom > top,
+    )
+    const line = Number(row?.dataset.line)
+    if (!row || !Number.isFinite(line)) {
+      console.debug(`[file-preview] wrap-anchor capture skipped path=${path() ?? ""} row=${!!row}`)
+      return
+    }
+    anchor = { line, offset: row.getBoundingClientRect().top - top, at: performance.now(), fixes: 0 }
+    console.debug(
+      `[file-preview] wrap-anchor capture line=${line} offset=${anchor.offset.toFixed(1)} scrollTop=${el.scrollTop} path=${path() ?? ""}`,
+    )
+  }
+
+  const restoreWrapAnchor = (attempts = 1) => {
+    anchorFrame = undefined
+    const target = anchor
+    if (!target || !anchorPending()) return
+    const el = scroll
+    const row = codeRoot()?.querySelector<HTMLElement>(`[data-line="${target.line}"]`)
+    const estimate = el ? scrollHandle()?.estimateLineTop(target.line) : undefined
+    const virtual = estimate !== undefined
+    const retry = () => {
+      anchorFrame = requestAnimationFrame(() => restoreWrapAnchor(attempts + 1))
+    }
+    if (!el || !row) {
+      if (attempts >= ANCHOR_FRAMES) {
+        console.debug(
+          `[file-preview] wrap-anchor restore failed line=${target.line} attempts=${attempts} virtual=${virtual}`,
+        )
+        anchor = undefined
+        queueRestore()
+        return
+      }
+      if (el && estimate !== undefined) {
+        const next = estimate - target.offset
+        if (Math.abs(el.scrollTop - next) > 1) {
+          const from = el.scrollTop
+          el.scrollTop = next
+          console.debug(
+            `[file-preview] wrap-anchor jump line=${target.line} estimate=${estimate.toFixed(1)} from=${from} to=${el.scrollTop} attempts=${attempts} virtual=true`,
+          )
+        }
+      }
+      retry()
+      return
+    }
+    const delta = row.getBoundingClientRect().top - el.getBoundingClientRect().top - target.offset
+    const settled = virtual && Math.abs(delta) < 1
+    if (!settled) {
+      el.scrollTop += delta
+      target.fixes += 1
+      console.debug(
+        `[file-preview] wrap-anchor correct line=${target.line} delta=${delta.toFixed(1)} fixes=${target.fixes} attempts=${attempts} scrollTop=${el.scrollTop} virtual=${virtual}`,
+      )
+    }
+    // Virtualized: the correction scroll re-renders the window, so verify on the next frame.
+    if (virtual && !settled && target.fixes < ANCHOR_FIXES && attempts < ANCHOR_FRAMES) {
+      retry()
+      return
+    }
+    anchor = undefined
+    const inner = getCodeScroll()[0]
+    view().setScroll(props.tab, { x: inner?.scrollLeft ?? el.scrollLeft, y: el.scrollTop })
+    console.debug(
+      `[file-preview] wrap-anchor restore line=${target.line} delta=${delta.toFixed(1)} fixes=${target.fixes} attempts=${attempts} scrollTop=${el.scrollTop} virtual=${virtual}`,
+    )
+  }
+
+  const toggleWrap = () => {
+    const next = !layout.filePreview.wrap()
+    console.debug(`[file-preview] wrap-toggle next=${next} path=${path() ?? ""}`)
+    captureWrapAnchor()
+    layout.filePreview.setWrap(next)
+  }
+
+  const onSourceRendered = () => {
+    if (!anchorPending()) {
+      queueRestore()
+      return
+    }
+    if (anchorFrame !== undefined) cancelAnimationFrame(anchorFrame)
+    restoreWrapAnchor()
+  }
+
   const restoreScroll = () => {
     const el = scroll
     if (!el) return
 
     const s = view().scroll(props.tab)
     if (!s) return
+
+    if (anchorPending()) {
+      console.debug(`[file-preview] restore skipped wrap-anchor pending path=${path() ?? ""}`)
+      return
+    }
 
     // While a selection jump is pending (see view-cache selectionSeq), the
     // viewport belongs to that jump; restoring the persisted position here
@@ -840,6 +1057,7 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
 
     if (scrollFrame !== undefined) cancelAnimationFrame(scrollFrame)
     if (restoreFrame !== undefined) cancelAnimationFrame(restoreFrame)
+    if (anchorFrame !== undefined) cancelAnimationFrame(anchorFrame)
   })
 
   const renderSource = () => (
@@ -855,9 +1073,7 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
         enableLineSelection
         selectedLines={activeSelection()}
         commentedLines={commentedLines()}
-        onRendered={() => {
-          queueRestore()
-        }}
+        onRendered={onSourceRendered}
         annotations={commentsUi.annotations()}
         renderAnnotation={commentsUi.renderAnnotation}
         onLineSelected={commentsUi.onLineSelected}
@@ -867,6 +1083,10 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
         scrollControl={scrollControl}
         class="select-text"
         actionsMount={actionsMount}
+        actionsVariant="inline"
+        wrap={layout.filePreview.wrap()}
+        maximizeControl={maximizeControl}
+        onModeChange={onModeChange}
         media={{
           mode: "auto",
           imageEditor: image(),
@@ -880,19 +1100,6 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
             readText,
           },
         }}
-        copyPath={copyPath}
-        copyContent={!pdf() && state()?.content?.type === "text" ? copyContent : undefined}
-        copyPathCopied={copyState.kind === "path"}
-        copyContentCopied={copyState.kind === "content"}
-        openWith={fileActions}
-        openFolder={
-          platform.openInFinder
-            ? () => {
-                const target = fullPath()
-                if (target) void platform.openInFinder?.(target)
-              }
-            : undefined
-        }
       />
     </div>
   )
@@ -928,15 +1135,7 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
               <Match when={!extensionHost.ready() || state()?.loading}>
                 <div class="px-6 py-4 text-text-weak">{language.t("common.loading")}...</div>
               </Match>
-              <Match when={state()?.error}>
-                {(err) => (
-                  <div class="flex items-center gap-2 px-6 py-4 text-text-weak">
-                    <span>{err()}</span>
-                    {refreshAction()}
-                    {viewerMenu()}
-                  </div>
-                )}
-              </Match>
+              <Match when={state()?.error}>{(err) => <div class="px-6 py-4 text-text-weak">{err()}</div>}</Match>
             </Switch>
           ))}
         >
@@ -960,8 +1159,7 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
       readText,
       showSource,
       path: () => path() ?? "",
-      menu: () => viewerMenu(),
-      openWith: () => <OpenInApp path={fullPath()} logPrefix="file-preview" />,
+      // "Open with" and "Open in app" live in FilePreviewToolbar; the surface row only hosts viewer toolbars.
       onRenderError: ({ id, path: errorPath, message }) =>
         console.error(`[file-viewer] render failed id=${id} path=${errorPath} error=${message}`),
       errorFallback: (message) => (
@@ -980,14 +1178,35 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
       forceMount
       classList={{ hidden: !props.active }}
       inert={!props.active}
-      class="relative h-full"
+      class="relative h-full flex flex-col"
     >
-      <div
-        ref={setActionsMount}
-        data-slot="file-preview-actions-layer"
-        class="pointer-events-none absolute inset-0 z-20"
+      <FilePreviewToolbar
+        active={props.active}
+        root={sdk.directory}
+        path={path()}
+        absolute={fullPath()}
+        viewerKind={viewerKind()}
+        loading={!!state()?.loading}
+        html={html()}
+        canCopyContent={textContent()}
+        searchReady={ui.search}
+        maximizeReady={ui.maximize}
+        wrap={layout.filePreview.wrap()}
+        onToggleWrap={toggleWrap}
+        onRefresh={() => void refresh()}
+        onCopyContent={copyContent}
+        onDownload={() => void download()}
+        onCopyPath={copyPath}
+        onSearch={focusSearch}
+        onReveal={platform.openInFinder ? reveal : undefined}
+        onOpenInBrowser={openInEmbeddedBrowser}
+        onMaximize={() => maximizeOpen()?.()}
+        onOpenFile={openFile}
+        viewerSwitch={viewerMenu()}
+        openInApp={<OpenInApp path={fullPath()} logPrefix="file-preview" />}
+        modeSlot={setActionsMount}
       />
-      {renderFile()}
+      <div class="relative flex-1 min-h-0">{renderFile()}</div>
     </Tabs.Content>
   )
 }

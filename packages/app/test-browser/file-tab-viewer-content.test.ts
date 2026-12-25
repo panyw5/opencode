@@ -81,6 +81,7 @@ function setup(
   initiallyLoaded = true,
   content?: "text" | "self",
   owner = "test",
+  hostControls = true,
 ) {
   const [loaded, setLoaded] = createSignal(initiallyLoaded)
   const [text, setText] = createSignal("v1")
@@ -168,20 +169,22 @@ function setup(
       readText: async () => text(),
       showSource,
       path: () => "notes.md",
-      menu: () => {
-        log.menuMounts += 1
-        onCleanup(() => {
-          log.menuCleanups += 1
-        })
-        const el = document.createElement("button")
-        el.dataset.testid = "viewer-menu"
-        return el
-      },
-      openWith: () => {
-        const el = document.createElement("button")
-        el.dataset.testid = "viewer-open-with"
-        return el
-      },
+      ...(hostControls && {
+        menu: () => {
+          log.menuMounts += 1
+          onCleanup(() => {
+            log.menuCleanups += 1
+          })
+          const el = document.createElement("button")
+          el.dataset.testid = "viewer-menu"
+          return el
+        },
+        openWith: () => {
+          const el = document.createElement("button")
+          el.dataset.testid = "viewer-open-with"
+          return el
+        },
+      }),
       onRenderError: () => {},
       errorFallback: (message) => {
         const el = document.createElement("div")
@@ -250,6 +253,26 @@ describe("file tab viewer render boundary", () => {
       await tick()
       expect(toolbarSlots(app.host).row.style.display).toBe("")
       expect(app.host.querySelector('[data-testid="error-fallback"]')?.textContent).toBe("old WLS failed")
+    } finally {
+      app.dispose()
+    }
+  })
+
+  test("without host controls the row stays hidden until the viewer registers a toolbar", async () => {
+    const app = setup(undefined, true, undefined, "test", false)
+    try {
+      await tick()
+      const { row, defaultToolbar, customToolbar } = toolbarSlots(app.host)
+      expect(row.style.display).toBe("none")
+      expect(defaultToolbar.hidden).toBe(true)
+      expect(defaultToolbar.childElementCount).toBe(0)
+      const element = document.createElement("div")
+      const off = app.log.props!.setToolbar!(element)
+      expect(row.style.display).toBe("")
+      expect(customToolbar.firstChild).toBe(element)
+      off()
+      expect(row.style.display).toBe("none")
+      expect(defaultToolbar.hidden).toBe(true)
     } finally {
       app.dispose()
     }

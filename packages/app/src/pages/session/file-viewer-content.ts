@@ -47,8 +47,11 @@ export type FileViewerContentInput = {
   readText: () => Promise<string>
   showSource: () => void
   path: Accessor<string>
-  menu: () => JSX.Element
-  openWith: () => JSX.Element
+  // Optional host controls for the surface row. Hosts with their own toolbar (the file preview toolbar
+  // already carries "Open with" and "Open in app") omit them; the row then only appears while the
+  // viewer registers a custom toolbar.
+  menu?: () => JSX.Element
+  openWith?: () => JSX.Element
   onRenderError: (input: { id: string; path: string; message: string }) => void
   errorFallback: (message: string) => JSX.Element
 }
@@ -106,11 +109,25 @@ function createExtensionSurface(input: FileViewerContentInput, entry: Accessor<F
   const row = document.createElement("div")
   row.dataset.slot = "file-viewer-toolbar"
   row.className = "flex justify-end gap-2 border-b border-border-weak-base px-3 py-2"
+  const defaults = !!(input.menu || input.openWith)
+  // Row visibility: WLS pins it hidden unless its viewer failed; otherwise the row shows while it has
+  // something to hold (host controls, or a custom toolbar registered by the viewer).
+  // `viewer` is cached because syncRow also runs from cleanup, where the Show accessor may be stale.
+  const rowState = { wls: false, failed: false, custom: false, viewer: "" }
+  const syncRow = (reason: string) => {
+    const shown = (!rowState.wls || rowState.failed) && (defaults || rowState.custom)
+    row.style.display = shown ? "" : "none"
+    console.debug(
+      `[file-viewer] surface row shown=${shown} reason=${reason} defaults=${defaults} custom=${rowState.custom} wls=${rowState.wls} failed=${rowState.failed} viewer=${rowState.viewer}`,
+    )
+  }
   createRenderEffect(() => {
     // This is a host-owned row. Do not rely on extension CSS to hide it:
     // installed archive generations can lag behind the workspace viewer.
     const wls = entry().owner === "local.wls-repl"
-    row.style.display = wls ? "none" : ""
+    rowState.wls = wls
+    rowState.viewer = entry().id
+    syncRow("owner")
     root.style.height = wls ? "100%" : ""
     root.style.minHeight = wls ? "0" : ""
     root.style.overflow = wls ? "hidden" : ""
@@ -118,11 +135,14 @@ function createExtensionSurface(input: FileViewerContentInput, entry: Accessor<F
   })
   const defaultToolbar = document.createElement("div")
   defaultToolbar.dataset.slot = "file-viewer-default-toolbar"
-  const defaultControls = document.createElement("div")
-  defaultControls.className = "flex items-center justify-end gap-2"
-  insert(defaultControls, input.menu())
-  insert(defaultControls, input.openWith())
-  defaultToolbar.appendChild(defaultControls)
+  defaultToolbar.hidden = !defaults
+  if (defaults) {
+    const defaultControls = document.createElement("div")
+    defaultControls.className = "flex items-center justify-end gap-2"
+    if (input.menu) insert(defaultControls, input.menu())
+    if (input.openWith) insert(defaultControls, input.openWith())
+    defaultToolbar.appendChild(defaultControls)
+  }
   const customToolbar = document.createElement("div")
   customToolbar.dataset.slot = "file-viewer-custom-toolbar"
   customToolbar.className = "min-w-0 flex-1"
@@ -136,7 +156,10 @@ function createExtensionSurface(input: FileViewerContentInput, entry: Accessor<F
     toolbarToken = undefined
     customToolbar.replaceChildren()
     customToolbar.hidden = true
-    defaultToolbar.hidden = false
+    defaultToolbar.hidden = !defaults
+    if (!rowState.custom) return
+    rowState.custom = false
+    syncRow("toolbar-cleared")
   }
   const setToolbar = (element: HTMLElement) => {
     if (disposed) return () => {}
@@ -147,6 +170,10 @@ function createExtensionSurface(input: FileViewerContentInput, entry: Accessor<F
     customToolbar.replaceChildren(element)
     customToolbar.hidden = false
     defaultToolbar.hidden = true
+    if (!rowState.custom) {
+      rowState.custom = true
+      syncRow("toolbar-set")
+    }
     const off = () => {
       if (toolbarToken !== token) return
       clearToolbar()
@@ -165,8 +192,9 @@ function createExtensionSurface(input: FileViewerContentInput, entry: Accessor<F
         // A failing onMount can register after the boundary's initial child
         // cleanup, so owner cleanup alone cannot restore the host controls.
         clearToolbar()
-        // Keep the source/viewer switch available if the WLS viewer fails.
-        row.style.display = ""
+        // Keep the source/viewer switch available if the WLS viewer fails (when the host supplies it).
+        rowState.failed = true
+        syncRow("render-error")
         const message = error instanceof Error ? error.message : String(error)
         input.onRenderError({ id: entry().id, path: input.path(), message })
         return input.errorFallback(message)

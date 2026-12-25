@@ -111,7 +111,8 @@ export type FileSearchHandle = {
 }
 
 export type FileSearchControl = {
-  register: (handle: FileSearchHandle | null) => void
+  /** On unregister, `previous` is the handle this viewer registered, so stacked owners can drop the right one. */
+  register: (handle: FileSearchHandle | null, previous?: FileSearchHandle) => void
 }
 
 export type FileScrollHandle = {
@@ -124,6 +125,13 @@ export type FileScrollHandle = {
    * through this handle moves the viewport.
    */
   scrollToSelection: (done?: () => void) => void
+  /**
+   * Virtualized source viewers only: the virtualizer's estimate of the top edge of `line`
+   * (1-based) in the nearest scrolling ancestor's scroll coordinates, i.e. the `scrollTop` that
+   * puts the line at the viewport top. Scrolling there makes the virtualizer render the window
+   * containing the line. `undefined` when the viewer is not virtualized or not rendered yet.
+   */
+  estimateLineTop: (line: number) => number | undefined
 }
 
 export type FileScrollControl = {
@@ -137,7 +145,18 @@ export type TextFileProps<T = {}> = FileOptions<T> &
     annotations?: LineAnnotation<T>[]
     preloadedDiff?: PreloadMultiFileDiffResult<T>
     lineNumberActions?: (line: number) => { label: string; icon: IconName; onSelect: () => void }[]
+    /** Soft-wrap long lines in the source view. Defaults to true. */
+    wrap?: boolean
+    /** "inline" drops the floating actions shell and portals only the preview/source switch. */
+    actionsVariant?: "floating" | "inline"
+    maximizeControl?: FileMaximizeControl
+    onModeChange?: (mode: "preview" | "source") => void
   }
+
+export type FileMaximizeControl = {
+  /** On unregister, `previous` is the opener this viewer registered. */
+  register: (open: (() => void) | null, previous?: () => void) => void
+}
 
 export type DiffFileProps<T = {}> = FileDiffOptions<T> &
   SharedProps<T> & {
@@ -173,7 +192,7 @@ const sharedKeys = [
   "preloadedDiff",
 ] as const
 
-const textKeys = ["file", ...sharedKeys] as const
+const textKeys = ["file", "wrap", "actionsVariant", "maximizeControl", "onModeChange", ...sharedKeys] as const
 const diffKeys = ["before", "after", ...sharedKeys] as const
 
 function fileText(file: FileContents) {
@@ -547,7 +566,7 @@ function useSearchHandle(opts: {
     } satisfies FileSearchHandle
 
     search.register(handle)
-    onCleanup(() => search.register(null))
+    onCleanup(() => search.register(null, handle))
   })
 }
 
@@ -1120,11 +1139,28 @@ function SourceViewer<T>(props: SourceProps<T>) {
     finish()
   }
 
+  // Pierre's own line placement model (VirtualizedFile.computeRenderRangeFromWindow): the file
+  // container's offset in the scroll container plus each preceding line's height, measured when
+  // cached and `codeMetrics.lineHeight` otherwise. The default options disable the file header and
+  // `codeMetrics.fileGap` is 0, so there is no header region to add.
+  const estimateLineTop = (line: number) => {
+    const current = instance
+    if (!virtual() || !(current instanceof VirtualizedFile) || current.top === undefined) return
+    const index = Math.max(0, Math.min(line, lines()) - 1)
+    let top = current.top
+    for (let i = 0; i < index; i++) top += current.getLineHeight(i)
+    console.debug(
+      `[file-viewer] estimate-line-top line=${line} index=${index} fileTop=${current.top} top=${top.toFixed(1)} rootScrollTop=${scrollParent(viewer.wrapper)?.scrollTop ?? "none"}`,
+    )
+    return top
+  }
+
   createEffect(() => {
     const control = local.scrollControl
     if (!control) return
     control.register({
       scrollToSelection: (done) => scrollSelectionIntoView(done),
+      estimateLineTop,
     })
     onCleanup(() => control.register(null))
   })
@@ -1180,7 +1216,9 @@ function SourceViewer<T>(props: SourceProps<T>) {
   })
 
   const options = createMemo(() => {
-    const options = { ...createDefaultOptions<T>("unified"), ...others, ...lineCallbacks }
+    const overflow: FileOptions<T>["overflow"] = local.wrap === false ? "scroll" : "wrap"
+    console.debug(`[file-viewer] wrap=${String(local.wrap)} overflow=${overflow}`)
+    const options = { ...createDefaultOptions<T>("unified"), ...others, ...lineCallbacks, overflow }
     if (!local.lineNumberActions) return options
     return {
       ...options,
@@ -1312,6 +1350,10 @@ function TextViewer<T>(props: TextFileProps<T>) {
     if (!svg()) return
     return dataUrlFromMediaValue(props.media?.current ?? props.file.contents, "svg")
   })
+  // The maximized copy must not report back through the outer handles: mergeProps skips `undefined`
+  // overrides, so the keys are split off instead. Otherwise closing the dialog unregisters the outer
+  // maximize handle and the copy's mode leaks into the outer toolbar.
+  const [, dialogProps] = splitProps(props, ["maximizeControl", "onModeChange"])
   const openMaximized = () => {
     console.debug(`[file-maximize] open path=${props.file.name}`)
     // Same layering as the PRD preview dialog (334a3b7dfa): the promoted dialog
@@ -1324,15 +1366,26 @@ function TextViewer<T>(props: TextFileProps<T>) {
         containerStyle={{ width: "95vw", height: "95vh" }}
       >
         <div class="h-full overflow-auto" style={{ transform: "translateZ(0)" }}>
-          <File {...props} toolbar={false} class="min-h-full" />
+          <File {...dialogProps} toolbar={false} class="min-h-full" />
         </div>
       </Dialog>
     ))
   }
+  const inline = () => props.actionsVariant === "inline"
+  console.debug(`[file-viewer] actions-variant=${props.actionsVariant ?? "floating"} name=${props.file.name}`)
+
+  createEffect(() => {
+    const control = props.maximizeControl
+    if (!control) return
+    control.register(openMaximized)
+    console.debug(`[file-viewer] maximize-register name=${untrack(() => props.file.name)}`)
+    onCleanup(() => control.register(null, openMaximized))
+  })
 
   if (!md() && !svg()) {
+    onMount(() => props.onModeChange?.("source"))
     const sourceBar =
-      props.toolbar === false || !props.actionsMount ? undefined : (
+      props.toolbar === false || !props.actionsMount || inline() ? undefined : (
         <FloatingFileActions mount={props.actionsMount}>
           <>
             {props.openWith}
@@ -1452,11 +1505,32 @@ function TextViewer<T>(props: TextFileProps<T>) {
         }
         scrollToPreviewSelection(done)
       },
+      estimateLineTop: (line) => (view === "source" ? source?.estimateLineTop(line) : undefined),
     })
     onCleanup(() => control.register(null))
   })
+
+  createEffect(() => {
+    const view = mode()
+    console.debug(`[file-viewer] mode=${view} name=${untrack(() => props.file.name)}`)
+    props.onModeChange?.(view)
+  })
+
+  const modeSwitch = () => (
+    <RadioGroup
+      options={["preview", "source"] as const}
+      current={mode()}
+      size="small"
+      value={(value) => value}
+      label={(value) => i18n.t(value === "preview" ? "ui.file.preview" : "ui.file.source")}
+      onSelect={(value) => value && setMode(value)}
+    />
+  )
+
   const bar =
-    props.toolbar === false || !props.actionsMount ? undefined : (
+    props.toolbar === false || !props.actionsMount ? undefined : inline() ? (
+      <Show when={props.actionsMount?.()}>{(mount) => <Portal mount={mount()}>{modeSwitch()}</Portal>}</Show>
+    ) : (
       <FloatingFileActions mount={props.actionsMount}>
         <>
           {props.openWith}
@@ -1508,14 +1582,7 @@ function TextViewer<T>(props: TextFileProps<T>) {
               </Tooltip>
             )}
           </Show>
-          <RadioGroup
-            options={["preview", "source"] as const}
-            current={mode()}
-            size="small"
-            value={(value) => value}
-            label={(value) => i18n.t(value === "preview" ? "ui.file.preview" : "ui.file.source")}
-            onSelect={(value) => value && setMode(value)}
-          />
+            {modeSwitch()}
         </>
       </FloatingFileActions>
     )
@@ -1559,7 +1626,8 @@ function TextViewer<T>(props: TextFileProps<T>) {
             <div
               data-slot="file-markdown-preview"
               ref={previewScroller}
-              data-image-editor={imageEditor() ? (bar ? "with-actions" : "plain") : undefined}
+              data-actions-variant={inline() ? "inline" : "floating"}
+              data-image-editor={imageEditor() ? (bar && !inline() ? "with-actions" : "plain") : undefined}
               class={imageEditor() ? "overflow-auto" : "overflow-auto px-4 py-4"}
             >
               <Show

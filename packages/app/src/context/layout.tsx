@@ -286,6 +286,19 @@ export function fileViewerTabCloseGuard(tab: string, session: string): "block" |
 /** Collapse file preview after close when no file tabs remain. */
 export const shouldAutoCollapseFilePreview = (remainingTabs: readonly string[]) => !remainingTabs.some(isSessionFileTab)
 
+/**
+ * Normalizes the persisted `filePreview` layout record. Older builds stored
+ * `filePreview: { opened }` (now `rightPanel.active`); only a boolean `wrap`
+ * survives. Returning `undefined` lets the store default (`wrap: true`) apply.
+ */
+export function migrateFilePreviewLayout(value: unknown): { wrap: boolean } | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
+  const wrap = (value as Record<string, unknown>).wrap
+  if (typeof wrap !== "boolean") return undefined
+  if (Object.keys(value).length === 1) return value as { wrap: boolean }
+  return { wrap }
+}
+
 const sessionPath = (key: string, context: (directory: string) => PathContext) => {
   const dir = key.split("/")[0]
   if (!dir) return
@@ -446,13 +459,16 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       }
       const cleanReview = cleanPanel(migratedReview, "panelOpened")
       const cleanBrowser = cleanPanel(value.browser, "opened")
+      const migratedFilePreview = migrateFilePreviewLayout(value.filePreview)
+      if (migratedFilePreview !== value.filePreview)
+        console.debug(`[file-preview] migrated layout wrap=${migratedFilePreview?.wrap ?? "default"}`)
 
       if (
         migratedSidebar === sidebar &&
         cleanReview === review &&
         cleanBrowser === value.browser &&
         migratedRightPanel === rightPanel &&
-        !("filePreview" in value) &&
+        migratedFilePreview === value.filePreview &&
         !("handoff" in value) &&
         migratedFileTree === fileTree &&
         migratedSessionTabs === sessionTabs &&
@@ -462,9 +478,10 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       }
 
       // `handoff` was persisted before it moved to memory; drop the stale copy.
-      const { filePreview: _, handoff: _handoff, ...rest } = value
+      const { handoff: _handoff, ...rest } = value
       return {
         ...rest,
+        filePreview: migratedFilePreview,
         sidebar: migratedSidebar,
         rightPanel: migratedRightPanel,
         browser: cleanBrowser,
@@ -502,6 +519,9 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
           opened: true,
           width: DEFAULT_PANEL_WIDTH,
           tab: "changes" as "changes" | "all",
+        },
+        filePreview: {
+          wrap: true,
         },
         session: {
           width: DEFAULT_SESSION_WIDTH,
@@ -1272,6 +1292,14 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
             return
           }
           setStore("fileTree", "width", width)
+        },
+      },
+      filePreview: {
+        wrap: createMemo(() => store.filePreview?.wrap ?? true),
+        setWrap(value: boolean) {
+          if (!store.filePreview) setStore("filePreview", { wrap: value })
+          else setStore("filePreview", "wrap", value)
+          console.debug(`[file-preview] wrap=${value}`)
         },
       },
       session: {

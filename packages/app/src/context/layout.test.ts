@@ -14,6 +14,7 @@ import {
   ensureSessionKey,
   fileViewerTabCloseGuard,
   isSessionFileTab,
+  migrateFilePreviewLayout,
   openSessionBarTab,
   pruneSessionKeys,
   removeSessionBarDraft,
@@ -23,6 +24,7 @@ import {
   updateSessionBarTabInfo,
   visibleSessionBarDrafts,
 } from "./layout"
+import { PersistTesting } from "@/utils/persist"
 
 describe("project rail source", () => {
   test("uses the live list for additions in the main domain", () => {
@@ -256,6 +258,30 @@ describe("file preview auto-collapse", () => {
   test("keeps preview open while any file tab remains", () => {
     expect(shouldAutoCollapseFilePreview(["file://src/a.ts"])).toBe(false)
     expect(shouldAutoCollapseFilePreview(["context", "file://src/a.ts"])).toBe(false)
+  })
+})
+describe("file preview wrap persistence", () => {
+  const defaults = { filePreview: { wrap: true } }
+  const load = (stored: Record<string, unknown>) =>
+    JSON.parse(
+      PersistTesting.normalize(defaults, JSON.stringify(stored), (value) => ({
+        ...(value as Record<string, unknown>),
+        filePreview: migrateFilePreviewLayout((value as Record<string, unknown>).filePreview),
+      }))!,
+    ).filePreview
+
+  test("keeps a stored boolean wrap", () => {
+    const stored = { wrap: false }
+    expect(migrateFilePreviewLayout(stored)).toBe(stored)
+    expect(load({ filePreview: { wrap: false } })).toEqual({ wrap: false })
+  })
+  test("falls back to wrap=true when the key is missing or legacy", () => {
+    expect(load({})).toEqual({ wrap: true })
+    expect(load({ filePreview: { opened: true } })).toEqual({ wrap: true })
+    expect(load({ filePreview: "bad" })).toEqual({ wrap: true })
+  })
+  test("drops legacy keys next to a stored wrap", () => {
+    expect(migrateFilePreviewLayout({ opened: true, wrap: false })).toEqual({ wrap: false })
   })
 })
 

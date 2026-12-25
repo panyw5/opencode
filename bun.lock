@@ -29,7 +29,7 @@
     },
     "packages/app": {
       "name": "@opencode-ai/app",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "dependencies": {
         "@kobalte/core": "catalog:",
         "@opencode-ai/core": "workspace:*",
@@ -86,6 +86,7 @@
         "@types/semver": "catalog:",
         "@types/turndown": "5.0.5",
         "@typescript/native-preview": "catalog:",
+        "fast-check": "5.0.1",
         "typescript": "catalog:",
         "vite": "catalog:",
         "vite-plugin-icons-spritesheet": "3.0.1",
@@ -94,7 +95,7 @@
     },
     "packages/codemode": {
       "name": "@opencode/codemode",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "dependencies": {
         "acorn": "8.16.0",
         "effect": "catalog:",
@@ -107,7 +108,7 @@
     },
     "packages/console/app": {
       "name": "@opencode-ai/console-app",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "dependencies": {
         "@cloudflare/vite-plugin": "1.15.2",
         "@ibm/plex": "6.4.1",
@@ -142,7 +143,7 @@
     },
     "packages/console/core": {
       "name": "@opencode-ai/console-core",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "dependencies": {
         "@aws-sdk/client-sts": "3.782.0",
         "@jsx-email/render": "1.1.1",
@@ -169,7 +170,7 @@
     },
     "packages/console/function": {
       "name": "@opencode-ai/console-function",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "dependencies": {
         "@ai-sdk/anthropic": "3.0.64",
         "@ai-sdk/openai": "3.0.48",
@@ -191,7 +192,7 @@
     },
     "packages/console/mail": {
       "name": "@opencode-ai/console-mail",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "dependencies": {
         "@jsx-email/all": "2.2.3",
         "@jsx-email/cli": "1.4.3",
@@ -215,7 +216,7 @@
     },
     "packages/core": {
       "name": "@opencode-ai/core",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "bin": {
         "opencode": "./bin/opencode",
       },
@@ -275,7 +276,7 @@
     },
     "packages/desktop": {
       "name": "@opencode-ai/desktop",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "dependencies": {
         "@zip.js/zip.js": "2.7.62",
         "electron-log": "^5",
@@ -333,7 +334,7 @@
     },
     "packages/effect-drizzle-sqlite": {
       "name": "@opencode-ai/effect-drizzle-sqlite",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "dependencies": {
         "drizzle-orm": "catalog:",
         "effect": "catalog:",
@@ -347,7 +348,7 @@
     },
     "packages/enterprise": {
       "name": "@opencode-ai/enterprise",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "dependencies": {
         "@opencode-ai/core": "workspace:*",
         "@opencode-ai/ui": "workspace:*",
@@ -377,7 +378,7 @@
     },
     "packages/extension-kit": {
       "name": "@opencode-ai/extension-kit",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "devDependencies": {
         "@opencode-ai/plugin": "workspace:*",
         "@opencode-ai/ui": "workspace:*",
@@ -451,7 +452,7 @@
     },
     "packages/function": {
       "name": "@opencode-ai/function",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "dependencies": {
         "@octokit/auth-app": "8.0.1",
         "@octokit/rest": "catalog:",
@@ -467,7 +468,7 @@
     },
     "packages/http-recorder": {
       "name": "@opencode-ai/http-recorder",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "dependencies": {
         "@effect/platform-node": "catalog:",
         "effect": "catalog:",
@@ -480,7 +481,7 @@
     },
     "packages/llm": {
       "name": "@opencode-ai/llm",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "dependencies": {
         "@smithy/eventstream-codec": "4.2.14",
         "@smithy/util-utf8": "4.2.2",
@@ -498,7 +499,7 @@
     },
     "packages/opencode": {
       "name": "opencode",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "bin": {
         "opencode": "./bin/opencode",
       },
@@ -639,7 +640,7 @@
     },
     "packages/plugin": {
       "name": "@opencode-ai/plugin",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "dependencies": {
         "@opencode-ai/sdk": "workspace:*",
         "effect": "catalog:",
@@ -654,7 +655,7 @@
     },
     "packages/remote-tunnel": {
       "name": "@opencode-ai/remote-tunnel",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "dependencies": {
         "@opentunnel/client": "0.5.1",
         "effect": "4.0.2",
@@ -672,7 +673,7 @@
     },
     "packages/sdk/js": {
       "name": "@opencode-ai/sdk",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "dependencies": {
         "cross-spawn": "catalog:",
       },
@@ -687,7 +688,7 @@
     },
     "packages/slack": {
       "name": "@opencode-ai/slack",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "dependencies": {
         "@opencode-ai/sdk": "workspace:*",
         "@slack/bolt": "^3.17.1",
@@ -721,7 +722,7 @@
     },
     "packages/ui": {
       "name": "@opencode-ai/ui",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "dependencies": {
         "@kobalte/core": "catalog:",
         "@opencode-ai/core": "workspace:*",
@@ -776,7 +777,7 @@
     },
     "packages/util": {
       "name": "@opencode-ai/util",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "dependencies": {
         "yaml": "2.9.0",
       },
@@ -787,7 +788,7 @@
     },
     "packages/web": {
       "name": "@opencode-ai/web",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "dependencies": {
         "@astrojs/cloudflare": "12.6.3",
         "@astrojs/markdown-remark": "6.3.1",
@@ -821,7 +822,7 @@
     },
     "packages/wolfram-lang": {
       "name": "@opencode-ai/wolfram-lang",
-      "version": "1.18.77",
+      "version": "1.18.78",
       "devDependencies": {
         "@tsconfig/node22": "catalog:",
         "@types/bun": "catalog:",
@@ -3514,7 +3515,7 @@
 
     "extsprintf": ["extsprintf@1.4.1", "", {}, "sha512-Wrk35e8ydCKDj/ArClo1VrPVmN8zph5V4AtHwIuHhvMXsKf73UT3BOD+azBIW+3wOJ4FhEH7zyaJCFvChjYvMA=="],
 
-    "fast-check": ["fast-check@4.8.0", "", { "dependencies": { "pure-rand": "^8.0.0" } }, "sha512-GOJ158CUMnN6cSahsv4+ExARvIDuzzinFjkp0E9WtiBa5zcVeLozVkWaE4IzFcc+Y48Wp1EDlUZsXRyAztQcSg=="],
+    "fast-check": ["fast-check@5.0.1", "", { "dependencies": { "pure-rand": "^8.0.0" } }, "sha512-QhqzI5HwDBlYie0+RelgFvb/M8vadSaq23nAGsVU8KDYrVAog+2xMJ7OOLLhQEsCR4hjQ+UMSNMXaBBnKjZ7fA=="],
 
     "fast-content-type-parse": ["fast-content-type-parse@3.0.0", "", {}, "sha512-ZvLdcY8P+N8mGQJahJV5G4U88CSvT1rP8ApL6uETe88MBXrBHAkZlSEySdUlyztF7ccb+Znos3TFqaepHxdhBg=="],
 
@@ -6079,6 +6080,8 @@
     "editorconfig/minimatch": ["minimatch@9.0.9", "", { "dependencies": { "brace-expansion": "^2.0.2" } }, "sha512-OBwBN9AL4dqmETlpS2zasx+vTeWclWzkblfZk7KTA5j3jeOONz/tRCnZomUyvNg83wL5Zv9Ss6HMJXAgL8R2Yg=="],
 
     "effect/@standard-schema/spec": ["@standard-schema/spec@1.1.0", "", {}, "sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w=="],
+
+    "effect/fast-check": ["fast-check@4.8.0", "", { "dependencies": { "pure-rand": "^8.0.0" } }, "sha512-GOJ158CUMnN6cSahsv4+ExARvIDuzzinFjkp0E9WtiBa5zcVeLozVkWaE4IzFcc+Y48Wp1EDlUZsXRyAztQcSg=="],
 
     "electron-builder/chalk": ["chalk@4.1.2", "", { "dependencies": { "ansi-styles": "^4.1.0", "supports-color": "^7.1.0" } }, "sha512-oKnbhFyRIXpUuez8iBMmyEa4nbj4IOQyuhc/wy9kY7/WVPcwIO9VA668Pu8RkO7+0G76SLROeyw9CpQ061i4mA=="],
 

@@ -36,6 +36,24 @@ const searchIndexKeys = [
   "settings.general.searchIndex.action.disable",
   "settings.general.searchIndex.action.rebuild",
 ] as const
+const toolbarKeys = [
+  "session.fileTab.toolbar.breadcrumb",
+  "session.fileTab.toolbar.more",
+  "session.fileTab.toolbar.wrap",
+  "session.fileTab.toolbar.copyContent",
+  "session.fileTab.toolbar.download",
+  "session.fileTab.toolbar.copyPath",
+  "session.fileTab.toolbar.search",
+  "session.fileTab.toolbar.revealFinder",
+  "session.fileTab.toolbar.revealExplorer",
+  "session.fileTab.toolbar.revealFileManager",
+  "session.fileTab.toolbar.openInBrowser",
+  "session.fileTab.toolbar.maximize",
+  "session.fileTab.toolbar.copiedContent",
+  "session.fileTab.toolbar.copiedPath",
+  "session.fileTab.toolbar.downloadFailed",
+  "session.fileTab.toolbar.empty",
+] as const
 
 describe("i18n parity", () => {
   test("English, Simplified Chinese, and Traditional Chinese cover exactly the installation keys", () => {
@@ -77,6 +95,18 @@ describe("i18n parity", () => {
     for (const locale of [...locales, uk]) {
       expect(locale["prompt.skill.pill"]).toBeDefined()
       expect(locale["prompt.skill.pill"]).not.toBe(en["prompt.skill.pill"])
+    }
+  })
+
+  test("non-English locales translate file preview toolbar keys", () => {
+    expect(Object.keys(en).filter((key) => key.startsWith("session.fileTab.toolbar.")).sort()).toEqual(
+      [...toolbarKeys].sort(),
+    )
+    for (const locale of [...locales, uk]) {
+      for (const key of toolbarKeys) {
+        expect(locale[key]?.trim()).toBeTruthy()
+        expect(locale[key]).not.toBe(en[key])
+      }
     }
   })
 
