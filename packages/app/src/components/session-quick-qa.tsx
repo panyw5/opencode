@@ -282,26 +282,51 @@ export function SessionQuickQA(props: {
   let editorEl: HTMLDivElement | undefined
   let turnsEl: HTMLDivElement | undefined
   let stickTurnsToBottom = true
+  // Last scrollTop seen or written; only upward motion from here can detach.
+  let lastTurnsTop = 0
 
   const turnsBottomThreshold = 32
-  const isTurnsNearBottom = (element: HTMLElement) =>
-    element.scrollHeight - element.clientHeight - element.scrollTop <= turnsBottomThreshold
+  const turnsGap = (element: HTMLElement) => element.scrollHeight - element.clientHeight - element.scrollTop
 
-  const scrollTurnsToBottom = () => {
-    if (!turnsEl || !stickTurnsToBottom) return
-    turnsEl.scrollTop = turnsEl.scrollHeight
+  const setTurnsFollow = (next: boolean, reason: string, element?: HTMLElement) => {
+    if (next === stickTurnsToBottom) return
+    console.debug(
+      `[quick-qa] scroll-follow changed follow=${next ? 1 : 0} reason=${reason} gap=${element ? Math.round(turnsGap(element)) : "n/a"} top=${element ? Math.round(element.scrollTop) : "n/a"} last=${Math.round(lastTurnsTop)}`,
+    )
+    stickTurnsToBottom = next
   }
 
+  const scrollTurnsToBottom = (source: string) => {
+    if (!turnsEl || !stickTurnsToBottom) return
+    const gap = turnsGap(turnsEl)
+    turnsEl.scrollTop = turnsEl.scrollHeight
+    lastTurnsTop = turnsEl.scrollTop
+    if (gap > turnsBottomThreshold)
+      console.debug(
+        `[quick-qa] scroll-follow catch-up source=${source} gap=${Math.round(gap)} top=${Math.round(lastTurnsTop)}`,
+      )
+  }
+
+  // A programmatic bottom write dispatches its scroll event a frame later, and streamed
+  // markdown may have grown past the threshold by then. Growth never moves scrollTop up,
+  // so only upward motion counts as the user leaving the bottom.
   const handleTurnsScroll = (event: Event) => {
     const element = event.currentTarget
     if (!(element instanceof HTMLElement)) return
-    const next = isTurnsNearBottom(element)
-    if (next !== stickTurnsToBottom) {
-      console.debug(
-        `[quick-qa] scroll-follow changed follow=${next ? 1 : 0} gap=${Math.round(element.scrollHeight - element.clientHeight - element.scrollTop)}`,
-      )
-    }
-    stickTurnsToBottom = next
+    const top = element.scrollTop
+    if (turnsGap(element) <= turnsBottomThreshold) setTurnsFollow(true, "near-bottom", element)
+    else if (top < lastTurnsTop - 1) setTurnsFollow(false, "scrolled-up", element)
+    lastTurnsTop = top
+  }
+
+  // Markdown renders asynchronously after a text delta, so follow layout growth too.
+  const turnsResize =
+    typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => scrollTurnsToBottom("resize"))
+  onCleanup(() => turnsResize?.disconnect())
+  const observeTurnsNode = (node: HTMLElement) => {
+    if (!turnsResize) return
+    turnsResize.observe(node)
+    onCleanup(() => turnsResize.unobserve(node))
   }
 
   const closeMenu = () => setMenu(undefined)
@@ -348,8 +373,8 @@ export function SessionQuickQA(props: {
       channelMode: item.qaChannel ? "session-channel" : "opencode",
     })
     queueMicrotask(() => {
-      stickTurnsToBottom = true
-      scrollTurnsToBottom()
+      setTurnsFollow(true, "open-item")
+      scrollTurnsToBottom("open-item")
       editorEl?.focus()
     })
   }
@@ -384,7 +409,7 @@ export function SessionQuickQA(props: {
     const lastTurn = item.turns.at(-1)
     void lastTurn?.text.length
     queueMicrotask(() => {
-      scrollTurnsToBottom()
+      scrollTurnsToBottom("stream")
     })
   })
 
@@ -412,8 +437,9 @@ export function SessionQuickQA(props: {
     if (result && !popover.itemID) {
       setPopover({ itemID: result.id, draftAnchor: undefined })
     }
+    console.debug(`[quick-qa] submitted follow=${stickTurnsToBottom ? 1 : 0}`)
     queueMicrotask(() => {
-      scrollTurnsToBottom()
+      scrollTurnsToBottom("submit")
     })
   }
 
@@ -861,10 +887,17 @@ export function SessionQuickQA(props: {
                 <Markdown text={anchor().selectedMarkdown || anchor().selectedText} />
               </div>
 
-              <div ref={turnsEl} class="quick-qa-turns" onScroll={handleTurnsScroll}>
+              <div
+                ref={(el) => {
+                  turnsEl = el
+                  lastTurnsTop = el.scrollTop
+                }}
+                class="quick-qa-turns"
+                onScroll={handleTurnsScroll}
+              >
                 <For each={activeItem()?.turns ?? []}>
                   {(turn) => (
-                    <div class="quick-qa-turn" data-role={turn.role}>
+                    <div ref={observeTurnsNode} class="quick-qa-turn" data-role={turn.role}>
                       <Markdown
                         text={turn.role === "user" ? formatUserMessageMarkdown(turn.text) : turn.text}
                         math="full"
@@ -873,7 +906,7 @@ export function SessionQuickQA(props: {
                   )}
                 </For>
                 <Show when={activeBusy() && !activeWaiting()}>
-                  <div class="quick-qa-status" data-slot="session-turn-thinking">
+                  <div ref={observeTurnsNode} class="quick-qa-status" data-slot="session-turn-thinking">
                     <Icon name="lightbulb" size="small" />
                     <TextShimmer text={language.t("sessionGraph.quickQAThinking")} active />
                   </div>
