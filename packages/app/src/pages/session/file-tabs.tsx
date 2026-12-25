@@ -61,6 +61,18 @@ import {
 } from "@/pages/session/file-viewer-policy"
 import { useExtensionHost } from "@/extensions/host"
 import { OpenInApp } from "@/components/open-in-app"
+import { FileEditor, type FileEditorHandle } from "@/pages/session/file-editor"
+import { createFilePreviewToc, FilePreviewToc } from "@/pages/session/file-preview-toc"
+import {
+  fileDraftOnDiskChange,
+  fileEditable,
+  fileTabDefaultMode,
+  fileTabModes,
+  fileTextRevision,
+  previewBlockForLine,
+  utf8Length,
+  type FileTabMode,
+} from "@/pages/session/file-edit-model"
 
 const DEFAULT_VIEWER = "default"
 
@@ -112,6 +124,8 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
 
   let scroll: HTMLDivElement | undefined
   const [actionsMount, setActionsMount] = createSignal<HTMLDivElement>()
+  const [body, setBody] = createSignal<HTMLDivElement>()
+  const [viewport, setViewport] = createSignal<HTMLDivElement>()
   let scrollFrame: number | undefined
   let restoreFrame: number | undefined
   let pending: { x: number; y: number } | undefined
@@ -122,6 +136,20 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
     maximize: false,
     downloading: false,
     mode: "source" as "preview" | "source",
+    bodyWidth: 0,
+  })
+  // Edit state. `draft` exists from entering the editor until it is saved or dropped clean; it
+  // survives mode switches, so the preview shows unsaved text. `base` is the disk text the draft
+  // started from; the save sends its revision so an external change is never overwritten.
+  const [edit, setEdit] = createStore({
+    mode: undefined as FileTabMode | undefined,
+    draft: undefined as string | undefined,
+    base: undefined as string | undefined,
+    revision: 0,
+    saving: false,
+    conflict: false,
+    line: undefined as number | undefined,
+    toc: undefined as boolean | undefined,
   })
   // The maximized dialog mounts a second File that registers its own handles and unregisters them on
   // close. Stacking keeps the outer viewer's handle alive. Unregister names the handle it drops, so a
@@ -157,6 +185,8 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
   const onModeChange = (mode: "preview" | "source") => {
     console.debug(`[file-preview] mode=${mode} path=${path() ?? ""}`)
     setUi("mode", mode)
+    // A controlled Markdown/SVG viewer reports its mode and asks for changes through this callback.
+    if (rendered() && mode !== tabMode()) switchMode(mode)
   }
 
   const path = createMemo(() => file.pathFromTab(props.tab))
@@ -242,9 +272,233 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
     return list.find((entry) => entry.id === choice) ?? list[0]
   })
   const selfReading = createMemo(() => (activeViewer() ? fileViewerReadsSelf(activeViewer()) : pdf()))
+  // -- view modes: preview (Markdown/SVG) / source / edit --
+  const rendered = createMemo(() => /\.(md|markdown|mdx)$/i.test(path() ?? "") || mediaKindFromPath(path()) === "svg")
+  const markdown = createMemo(() => /\.(md|markdown|mdx)$/i.test(path() ?? ""))
+  const editable = createMemo(() => {
+    const content = state()?.content
+    if (activeViewer() || pdf() || !state()?.loaded || !content) return false
+    return fileEditable({
+      type: content.type,
+      encoding: content.encoding,
+      media: mediaKindFromPath(path()),
+      size: utf8Length(content.content),
+    })
+  })
+  const modes = createMemo<FileTabMode[]>(() => {
+    if (activeViewer() || !state()?.loaded) return []
+    return fileTabModes({ rendered: rendered(), editable: editable() })
+  })
+  const tabMode = createMemo<FileTabMode>(() => {
+    const choice = edit.mode
+    if (choice && modes().includes(choice)) return choice
+    return fileTabDefaultMode(rendered())
+  })
+  const editing = createMemo(() => tabMode() === "edit" && edit.draft !== undefined)
+  const dirty = createMemo(() => edit.draft !== undefined && edit.draft !== edit.base)
+  createEffect(
+    on(
+      dirty,
+      (value) => {
+        viewerSave.setDirty(value)
+        console.debug(`[file-edit] dirty=${value} path=${path() ?? ""}`)
+      },
+      { defer: true },
+    ),
+  )
+  // While a draft exists outside the editor, the viewers show it instead of the disk text.
+  const viewText = () => (tabMode() !== "edit" && edit.draft !== undefined ? edit.draft : contents())
+  const viewKey = () =>
+    tabMode() !== "edit" && edit.draft !== undefined ? fileContentCacheKey(path() ?? "", edit.draft) : cacheKey()
+  const [editorHandle, setEditorHandle] = createSignal<FileEditorHandle | null>(null)
+
+  // First rendered block (preview) or row (source) at the viewport top, as a 1-based source line.
+  const visibleLine = (mode: FileTabMode): number | undefined => {
+    if (mode === "edit") return editorHandle()?.topLine()
+    const el = scroll
+    if (!el) return
+    const top = el.getBoundingClientRect().top
+    if (mode === "preview") {
+      const blocks = Array.from(el.querySelectorAll<HTMLElement>("[data-source-line]"))
+      const block = blocks.find((node) => node.getBoundingClientRect().bottom > top)
+      const line = Number(block?.dataset.sourceLine)
+      return Number.isFinite(line) && line > 0 ? line : undefined
+    }
+    const row = Array.from(codeRoot()?.querySelectorAll<HTMLElement>("[data-line]") ?? []).find(
+      (node) => node.getBoundingClientRect().bottom > top,
+    )
+    const line = Number(row?.dataset.line)
+    return Number.isFinite(line) && line > 0 ? line : undefined
+  }
+
+  // Preview landing for a mode switch: the block holding the anchor line goes to the viewport top.
+  // Restore of the persisted scroll waits while it is pending (see restoreScroll).
+  let previewAnchor: { line: number; at: number } | undefined
+  const landPreview = (attempt = 0) => {
+    const target = previewAnchor
+    const el = scroll
+    if (!target) return
+    if (performance.now() - target.at > ANCHOR_TTL) {
+      console.debug(`[file-preview] preview-anchor expired line=${target.line}`)
+      previewAnchor = undefined
+      return
+    }
+    const blocks = el ? Array.from(el.querySelectorAll<HTMLElement>("[data-source-line]")) : []
+    if (!el || blocks.length === 0) {
+      if (attempt < 120) requestAnimationFrame(() => landPreview(attempt + 1))
+      else previewAnchor = undefined
+      return
+    }
+    const index = previewBlockForLine(
+      blocks.map((block) => Number(block.dataset.sourceLine)),
+      target.line,
+    )
+    const block = blocks[index]
+    const delta = block.getBoundingClientRect().top - el.getBoundingClientRect().top - 8
+    if (Math.abs(delta) >= 1 && attempt < 8) {
+      el.scrollTop += delta
+      requestAnimationFrame(() => landPreview(attempt + 1))
+      return
+    }
+    previewAnchor = undefined
+    view().setScroll(props.tab, { x: el.scrollLeft, y: el.scrollTop })
+    console.debug(
+      `[file-preview] preview-anchor landed line=${target.line} block=${block.dataset.sourceLine} attempts=${attempt} scrollTop=${el.scrollTop}`,
+    )
+  }
+
+  const switchMode = (next: FileTabMode) => {
+    const from = tabMode()
+    if (next === from || !modes().includes(next)) return
+    const line = visibleLine(from)
+    console.debug(
+      `[file-edit] switch path=${path() ?? ""} from=${from} to=${next} line=${line ?? "none"} dirty=${dirty()}`,
+    )
+    if (next === "edit" && edit.draft === undefined) {
+      const text = contents()
+      setEdit({ base: text, draft: text, conflict: false })
+      console.debug(`[file-edit] draft start path=${path() ?? ""} chars=${text.length}`)
+    }
+    // A clean draft has nothing to keep: the viewers go back to the disk text.
+    if (from === "edit" && !dirty()) setEdit({ draft: undefined, base: undefined, conflict: false })
+    setEdit({ mode: next, line })
+    if (line === undefined) return
+    if (next === "source") anchor = { line, offset: 0, at: performance.now(), fixes: 0 }
+    if (next === "preview") {
+      previewAnchor = { line, at: performance.now() }
+      requestAnimationFrame(() => landPreview())
+    }
+  }
+
+  const revert = () => {
+    console.debug(`[file-edit] revert path=${path() ?? ""} dirty=${dirty()}`)
+    const text = contents()
+    setEdit((current) => ({
+      base: text,
+      draft: tabMode() === "edit" ? text : undefined,
+      conflict: false,
+      revision: current.revision + 1,
+    }))
+  }
+
+  const save = async (options: { force?: boolean } = {}) => {
+    const target = path()
+    const draft = edit.draft
+    const base = edit.base
+    if (!target || draft === undefined || base === undefined || edit.saving) return
+    if (draft === base && !options.force) return
+    setEdit("saving", true)
+    const expected = options.force ? undefined : fileTextRevision(base)
+    console.debug(
+      `[file-edit] save start path=${target} chars=${draft.length} expected=${expected ?? "force"} conflict=${edit.conflict}`,
+    )
+    try {
+      const result = await sdk.client.file.write({ path: target, content: draft, expected })
+      console.debug(`[file-edit] save done path=${target} revision=${result.data?.revision ?? "?"}`)
+      setEdit({ base: draft, conflict: false })
+      // Leave the editor's own draft alone; outside the editor a saved draft is the disk text.
+      if (tabMode() !== "edit" && edit.draft === draft) setEdit({ draft: undefined, base: undefined })
+      void file.refresh(target)
+    } catch (error) {
+      // The SDK wraps error bodies into an Error whose cause carries the status and parsed body.
+      const cause = (error as { cause?: { status?: number; body?: { _tag?: string } } } | undefined)?.cause
+      const tag = cause?.body?._tag
+      const message = error instanceof Error ? error.message : String(error)
+      console.warn(
+        `[file-edit] save failed path=${target} status=${cause?.status ?? "?"} tag=${tag ?? "none"} error=${message}`,
+      )
+      if (cause?.status === 409 || tag === "ConflictError") {
+        setEdit("conflict", true)
+        throw new Error(language.t("session.fileTab.edit.conflict"))
+      }
+      throw new Error(message)
+    } finally {
+      setEdit("saving", false)
+    }
+  }
+  const runSave = (options?: { force?: boolean }) =>
+    save(options).catch((error: unknown) => {
+      showToast({
+        variant: "error",
+        title: language.t("session.fileTab.edit.saveFailed"),
+        description: error instanceof Error ? error.message : String(error),
+      })
+    })
+
+  // Disk text changes (agent edits, refresh, our own save) while a draft exists.
+  createEffect(
+    on(
+      () => (state()?.loaded ? state()?.content : undefined),
+      (content) => {
+        if (!content || content.type !== "text" || content.encoding === "base64") return
+        const base = edit.base
+        const draft = edit.draft
+        if (base === undefined || draft === undefined) return
+        const disk = content.content
+        const action = fileDraftOnDiskChange({ base, draft, disk })
+        console.debug(`[file-edit] disk-change path=${path() ?? ""} action=${action} chars=${disk.length}`)
+        if (action === "keep") {
+          if (edit.conflict) setEdit("conflict", false)
+          return
+        }
+        if (action === "adopt") {
+          setEdit((current) => ({ base: disk, draft: disk, conflict: false, revision: current.revision + 1 }))
+          return
+        }
+        setEdit("conflict", true)
+      },
+      { defer: true },
+    ),
+  )
+
+  // The tab strip's close guard and the Cmd+S bridge go through the shared viewer save state.
+  createEffect(() => {
+    if (edit.draft === undefined) return
+    const dispose = viewerSave.onSave(() => save())
+    onCleanup(dispose)
+  })
+
+  // -- outline --
+  const toc = createFilePreviewToc({
+    scroller: viewport,
+    enabled: () => props.active && markdown() && tabMode() === "preview" && !!state()?.loaded,
+  })
+  const TOC_DOCK_WIDTH = 1000
+  const tocDocked = () => ui.bodyWidth >= TOC_DOCK_WIDTH
+  const tocAvailable = () => markdown() && tabMode() === "preview" && toc.store.headings.length >= 2
+  const tocOpen = () => tocAvailable() && (edit.toc ?? tocDocked())
+  createEffect(() => {
+    const el = body()
+    if (!el || !props.active) return
+    const observer = new ResizeObserver(() => setUi("bodyWidth", el.clientWidth))
+    observer.observe(el)
+    setUi("bodyWidth", el.clientWidth)
+    onCleanup(() => observer.disconnect())
+  })
   // Toolbar viewer kind: only path-derived and mode flags, never the file text (Requirement 7.1).
   const viewerKind = createMemo<FilePreviewViewerKind>(() => {
     if (activeViewer()) return "extension"
+    if (editing()) return "edit"
     const kind = mediaKindFromPath(path())
     if (kind === "pdf") return "pdf"
     // Only the Markdown/SVG layout of the UI File reports "preview" through onModeChange.
@@ -253,6 +507,7 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
     return "source"
   })
   createEffect(() => console.debug(`[file-preview] viewer-kind=${viewerKind()} path=${path() ?? ""}`))
+
   // A self reader must never checksum a possibly cached notebook JSON. Text
   // viewers and Source keep the existing cache identity/revision contract.
   const cacheKey = createMemo(() => {
@@ -726,6 +981,10 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
       if (key === "f") {
         event.preventDefault()
         event.stopPropagation()
+        if (editing()) {
+          editorHandle()?.openSearch()
+          return
+        }
         find()?.focus()
         return
       }
@@ -955,6 +1214,10 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
       console.debug(`[file-preview] restore skipped wrap-anchor pending path=${path() ?? ""}`)
       return
     }
+    if (previewAnchor) {
+      console.debug(`[file-preview] restore skipped preview-anchor pending path=${path() ?? ""}`)
+      return
+    }
 
     // While a selection jump is pending (see view-cache selectionSeq), the
     // viewport belongs to that jump; restoring the persisted position here
@@ -1067,8 +1330,8 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
         mode="text"
         file={{
           name: path() ?? "",
-          contents: contents(),
-          cacheKey: cacheKey(),
+          contents: viewText(),
+          cacheKey: viewKey(),
         }}
         enableLineSelection
         selectedLines={activeSelection()}
@@ -1087,6 +1350,8 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
         wrap={layout.filePreview.wrap()}
         maximizeControl={maximizeControl}
         onModeChange={onModeChange}
+        viewMode={rendered() ? (tabMode() === "source" ? "source" : "preview") : undefined}
+        document
         media={{
           mode: "auto",
           imageEditor: image(),
@@ -1109,6 +1374,7 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
       class="h-full"
       viewportRef={(el: HTMLDivElement) => {
         scroll = el
+        setViewport(el)
         restoreScroll()
       }}
       onScroll={handleScroll as any}
@@ -1116,6 +1382,64 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
       {content()}
     </ScrollView>
   )
+  const renderDefault = () => (
+    <Show
+      when={pdf() && extensionHost.ready() && !activeViewer()}
+      fallback={renderScroll(() => (
+        <Switch>
+          <Match when={extensionHost.ready() && state()?.loaded}>{renderSource()}</Match>
+          <Match when={!extensionHost.ready() || state()?.loading}>
+            <div class="px-6 py-4 text-text-weak">{language.t("common.loading")}...</div>
+          </Match>
+          <Match when={state()?.error}>{(err) => <div class="px-6 py-4 text-text-weak">{err()}</div>}</Match>
+        </Switch>
+      ))}
+    >
+      {renderSource()}
+    </Show>
+  )
+
+  // The editor owns its scroller; the draft seeds it once and `edit.revision` pushes reloads.
+  const renderEditor = () => (
+    <div class="h-full flex flex-col min-h-0">
+      <Show when={edit.conflict}>
+        <div
+          data-slot="file-edit-conflict"
+          class="shrink-0 flex flex-wrap items-center gap-2 px-3 py-2 border-b border-border-weak-base bg-surface-warning-weak text-13-regular text-text-base"
+        >
+          <Icon name="warning" size="small" class="text-icon-warning-base" />
+          <span class="flex-1 min-w-0">{language.t("session.fileTab.edit.conflictNotice")}</span>
+          <button
+            type="button"
+            class="h-6 px-2 rounded-md text-12-medium hover:bg-surface-raised-base-hover"
+            onClick={revert}
+          >
+            {language.t("session.fileTab.edit.reload")}
+          </button>
+          <button
+            type="button"
+            class="h-6 px-2 rounded-md text-12-medium text-text-strong bg-surface-raised-base hover:bg-surface-raised-base-hover"
+            onClick={() => void runSave({ force: true })}
+          >
+            {language.t("session.fileTab.edit.overwrite")}
+          </button>
+        </div>
+      </Show>
+      <div class="flex-1 min-h-0">
+        <FileEditor
+          path={path() ?? ""}
+          value={edit.draft ?? ""}
+          revision={edit.revision}
+          wrap={layout.filePreview.wrap()}
+          initialLine={untrack(() => edit.line)}
+          onChange={(text) => setEdit("draft", text)}
+          onSave={() => void runSave()}
+          onReady={setEditorHandle}
+        />
+      </div>
+    </div>
+  )
+
   // Loading/error are Source state, not tab state. The self surface remains
   // mounted even if another consumer fails a text read or evicts its cache.
   const renderFile = () =>
@@ -1127,19 +1451,8 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
       wrapViewer: (surface) =>
         pdf() || activeViewer()?.owner === "local.wls-repl" ? surface : renderScroll(() => surface),
       defaultContent: () => (
-        <Show
-          when={pdf() && extensionHost.ready() && !activeViewer()}
-          fallback={renderScroll(() => (
-            <Switch>
-              <Match when={extensionHost.ready() && state()?.loaded}>{renderSource()}</Match>
-              <Match when={!extensionHost.ready() || state()?.loading}>
-                <div class="px-6 py-4 text-text-weak">{language.t("common.loading")}...</div>
-              </Match>
-              <Match when={state()?.error}>{(err) => <div class="px-6 py-4 text-text-weak">{err()}</div>}</Match>
-            </Switch>
-          ))}
-        >
-          {renderSource()}
+        <Show when={!editing()} fallback={renderEditor()}>
+          {renderDefault()}
         </Show>
       ),
       text: () => (selfReading() ? undefined : contents()),
@@ -1205,8 +1518,38 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
         viewerSwitch={viewerMenu()}
         openInApp={<OpenInApp path={fullPath()} logPrefix="file-preview" />}
         modeSlot={setActionsMount}
+        modes={modes()}
+        mode={tabMode()}
+        onMode={switchMode}
+        dirty={dirty()}
+        saving={edit.saving}
+        onSave={() => void runSave()}
+        onRevert={revert}
+        toc={{
+          available: tocAvailable(),
+          open: tocOpen(),
+          onToggle: () => {
+            const next = !tocOpen()
+            console.debug(`[file-preview-toc] toggle open=${next} docked=${tocDocked()}`)
+            setEdit("toc", next)
+          },
+        }}
       />
-      <div class="relative flex-1 min-h-0">{renderFile()}</div>
+      <div ref={setBody} class="relative flex-1 min-h-0 flex">
+        <div class="relative flex-1 min-w-0 min-h-0">{renderFile()}</div>
+        <Show when={tocOpen()}>
+          <FilePreviewToc
+            headings={toc.store.headings}
+            active={toc.store.active}
+            docked={tocDocked()}
+            onJump={(index) => {
+              toc.jump(index)
+              if (!tocDocked()) setEdit("toc", false)
+            }}
+            onClose={() => setEdit("toc", false)}
+          />
+        </Show>
+      </div>
     </Tabs.Content>
   )
 }

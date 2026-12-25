@@ -601,10 +601,48 @@ function markCodeLinks(root: HTMLElement) {
   }
 }
 
+const MARKDOWN_ALERT_TITLES: Record<string, string> = {
+  note: "Note",
+  tip: "Tip",
+  important: "Important",
+  warning: "Warning",
+  caution: "Caution",
+}
+
+const MARKDOWN_ALERT_MARKER = /^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:\r?\n)?/i
+
+/** GitHub alerts (`> [!NOTE]` and friends): the blockquote becomes a titled callout. */
+export function markMarkdownAlerts(root: HTMLElement) {
+  for (const quote of Array.from(root.querySelectorAll("blockquote:not([data-callout])"))) {
+    if (!(quote instanceof HTMLElement)) continue
+    const first = quote.firstElementChild
+    if (!(first instanceof HTMLParagraphElement)) continue
+    const head = first.firstChild
+    if (!head || head.nodeType !== Node.TEXT_NODE) continue
+    const text = head as Text
+    const match = MARKDOWN_ALERT_MARKER.exec(text.data)
+    if (!match) continue
+    const kind = match[1].toLowerCase()
+    text.data = text.data.slice(match[0].length)
+    if (!text.data) {
+      const next = text.nextSibling
+      text.remove()
+      if (next instanceof HTMLBRElement) next.remove()
+    }
+    if (!first.textContent?.trim() && first.children.length === 0) first.remove()
+    quote.dataset.callout = kind
+    const title = document.createElement("div")
+    title.dataset.slot = "markdown-callout-title"
+    title.textContent = MARKDOWN_ALERT_TITLES[kind]
+    quote.prepend(title)
+  }
+}
+
 export function prepareMarkdownDom(root: HTMLElement, options: { fileLinks?: boolean } = {}) {
   wrapMarkdownBlocks(root)
   if (options.fileLinks !== false) markMarkdownFileLinks(root)
   markCodeLinks(root)
+  markMarkdownAlerts(root)
 }
 
 const MARKDOWN_DOM_STASH_MIN_HTML = 32 * 1024
@@ -641,7 +679,13 @@ export function putMarkdownDomStash(
     return false
   }
   deleteMarkdownDomStash(slotKey)
-  markdownDomStash.set(slotKey, { html: entry.html, fileLinks: entry.fileLinks, fragment: entry.fragment, chars, nodes })
+  markdownDomStash.set(slotKey, {
+    html: entry.html,
+    fileLinks: entry.fileLinks,
+    fragment: entry.fragment,
+    chars,
+    nodes,
+  })
   markdownDomStashChars += chars
   markdownDomStashNodes += nodes
   while (
@@ -2133,9 +2177,7 @@ export function Markdown(
     // the newly added/updated tail chunks instead of re-parsing the full HTML.
     const incomingChunks = rendered?.chunks
     if (isStreaming && incomingChunks && !local.annotateLines && !local.anchorBlocks) {
-      const committedTotal = committedChunks
-        ? committedChunks.nodeCounts.reduce((acc, n) => acc + n, 0)
-        : -1
+      const committedTotal = committedChunks ? committedChunks.nodeCounts.reduce((acc, n) => acc + n, 0) : -1
       let common = 0
       if (
         committedChunks &&
@@ -2299,7 +2341,10 @@ export function Markdown(
       partitionMarkdownSections(temp, content.length)
     const wasSectioned = container.dataset.markdownSectioned === "true"
 
-    if ((chunked || container.childNodes.length === 0 || sectioned !== wasSectioned) && (!prevHtml || sectioned !== wasSectioned)) {
+    if (
+      (chunked || container.childNodes.length === 0 || sectioned !== wasSectioned) &&
+      (!prevHtml || sectioned !== wasSectioned)
+    ) {
       beforeDomUpdate()
       if (sectioned) container.dataset.markdownSectioned = "true"
       else delete container.dataset.markdownSectioned

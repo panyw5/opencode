@@ -12,12 +12,25 @@ import {
   WorkspaceRoutingQueryFields,
 } from "../middleware/workspace-routing"
 import { described } from "./metadata"
-import { PayloadTooLargeError } from "../errors"
+import { ConflictError, PayloadTooLargeError } from "../errors"
 
 export const FileQuery = Schema.Struct({
   ...WorkspaceRoutingQueryFields,
   path: Schema.String,
 })
+
+export const FileWriteInput = Schema.Struct({
+  path: Schema.String,
+  content: Schema.String,
+  // Revision of the text the edit started from (`<length>:<checksum>`). When set, the write is
+  // refused with 409 if the file on disk no longer matches, so an external change is never lost.
+  expected: Schema.optional(Schema.String),
+})
+
+export const FileWriteResult = Schema.Struct({
+  revision: Schema.String,
+  size: Schema.Number,
+}).annotate({ identifier: "FileWriteResult" })
 
 export const FindTextQuery = Schema.Struct({
   ...WorkspaceRoutingQueryFields,
@@ -46,6 +59,7 @@ export const FilePaths = {
   list: "/file",
   content: "/file/content",
   raw: "/file/raw",
+  write: "/file/write",
   status: "/file/status",
   watch: "/file/watch",
 } as const
@@ -113,6 +127,18 @@ export const FileApi = HttpApi.make("file")
             identifier: "file.raw",
             summary: "Read raw file",
             description: "Read the exact bytes of a project file up to 50 MB.",
+          }),
+        ),
+        HttpApiEndpoint.post("write", FilePaths.write, {
+          query: WorkspaceRoutingQuery,
+          payload: FileWriteInput,
+          success: described(FileWriteResult, "Written file revision"),
+          error: [HttpApiError.NotFound, HttpApiError.Forbidden, ConflictError, PayloadTooLargeError],
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "file.write",
+            summary: "Write file",
+            description: "Replace the text content of an existing project file.",
           }),
         ),
         HttpApiEndpoint.get("watch", FilePaths.watch, {

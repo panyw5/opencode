@@ -21,6 +21,7 @@ import { Effect } from "effect"
 import { OpenApi } from "effect/unstable/httpapi"
 import { TestLLMServer } from "../../lib/llm-server"
 import path from "path"
+import { checksum } from "@opencode-ai/core/util/encode"
 import { array, boolean, check, isRecord, message, object, stable } from "./assertions"
 import { controlledPtyInput, http, route } from "./dsl"
 import {
@@ -434,6 +435,17 @@ const scenarios: Scenario[] = [
         check(result.text === "  raw\n", `raw file should preserve exact text: ${JSON.stringify(result.text)}`)
       }),
     ),
+  http.protected
+    .post("/file/write", "file.write")
+    .seeded((ctx) => ctx.file("write.txt", "before\n"))
+    .at((ctx) => ({ path: "/file/write", headers: ctx.headers(), body: { path: "write.txt", content: "after\n" } }))
+    .json(200, (body) => {
+      object(body)
+      check(
+        body.revision === `6:${checksum("after\n")}`,
+        `write should return the new revision: ${JSON.stringify(body)}`,
+      )
+    }),
   http.protected.get("/file/status", "file.status").json(200, array),
   http.protected
     .get("/file/watch", "file.watch")

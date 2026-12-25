@@ -1,6 +1,13 @@
 import * as InstanceState from "@/effect/instance-state"
 import { File } from "@/file"
 import { Ripgrep } from "@/file/ripgrep"
+import { FileWatcher } from "@/file/watcher"
+import { Bus } from "@/bus"
+import { lock } from "@/tool/file-mutation"
+import * as Bom from "@/util/bom"
+import { MAX_MUTATION_BYTES, readBytes } from "@/util/file-bounds"
+import { checksum } from "@opencode-ai/core/util/encode"
+import * as Log from "@opencode-ai/core/util/log"
 import { containsPath } from "@/project/instance-context"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { Effect, Stream } from "effect"
@@ -11,9 +18,17 @@ import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
 import { lstat, readFile, realpath } from "fs/promises"
 import path from "path"
 import { InstanceHttpApi } from "../api"
-import { PayloadTooLargeError } from "../errors"
+import { ConflictError, PayloadTooLargeError } from "../errors"
 
 const RAW_FILE_MAX_BYTES = 50 * 1024 * 1024
+// Matches the File.read text preview limit, so any file the editor could load can be compared.
+const WRITE_BASELINE_MAX_BYTES = 8 * 1024 * 1024
+const log = Log.create({ service: "file.write" })
+
+/** Text revision token shared with the app: `<length>:<checksum>` of the BOM-stripped text. */
+export function fileTextRevision(text: string) {
+  return `${text.length}:${checksum(text) ?? "0"}`
+}
 const unsafeInlineMime = new Set(["text/html", "application/xhtml+xml"])
 
 function rawMime(file: string) {
@@ -26,6 +41,8 @@ export const fileHandlers = HttpApiBuilder.group(InstanceHttpApi, "file", (handl
   Effect.gen(function* () {
     const svc = yield* File.Service
     const ripgrep = yield* Ripgrep.Service
+    const fs = yield* AppFileSystem.Service
+    const bus = yield* Bus.Service
 
     const findText = Effect.fn("FileHttpApi.findText")(function* (ctx: { query: { pattern: string } }) {
       return (yield* ripgrep
@@ -88,6 +105,62 @@ export const fileHandlers = HttpApiBuilder.group(InstanceHttpApi, "file", (handl
       })
     })
 
+    const write = Effect.fn("FileHttpApi.write")(function* (ctx: {
+      payload: { path: string; content: string; expected?: string }
+    }) {
+      const instance = yield* InstanceState.context
+      const target = ctx.payload.path
+      log.info("write requested", { path: target, chars: ctx.payload.content.length, expected: ctx.payload.expected })
+      if (path.isAbsolute(target) || /^[A-Za-z]:[\\/]/.test(target)) {
+        log.warn("write rejected absolute path", { path: target })
+        return yield* new HttpApiError.Forbidden({})
+      }
+      const full = path.join(instance.nativeDirectory, target)
+      if (!containsPath(full, instance)) {
+        log.warn("write rejected path outside project", { path: target })
+        return yield* new HttpApiError.Forbidden({})
+      }
+      const size = Buffer.byteLength(ctx.payload.content)
+      if (size > MAX_MUTATION_BYTES) {
+        log.warn("write rejected payload too large", { path: target, size })
+        return yield* new PayloadTooLargeError({
+          message: `Content exceeds the ${MAX_MUTATION_BYTES} byte write limit`,
+          maxBytes: MAX_MUTATION_BYTES,
+        })
+      }
+      const stat = yield* Effect.promise(() => lstat(full).catch(() => undefined))
+      if (!stat || !stat.isFile() || stat.isSymbolicLink()) {
+        log.warn("write rejected missing or non-regular file", { path: target, exists: !!stat })
+        return yield* new HttpApiError.NotFound({})
+      }
+      const real = yield* Effect.promise(() => realpath(full).catch(() => undefined))
+      if (!real) return yield* new HttpApiError.NotFound({})
+      if (!containsPath(real, instance)) {
+        log.warn("write rejected real path outside project", { path: target })
+        return yield* new HttpApiError.Forbidden({})
+      }
+      // Same per-file lock as the agent write/edit tools, so a save never interleaves with a tool write.
+      return yield* lock(real).withPermits(1)(
+        Effect.gen(function* () {
+          const bytes = yield* readBytes(fs, real, { limit: WRITE_BASELINE_MAX_BYTES, kind: "File for write" }).pipe(
+            Effect.orDie,
+          )
+          const current = Bom.split(new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes))
+          const revision = fileTextRevision(current.text)
+          if (ctx.payload.expected !== undefined && ctx.payload.expected !== revision) {
+            log.warn("write conflict", { path: target, expected: ctx.payload.expected, actual: revision })
+            return yield* new ConflictError({ message: "File changed on disk since it was loaded", resource: target })
+          }
+          const next = Bom.split(ctx.payload.content)
+          yield* fs.writeFileString(real, Bom.join(next.text, current.bom || next.bom)).pipe(Effect.orDie)
+          yield* bus.publish(File.Event.Edited, { file: real })
+          yield* bus.publish(FileWatcher.Event.Updated, { file: real, event: "change" })
+          const written = fileTextRevision(next.text)
+          log.info("write completed", { path: target, size, bom: current.bom || next.bom, revision: written })
+          return { revision: written, size }
+        }),
+      )
+    })
     const status = Effect.fn("FileHttpApi.status")(function* () {
       return yield* svc.status()
     })
@@ -121,6 +194,7 @@ export const fileHandlers = HttpApiBuilder.group(InstanceHttpApi, "file", (handl
       .handle("list", list)
       .handle("content", content)
       .handle("raw", raw)
+      .handle("write", write)
       .handleRaw("watch", watch)
       .handle("status", status)
   }),

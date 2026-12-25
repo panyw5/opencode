@@ -505,3 +505,92 @@
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+
+/* GitHub alerts (`> [!NOTE]`), marked by markMarkdownAlerts. */
+[data-component="markdown"] blockquote[data-callout] {
+  --callout-accent: var(--syntax-info, var(--icon-info-base));
+  margin: 1.25rem 0;
+  padding: 0.625rem 0.875rem;
+  border-left: 3px solid var(--callout-accent);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  background: color-mix(in srgb, var(--callout-accent) 7%, transparent);
+  color: var(--markdown-text, var(--text-base));
+
+  > *:last-child {
+    margin-bottom: 0;
+  }
+}
+
+[data-component="markdown"] blockquote[data-callout="tip"] {
+  --callout-accent: var(--icon-success-base);
+}
+
+[data-component="markdown"] blockquote[data-callout="important"] {
+  --callout-accent: var(--syntax-keyword, var(--text-interactive-base));
+}
+
+[data-component="markdown"] blockquote[data-callout="warning"] {
+  --callout-accent: var(--icon-warning-base);
+}
+
+[data-component="markdown"] blockquote[data-callout="caution"] {
+  --callout-accent: var(--icon-critical-base);
+}
+
+[data-component="markdown"] [data-slot="markdown-callout-title"] {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  margin-bottom: 0.25rem;
+  color: var(--callout-accent);
+  font-weight: var(--font-weight-medium);
+  user-select: none;
+
+  &::before {
+    content: "";
+    width: 0.5em;
+    height: 0.5em;
+    border-radius: 9999px;
+    background: currentColor;
+    flex: none;
+  }
+}
+
+/* GFM task lists: drop the bullet and draw the box. */
+[data-component="markdown"] li:has(> input[type="checkbox"]),
+[data-component="markdown"] li:has(> p:first-child > input[type="checkbox"]:first-child) {
+  list-style: none;
+}
+
+/* The box sits where the bullet would, so mixed lists stay aligned. */
+[data-component="markdown"] li input[type="checkbox"] {
+  appearance: none;
+  display: inline-grid;
+  place-items: center;
+  width: 1em;
+  height: 1em;
+  margin: 0 0.45em 0 -1.45em;
+  vertical-align: -0.15em;
+  border: 1.5px solid var(--border-base);
+  border-radius: 4px;
+  background: var(--background-base);
+
+  &:checked {
+    border-color: var(--text-interactive-base);
+    background: var(--text-interactive-base);
+  }
+
+  &:checked::after {
+    content: "";
+    width: 0.3em;
+    height: 0.55em;
+    margin-top: -0.12em;
+    border: solid var(--background-base);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+  }
+}
+
+[data-component="markdown"] li:has(> input[type="checkbox"]:checked) {
+  color: var(--text-weak);
+}

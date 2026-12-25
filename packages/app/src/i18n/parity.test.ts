@@ -36,6 +36,19 @@ const searchIndexKeys = [
   "settings.general.searchIndex.action.disable",
   "settings.general.searchIndex.action.rebuild",
 ] as const
+const editKeys = [
+  "session.fileTab.edit.mode",
+  "session.fileTab.edit.view",
+  "session.fileTab.edit.unsaved",
+  "session.fileTab.edit.saving",
+  "session.fileTab.edit.revert",
+  "session.fileTab.edit.saveFailed",
+  "session.fileTab.edit.conflict",
+  "session.fileTab.edit.conflictNotice",
+  "session.fileTab.edit.reload",
+  "session.fileTab.edit.overwrite",
+  "session.fileTab.toc.title",
+] as const
 const toolbarKeys = [
   "session.fileTab.toolbar.breadcrumb",
   "session.fileTab.toolbar.more",
@@ -99,11 +112,22 @@ describe("i18n parity", () => {
   })
 
   test("non-English locales translate file preview toolbar keys", () => {
-    expect(Object.keys(en).filter((key) => key.startsWith("session.fileTab.toolbar.")).sort()).toEqual(
-      [...toolbarKeys].sort(),
-    )
+    expect(
+      Object.keys(en)
+        .filter((key) => key.startsWith("session.fileTab.toolbar."))
+        .sort(),
+    ).toEqual([...toolbarKeys].sort())
     for (const locale of [...locales, uk]) {
       for (const key of toolbarKeys) {
+        expect(locale[key]?.trim()).toBeTruthy()
+        expect(locale[key]).not.toBe(en[key])
+      }
+    }
+  })
+
+  test("non-English locales translate file edit and outline keys", () => {
+    for (const locale of [...locales, uk]) {
+      for (const key of editKeys) {
         expect(locale[key]?.trim()).toBeTruthy()
         expect(locale[key]).not.toBe(en[key])
       }

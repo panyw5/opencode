@@ -4,6 +4,7 @@ import { symlink, truncate, writeFile } from "fs/promises"
 import path from "path"
 import { HttpApiApp } from "../../src/server/routes/instance/httpapi/server"
 import { FilePaths } from "../../src/server/routes/instance/httpapi/groups/file"
+import { fileTextRevision } from "../../src/server/routes/instance/httpapi/handlers/file"
 import * as Log from "@opencode-ai/core/util/log"
 import { resetDatabase } from "../fixture/db"
 import { disposeAllInstances, tmpdir } from "../fixture/fixture"
@@ -11,6 +12,17 @@ import { disposeAllInstances, tmpdir } from "../fixture/fixture"
 void Log.init({ print: false })
 
 const context = Context.empty() as Context.Context<unknown>
+
+function write(directory: string, body: Record<string, unknown>) {
+  return HttpApiApp.webHandler().handler(
+    new Request(`http://localhost${FilePaths.write}`, {
+      method: "POST",
+      headers: { "x-opencode-directory": directory, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+    context,
+  )
+}
 
 function request(route: string, directory: string, query?: Record<string, string>) {
   const url = new URL(`http://localhost${route}`)
@@ -151,5 +163,44 @@ describe("file HttpApi", () => {
 
     expect(symbols.status).toBe(200)
     expect(await symbols.json()).toEqual([])
+  })
+
+  test("writes text, keeps a BOM, and returns the new revision", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const file = path.join(tmp.path, "notes.md")
+    await Bun.write(file, "\uFEFF# Old\n")
+    const response = await write(tmp.path, {
+      path: "notes.md",
+      content: "# New\n",
+      expected: fileTextRevision("# Old\n"),
+    })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ revision: fileTextRevision("# New\n"), size: 6 })
+    const bytes = new Uint8Array(await Bun.file(file).arrayBuffer())
+    expect(new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes)).toBe("\uFEFF# New\n")
+  })
+
+  test("refuses a write whose baseline changed on disk", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const file = path.join(tmp.path, "notes.md")
+    await Bun.write(file, "agent edit\n")
+    const response = await write(tmp.path, { path: "notes.md", content: "mine\n", expected: fileTextRevision("old\n") })
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ _tag: "ConflictError", resource: "notes.md" })
+    expect(await Bun.file(file).text()).toBe("agent edit\n")
+  })
+
+  test("rejects writes to missing, absolute, traversal, directory, and symlink paths", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await using outside = await tmpdir()
+    await Bun.write(path.join(outside.path, "secret.txt"), "secret")
+    await symlink(path.join(outside.path, "secret.txt"), path.join(tmp.path, "escape.txt"))
+    const responses = await Promise.all(
+      ["missing.txt", path.join(tmp.path, "missing.txt"), "../secret.txt", ".", "escape.txt"].map((target) =>
+        write(tmp.path, { path: target, content: "x" }),
+      ),
+    )
+    expect(responses.map((response) => response.status)).toEqual([404, 403, 403, 404, 404])
+    expect(await Bun.file(path.join(outside.path, "secret.txt")).text()).toBe("secret")
   })
 })

@@ -2778,6 +2778,11 @@ export type FileContent = {
   mimeType?: string
 }
 
+export type FileWriteResult = {
+  revision: string
+  size: number
+}
+
 export type EffectHttpApiErrorForbidden = {
   _tag: "Forbidden"
 }
@@ -9156,6 +9161,54 @@ export type FileRawResponses = {
 }
 
 export type FileRawResponse = FileRawResponses[keyof FileRawResponses]
+
+export type FileWriteData = {
+  body?: {
+    path: string
+    content: string
+    expected?: string
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/file/write"
+}
+
+export type FileWriteErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * Forbidden
+   */
+  403: EffectHttpApiErrorForbidden
+  /**
+   * Not found
+   */
+  404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+  /**
+   * PayloadTooLargeError
+   */
+  413: PayloadTooLargeError
+}
+
+export type FileWriteError = FileWriteErrors[keyof FileWriteErrors]
+
+export type FileWriteResponses = {
+  /**
+   * Written file revision
+   */
+  200: FileWriteResult
+}
+
+export type FileWriteResponse = FileWriteResponses[keyof FileWriteResponses]
 
 export type FileWatchData = {
   body?: never

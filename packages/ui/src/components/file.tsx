@@ -151,6 +151,13 @@ export type TextFileProps<T = {}> = FileOptions<T> &
     actionsVariant?: "floating" | "inline"
     maximizeControl?: FileMaximizeControl
     onModeChange?: (mode: "preview" | "source") => void
+    /**
+     * Controlled preview/source mode for Markdown and SVG. When set, the host owns the switch: the
+     * viewer renders no switch of its own and asks for a change through `onModeChange`.
+     */
+    viewMode?: "preview" | "source"
+    /** Render Markdown previews with the document layout (centered column, heading scale). */
+    document?: boolean
   }
 
 export type FileMaximizeControl = {
@@ -192,7 +199,16 @@ const sharedKeys = [
   "preloadedDiff",
 ] as const
 
-const textKeys = ["file", "wrap", "actionsVariant", "maximizeControl", "onModeChange", ...sharedKeys] as const
+const textKeys = [
+  "file",
+  "wrap",
+  "actionsVariant",
+  "maximizeControl",
+  "onModeChange",
+  "viewMode",
+  "document",
+  ...sharedKeys,
+] as const
 const diffKeys = ["before", "after", ...sharedKeys] as const
 
 function fileText(file: FileContents) {
@@ -1372,6 +1388,7 @@ function TextViewer<T>(props: TextFileProps<T>) {
     ))
   }
   const inline = () => props.actionsVariant === "inline"
+  const documentLayout = () => md() && props.document === true
   console.debug(`[file-viewer] actions-variant=${props.actionsVariant ?? "floating"} name=${props.file.name}`)
 
   createEffect(() => {
@@ -1445,7 +1462,17 @@ function TextViewer<T>(props: TextFileProps<T>) {
     return SourceViewer<T>(mergeProps(props, { head: sourceBar }))
   }
 
-  const [mode, setMode] = createSignal<"preview" | "source">("preview")
+  const [internalMode, setInternalMode] = createSignal<"preview" | "source">("preview")
+  const controlled = () => props.viewMode !== undefined
+  const mode = () => props.viewMode ?? internalMode()
+  const setMode = (next: "preview" | "source") => {
+    if (!controlled()) {
+      setInternalMode(next)
+      return
+    }
+    console.debug(`[file-viewer] mode-request=${next} name=${untrack(() => props.file.name)}`)
+    props.onModeChange?.(next)
+  }
   const [full, setFull] = createSignal(false)
 
   // -- selection scroll arbitration --
@@ -1529,7 +1556,9 @@ function TextViewer<T>(props: TextFileProps<T>) {
 
   const bar =
     props.toolbar === false || !props.actionsMount ? undefined : inline() ? (
-      <Show when={props.actionsMount?.()}>{(mount) => <Portal mount={mount()}>{modeSwitch()}</Portal>}</Show>
+      <Show when={!controlled() && props.actionsMount?.()}>
+        {(mount) => <Portal mount={mount()}>{modeSwitch()}</Portal>}
+      </Show>
     ) : (
       <FloatingFileActions mount={props.actionsMount}>
         <>
@@ -1582,7 +1611,7 @@ function TextViewer<T>(props: TextFileProps<T>) {
               </Tooltip>
             )}
           </Show>
-            {modeSwitch()}
+          {modeSwitch()}
         </>
       </FloatingFileActions>
     )
@@ -1595,7 +1624,7 @@ function TextViewer<T>(props: TextFileProps<T>) {
         // Files with a rendered preview (markdown) open in preview mode; the
         // stored selection stays available for when the user switches to the
         // source view manually (see file-tabs scroll arbitration).
-        if (md()) setMode("preview")
+        if (md() && !controlled()) setMode("preview")
       },
       { defer: true },
     ),
@@ -1628,7 +1657,8 @@ function TextViewer<T>(props: TextFileProps<T>) {
               ref={previewScroller}
               data-actions-variant={inline() ? "inline" : "floating"}
               data-image-editor={imageEditor() ? (bar && !inline() ? "with-actions" : "plain") : undefined}
-              class={imageEditor() ? "overflow-auto" : "overflow-auto px-4 py-4"}
+              data-document={documentLayout() ? "" : undefined}
+              class={imageEditor() || documentLayout() ? "overflow-auto" : "overflow-auto px-4 py-4"}
             >
               <Show
                 when={md()}
@@ -1673,13 +1703,28 @@ function TextViewer<T>(props: TextFileProps<T>) {
                   }
                 >
                   {/* Large markdown preview upgrades blocks incrementally after the initial HTML mount. */}
-                  <Markdown
-                    text={text()}
-                    cacheKey={props.file.cacheKey ?? props.file.name}
-                    highlight="defer"
-                    chunked={large()}
-                    annotateLines={md()}
-                  />
+                  <Show
+                    when={documentLayout()}
+                    fallback={
+                      <Markdown
+                        text={text()}
+                        cacheKey={props.file.cacheKey ?? props.file.name}
+                        highlight="defer"
+                        chunked={large()}
+                        annotateLines={md()}
+                      />
+                    }
+                  >
+                    <article data-slot="file-markdown-document">
+                      <Markdown
+                        text={text()}
+                        cacheKey={props.file.cacheKey ?? props.file.name}
+                        highlight="defer"
+                        chunked={large()}
+                        annotateLines={md()}
+                      />
+                    </article>
+                  </Show>
                 </Show>
               </Show>
             </div>

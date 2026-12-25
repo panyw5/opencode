@@ -15,6 +15,7 @@ import {
   markdownCacheMode,
   markdownDomStashStats,
   markdownFileLink,
+  markMarkdownAlerts,
   prepareMarkdownSource,
   putMarkdownDomStash,
   shouldShowMarkdownCodeTopCopy,
@@ -76,6 +77,24 @@ describe("anchored lazy Markdown", () => {
     expect(lite).toContain('<a href="https://example.com">a reference</a>')
     expect(full).toContain('<a href="https://example.com">a reference</a>')
     expect(lite).toContain('<code class="language-ts">')
+  })
+
+  test("turns GitHub alert blockquotes into titled callouts", () => {
+    const root = document.createElement("div")
+    root.innerHTML = [
+      "<blockquote><p>[!WARNING]\nMind the <strong>gap</strong>.</p></blockquote>",
+      "<blockquote><p>[!tip]</p><p>Second paragraph.</p></blockquote>",
+      "<blockquote><p>Plain [!NOTE] quote.</p></blockquote>",
+    ].join("")
+    markMarkdownAlerts(root)
+    markMarkdownAlerts(root)
+    const quotes = [...root.querySelectorAll("blockquote")]
+    expect(quotes.map((quote) => quote.getAttribute("data-callout"))).toEqual(["warning", "tip", null])
+    expect(quotes[0].querySelectorAll('[data-slot="markdown-callout-title"]').length).toBe(1)
+    expect(quotes[0].querySelector('[data-slot="markdown-callout-title"]')?.textContent).toBe("Warning")
+    expect(quotes[0].querySelector("p")?.innerHTML).toBe("Mind the <strong>gap</strong>.")
+    expect(quotes[1].querySelectorAll("p").length).toBe(1)
+    expect(quotes[2].textContent).toBe("Plain [!NOTE] quote.")
   })
 
   test("attaches source IDs to prepared code/math wrappers and removes markers", () => {

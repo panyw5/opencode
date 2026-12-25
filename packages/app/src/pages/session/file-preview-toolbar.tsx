@@ -10,8 +10,9 @@ import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
 import { breadcrumbSegments, pickerTarget, type BreadcrumbSegment } from "./file-preview-path"
 import { FilePreviewPathPicker } from "./file-preview-path-picker"
+import type { FileTabMode } from "./file-edit-model"
 
-export type FilePreviewViewerKind = "source" | "preview" | "media" | "pdf" | "extension"
+export type FilePreviewViewerKind = "source" | "preview" | "edit" | "media" | "pdf" | "extension"
 
 export function FilePreviewToolbar(props: {
   active: boolean
@@ -38,6 +39,15 @@ export function FilePreviewToolbar(props: {
   viewerSwitch?: JSX.Element
   openInApp?: JSX.Element
   modeSlot: (el: HTMLDivElement) => void
+  /** Preview / source / edit switch; hidden with fewer than two modes. */
+  modes: readonly FileTabMode[]
+  mode: FileTabMode
+  onMode: (mode: FileTabMode) => void
+  dirty: boolean
+  saving: boolean
+  onSave: () => void
+  onRevert: () => void
+  toc: { available: boolean; open: boolean; onToggle: () => void }
 }) {
   const language = useLanguage()
   const platform = usePlatform()
@@ -70,6 +80,54 @@ export function FilePreviewToolbar(props: {
     >
       <FilePreviewBreadcrumb active={props.active} root={props.root} path={props.path} onOpenFile={props.onOpenFile} />
       <div class="flex items-center gap-1 shrink-0">
+        <Show when={props.dirty || props.saving}>
+          <span data-slot="file-preview-dirty" class="px-1 text-12-regular text-text-weak whitespace-nowrap">
+            {props.saving ? language.t("session.fileTab.edit.saving") : language.t("session.fileTab.edit.unsaved")}
+          </span>
+          <Tooltip value={language.t("session.fileTab.edit.revert")} placement="bottom">
+            <IconButton
+              icon="reset"
+              variant="ghost"
+              class="h-8 w-8 rounded-md"
+              data-action="file-preview-revert"
+              disabled={props.saving}
+              aria-label={language.t("session.fileTab.edit.revert")}
+              onClick={run("revert", () => props.onRevert())}
+            />
+          </Tooltip>
+          <Tooltip
+            value={`${language.t("common.save")} (${platform.os === "macos" ? "⌘S" : "Ctrl+S"})`}
+            placement="bottom"
+          >
+            <IconButton
+              icon="save"
+              variant="ghost"
+              class="h-8 w-8 rounded-md"
+              data-action="file-preview-save"
+              disabled={props.saving}
+              aria-busy={props.saving}
+              aria-label={language.t("common.save")}
+              onClick={run("save", () => props.onSave())}
+            />
+          </Tooltip>
+        </Show>
+        <Show when={props.toc.available}>
+          <Tooltip value={language.t("session.fileTab.toc.title")} placement="bottom">
+            <IconButton
+              icon="bullet-list"
+              variant="ghost"
+              class="h-8 w-8 rounded-md"
+              classList={{ "bg-surface-raised-base-active": props.toc.open }}
+              data-action="file-preview-toc"
+              aria-pressed={props.toc.open}
+              aria-label={language.t("session.fileTab.toc.title")}
+              onClick={run("toc", () => props.toc.onToggle())}
+            />
+          </Tooltip>
+        </Show>
+        <Show when={props.modes.length > 1}>
+          <FileModeSwitch modes={props.modes} mode={props.mode} onMode={props.onMode} />
+        </Show>
         <div ref={props.modeSlot} data-slot="file-preview-mode-slot" class="flex items-center shrink-0" />
         {props.viewerSwitch}
         {props.openInApp}
@@ -132,7 +190,7 @@ export function FilePreviewToolbar(props: {
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
         </DropdownMenu>
-        <Show when={props.viewerKind === "source"}>
+        <Show when={props.viewerKind === "source" || props.viewerKind === "edit"}>
           <Tooltip value={language.t("session.fileTab.toolbar.wrap")} placement="bottom">
             <IconButton
               icon="enter"
@@ -159,6 +217,48 @@ export function FilePreviewToolbar(props: {
           />
         </Tooltip>
       </div>
+    </div>
+  )
+}
+
+function FileModeSwitch(props: {
+  modes: readonly FileTabMode[]
+  mode: FileTabMode
+  onMode: (mode: FileTabMode) => void
+}) {
+  const language = useLanguage()
+  const label = (mode: FileTabMode) =>
+    mode === "preview"
+      ? language.t("ui.file.preview")
+      : mode === "source"
+        ? language.t("ui.file.source")
+        : language.t("session.fileTab.edit.mode")
+  return (
+    <div
+      role="radiogroup"
+      aria-label={language.t("session.fileTab.edit.view")}
+      data-component="file-mode-switch"
+      class="flex items-center h-7 p-0.5 rounded-md bg-surface-base shrink-0"
+    >
+      <For each={props.modes}>
+        {(mode) => (
+          <button
+            type="button"
+            role="radio"
+            aria-checked={props.mode === mode}
+            data-mode={mode}
+            data-active={props.mode === mode ? "" : undefined}
+            class="h-6 px-2 rounded-[5px] text-12-medium text-text-weak hover:text-text-base data-[active]:bg-background-base data-[active]:text-text-strong data-[active]:shadow-xs whitespace-nowrap"
+            onClick={() => {
+              if (props.mode === mode) return
+              console.debug(`[file-preview] mode-switch from=${props.mode} to=${mode}`)
+              props.onMode(mode)
+            }}
+          >
+            {label(mode)}
+          </button>
+        )}
+      </For>
     </div>
   )
 }
