@@ -355,7 +355,6 @@ export function SessionMathInitializeDialog(props: {
             variant="primary"
             size="large"
             disabled={!valid()}
-            class="transition-[transform,box-shadow,filter] duration-150 ease-out hover:-translate-y-0.5 hover:shadow-md hover:brightness-105 active:translate-y-0 active:scale-[0.97] active:shadow-sm motion-reduce:transform-none motion-reduce:transition-none"
           >
             {language.t("session.mathInitialize.prepare")}
           </Button>

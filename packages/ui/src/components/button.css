@@ -14,8 +14,7 @@
     background-color 120ms ease,
     color 120ms ease,
     box-shadow 120ms ease,
-    border-color 120ms ease,
-    transform 120ms ease;
+    border-color 120ms ease;
 
   &[data-variant="primary"] {
     background-color: var(--button-primary-base);
@@ -32,14 +31,10 @@
     &:hover:not(:disabled) {
       background-color: var(--button-primary-hover);
       border-color: var(--border-strong-hover);
-      box-shadow: 0 3px 10px color-mix(in srgb, var(--button-primary-base) 32%, transparent);
-      transform: translateY(-1px);
     }
     &:active:not(:disabled) {
       background-color: var(--button-primary-active);
       border-color: var(--border-strong-active);
-      box-shadow: none;
-      transform: translateY(0) scale(0.98);
     }
     &:disabled {
       background-color: var(--icon-strong-disabled);

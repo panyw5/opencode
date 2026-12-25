@@ -680,8 +680,7 @@ html[data-theme="arc"] [data-action="project-switch"][data-rail-hue="6"] {
     transition:
       background-color 150ms ease-out,
       box-shadow 200ms ease-out,
-      border-color 150ms ease-out,
-      transform 150ms ease-out;
+      border-color 150ms ease-out;
   }
 }
 
@@ -773,29 +772,9 @@ html[data-theme="arc"] [data-component="dialog"] [data-slot="list-item"][data-ac
 }
 
 /* ───────────────────────────────────────────────────────────── */
-/* Buttons — shadow feedback on hover, subtle scale on press     */
-/* Hover never shifts controls vertically.                       */
+/* Buttons — hover/press feedback is background color only (button.css). */
+/* No lift, glow or press scale.                                         */
 /* ───────────────────────────────────────────────────────────── */
-
-html[data-theme="arc"] [data-component="button"][data-variant="primary"]:hover:not(:disabled) {
-  box-shadow:
-    0 4px 12px rgba(0, 0, 0, 0.12),
-    0 1px 3px rgba(0, 0, 0, 0.08);
-}
-
-html[data-theme="arc"] [data-component="button"][data-variant="secondary"]:hover:not(:disabled) {
-  transform: none;
-  box-shadow:
-    0 4px 12px rgba(0, 0, 0, 0.12),
-    0 1px 3px rgba(0, 0, 0, 0.08);
-}
-
-html[data-theme="arc"] [data-component="button"][data-variant="primary"]:active:not(:disabled),
-html[data-theme="arc"] [data-component="button"][data-variant="secondary"]:active:not(:disabled),
-html[data-theme="arc"] [data-component="button"][data-variant="ghost"]:active:not(:disabled) {
-  transform: translateY(0) scale(0.97);
-}
-
 /* Dropdown/select triggers: no y-shift or press scale on hover/active */
 html[data-theme="arc"] [data-component="select"] [data-slot="select-select-trigger"]:hover:not(:disabled),
 html[data-theme="arc"] [data-component="select"] [data-slot="select-select-trigger"]:active:not(:disabled),
