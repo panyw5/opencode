@@ -1,3 +1,15 @@
+[data-slot="dropdown-menu-trigger"] {
+  display: inline-flex;
+  align-items: center;
+}
+
+[data-slot="dropdown-menu-icon"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
 [data-component="dropdown-menu-content"],
 [data-component="dropdown-menu-sub-content"] {
   /* Item feedback must be an ink overlay relative to the real panel color:

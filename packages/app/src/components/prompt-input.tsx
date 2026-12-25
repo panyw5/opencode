@@ -3484,7 +3484,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     keybind={command.keybind("permissions.autoaccept")}
                   >
                     <div
-                      class="flex items-center shrink-0"
+                      class="flex items-stretch shrink-0"
                       classList={{
                         "rounded-md border border-border-success-base bg-surface-success-base": approval() === "auto-internal",
                         "rounded-md border border-border-critical-base bg-surface-critical-base": approval() === "auto-all",

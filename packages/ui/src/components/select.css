@@ -1,5 +1,11 @@
 [data-component="select"] {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+
   [data-slot="select-select-trigger"] {
+    display: inline-flex;
+    align-items: center;
     padding: 0 4px 0 8px;
     box-shadow: none;
     /* Select triggers must not lift/press — they are form controls, not action buttons. */
@@ -94,6 +100,8 @@
    ModelSelectorPopover, and Popover pickers in composer / toolbars. */
 :is([data-component="button"], [data-component="select"] [data-slot="select-select-trigger"])[data-select-trigger="inline"],
 [data-select-trigger="inline"] {
+  display: inline-flex;
+  align-items: center;
   height: 28px;
   padding: 0 6px 0 8px;
   gap: 6px;
@@ -120,6 +128,8 @@
    ModelSelectorPopover, and DropdownMenu form pickers. */
 :is([data-component="button"], [data-component="select"] [data-slot="select-select-trigger"])[data-select-trigger="field"],
 [data-select-trigger="field"] {
+  display: inline-flex;
+  align-items: center;
   width: 100%;
   min-width: 0;
   height: 34px;
