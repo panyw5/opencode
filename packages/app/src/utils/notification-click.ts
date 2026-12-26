@@ -99,13 +99,14 @@ export const scrollAndHighlightQueryInElement = (container: HTMLElement, rawQuer
 /** Brief, non-destructive pulse highlight when jumping to a searched message. */
 export const flashMessageElement = (element: HTMLElement | null | undefined) => {
   if (!element || typeof element.animate !== "function") return
+  const { backgroundColor, color } = getComputedStyle(element)
   element.animate(
     [
-      { boxShadow: "0 0 0 2px var(--border-info-base, rgba(59, 130, 246, 0.7))", borderRadius: "12px" },
-      { boxShadow: "0 0 0 2px var(--border-info-base, rgba(59, 130, 246, 0.7))", borderRadius: "12px", offset: 0.65 },
-      { boxShadow: "0 0 0 0 transparent", borderRadius: "12px" },
+      { backgroundColor },
+      { backgroundColor: `color-mix(in srgb, ${backgroundColor} 90%, ${color})`, offset: 0.15 },
+      { backgroundColor },
     ],
-    { duration: 1600, easing: "ease-out" },
+    { duration: 900, easing: "ease-in-out" },
   )
 }
 

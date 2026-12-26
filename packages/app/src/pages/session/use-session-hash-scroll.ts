@@ -285,7 +285,7 @@ export const useSessionHashScroll = (input: {
       if (finished && success && domId) {
         requestAnimationFrame(() => {
           const el = document.querySelector<HTMLElement>(
-            `[data-message-id="${CSS.escape(domId)}"]`,
+            `[data-message-id="${CSS.escape(domId)}"] [data-slot="user-message-text"]`,
           )
           flashMessageElement(el)
         })
