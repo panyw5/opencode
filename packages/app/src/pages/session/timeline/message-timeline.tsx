@@ -39,6 +39,9 @@ import {
   toolHydrationKey,
 } from "./deferred-tool-helpers"
 import { DeferredMessagePart } from "./deferred-tool-part"
+import { OrderedRows } from "./ordered-rows"
+import { decideRowVisibility } from "./row-visibility"
+import { createGeometryTrace, type GeometryTraceTarget } from "./geometry-trace"
 import { SessionRetry } from "@opencode-ai/ui/session-retry"
 import { ScrollView } from "@opencode-ai/ui/scroll-view"
 import { TextReveal } from "@opencode-ai/ui/text-reveal"
@@ -81,7 +84,6 @@ import {
   snapshotVirtualItems,
   timelineMeasurementsMatchWidth,
   timelinePartIsLive,
-  timelineRowContentVisibility,
   virtualRowOverflow,
   type ViewportAnchor,
 } from "./measure"
@@ -217,6 +219,8 @@ export function createTimelineBottomDetector(options: {
 const idle = { type: "idle" as const }
 const unknownRow = { _tag: "unknown" }
 const overscanExpansionDelayMs = 750
+/** Rows past the visible range (each side) that stay un-skipped. */
+const ROW_VISIBILITY_MARGIN = 2
 /** Overscan budget: visible-row cost × multiplier (+ base so small viewports still prefetch). */
 const OVERSCAN_COST_MULTIPLIER = 2
 const OVERSCAN_COST_BASE = 8
@@ -514,6 +518,8 @@ export function MessageTimeline(props: {
     return undefined
   })
   const [viewportReady, setViewportReady] = createSignal(false)
+  // Idle math prewarm is a row-visibility input; rows decide through
+  // `decideRowVisibility` only.
   const [prewarm, setPrewarm] = createStore<{ key?: string }>({})
   let mounted = true
   let activation: object | undefined
@@ -561,6 +567,12 @@ export function MessageTimeline(props: {
     recordTimelineDebug(line)
     console.debug(line)
   }
+  // Dev-only CDP pairing trace; inert unless `window.__ocGeometry = []`.
+  const geometryTrace = createGeometryTrace({
+    enabled: import.meta.env.DEV,
+    target: () => debugWindow as (TimelineDebugWindow & GeometryTraceTarget) | undefined,
+    context: () => ({ sid: id, gen: untrack(() => props.navigationState().generation) }),
+  })
   const sessionStatus = createMemo(() => sync.session.status.get(id))
   const sessionMessages = createMemo(
     () => {
@@ -787,7 +799,13 @@ export function MessageTimeline(props: {
     if (offsetResetTimer !== undefined) window.clearTimeout(offsetResetTimer)
     offsetResetTimer = undefined
   }
-  const applyPosition = (root: HTMLDivElement, top: number, origin: ScrollOrigin, token: MessageNavigationToken) => {
+  const applyPosition = (
+    root: HTMLDivElement,
+    top: number,
+    origin: ScrollOrigin,
+    token: MessageNavigationToken,
+    source: string = origin,
+  ) => {
     if (!canLayout()) return 0
     const state = props.navigationState()
     const targetKind = state.target?.kind
@@ -812,6 +830,7 @@ export function MessageTimeline(props: {
           "scroll-write-rejected",
           `origin=${origin} top=${Math.round(top)} session=${sessionID() ?? "none"} token=${token.sessionKey}:${String(token.generation)} current=${state.sessionKey}:${String(state.generation)} target=${targetKind ?? "none"}`,
         )
+      geometryTrace.record({ type: "write-rejected", origin, source, requested: top })
       return 0
     }
     const before = root.scrollTop
@@ -821,6 +840,7 @@ export function MessageTimeline(props: {
     scrollLedger.recordWrite(before, after, origin)
     programmaticScrollDelta = scrollLedger.snapshot().systemCompensation
     reportVirtualOffset?.(after, false)
+    geometryTrace.record({ type: "write", origin, source, before, requested: top, after, applied: after - before })
     if (lagging() && Math.abs(after - before) > 0.5) {
       timelineLag(
         "scroll-write",
@@ -985,7 +1005,7 @@ export function MessageTimeline(props: {
       if (target?.kind === "find") {
         const result = sessionFind.positionMatch(target)
         if (result.top !== undefined && Math.abs(result.top - root.scrollTop) > 2)
-          scrollRuntime.apply(root, result.top, "navigation", ownerToken)
+          scrollRuntime.apply(root, result.top, "navigation", ownerToken, "find")
         if (
           result.available &&
           result.top !== undefined &&
@@ -1016,8 +1036,18 @@ export function MessageTimeline(props: {
         const correction = item.start - root.scrollTop - disclosureAnchor.offset
         const delta =
           Math.abs(correction) > 0.5
-            ? scrollRuntime.apply(root, root.scrollTop + correction, "layout", ownerToken)
+            ? scrollRuntime.apply(root, root.scrollTop + correction, "layout", ownerToken, "disclosure")
             : 0
+        geometryTrace.record({
+          type: "anchor",
+          kind: "disclosure",
+          key: disclosureAnchor.key,
+          readingKey: undefined,
+          correction,
+          readingCorrection: 0,
+          user: 0,
+          applied: delta,
+        })
         console.debug(
           `[timeline] disclosure-anchor restore key=${disclosureAnchor.key} offset=${Math.round(disclosureAnchor.offset)} start=${Math.round(item.start)} size=${Math.round(item.size)} correction=${Math.round(correction)} applied=${Math.round(delta)} top=${Math.round(root.scrollTop)}`,
         )
@@ -1049,7 +1079,17 @@ export function MessageTimeline(props: {
         })
         totalCorrection += readingCorrection
       }
-      const delta = scrollRuntime.apply(root, root.scrollTop + totalCorrection, "layout", ownerToken)
+      const delta = scrollRuntime.apply(root, root.scrollTop + totalCorrection, "layout", ownerToken, "anchor")
+      geometryTrace.record({
+        type: "anchor",
+        kind: "viewport",
+        key: viewportAnchor.key,
+        readingKey: readingAnchor?.key,
+        correction,
+        readingCorrection,
+        user: userDelta,
+        applied: delta,
+      })
       if (lagging()) {
         timelineLag(
           "virtual-anchor",
@@ -1506,7 +1546,9 @@ export function MessageTimeline(props: {
       row?._tag === "AssistantPart" && row.userMessageID === activeMessageID() && row.group.type === "part"
         ? getMessagePart(row.group.ref.messageID, row.group.ref.partID)
         : undefined
-    viewport.measure(previous, size, live?.type === "text" || live?.type === "reasoning")
+    const streaming = live?.type === "text" || live?.type === "reasoning"
+    geometryTrace.record({ type: "measure", index, key: String(item?.key ?? ""), previous, next: size, streaming })
+    viewport.measure(previous, size, streaming)
     resizeItem(index, size)
     const afterScroll = profiling ? (root?.scrollTop ?? 0) : 0
     const duration = profiling ? performance.now() - started : 0
@@ -1578,7 +1620,7 @@ export function MessageTimeline(props: {
       console.debug(
         `[timeline] message-position sid=${sessionID() ?? "none"} id=${id} source=${source} index=${index} targetTop=${Math.round(top)} delta=${Math.round(top - root.scrollTop)} total=${Math.round(totalSize)}`,
       )
-      applyPosition(root, top, "navigation", token)
+      applyPosition(root, top, "navigation", token, "message")
     }
     if (Math.abs(top - root.scrollTop) <= 2 && props.navigationState().phase === "seeking")
       props.onNavigationSettled?.(token, true)
@@ -1978,7 +2020,10 @@ export function MessageTimeline(props: {
         top = maxTop
       }
 
-      if (Math.abs(root.scrollTop - top) > 0.5) root.scrollTop = top
+      if (Math.abs(root.scrollTop - top) > 0.5) {
+        geometryTrace.record({ type: "restore", before: root.scrollTop, requested: top })
+        root.scrollTop = top
+      }
       scrollLedger.reset(top)
       syncFastScroll(false)
       programmaticScrollDelta = 0
@@ -2021,13 +2066,16 @@ export function MessageTimeline(props: {
         const delta = custom.detail?.delta
         event.preventDefault()
         if (typeof delta !== "number" || !Number.isFinite(delta) || Math.abs(delta) < 0.5) return
-        if (activeNavigation() || props.navigationState().following) return
-        // The disclosure anchor already pins the toggled row exactly.
-        if (disclosureAnchor && performance.now() <= disclosureAnchor.until) return
         const target = event.target instanceof HTMLElement ? event.target : undefined
         const rowEl = target?.closest<HTMLElement>("[data-timeline-key]")
         const rowKey = rowEl?.dataset.timelineKey
-        if (!rowKey || !rowEl) return
+        const skip = (result: "navigation" | "following" | "disclosure" | "no-row" | "off-line") =>
+          geometryTrace.record({ type: "section", key: rowKey, delta, applied: 0, result })
+        if (activeNavigation()) return skip("navigation")
+        if (props.navigationState().following) return skip("following")
+        // The disclosure anchor already pins the toggled row exactly.
+        if (disclosureAnchor && performance.now() <= disclosureAnchor.until) return skip("disclosure")
+        if (!rowKey || !rowEl) return skip("no-row")
         const coversReadingLine = readingAnchor
           ? readingAnchor.key === rowKey
           : (() => {
@@ -2036,8 +2084,9 @@ export function MessageTimeline(props: {
               const line = vr.top + vr.height * READING_LINE_RATIO
               return rr.top <= line && rr.bottom >= line
             })()
-        if (!coversReadingLine) return
-        const applied = scrollRuntime.apply(root, root.scrollTop + delta, "layout", currentNavigationToken())
+        if (!coversReadingLine) return skip("off-line")
+        const applied = scrollRuntime.apply(root, root.scrollTop + delta, "layout", currentNavigationToken(), "section")
+        geometryTrace.record({ type: "section", key: rowKey, delta, applied, result: "applied" })
         if (Math.abs(applied) >= 0.5) {
           if (viewportAnchor) viewportAnchor = { ...viewportAnchor, offset: viewportAnchor.offset - applied }
           if (readingAnchor) readingAnchor = { ...readingAnchor, offset: readingAnchor.offset - applied }
@@ -2222,6 +2271,15 @@ export function MessageTimeline(props: {
     const user = inputProvenance !== undefined
     const motion = scrollLedger.observe(geometry.scrollTop, { user: user && !activeNavigation() })
     syncFastScroll(motion.fast)
+    geometryTrace.record({
+      type: "scroll",
+      top: geometry.scrollTop,
+      displacement: motion.displacement,
+      system: motion.compensationDelta,
+      user: motion.userDisplacement,
+      gesture: user,
+      navigation: !!activeNavigation(),
+    })
     if (lagging()) {
       timelineLag(
         "scroll",
@@ -2778,18 +2836,18 @@ export function MessageTimeline(props: {
     // `content-visibility:auto` skip state after the initial programmatic
     // scroll, leaving a visible long Markdown row blank until the user
     // scrolls. Only offscreen overscan rows may skip subtree layout/paint.
-    const rowVisibility = createMemo(() => {
-      if (prewarm.key === input.rowKey) return "visible"
-      const current = item()
-      return timelineRowContentVisibility({
-        index: current.index,
-        activeIndex: activeAssistantRowIndex(),
-        lastIndex: timelineRows().length - 1,
-        visibleStartIndex: visibleRange.start,
-        visibleEndIndex: visibleRange.end,
-        margin: 2,
-      })
-    })
+    const rowVisibility = createMemo(
+      () =>
+        decideRowVisibility({
+          index: item().index,
+          activeIndex: activeAssistantRowIndex(),
+          lastIndex: timelineRows().length - 1,
+          visibleStartIndex: visibleRange.start,
+          visibleEndIndex: visibleRange.end,
+          margin: ROW_VISIBILITY_MARGIN,
+          prewarmed: prewarm.key === input.rowKey,
+        }).value,
+    )
     // Visibility and streaming state are separate concerns. The last row stays
     // visible so completed Markdown can paint immediately, but that must not
     // make a completed text row use the live-growth-only shrink guard.
@@ -2912,6 +2970,12 @@ export function MessageTimeline(props: {
           : undefined
       if (growthAnchor) {
         readingAnchor = growthAnchor
+        geometryTrace.record({
+          type: "growth-anchor",
+          row: input.rowKey,
+          key: growthAnchor.key,
+          offset: growthAnchor.offset,
+        })
         if (lagging()) {
           timelineLag(
             "growth-anchor",
@@ -3139,7 +3203,7 @@ export function MessageTimeline(props: {
           inputProvenance = undefined
         }}
         onScrollPosition={(root, top) => {
-          scrollRuntime.apply(root, top, "user", currentNavigationToken())
+          scrollRuntime.apply(root, top, "user", currentNavigationToken(), "scroll-position")
         }}
         onScrollGeometry={handleScroll}
         class="relative min-w-0 w-full h-full"
@@ -3158,7 +3222,17 @@ export function MessageTimeline(props: {
           }}
         >
           <MarkdownActive.Provider value={canLayout}>
-            <For each={virtualRowKeys()}>{(rowKey) => <VirtualTimelineRow rowKey={rowKey} />}</For>
+            <OrderedRows
+              keys={virtualRowKeys}
+              onPlace={(placement, count) => {
+                if (placement.moved > 0 || lagging())
+                  console.debug(
+                    `[timeline] rows-place sid=${sessionID()} count=${count} inserted=${placement.inserted} moved=${placement.moved} removed=${placement.removed}`,
+                  )
+              }}
+            >
+              {(rowKey) => <VirtualTimelineRow rowKey={rowKey} />}
+            </OrderedRows>
           </MarkdownActive.Provider>
           <Show when={virtualHeight() > 64}>
             <div

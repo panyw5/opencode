@@ -414,4 +414,185 @@ describe("standalone Markdown math visibility", () => {
       globalThis.ResizeObserver = origRO
     }
   })
+
+  test("section cleanup clears data-section-nearby while preserving measured intrinsic height and notifies onLeaveNearbyMath", () => {
+    const origIO = globalThis.IntersectionObserver
+    const origRO = globalThis.ResizeObserver
+    let notifyIO!: IntersectionObserverCallback
+    let notifyRO!: ResizeObserverCallback
+    globalThis.IntersectionObserver = class {
+      constructor(cb: IntersectionObserverCallback) {
+        notifyIO = cb
+      }
+      observe() {}
+      disconnect() {}
+    } as unknown as typeof IntersectionObserver
+    globalThis.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) {
+        notifyRO = cb
+      }
+      observe() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+
+    try {
+      const viewport = document.createElement("div")
+      viewport.getBoundingClientRect = () => ({ top: 0, bottom: 800, left: 0, right: 800, width: 800, height: 800, x: 0, y: 0, toJSON() {} })
+      const root = document.createElement("div")
+      viewport.appendChild(root)
+      document.body.appendChild(viewport)
+
+      root.innerHTML = Array.from(
+        { length: MARKDOWN_SECTION_MIN_BLOCKS + 10 },
+        (_, i) => (i % 10 === 0 ? `<h2>Section ${i}</h2>` : i % 3 === 0 ? display : `<p>Paragraph ${i}</p>`),
+      ).join("")
+      prepareMarkdownDom(root)
+      expect(partitionMarkdownSections(root, MARKDOWN_SECTION_MIN_HTML, { supportsContentVisibility: true })).toBe(true)
+
+      const sections = Array.from(root.querySelectorAll<HTMLElement>(':scope > [data-slot="markdown-section"]'))
+      const middle = sections[1]!
+      const entered: HTMLElement[][] = []
+      const left: HTMLElement[][] = []
+      const release = observeMarkdownSections(
+        root,
+        viewport,
+        () => true,
+        (els) => entered.push(els),
+        { onLeaveNearbyMath: (els) => left.push(els) },
+      )!
+
+      notifyIO([{ target: middle, isIntersecting: true } as unknown as IntersectionObserverEntry], {} as IntersectionObserver)
+      expect(middle.hasAttribute("data-section-nearby")).toBe(true)
+      expect(entered.length).toBe(1)
+      expect(entered[0]!.length).toBeGreaterThan(0)
+
+      notifyRO(
+        [{ target: middle, borderBoxSize: [{ blockSize: 712 }], contentRect: { height: 712 } } as unknown as ResizeObserverEntry],
+        {} as ResizeObserver,
+      )
+      expect(middle.style.containIntrinsicBlockSize).toBe("auto 712px")
+
+      notifyIO([{ target: middle, isIntersecting: false } as unknown as IntersectionObserverEntry], {} as IntersectionObserver)
+      expect(middle.hasAttribute("data-section-nearby")).toBe(false)
+      expect(left.length).toBe(1)
+      expect(left[0]).toEqual(entered[0])
+
+      // Cleanup clears boundary nearby flags while keeping measured intrinsic height for DOM stash reuse.
+      release()
+      expect(root.querySelector("[data-section-nearby]")).toBeNull()
+      expect(middle.style.containIntrinsicBlockSize).toBe("auto 712px")
+
+      // Stale callbacks after release must be ignored.
+      notifyIO([{ target: middle, isIntersecting: true } as unknown as IntersectionObserverEntry], {} as IntersectionObserver)
+      notifyRO(
+        [{ target: middle, borderBoxSize: [{ blockSize: 999 }], contentRect: { height: 999 } } as unknown as ResizeObserverEntry],
+        {} as ResizeObserver,
+      )
+      expect(middle.hasAttribute("data-section-nearby")).toBe(false)
+      expect(middle.style.containIntrinsicBlockSize).toBe("auto 712px")
+      expect(entered.length).toBe(1)
+
+      viewport.remove()
+    } finally {
+      globalThis.IntersectionObserver = origIO
+      globalThis.ResizeObserver = origRO
+    }
+  })
+
+  test("observeMarkdownMathVisibility forwards measured heights, calls onAuto, notifies onLeave, and ignores stale callbacks after cleanup", () => {
+    const origIO = globalThis.IntersectionObserver
+    const origRO = globalThis.ResizeObserver
+    const origRAF = globalThis.requestAnimationFrame
+    const origCAF = globalThis.cancelAnimationFrame
+    const origSupports = globalThis.CSS.supports
+    let notifyIO!: IntersectionObserverCallback
+    let notifyRO!: ResizeObserverCallback
+    const resizeObserved = new Set<Element>()
+    const frames = new Map<number, FrameRequestCallback>()
+    let nextFrame = 1
+
+    globalThis.IntersectionObserver = class {
+      constructor(cb: IntersectionObserverCallback) {
+        notifyIO = cb
+      }
+      observe() {}
+      disconnect() {}
+    } as unknown as typeof IntersectionObserver
+    globalThis.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) {
+        notifyRO = cb
+      }
+      observe(el: Element) {
+        resizeObserved.add(el)
+      }
+      unobserve(el: Element) {
+        resizeObserved.delete(el)
+      }
+      disconnect() {
+        resizeObserved.clear()
+      }
+    } as unknown as typeof ResizeObserver
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      const id = nextFrame++
+      frames.set(id, cb)
+      return id
+    }) as typeof requestAnimationFrame
+    globalThis.cancelAnimationFrame = ((id: number) => {
+      frames.delete(id)
+    }) as typeof cancelAnimationFrame
+    globalThis.CSS.supports = () => true
+
+    try {
+      const root = document.createElement("div")
+      root.innerHTML = display.repeat(12)
+      prepareMarkdownDom(root)
+
+      const measured = new Map<HTMLElement, number>()
+      const left: HTMLElement[][] = []
+      let autoCount = 0
+      const release = observeMarkdownMathVisibility(root, 80_000, () => true, undefined, {
+        onMeasure: (wrapper, height) => measured.set(wrapper, height),
+        onLeave: (els) => left.push(els),
+        onAuto: () => autoCount++,
+      })!
+
+      const targets = [...resizeObserved]
+      notifyRO(
+        targets.map(
+          (target, index) =>
+            ({
+              target,
+              borderBoxSize: [{ blockSize: index === 0 ? 240 : 72 }],
+              contentRect: { width: 320, height: index === 0 ? 228 : 60 },
+            }) as unknown as ResizeObserverEntry,
+        ),
+        {} as ResizeObserver,
+      )
+      expect(measured.size).toBe(12)
+      expect(measured.get(targets[0]!.parentElement!)).toBe(240)
+      expect(measured.get(targets[1]!.parentElement!)).toBe(72)
+      expect(autoCount).toBe(0)
+
+      for (const cb of frames.values()) cb(16)
+      expect(root.dataset.markdownMathVisibility).toBe("auto")
+      expect(autoCount).toBe(1)
+
+      const box0 = targets[0]!.parentElement!
+      notifyIO([{ target: box0, isIntersecting: true } as unknown as IntersectionObserverEntry], {} as IntersectionObserver)
+      notifyIO([{ target: box0, isIntersecting: false } as unknown as IntersectionObserverEntry], {} as IntersectionObserver)
+      expect(left).toEqual([[box0]])
+
+      release()
+      // Stale callbacks after release must not mutate dataset or call hooks.
+      notifyIO([{ target: box0, isIntersecting: true } as unknown as IntersectionObserverEntry], {} as IntersectionObserver)
+      expect(box0.hasAttribute("data-math-nearby")).toBe(false)
+      expect(root.dataset.markdownMathVisibility).toBeUndefined()
+    } finally {
+      globalThis.IntersectionObserver = origIO
+      globalThis.ResizeObserver = origRO
+      globalThis.requestAnimationFrame = origRAF
+      globalThis.cancelAnimationFrame = origCAF
+      globalThis.CSS.supports = origSupports
+    }
+  })
 })

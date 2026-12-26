@@ -465,8 +465,8 @@ export function SessionQuickQA(props: {
       for (const key of Object.keys(annotations)) setAnnotations(key, undefined)
       return
     }
-    const contentRect = content.getBoundingClientRect()
-    if (!contentRect.width && !contentRect.height) return
+    // Mutations in unrelated virtual rows must not force a layout read.
+    let contentRect: DOMRect | undefined
 
     const seen = new Set<string>()
     for (const item of items) {
@@ -492,6 +492,8 @@ export function SessionQuickQA(props: {
         }
       }
       if (!candidates.length) continue
+      contentRect ??= content.getBoundingClientRect()
+      if (!contentRect.width && !contentRect.height) return
 
       let range: Range | undefined
       for (const scope of candidates) {

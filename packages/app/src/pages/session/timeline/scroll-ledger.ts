@@ -6,6 +6,8 @@ export type ScrollRuntime = {
     top: number,
     origin: ScrollOrigin,
     token: { sessionKey: string; generation: number },
+    /** Diagnostic label for the caller (e.g. "anchor", "section"); defaults to origin. */
+    source?: string,
   ): number
   rebase(top: number): void
 }

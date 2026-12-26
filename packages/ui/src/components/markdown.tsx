@@ -476,6 +476,18 @@ export function shouldShowMarkdownMathBottomCopy(height: number): boolean {
   return height >= mathBottomCopyMinHeight
 }
 
+function isMathAutoVisibilityMeasuring(wrapper: HTMLElement): boolean {
+  return wrapper.parentElement?.dataset.markdownMathVisibility === "measure"
+}
+
+function entryBlockHeight(entry: ResizeObserverEntry): number | undefined {
+  const box = entry.borderBoxSize
+  const blockSize = Array.isArray(box) ? box[0]?.blockSize : (box as { blockSize?: number } | undefined)?.blockSize
+  if (typeof blockSize === "number" && blockSize > 0) return blockSize
+  const contentHeight = entry.contentRect?.height
+  return typeof contentHeight === "number" && contentHeight > 0 ? contentHeight : undefined
+}
+
 export function isMathAutoVisibilitySkipped(wrapper: HTMLElement): boolean {
   if (wrapper.parentElement?.dataset.markdownMathVisibility === "auto" && !wrapper.hasAttribute("data-math-nearby")) {
     return true
@@ -722,17 +734,47 @@ export function markdownDomStashStats() {
   }
 }
 
-function updateMarkdownEnhancements(root: HTMLDivElement, labels: CopyLabels) {
+function updateMarkdownEnhancements(
+  root: HTMLDivElement,
+  labels: CopyLabels,
+  options?: {
+    hasResizeObserver?: boolean
+    measuredMathHeights?: WeakMap<HTMLElement, number>
+  },
+) {
+  const hasResizeObserver = options?.hasResizeObserver ?? false
+  const measuredMathHeights = options?.measuredMathHeights
   // Read every formula before inserting buttons: interleaving these operations
   // forces a separate layout for each formula in a newly mounted message.
-  const math = Array.from(root.querySelectorAll<HTMLElement>('[data-component="markdown-math"]')).map((wrapper) => ({
-    wrapper,
-    positions: mathCopyButtonPositions(wrapper),
-  }))
+  const math = Array.from(root.querySelectorAll<HTMLElement>('[data-component="markdown-math"]')).map((wrapper) => {
+    const cached = measuredMathHeights?.get(wrapper)
+    if (cached !== undefined) {
+      return {
+        wrapper,
+        positions: shouldShowMarkdownMathBottomCopy(Math.round(cached)) ? copyButtonPositions : mathCopyButtonTopPositions,
+      }
+    }
+    if (hasResizeObserver) {
+      // Preserve an existing bottom button (e.g. from DOM stash, morph, or
+      // streaming prefix) until ResizeObserver reports a real height change.
+      const hasBottom = !!wrapper.querySelector(':scope > [data-slot="markdown-copy-button"][data-position="bottom"]')
+      return {
+        wrapper,
+        positions: hasBottom ? copyButtonPositions : mathCopyButtonTopPositions,
+      }
+    }
+    return {
+      wrapper,
+      positions: mathCopyButtonPositions(wrapper),
+    }
+  })
   for (const block of root.querySelectorAll("pre")) {
     if (block.parentElement) ensureCopyButtons(block.parentElement, labels, codeCopyButtonPositions(block))
   }
-  for (const { wrapper, positions } of math) ensureCopyButtons(wrapper, labels, positions)
+  for (const { wrapper, positions } of math) {
+    ensureCopyButtons(wrapper, labels, positions)
+  }
+  return math.map(({ wrapper }) => wrapper)
 }
 
 export function decorateMarkdown(root: HTMLDivElement, labels: CopyLabels, options: { fileLinks?: boolean } = {}) {
@@ -749,15 +791,176 @@ function setLabels(root: HTMLDivElement, labels: CopyLabels) {
   root.dataset.copiedLabel = labels.copied
 }
 
-function setupCodeCopy(root: HTMLDivElement, labels: CopyLabels) {
-  const timeouts = new Map<HTMLButtonElement, ReturnType<typeof setTimeout>>()
+function createMarkdownDomController(options: {
+  active: () => boolean
+  getLabels: () => CopyLabels
+  getCommittedHtml: () => string
+}) {
+  let disposed = false
+  let root: HTMLDivElement | undefined
+  let enhancedHtml: string | undefined
+  let cancelEnhancement: (() => void) | undefined
+  let mathVisibilityCleanup: (() => void) | undefined
+  let sectionVisibilityCleanup: (() => void) | undefined
+  let visibilityMode: "none" | "sections" | "math" = "none"
+  let visibilityViewport: HTMLElement | undefined
+  let visibilityLength = -1
+  let mathResizeObserver: ResizeObserver | undefined
+  let nearbyMathFrame: number | undefined
+  const observedMath = new Set<HTMLElement>()
+  const measuredMathHeights = new WeakMap<HTMLElement, number>()
+  const pendingNearbyMath = new Set<HTMLElement>()
+  let measuredNearbyMath = new WeakSet<HTMLElement>()
+  const copyTimeouts = new Map<HTMLButtonElement, ReturnType<typeof setTimeout>>()
 
-  const updateLabel = (button: HTMLButtonElement) => {
-    const copied = button.getAttribute("data-copied") === "true"
-    setCopyState(button, labels, copied)
+  const clearCopyTimeouts = () => {
+    for (const timeout of copyTimeouts.values()) clearTimeout(timeout)
+    copyTimeouts.clear()
+  }
+
+  const cancelPendingEnhancement = () => {
+    const cancel = cancelEnhancement
+    cancelEnhancement = undefined
+    cancel?.()
+  }
+
+  const cancelNearbyMathMeasure = () => {
+    if (nearbyMathFrame !== undefined) {
+      cancelAnimationFrame(nearbyMathFrame)
+      nearbyMathFrame = undefined
+    }
+    pendingNearbyMath.clear()
+  }
+
+  const unobserveMathWrapper = (wrapper: HTMLElement) => {
+    if (!observedMath.delete(wrapper)) return
+    mathResizeObserver?.unobserve(wrapper)
+  }
+
+  const clearMathResizeObserver = () => {
+    mathResizeObserver?.disconnect()
+    mathResizeObserver = undefined
+    observedMath.clear()
+  }
+
+  const applyMathHeight = (wrapper: HTMLElement, labels: CopyLabels, height: number) => {
+    measuredMathHeights.set(wrapper, height)
+    const tall = shouldShowMarkdownMathBottomCopy(Math.round(height))
+    const hasTop = !!wrapper.querySelector(':scope > [data-slot="markdown-copy-button"][data-position="top"]')
+    const hasBottom = !!wrapper.querySelector(':scope > [data-slot="markdown-copy-button"][data-position="bottom"]')
+    if (hasTop && tall === hasBottom) return
+    ensureCopyButtons(wrapper, labels, tall ? copyButtonPositions : mathCopyButtonTopPositions)
+  }
+
+  const ensureMathResizeObserver = () => {
+    if (mathResizeObserver || typeof ResizeObserver === "undefined") return mathResizeObserver
+    // Let layout deliver sizes instead of synchronously unlocking offscreen rows.
+    mathResizeObserver = new ResizeObserver((entries) => {
+      if (disposed || !options.active() || !root?.isConnected) return
+      const labels = options.getLabels()
+      for (const entry of entries) {
+        const target = entry.target
+        if (!(target instanceof HTMLElement)) continue
+        if (!observedMath.has(target)) continue
+        if (!root.contains(target) || isMathAutoVisibilitySkipped(target)) {
+          unobserveMathWrapper(target)
+          continue
+        }
+        const height = entryBlockHeight(entry)
+        if (height === undefined) continue
+        applyMathHeight(target, labels, height)
+      }
+    })
+    return mathResizeObserver
+  }
+
+  const observeMathWrapper = (wrapper: HTMLElement) => {
+    if (disposed || typeof ResizeObserver === "undefined") return
+    if (observedMath.has(wrapper)) return
+    if (isMathAutoVisibilitySkipped(wrapper) || isMathAutoVisibilityMeasuring(wrapper)) return
+    const observer = ensureMathResizeObserver()
+    if (!observer) return
+    observedMath.add(wrapper)
+    observer.observe(wrapper, { box: "border-box" })
+  }
+
+  const pruneDetachedMath = () => {
+    if (!root || !observedMath.size) return
+    for (const wrapper of Array.from(observedMath)) {
+      if (!root.contains(wrapper)) unobserveMathWrapper(wrapper)
+    }
+  }
+
+  const isEnhancedForCommitted = () => {
+    const committed = options.getCommittedHtml()
+    return !!committed && enhancedHtml === committed
+  }
+
+  const scheduleNearbyMathFallback = (elements: HTMLElement[]) => {
+    if (!isEnhancedForCommitted()) return
+    for (const element of elements) {
+      if (!measuredNearbyMath.has(element)) pendingNearbyMath.add(element)
+    }
+    if (!pendingNearbyMath.size || nearbyMathFrame !== undefined) return
+    nearbyMathFrame = requestAnimationFrame(() => {
+      nearbyMathFrame = undefined
+      if (disposed || !options.active() || !root?.isConnected) {
+        pendingNearbyMath.clear()
+        return
+      }
+      const batch = Array.from(pendingNearbyMath).filter(
+        (el) =>
+          el.isConnected &&
+          (el.hasAttribute("data-math-nearby") || !!el.closest('[data-slot="markdown-section"][data-section-nearby]')),
+      )
+      pendingNearbyMath.clear()
+      if (!batch.length) return
+      for (const el of batch) measuredNearbyMath.add(el)
+      updateMathCopyButtonsForWrappers(batch, options.getLabels())
+    })
+  }
+
+  const handleNearbyMath = (elements: HTMLElement[]) => {
+    if (disposed || !root) return
+    if (typeof ResizeObserver !== "undefined") {
+      if (!isEnhancedForCommitted()) return
+      for (const element of elements) {
+        if (root.contains(element)) observeMathWrapper(element)
+      }
+      return
+    }
+    scheduleNearbyMathFallback(elements)
+  }
+
+  const handleLeaveNearbyMath = (elements: HTMLElement[]) => {
+    if (disposed) return
+    for (const element of elements) {
+      unobserveMathWrapper(element)
+    }
+  }
+
+  const handleMathMeasure = (wrapper: HTMLElement, height: number) => {
+    if (disposed || !root || !root.contains(wrapper)) return
+    measuredMathHeights.set(wrapper, height)
+    if (isEnhancedForCommitted()) {
+      applyMathHeight(wrapper, options.getLabels(), height)
+    }
+  }
+
+  const handleMathAutoReady = () => {
+    if (disposed || !root || !isEnhancedForCommitted() || typeof ResizeObserver === "undefined") return
+    for (const wrapper of Array.from(observedMath)) {
+      if (!root.contains(wrapper) || isMathAutoVisibilitySkipped(wrapper)) {
+        unobserveMathWrapper(wrapper)
+      }
+    }
+    for (const wrapper of root.querySelectorAll<HTMLElement>('[data-component="markdown-math"][data-math-nearby]')) {
+      observeMathWrapper(wrapper)
+    }
   }
 
   const handleClick = async (event: MouseEvent) => {
+    if (disposed || !root) return
     const target = event.target
     if (!(target instanceof Element)) return
 
@@ -765,7 +968,7 @@ function setupCodeCopy(root: HTMLDivElement, labels: CopyLabels) {
     if (expandButton instanceof HTMLButtonElement) {
       const wrapper = expandButton.closest('[data-component="markdown-code"]')
       if (!(wrapper instanceof HTMLElement)) return
-      toggleCodeExpand(wrapper, expandButton, labels)
+      toggleCodeExpand(wrapper, expandButton, options.getLabels())
       return
     }
 
@@ -780,40 +983,189 @@ function setupCodeCopy(root: HTMLDivElement, labels: CopyLabels) {
     if (!content) return
     const clipboard = navigator?.clipboard
     if (!clipboard) return
+    const currentRoot = root
     await clipboard.writeText(content)
-    const buttons = Array.from(wrapper?.querySelectorAll('[data-slot="markdown-copy-button"]') ?? []).filter(
+    if (disposed || root !== currentRoot || !wrapper.isConnected) return
+    const labels = options.getLabels()
+    const buttons = Array.from(wrapper.querySelectorAll('[data-slot="markdown-copy-button"]')).filter(
       (el): el is HTMLButtonElement => el instanceof HTMLButtonElement,
     )
     for (const actionButton of buttons) {
       setCopyState(actionButton, labels, true)
-      const existing = timeouts.get(actionButton)
+      const existing = copyTimeouts.get(actionButton)
       if (existing) clearTimeout(existing)
-      const timeout = setTimeout(() => setCopyState(actionButton, labels, false), 2000)
-      timeouts.set(actionButton, timeout)
+      const timeout = setTimeout(() => {
+        copyTimeouts.delete(actionButton)
+        if (disposed || root !== currentRoot || !actionButton.isConnected) return
+        setCopyState(actionButton, options.getLabels(), false)
+      }, 2000)
+      copyTimeouts.set(actionButton, timeout)
     }
   }
 
-  updateMarkdownEnhancements(root, labels)
-
-  const buttons = Array.from(root.querySelectorAll('[data-slot="markdown-copy-button"]'))
-  for (const button of buttons) {
-    if (button instanceof HTMLButtonElement) updateLabel(button)
+  const resetVisibility = () => {
+    cancelNearbyMathMeasure()
+    mathVisibilityCleanup?.()
+    mathVisibilityCleanup = undefined
+    sectionVisibilityCleanup?.()
+    sectionVisibilityCleanup = undefined
+    visibilityMode = "none"
+    visibilityViewport = undefined
+    visibilityLength = -1
   }
 
-  const expandButtons = Array.from(root.querySelectorAll('[data-slot="markdown-expand-button"]'))
-  for (const button of expandButtons) {
-    if (button instanceof HTMLButtonElement) {
-      setExpandButtonState(button, labels, button.getAttribute("data-expanded") === "true")
-    }
+  const detach = () => {
+    cancelPendingEnhancement()
+    resetVisibility()
+    clearMathResizeObserver()
+    clearCopyTimeouts()
+    if (root) root.removeEventListener("click", handleClick)
+    root = undefined
+    enhancedHtml = undefined
+    measuredNearbyMath = new WeakSet()
   }
 
-  root.addEventListener("click", handleClick)
+  return {
+    attach(container: HTMLDivElement) {
+      if (root === container) return
+      if (root) detach()
+      root = container
+      container.addEventListener("click", handleClick)
+    },
+    beforeDomMutation() {
+      cancelPendingEnhancement()
+      resetVisibility()
+      measuredNearbyMath = new WeakSet()
+    },
+    afterDomMutation() {
+      pruneDetachedMath()
+    },
+    clearContent() {
+      cancelPendingEnhancement()
+      resetVisibility()
+      clearMathResizeObserver()
+      clearCopyTimeouts()
+      enhancedHtml = undefined
+      measuredNearbyMath = new WeakSet()
+    },
+    resetVisibility,
+    updateVisibility(
+      container: HTMLDivElement,
+      input: {
+        enabled: boolean
+        sectioned: boolean
+        htmlLength: number
+        viewport: HTMLElement | undefined
+      },
+    ) {
+      if (!input.enabled) return
+      const nextMode = input.sectioned ? "sections" : "math"
+      if (
+        visibilityMode === nextMode &&
+        visibilityViewport === input.viewport &&
+        visibilityLength === input.htmlLength
+      ) {
+        return
+      }
+      resetVisibility()
+      visibilityMode = nextMode
+      visibilityViewport = input.viewport
+      visibilityLength = input.htmlLength
+      if (input.sectioned) {
+        sectionVisibilityCleanup = observeMarkdownSections(
+          container,
+          input.viewport,
+          options.active,
+          handleNearbyMath,
+          { onLeaveNearbyMath: handleLeaveNearbyMath },
+        )
+        return
+      }
+      mathVisibilityCleanup = observeMarkdownMathVisibility(
+        container,
+        input.htmlLength,
+        options.active,
+        handleNearbyMath,
+        {
+          viewport: input.viewport,
+          onLeave: handleLeaveNearbyMath,
+          onMeasure: handleMathMeasure,
+          onAuto: handleMathAutoReady,
+        },
+      )
+    },
+    isEnhancedFor(html: string) {
+      return !!html && enhancedHtml === html
+    },
+    markEnhanced(html: string) {
+      enhancedHtml = html
+    },
+    needsEnhancement(container: HTMLDivElement, content: string, labels: CopyLabels) {
+      return enhancedHtml !== content || !labelsEqual(container, labels)
+    },
+    scheduleEnhancement(run: () => void) {
+      cancelPendingEnhancement()
+      if (disposed) return
+      const invoke = () => {
+        cancelEnhancement = undefined
+        if (disposed) return
+        run()
+      }
+      if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+        const id = window.requestIdleCallback(invoke, { timeout: 1_000 })
+        cancelEnhancement = () => window.cancelIdleCallback(id)
+        return
+      }
+      const id = setTimeout(invoke, 150)
+      cancelEnhancement = () => clearTimeout(id)
+    },
+    cancelPendingEnhancement,
+    syncEnhancements(container: HTMLDivElement, content: string, labels: CopyLabels) {
+      if (disposed || root !== container) return
+      const hasResizeObserver = typeof ResizeObserver !== "undefined"
+      const mathWrappers = updateMarkdownEnhancements(container, labels, {
+        hasResizeObserver,
+        measuredMathHeights,
+      })
 
-  return () => {
-    root.removeEventListener("click", handleClick)
-    for (const timeout of timeouts.values()) {
-      clearTimeout(timeout)
-    }
+      for (const button of container.querySelectorAll('[data-slot="markdown-copy-button"]')) {
+        if (button instanceof HTMLButtonElement) {
+          setCopyState(button, labels, button.getAttribute("data-copied") === "true")
+        }
+      }
+      for (const button of container.querySelectorAll('[data-slot="markdown-expand-button"]')) {
+        if (button instanceof HTMLButtonElement) {
+          setExpandButtonState(button, labels, button.getAttribute("data-expanded") === "true")
+        }
+      }
+
+      setLabels(container, labels)
+      enhancedHtml = content
+
+      if (hasResizeObserver) {
+        for (const wrapper of Array.from(observedMath)) {
+          if (
+            !container.contains(wrapper) ||
+            isMathAutoVisibilitySkipped(wrapper) ||
+            isMathAutoVisibilityMeasuring(wrapper)
+          ) {
+            unobserveMathWrapper(wrapper)
+          }
+        }
+        for (const wrapper of mathWrappers) {
+          observeMathWrapper(wrapper)
+        }
+        return
+      }
+
+      for (const wrapper of mathWrappers) {
+        if (!isMathAutoVisibilitySkipped(wrapper)) measuredNearbyMath.add(wrapper)
+      }
+    },
+    dispose() {
+      disposed = true
+      detach()
+    },
   }
 }
 
@@ -1099,27 +1451,37 @@ export function observeNearbyMath(
   targets: HTMLElement[],
   active: () => boolean,
   onNearby?: (elements: HTMLElement[]) => void,
+  options?: {
+    viewport?: HTMLElement
+    onLeave?: (elements: HTMLElement[]) => void
+  },
 ) {
   // Chromium can skip auto-visible formulas for the first paint after a tab
   // returns. Keep the last reading window eager, including during route preview.
+  let disposed = false
   const boxes = targets.map((viewport) => viewport.parentElement!)
   const near = new IntersectionObserver(
     (entries) => {
-      if (!active()) return
+      if (disposed || !active()) return
       const entered: HTMLElement[] = []
+      const left: HTMLElement[] = []
       for (const entry of entries) {
         const wasNearby = entry.target.hasAttribute("data-math-nearby")
         entry.target.toggleAttribute("data-math-nearby", entry.isIntersecting)
         if (entry.isIntersecting && !wasNearby && entry.target instanceof HTMLElement) {
           entered.push(entry.target)
+        } else if (!entry.isIntersecting && wasNearby && entry.target instanceof HTMLElement) {
+          left.push(entry.target)
         }
       }
       if (entered.length && onNearby) onNearby(entered)
+      if (left.length && options?.onLeave) options.onLeave(left)
     },
-    { root: view(root), rootMargin: "800px 0px" },
+    { root: options?.viewport ?? view(root), rootMargin: "800px 0px" },
   )
   for (const box of boxes) near.observe(box)
   return () => {
+    disposed = true
     near.disconnect()
     for (const box of boxes) box.removeAttribute("data-math-nearby")
   }
@@ -1165,14 +1527,6 @@ function parseIntrinsicBlockSize(section: HTMLElement): number | undefined {
   return Number.isFinite(value) && value > 0 ? value : undefined
 }
 
-function sectionHeightFromEntry(entry: ResizeObserverEntry): number | undefined {
-  const box = entry.borderBoxSize
-  const blockSize = Array.isArray(box) ? box[0]?.blockSize : (box as { blockSize?: number } | undefined)?.blockSize
-  if (typeof blockSize === "number" && blockSize > 0) return blockSize
-  const contentHeight = entry.contentRect?.height
-  return typeof contentHeight === "number" && contentHeight > 0 ? contentHeight : undefined
-}
-
 /**
  * Keep sections near the viewport eagerly rendered (`data-section-nearby` ->
  * `contain: layout style paint` instead of `content-visibility: auto`) so fast
@@ -1186,10 +1540,15 @@ export function observeMarkdownSections(
   viewport: HTMLElement | undefined,
   active: () => boolean,
   onNearbyMath?: (elements: HTMLElement[]) => void,
+  options?: {
+    onLeaveNearbyMath?: (elements: HTMLElement[]) => void
+  },
 ) {
   if (typeof IntersectionObserver === "undefined" || typeof ResizeObserver === "undefined") return undefined
   const sections = Array.from(root.querySelectorAll<HTMLElement>(':scope > [data-slot="markdown-section"]'))
   if (!sections.length) return undefined
+
+  let disposed = false
 
   // Seed boundary sections as nearby immediately so scrolling up into the tail
   // (above the meta footer) or down into the head never paints a blank frame
@@ -1211,8 +1570,9 @@ export function observeMarkdownSections(
 
   const near = new IntersectionObserver(
     (entries) => {
-      if (!active()) return
+      if (disposed || !active()) return
       const enteredMath: HTMLElement[] = []
+      const leftMath: HTMLElement[] = []
       for (const entry of entries) {
         const section = entry.target
         if (!(section instanceof HTMLElement)) continue
@@ -1222,16 +1582,21 @@ export function observeMarkdownSections(
           for (const wrapper of section.querySelectorAll<HTMLElement>('[data-component="markdown-math"]')) {
             enteredMath.push(wrapper)
           }
+        } else if (!entry.isIntersecting && wasNearby && options?.onLeaveNearbyMath) {
+          for (const wrapper of section.querySelectorAll<HTMLElement>('[data-component="markdown-math"]')) {
+            leftMath.push(wrapper)
+          }
         }
       }
       if (enteredMath.length) onNearbyMath?.(enteredMath)
+      if (leftMath.length) options?.onLeaveNearbyMath?.(leftMath)
     },
     { root: scrollRoot(), rootMargin: MARKDOWN_SECTION_NEARBY_MARGIN },
   )
   for (const section of sections) near.observe(section)
 
   const resize = new ResizeObserver((entries) => {
-    if (!active() || !root.isConnected) return
+    if (disposed || !active() || !root.isConnected) return
     const scroller = scrollRoot()
     let viewRect: DOMRect | undefined
     let readingLine = 0
@@ -1239,7 +1604,7 @@ export function observeMarkdownSections(
     for (const entry of entries) {
       const section = entry.target
       if (!(section instanceof HTMLElement)) continue
-      const next = sectionHeightFromEntry(entry)
+      const next = entryBlockHeight(entry)
       if (next === undefined) continue
       const prev = knownHeight.get(section)
       knownHeight.set(section, next)
@@ -1277,8 +1642,10 @@ export function observeMarkdownSections(
   for (const section of sections) resize.observe(section, { box: "border-box" })
 
   return () => {
+    disposed = true
     near.disconnect()
     resize.disconnect()
+    for (const section of sections) section.removeAttribute("data-section-nearby")
   }
 }
 
@@ -1352,6 +1719,12 @@ export function observeMarkdownMathVisibility(
   htmlLength: number,
   active: () => boolean,
   onNearby?: (elements: HTMLElement[]) => void,
+  options?: {
+    viewport?: HTMLElement
+    onLeave?: (elements: HTMLElement[]) => void
+    onMeasure?: (wrapper: HTMLElement, height: number) => void
+    onAuto?: () => void
+  },
 ) {
   if (
     typeof ResizeObserver === "undefined" ||
@@ -1365,9 +1738,13 @@ export function observeMarkdownMathVisibility(
   }
   const targets = markdownMathVisibilityTargets(root, htmlLength)
   if (!targets.length) return
+  let disposed = false
   const pending = new Set(targets)
 
-  const releaseNearby = observeNearbyMath(root, targets, active, onNearby)
+  const releaseNearby = observeNearbyMath(root, targets, active, onNearby, {
+    viewport: options?.viewport,
+    onLeave: options?.onLeave,
+  })
 
   // Measure every standalone formula once before enabling `content-visibility: auto`
   // so Chromium records each block's exact last-remembered size. Skipping this
@@ -1376,22 +1753,32 @@ export function observeMarkdownMathVisibility(
   root.dataset.markdownMathVisibility = "measure"
   let frame: number | undefined
   const observer = new ResizeObserver((entries) => {
-    for (const { target, contentRect } of entries) {
-      if (!(target instanceof HTMLElement) || contentRect.width <= 0 || contentRect.height <= 0) continue
+    if (disposed) return
+    for (const entry of entries) {
+      const target = entry.target
+      if (!(target instanceof HTMLElement) || entry.contentRect.width <= 0 || entry.contentRect.height <= 0) continue
       observer.unobserve(target)
       pending.delete(target)
+      const wrapper = target.parentElement
+      const height = entryBlockHeight(entry)
+      if (wrapper instanceof HTMLElement && height !== undefined) {
+        options?.onMeasure?.(wrapper, height)
+      }
     }
     if (pending.size || frame !== undefined) return
     // Changing containment can resize the observed parent timeline row.
     // Commit after this delivery cycle, before the next layout pass.
     frame = requestAnimationFrame(() => {
       frame = undefined
+      if (disposed) return
       root.dataset.markdownMathVisibility = "auto"
+      options?.onAuto?.()
     })
   })
   for (const viewport of pending) observer.observe(viewport)
 
   return () => {
+    disposed = true
     observer.disconnect()
     releaseNearby()
     if (frame !== undefined) cancelAnimationFrame(frame)
@@ -1583,6 +1970,8 @@ export function Markdown(
   let committedStash: { key: string; fileLinks: boolean } | undefined
   const [committedVersion, setCommittedVersion] = createSignal(0)
 
+  // The initial cache hit is final even while the async fetcher is resolving.
+  let warmSource: ReturnType<typeof src> | undefined
   const [html] = createResource(
     src,
     async (input): Promise<{ html: string; fallback: boolean; chunks?: string[] }> => {
@@ -1725,7 +2114,10 @@ export function Markdown(
           const key = input.cacheKey ?? input.key
           if (key && input.hash) {
             const hit = cache.get(key, input.hash, input.normalized)
-            if (hit !== undefined) return { html: hit, fallback: false }
+            if (hit !== undefined) {
+              warmSource = input
+              return { html: hit, fallback: false }
+            }
             // A prewarm is still rendering this slot — paint empty and let the
             // resource join it rather than flashing the raw source for a frame.
             if (cache.pending(key)) return { html: "", fallback: false }
@@ -1736,53 +2128,18 @@ export function Markdown(
     },
   )
 
-  let cancelCopySetup: (() => void) | undefined
-  let copyCleanup: (() => void) | undefined
-  let mathVisibilityCleanup: (() => void) | undefined
-  let sectionVisibilityCleanup: (() => void) | undefined
-  let nearbyMathFrame: number | undefined
-  const pendingNearbyMath = new Set<HTMLElement>()
-  let measuredNearbyMath = new WeakSet<HTMLElement>()
   let live = true
   let domMathMode: "full" | "defer" | undefined
-  let enhancedHtml: string | undefined
   let info = {
     key: local.cacheKey ?? "",
     text: local.text.length,
     streaming: !!local.streaming,
   }
-
-  const cancelNearbyMathMeasure = () => {
-    if (nearbyMathFrame !== undefined) {
-      cancelAnimationFrame(nearbyMathFrame)
-      nearbyMathFrame = undefined
-    }
-    pendingNearbyMath.clear()
-  }
-
-  const scheduleNearbyMathEnhancement = (elements: HTMLElement[]) => {
-    if (!copyCleanup || !enhancedHtml || enhancedHtml !== committedHtml) return
-    for (const element of elements) {
-      if (!measuredNearbyMath.has(element)) pendingNearbyMath.add(element)
-    }
-    if (!pendingNearbyMath.size || nearbyMathFrame !== undefined) return
-    nearbyMathFrame = requestAnimationFrame(() => {
-      nearbyMathFrame = undefined
-      if (!live || !active() || !root()?.isConnected) {
-        pendingNearbyMath.clear()
-        return
-      }
-      const batch = Array.from(pendingNearbyMath).filter(
-        (el) =>
-          el.isConnected &&
-          (el.hasAttribute("data-math-nearby") || !!el.closest('[data-slot="markdown-section"][data-section-nearby]')),
-      )
-      pendingNearbyMath.clear()
-      if (!batch.length) return
-      for (const el of batch) measuredNearbyMath.add(el)
-      updateMathCopyButtonsForWrappers(batch, untrack(labels))
-    })
-  }
+  const dom = createMarkdownDomController({
+    active,
+    getLabels: () => untrack(labels),
+    getCommittedHtml: () => committedHtml,
+  })
 
   createEffect(() => {
     info = {
@@ -1799,16 +2156,6 @@ export function Markdown(
     setReady(true)
   })
 
-  onCleanup(() => {
-    live = false
-    cancelNearbyMathMeasure()
-    mathVisibilityCleanup?.()
-    sectionVisibilityCleanup?.()
-    if (info.streaming) {
-      console.debug(`[markdown] cleanup key=${info.key || "none"} text=${String(info.text)}`)
-    }
-  })
-
   createEffect(
     on(
       () => [root(), local.viewport, eager(), local.anchorBlocks, active(), promoteActive()] as const,
@@ -1816,6 +2163,13 @@ export function Markdown(
         if (!visible || !canPromote) return
         if (!container || eager) {
           if (eager) setSeen(true)
+          return
+        }
+        if (typeof IntersectionObserver === "undefined") {
+          batch(() => {
+            setSeen(true)
+            if (anchored) setMathSeen(true)
+          })
           return
         }
         const observer = new IntersectionObserver(
@@ -1861,7 +2215,7 @@ export function Markdown(
       ([container, viewport, eager, math, anchored, visible, canPromote]) => {
         if (!visible || !canPromote) return
         if (anchored && !eager && math === "defer") return
-        if (!container || eager || math !== "defer") {
+        if (!container || eager || math !== "defer" || typeof IntersectionObserver === "undefined") {
           setMathSeen(true)
           return
         }
@@ -1908,9 +2262,6 @@ export function Markdown(
   )
 
   let fade: ReturnType<typeof createMarkdownFade> | undefined
-  onCleanup(() => {
-    fade?.clear()
-  })
 
   createEffect(() => {
     if (fade && (!active() || !local.streaming)) {
@@ -1923,7 +2274,9 @@ export function Markdown(
     const content = rendered?.html
     if (!container) return
     if (isServer) return
-    if (rendered?.fallback || html.loading) container.dataset.markdownFallback = "true"
+    const loading = html.loading && (!warmSource || warmSource !== untrack(src))
+    if (!html.loading) warmSource = undefined
+    if (rendered?.fallback || loading) container.dataset.markdownFallback = "true"
     else delete container.dataset.markdownFallback
 
     markImpact("dom-effect", {
@@ -1939,51 +2292,29 @@ export function Markdown(
       committedStash = undefined
       committedChunks = undefined
     }
+    dom.attach(container)
 
     const isStreaming = local.streaming
     if (!isStreaming) committedChunks = undefined
-    const resetMathVisibility = () => {
-      cancelNearbyMathMeasure()
-      mathVisibilityCleanup?.()
-      mathVisibilityCleanup = undefined
-      sectionVisibilityCleanup?.()
-      sectionVisibilityCleanup = undefined
-    }
     const updateMathVisibility = () => {
-      if (!content || isStreaming || local.plain || html.loading || rendered?.fallback || stage() !== "full") {
-        return
-      }
-      if (container.dataset.markdownSectioned === "true") {
-        sectionVisibilityCleanup ??= observeMarkdownSections(
-          container,
-          local.viewport,
-          active,
-          scheduleNearbyMathEnhancement,
-        )
-        return
-      }
-      mathVisibilityCleanup ??= observeMarkdownMathVisibility(
-        container,
-        content.length,
-        active,
-        scheduleNearbyMathEnhancement,
-      )
+      dom.updateVisibility(container, {
+        enabled: !!content && !isStreaming && !local.plain && !loading && !rendered?.fallback && stage() === "full",
+        sectioned: container.dataset.markdownSectioned === "true",
+        htmlLength: content?.length ?? 0,
+        viewport: local.viewport,
+      })
     }
-    if (isStreaming || local.plain) resetMathVisibility()
+    if (isStreaming || local.plain) dom.resetVisibility()
 
     if (!content) {
       committedChunks = undefined
       committedHtml = ""
       committedStash = undefined
-      enhancedHtml = undefined
-      cancelCopySetup?.()
-      copyCleanup?.()
-      copyCleanup = undefined
       fade?.clear()
       const afterDomUpdate = container.childNodes.length
         ? beginMarkdownDomUpdate(container, local.onBeforeDomUpdate)
         : undefined
-      resetMathVisibility()
+      dom.clearContent()
       delete container.dataset.markdownSectioned
       container.innerHTML = ""
       if (!html.loading) container.dataset.markdownRenderedStage = stage()
@@ -2033,7 +2364,7 @@ export function Markdown(
     let afterDomUpdate: (() => void) | undefined
     const beforeDomUpdate = () => {
       afterDomUpdate = beginMarkdownDomUpdate(container, local.onBeforeDomUpdate)
-      resetMathVisibility()
+      dom.beforeDomMutation()
       if (local.anchorBlocks) {
         console.debug(
           `[markdown] anchored commit begin key=${local.cacheKey ?? "none"} stage=${stage()} text=${local.text.length}`,
@@ -2063,16 +2394,23 @@ export function Markdown(
       const took = performance.now() - time
       committedHtml = content
       committedStash =
-        isStreaming || local.plain || local.annotateLines || local.anchorBlocks
+        isStreaming ||
+        local.plain ||
+        local.annotateLines ||
+        local.anchorBlocks ||
+        loading ||
+        rendered?.fallback ||
+        stage() !== "full"
           ? undefined
           : { key: local.cacheKey ?? key(), fileLinks }
-      measuredNearbyMath = new WeakSet()
-      if (mode === "append" && options?.tailHasEnhancement === false && copyCleanup && enhancedHtml === prevHtml) {
-        enhancedHtml = content
+      dom.afterDomMutation()
+      if (mode === "append" && options?.tailHasEnhancement === false && dom.isEnhancedFor(prevHtml)) {
+        dom.markEnhanced(content)
       } else {
         setCommittedVersion((v) => v + 1)
       }
-      container.dataset.markdownRenderedStage = stage()
+      if (!loading) container.dataset.markdownRenderedStage = stage()
+      else if (!prevHtml) delete container.dataset.markdownRenderedStage
       afterDomUpdate?.()
       reveal?.()
       updateMathVisibility()
@@ -2305,6 +2643,10 @@ export function Markdown(
     // hundreds of KB of HTML synchronously during virtualized scroll.
     if (
       !isStreaming &&
+      !local.plain &&
+      !loading &&
+      !rendered?.fallback &&
+      stage() === "full" &&
       !prevHtml &&
       container.childNodes.length === 0 &&
       !local.annotateLines &&
@@ -2336,6 +2678,7 @@ export function Markdown(
       !local.plain &&
       !local.annotateLines &&
       !local.anchorBlocks &&
+      !loading &&
       !rendered?.fallback &&
       stage() === "full" &&
       partitionMarkdownSections(temp, content.length)
@@ -2369,33 +2712,23 @@ export function Markdown(
     if (isServer) return
     const content = committedContainer === container ? committedHtml : ""
     if (!content) return
-    if (enhancedHtml === content && labelsEqual(container, next)) return
+    if (!dom.needsEnhancement(container, content, next)) return
 
-    cancelCopySetup?.()
-    const setup = () => {
+    dom.scheduleEnhancement(() => {
       if (!live || !active() || !promoteActive() || !container.isConnected) return
       if (committedContainer !== container || committedHtml !== content) return
-      if (copyCleanup) copyCleanup()
-      copyCleanup = setupCodeCopy(container, next)
-      setLabels(container, next)
-      enhancedHtml = content
-      for (const wrapper of container.querySelectorAll<HTMLElement>('[data-component="markdown-math"]')) {
-        if (!isMathAutoVisibilitySkipped(wrapper)) measuredNearbyMath.add(wrapper)
-      }
-    }
-    if (typeof window.requestIdleCallback === "function") {
-      const id = window.requestIdleCallback(setup, { timeout: 1_000 })
-      cancelCopySetup = () => window.cancelIdleCallback(id)
-    } else {
-      const id = setTimeout(setup, 150)
-      cancelCopySetup = () => clearTimeout(id)
-    }
-    onCleanup(() => cancelCopySetup?.())
+      dom.syncEnhancements(container, content, next)
+    })
+    onCleanup(() => dom.cancelPendingEnhancement())
   })
 
   onCleanup(() => {
-    cancelCopySetup?.()
-    if (copyCleanup) copyCleanup()
+    live = false
+    fade?.clear()
+    dom.dispose()
+    if (info.streaming) {
+      console.debug(`[markdown] cleanup key=${info.key || "none"} text=${String(info.text)}`)
+    }
     if (isServer) return
     const container = committedContainer
     const stash = committedStash

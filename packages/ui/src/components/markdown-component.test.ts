@@ -381,12 +381,17 @@ describe("Markdown component streaming, recovery, math, and 522KB regression", (
       observe() {}
       disconnect() {}
     } as unknown as typeof IntersectionObserver
+    const copySizes = new Map<Element, ResizeObserverCallback>()
     globalThis.ResizeObserver = class {
       cb: ResizeObserverCallback
       constructor(cb: ResizeObserverCallback) {
         this.cb = cb
       }
-      observe(el: Element) {
+      observe(el: Element, options?: ResizeObserverOptions) {
+        if (options?.box === "border-box") {
+          copySizes.set(el, this.cb)
+          return
+        }
         resizeTargets.add(el)
         if (!resizeScheduled) {
           resizeScheduled = true
@@ -445,13 +450,14 @@ describe("Markdown component streaming, recovery, math, and 522KB regression", (
         ),
       ).toEqual(["top"])
 
-      // Simulate scrolling formula into nearby window -> triggers batched rAF measurement -> adds bottom copy button!
+      // A nearby formula gets its height from layout, without forcing a synchronous read.
       notify(
         [{ target, isIntersecting: true } as unknown as IntersectionObserverEntry],
         {} as IntersectionObserver,
       )
+      copySizes.get(target)!([{ target, borderBoxSize: [{ blockSize: 220 }] } as unknown as ResizeObserverEntry], {} as ResizeObserver)
       await flush(() => target.querySelectorAll('[data-slot="markdown-copy-button"]').length === 2, 100)
-      expect(offscreenReads).toBe(1)
+      expect(offscreenReads).toBe(0)
       expect(
         Array.from(target.querySelectorAll('[data-slot="markdown-copy-button"]')).map((el) =>
           el.getAttribute("data-position"),
@@ -644,6 +650,466 @@ describe("Markdown component streaming, recovery, math, and 522KB regression", (
     } finally {
       dispose()
       host.remove()
+    }
+  })
+
+  test("reuses math-visibility measurements, avoids observing offscreen formulas, and ignores stale offscreen resize shrink", async () => {
+    const origIO = globalThis.IntersectionObserver
+    const origRO = globalThis.ResizeObserver
+    const origSupports = globalThis.CSS.supports
+    let notifyIO!: IntersectionObserverCallback
+    const visibilityTargets = new Set<Element>()
+    const activeCopyObserved = new Set<Element>()
+    const copyCallbacks = new Map<Element, ResizeObserverCallback>()
+    let visibilityScheduled = false
+
+    globalThis.IntersectionObserver = class {
+      constructor(cb: IntersectionObserverCallback) {
+        notifyIO = cb
+      }
+      observe() {}
+      disconnect() {}
+    } as unknown as typeof IntersectionObserver
+
+    globalThis.ResizeObserver = class {
+      cb: ResizeObserverCallback
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb
+      }
+      observe(el: Element, options?: ResizeObserverOptions) {
+        if (options?.box === "border-box") {
+          activeCopyObserved.add(el)
+          copyCallbacks.set(el, this.cb)
+          return
+        }
+        visibilityTargets.add(el)
+        if (!visibilityScheduled) {
+          visibilityScheduled = true
+          queueMicrotask(() => {
+            visibilityScheduled = false
+            const targets = [...visibilityTargets]
+            this.cb(
+              targets.map(
+                (target, idx) =>
+                  ({
+                    target,
+                    borderBoxSize: [{ blockSize: idx === 0 ? 240 : 72 }],
+                    contentRect: { width: 400, height: idx === 0 ? 228 : 60 },
+                  }) as unknown as ResizeObserverEntry,
+              ),
+              this as unknown as ResizeObserver,
+            )
+          })
+        }
+      }
+      unobserve(el: Element) {
+        visibilityTargets.delete(el)
+        activeCopyObserved.delete(el)
+      }
+      disconnect() {
+        visibilityTargets.clear()
+        activeCopyObserved.clear()
+      }
+    } as unknown as typeof ResizeObserver
+    globalThis.CSS.supports = () => true
+
+    const formulas = Array.from(
+      { length: 14 },
+      (_, i) => `$$\n\\sum_{k=0}^{${i}} \\frac{a_k^2}{\\sqrt{1 + x_k^2 + y_k^2}}\n$$`,
+    ).join("\n\n")
+    const padded = `${formulas}\n\n${"Spacer prose paragraph with extra detail. ".repeat(200)}`
+    const mounted = mountMarkdown({
+      initialText: padded,
+      streaming: false,
+      instant: false,
+      cacheKey: "math-reuse-measure",
+    })
+    try {
+      await flush(() => mounted.container().dataset.markdownMathVisibility === "auto", 120)
+      const wrappers = Array.from(mounted.container().querySelectorAll<HTMLElement>('[data-component="markdown-math"]'))
+      expect(wrappers.length).toBe(14)
+
+      let offscreenReads = 0
+      for (const wrapper of wrappers) {
+        Object.defineProperty(wrapper, "offsetHeight", {
+          configurable: true,
+          get() {
+            offscreenReads++
+            return 240
+          },
+        })
+      }
+
+      // Idle enhancement reuses the initial measurement (wrapper 0 = 240px -> top+bottom, wrapper 1 = 72px -> top)
+      // without synchronously reading offsetHeight or observing offscreen formulas.
+      await flush(() => wrappers[0]!.querySelectorAll('[data-slot="markdown-copy-button"]').length === 2, 100)
+      expect(offscreenReads).toBe(0)
+      expect(activeCopyObserved.size).toBe(0)
+      expect(
+        Array.from(wrappers[0]!.querySelectorAll('[data-slot="markdown-copy-button"]')).map((el) =>
+          el.getAttribute("data-position"),
+        ),
+      ).toEqual(["top", "bottom"])
+      expect(
+        Array.from(wrappers[1]!.querySelectorAll('[data-slot="markdown-copy-button"]')).map((el) =>
+          el.getAttribute("data-position"),
+        ),
+      ).toEqual(["top"])
+
+      const tallBottom = wrappers[0]!.querySelector('[data-slot="markdown-copy-button"][data-position="bottom"]')!
+      // Entering nearby starts border-box ResizeObserver only for the nearby formula.
+      notifyIO(
+        [{ target: wrappers[0]!, isIntersecting: true } as unknown as IntersectionObserverEntry],
+        {} as IntersectionObserver,
+      )
+      expect(activeCopyObserved.has(wrappers[0]!)).toBe(true)
+      expect(activeCopyObserved.size).toBe(1)
+
+      // Leaving nearby unobserves the formula and preserves its bottom button.
+      notifyIO(
+        [{ target: wrappers[0]!, isIntersecting: false } as unknown as IntersectionObserverEntry],
+        {} as IntersectionObserver,
+      )
+      expect(activeCopyObserved.has(wrappers[0]!)).toBe(false)
+      expect(wrappers[0]!.querySelector('[data-slot="markdown-copy-button"][data-position="bottom"]')).toBe(tallBottom)
+
+      // A stale offscreen ResizeObserver delivery with 64px intrinsic fallback must be ignored.
+      copyCallbacks.get(wrappers[0]!)!(
+        [{ target: wrappers[0]!, borderBoxSize: [{ blockSize: 64 }] } as unknown as ResizeObserverEntry],
+        {} as ResizeObserver,
+      )
+      expect(wrappers[0]!.querySelector('[data-slot="markdown-copy-button"][data-position="bottom"]')).toBe(tallBottom)
+    } finally {
+      mounted.cleanup()
+      globalThis.IntersectionObserver = origIO
+      globalThis.ResizeObserver = origRO
+      globalThis.CSS.supports = origSupports
+    }
+  })
+
+  test("streaming math append preserves existing bottom copy buttons without flicker and keeps copy feedback alive", async () => {
+    const origRO = globalThis.ResizeObserver
+    const origClipboard = navigator.clipboard
+    const observeCalls = new Map<Element, number>()
+    const copyCallbacks = new Map<Element, ResizeObserverCallback>()
+
+    globalThis.ResizeObserver = class {
+      cb: ResizeObserverCallback
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb
+      }
+      observe(el: Element) {
+        observeCalls.set(el, (observeCalls.get(el) ?? 0) + 1)
+        copyCallbacks.set(el, this.cb)
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+
+    const copiedTexts: string[] = []
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          copiedTexts.push(text)
+        },
+      },
+    })
+
+    const f1 = "$$\n\\begin{aligned}\na &= b \\\\\nc &= d\n\\end{aligned}\n$$"
+    const f2 = "$$\n\\frac{1}{1+x^2}\n$$"
+    const mounted = mountMarkdown({
+      initialText: f1,
+      streaming: true,
+      instant: false,
+      cacheKey: "stream-math-no-flicker",
+    })
+    try {
+      await flush(() => mounted.container().querySelector('[data-slot="markdown-copy-button"]') !== null, 120)
+      const wrapper1 = mounted.container().querySelector<HTMLElement>('[data-component="markdown-math"]')!
+      expect(observeCalls.get(wrapper1)).toBe(1)
+
+      // Deliver tall height -> bottom button is created.
+      copyCallbacks.get(wrapper1)!(
+        [{ target: wrapper1, borderBoxSize: [{ blockSize: 220 }] } as unknown as ResizeObserverEntry],
+        {} as ResizeObserver,
+      )
+      const bottomBefore = wrapper1.querySelector<HTMLButtonElement>(
+        '[data-slot="markdown-copy-button"][data-position="bottom"]',
+      )!
+      expect(bottomBefore).not.toBeNull()
+
+      // Click copy -> marks buttons copied.
+      bottomBefore.click()
+      await flush(() => bottomBefore.getAttribute("data-copied") === "true", 60)
+      expect(copiedTexts.length).toBe(1)
+
+      // Stream a second display formula -> triggers re-enhancement; wrapper1's bottom button must NOT be removed/recreated
+      // and wrapper1 must NOT be re-observed redundantly.
+      mounted.setText(`${f1}\n\n${f2}`)
+      await flush(
+        () => mounted.container().querySelectorAll('[data-component="markdown-math"] [data-slot="markdown-copy-button"]').length >= 3,
+        120,
+      )
+      const wrappers = Array.from(mounted.container().querySelectorAll<HTMLElement>('[data-component="markdown-math"]'))
+      expect(wrappers.length).toBe(2)
+      expect(wrappers[0]).toBe(wrapper1)
+      expect(wrapper1.querySelector('[data-slot="markdown-copy-button"][data-position="bottom"]')).toBe(bottomBefore)
+      expect(observeCalls.get(wrapper1)).toBe(1)
+      expect(observeCalls.get(wrappers[1]!)).toBe(1)
+    } finally {
+      mounted.cleanup()
+      globalThis.ResizeObserver = origRO
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: origClipboard })
+    }
+  })
+
+  test("sectioned DOM stash remount clears stale middle nearby flags, preserves tall bottom button, and handles clicks immediately", async () => {
+    const origIO = globalThis.IntersectionObserver
+    const origRO = globalThis.ResizeObserver
+    const origSupports = globalThis.CSS.supports
+    const origClipboard = navigator.clipboard
+    const ioCallbacks: IntersectionObserverCallback[] = []
+    const mathObserved = new Set<Element>()
+    const mathCallbacks = new Map<Element, ResizeObserverCallback>()
+
+    globalThis.IntersectionObserver = class {
+      constructor(cb: IntersectionObserverCallback) {
+        ioCallbacks.push(cb)
+      }
+      observe() {}
+      disconnect() {}
+    } as unknown as typeof IntersectionObserver
+
+    globalThis.ResizeObserver = class {
+      cb: ResizeObserverCallback
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb
+      }
+      observe(el: Element) {
+        if (el.getAttribute("data-component") === "markdown-math") {
+          mathObserved.add(el)
+          mathCallbacks.set(el, this.cb)
+        }
+      }
+      unobserve(el: Element) {
+        mathObserved.delete(el)
+      }
+      disconnect() {
+        mathObserved.clear()
+      }
+    } as unknown as typeof ResizeObserver
+    globalThis.CSS.supports = () => true
+
+    const copiedTexts: string[] = []
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          copiedTexts.push(text)
+        },
+      },
+    })
+
+    const blocks = Array.from({ length: 48 }, (_, i) =>
+      i % 6 === 0
+        ? `## Heading ${i}`
+        : i % 3 === 0
+          ? `$$\n\\sum_{k=0}^{${i}} \\frac{a_k^2}{\\sqrt{1 + x_k^2}}\n$$`
+          : `Paragraph ${i} ${"detailed prose explanation for section sizing. ".repeat(35)}`,
+    ).join("\n\n")
+
+    markdownMod.clearMarkdownDomStash()
+    const mount1 = mountMarkdown({
+      initialText: blocks,
+      streaming: false,
+      instant: false,
+      cacheKey: "sectioned-stash-remount",
+    })
+    let stashedBottom: HTMLButtonElement | null = null
+    try {
+      await flush(() => mount1.container().dataset.markdownSectioned === "true", 150)
+      await flush(() => mount1.container().querySelector('[data-slot="markdown-copy-button"]') !== null, 120)
+
+      const sections1 = Array.from(mount1.container().querySelectorAll<HTMLElement>(':scope > [data-slot="markdown-section"]'))
+      expect(sections1.length).toBeGreaterThanOrEqual(3)
+      const middle1 = sections1[1]!
+      const middleMath1 = middle1.querySelector<HTMLElement>('[data-component="markdown-math"]')!
+      expect(middle1.hasAttribute("data-section-nearby")).toBe(false)
+      // Offscreen middle section's math must NOT be observed before entering nearby.
+      expect(mathObserved.has(middleMath1)).toBe(false)
+
+      // Scroll middle section into nearby -> observes its math -> delivers tall height -> adds bottom button.
+      ioCallbacks.at(-1)!(
+        [{ target: middle1, isIntersecting: true } as unknown as IntersectionObserverEntry],
+        {} as IntersectionObserver,
+      )
+      expect(middle1.hasAttribute("data-section-nearby")).toBe(true)
+      expect(mathObserved.has(middleMath1)).toBe(true)
+      mathCallbacks.get(middleMath1)!(
+        [{ target: middleMath1, borderBoxSize: [{ blockSize: 220 }] } as unknown as ResizeObserverEntry],
+        {} as ResizeObserver,
+      )
+      stashedBottom = middleMath1.querySelector<HTMLButtonElement>(
+        '[data-slot="markdown-copy-button"][data-position="bottom"]',
+      )
+      expect(stashedBottom).not.toBeNull()
+    } finally {
+      mount1.cleanup()
+    }
+
+    expect(markdownMod.markdownDomStashStats().size).toBe(1)
+
+    // Remount from DOM stash.
+    const mount2 = mountMarkdown({
+      initialText: blocks,
+      streaming: false,
+      instant: false,
+      cacheKey: "sectioned-stash-remount",
+    })
+    try {
+      await flush(() => mount2.container().dataset.markdownSectioned === "true", 120)
+      const sections2 = Array.from(mount2.container().querySelectorAll<HTMLElement>(':scope > [data-slot="markdown-section"]'))
+      // Middle section must NOT carry stale data-section-nearby from the previous mount!
+      expect(sections2[0]!.hasAttribute("data-section-nearby")).toBe(true)
+      expect(sections2[1]!.hasAttribute("data-section-nearby")).toBe(false)
+      expect(sections2[sections2.length - 1]!.hasAttribute("data-section-nearby")).toBe(true)
+
+      const middleMath2 = sections2[1]!.querySelector<HTMLElement>('[data-component="markdown-math"]')!
+      // Stashed bottom button is immediately clickable before idle enhancement even completes.
+      const restoredBottom = middleMath2.querySelector<HTMLButtonElement>(
+        '[data-slot="markdown-copy-button"][data-position="bottom"]',
+      )!
+      expect(restoredBottom).toBe(stashedBottom!)
+      restoredBottom.click()
+      await flush(() => copiedTexts.length === 1, 60)
+      expect(copiedTexts.length).toBe(1)
+
+      // After idle enhancement runs on the remounted DOM, the stashed bottom button is still preserved (no strip/re-add).
+      await flush(() => mount2.container().dataset.copyLabel !== undefined, 100)
+      expect(
+        middleMath2.querySelector('[data-slot="markdown-copy-button"][data-position="bottom"]'),
+      ).toBe(stashedBottom)
+      expect(mathObserved.has(middleMath2)).toBe(false)
+    } finally {
+      mount2.cleanup()
+      markdownMod.clearMarkdownDomStash()
+      globalThis.IntersectionObserver = origIO
+      globalThis.ResizeObserver = origRO
+      globalThis.CSS.supports = origSupports
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: origClipboard })
+    }
+  })
+
+  test("falls back cleanly when IntersectionObserver and ResizeObserver are unavailable", async () => {
+    const origIO = globalThis.IntersectionObserver
+    const origRO = globalThis.ResizeObserver
+    ;(globalThis as unknown as Record<string, unknown>).IntersectionObserver = undefined
+    ;(globalThis as unknown as Record<string, unknown>).ResizeObserver = undefined
+
+    const mounted = mountMarkdown({
+      initialText: "Intro paragraph\n\n$$\nx^2 + y^2 = z^2\n$$",
+      streaming: false,
+      instant: false,
+      math: "defer",
+      cacheKey: "non-browser-fallback",
+    })
+    try {
+      await flush(() => mounted.container().querySelector('[data-component="markdown-math"]') !== null, 120)
+      await flush(() => mounted.container().querySelector('[data-slot="markdown-copy-button"]') !== null, 120)
+      expect(mounted.container().dataset.markdownRenderedStage).toBe("full")
+      expect(mounted.container().querySelector('[data-slot="markdown-copy-button"]')).not.toBeNull()
+    } finally {
+      mounted.cleanup()
+      globalThis.IntersectionObserver = origIO
+      globalThis.ResizeObserver = origRO
+    }
+  })
+
+  test("instant=true raw loading fallback does not prematurely mark data-markdown-rendered-stage or pollute DOM stash", async () => {
+    const host = document.createElement("div")
+    document.body.appendChild(host)
+    markdownMod.clearMarkdownDomStash()
+
+    let resolveParse!: (html: string) => void
+    const pendingParse = new Promise<string>((resolve) => {
+      resolveParse = resolve
+    })
+    const longText = `Initial raw fallback text. ${"Long sentence for stash threshold. ".repeat(1400)}`
+    const dispose = solidWeb.render(
+      () =>
+        solidJs.createComponent(i18nMod.I18nProvider, {
+          value: { locale: () => "en", t: (key: string) => key },
+          get children() {
+            return solidJs.createComponent(markedMod.MarkedProvider, {
+              nativeParser: () => pendingParse,
+              get children() {
+                return solidJs.createComponent(markdownMod.MarkdownActive.Provider, {
+                  value: () => true,
+                  get children() {
+                    return solidJs.createComponent(markdownMod.Markdown, {
+                      text: longText,
+                      cacheKey: "instant-loading-no-stash",
+                      instant: true,
+                      streaming: false,
+                      math: "full",
+                    })
+                  },
+                })
+              },
+            })
+          },
+        }),
+      host,
+    )
+
+    try {
+      await flush(() => (host.querySelector('[data-component="markdown"]')?.innerHTML.length ?? 0) > 4096, 80)
+      const el = host.querySelector<HTMLDivElement>('[data-component="markdown"]')!
+      expect(el.dataset.markdownFallback).toBe("true")
+      expect(el.dataset.markdownRenderedStage).toBeUndefined()
+
+      // Unmounting while still loading raw fallback must not pollute the DOM stash.
+      dispose()
+      expect(markdownMod.markdownDomStashStats().size).toBe(0)
+    } finally {
+      resolveParse("<p>done</p>")
+      host.remove()
+      markdownMod.clearMarkdownDomStash()
+    }
+  })
+
+  test("in-flight clipboard click resolving after unmount does not mutate detached buttons", async () => {
+    const origClipboard = navigator.clipboard
+    let resolveCopy!: () => void
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: () =>
+          new Promise<void>((resolve) => {
+            resolveCopy = resolve
+          }),
+      },
+    })
+
+    const mounted = mountMarkdown({
+      initialText: "```ts\nconst x = 1\n```",
+      streaming: false,
+      instant: false,
+      cacheKey: "async-copy-unmount",
+    })
+    let button!: HTMLButtonElement
+    try {
+      await flush(() => mounted.container().querySelector('[data-slot="markdown-copy-button"]') !== null, 120)
+      button = mounted.container().querySelector<HTMLButtonElement>('[data-slot="markdown-copy-button"]')!
+      button.click()
+      // Unmount while clipboard.writeText is still pending.
+      mounted.cleanup()
+      resolveCopy()
+      await wait(20)
+      expect(button.getAttribute("data-copied")).toBeNull()
+    } finally {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: origClipboard })
     }
   })
 })
