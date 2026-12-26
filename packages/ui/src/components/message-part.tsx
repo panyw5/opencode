@@ -2636,15 +2636,15 @@ function ShellTool(props: ToolProps & { title: string }) {
   const type = createMemo(() => hookType(props.input ?? {}, props.metadata ?? {}))
   const line = createMemo(() => cmd(props.input ?? {}, props.metadata ?? {}) ?? "")
   const output = createMemo(() => props.output || props.metadata.output || "")
-  const hasBody = createMemo(() => !!line() || output().length > 0)
   const subtitle = createMemo(() => {
     if (hook()) return type()
     return text(props.input.description) ?? text(props.metadata.description) ?? line()
   })
-  const body = createMemo(() => {
-    const out = stripAnsi(output())
-    return line() ? `$ ${line()}${out ? "\n\n" + out : ""}` : out
-  })
+  // The command sits under the header; skip it when the header subtitle already shows the same text.
+  const command = createMemo(() => (line() && line() !== subtitle() ? line() : ""))
+  // External agents (e.g. Kiro) prefix tool output with an "Output:" label; the output box already implies it.
+  const body = createMemo(() => stripAnsi(output()).replace(/^\s*Output:[ \t]*\r?\n/, ""))
+  const hasBody = createMemo(() => !!command() || body().length > 0)
   const [copied, setCopied] = createSignal(false)
   const [backgrounding, setBackgrounding] = createSignal(false)
 
@@ -2761,6 +2761,14 @@ function ShellTool(props: ToolProps & { title: string }) {
         </div>
       }
     >
+      <Show when={command()}>
+        <pre data-component="bash-command">
+          <code>
+            <span data-slot="bash-prompt">$ </span>
+            {command()}
+          </code>
+        </pre>
+      </Show>
       <Show when={body()}>
         <div data-component="bash-output">
           <div data-slot="bash-copy">
