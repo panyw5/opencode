@@ -56,6 +56,13 @@ import { Checkbox } from "./checkbox"
 import { DiffChanges } from "./diff-changes"
 import { Markdown, MarkdownActive } from "./markdown"
 import type { MarkdownStage } from "./markdown"
+import {
+  arriveLiveTextPacer,
+  createLiveTextPacer,
+  frameLiveTextPacer,
+  resetLiveTextPacer,
+  safeLiveTextEnd,
+} from "./live-text-pacer"
 import { AttachmentImagePreview } from "./attachment-image-preview"
 import { getDirectory as _getDirectory, getFilename } from "@opencode-ai/core/util/path"
 import { base64Encode, checksum } from "@opencode-ai/core/util/encode"
@@ -421,10 +428,85 @@ function createLiveValue(getValue: () => string, enabled: () => boolean) {
   return value
 }
 
-function createLiveText(getValue: () => string, active: () => boolean) {
+/** Like createLiveValue, but reveals at the measured arrival rate (see live-text-pacer.ts). */
+function createPacedValue(getValue: () => string, enabled: () => boolean, label: string) {
+  const [value, setValue] = createSignal(getValue())
+  const pacer = createLiveTextPacer(untrack(value).length)
+  let rafId: number | undefined
+  let target = getValue()
+  let paused = !untrack(enabled)
+  let arrivals = 0
+  let peak = 0
+
+  const cancel = () => {
+    if (rafId === undefined) return
+    cancelAnimationFrame(rafId)
+    rafId = undefined
+  }
+
+  const step = (now: number) => {
+    rafId = undefined
+    if (!enabled()) return
+    const end = safeLiveTextEnd(target, frameLiveTextPacer(pacer, now, target.length))
+    pacer.shown = end
+    if (end !== untrack(value).length) setValue(target.slice(0, end))
+    if (end < target.length) schedule()
+    else pacer.frame = undefined
+  }
+
+  const schedule = () => {
+    if (rafId !== undefined || !enabled()) return
+    rafId = requestAnimationFrame(step)
+  }
+
+  createEffect(() => {
+    if (!enabled()) {
+      if (!paused && arrivals > 0)
+        console.debug(
+          `[live-text] paced stop ${label} arrivals=${arrivals} interval=${Math.round(pacer.interval)}ms peakBacklog=${peak} flushed=${target.length - pacer.shown}`,
+        )
+      paused = true
+      cancel()
+      return
+    }
+    target = getValue()
+    const current = untrack(value)
+    if (paused || target.length < current.length || !target.startsWith(current)) {
+      if (paused) console.debug(`[live-text] paced start ${label} chars=${target.length}`)
+      else console.debug(`[live-text] paced reset ${label} shown=${current.length} target=${target.length}`)
+      paused = false
+      arrivals = 0
+      peak = 0
+      cancel()
+      resetLiveTextPacer(pacer, target.length)
+      if (target !== current) setValue(target)
+      return
+    }
+    if (target === current) return
+    arriveLiveTextPacer(pacer, performance.now(), target.length)
+    arrivals += 1
+    peak = Math.max(peak, target.length - current.length)
+    schedule()
+  })
+
+  onCleanup(cancel)
+
+  return value
+}
+
+function createLiveText(getValue: () => string, active: () => boolean, paced?: { on: () => boolean; label: string }) {
   const markdownActive = useContext(MarkdownActive)
   const enabled = createMemo(() => active() && markdownActive())
-  const live = createLiveValue(getValue, enabled)
+  // The session list can load after the part mounts, so the mode is reactive;
+  // the memo owns the chosen value and disposes it when the mode flips.
+  // Construction reads the text; untrack it so only the mode re-creates the value.
+  const source = createMemo(() => {
+    const on = !!paced?.on()
+    return untrack(() =>
+      on ? createPacedValue(getValue, enabled, paced!.label) : createLiveValue(getValue, enabled),
+    )
+  })
+  const live = () => source()()
 
   return createMemo((prev?: string) => {
     if (!markdownActive()) return prev ?? untrack(live)
@@ -740,6 +822,12 @@ const CONTEXT_GROUP_TOOLS = new Set(["read", "glob", "grep", "list"])
 const HIDDEN_TOOLS = new Set(["todoread"])
 function toolName(part: { tool: string }) {
   return normalizeTool(part.tool)
+}
+
+/** True when the session is driven by an external agent channel (ACP or CLI). */
+function useExternalChannel(sessionID: () => string) {
+  const data = useData()
+  return createMemo(() => !!data.store.session?.find((session) => session.id === sessionID())?.channel)
 }
 
 function isGenericAgentMessage(message: MessageType) {
@@ -2341,7 +2429,8 @@ PART_MAPPING["text"] = function TextPartDisplay(props) {
     return true
   })
   const liveText = createMemo(() => streaming() && activeStreaming() && isLastTextPart())
-  const renderText = createLiveText(displayText, liveText)
+  const external = useExternalChannel(() => props.message.sessionID)
+  const renderText = createLiveText(displayText, liveText, { on: external, label: `text part=${part.id}` })
   let prev = displayText().length
   let last = isLastTextPart()
   let live = streaming()
@@ -2474,6 +2563,7 @@ PART_MAPPING["reasoning"] = function ReasoningPartDisplay(props) {
   const i18n = useI18n()
   const part = props.part as ReasoningPart
   const text = () => part.text.trim()
+  const external = useExternalChannel(() => props.message.sessionID)
   const [open, setOpen] = createSignal(false)
   const [now, setNow] = createSignal(Date.now())
   const streaming = createMemo(() => {
@@ -2555,7 +2645,10 @@ PART_MAPPING["reasoning"] = function ReasoningPartDisplay(props) {
         <Collapsible.Content>
           <Show when={open()}>
             {(() => {
-              const liveReasoningText = createLiveText(text, () => streaming() && open())
+              const liveReasoningText = createLiveText(text, () => streaming() && open(), {
+                on: external,
+                label: `reasoning part=${part.id}`,
+              })
               return (
                 <div data-component="reasoning-part" data-mode="full">
                   <Markdown
