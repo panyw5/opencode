@@ -141,7 +141,10 @@ describe("SessionChannel process lifecycle", () => {
           message: expect.stringMatching(/process limit/i),
         })
         expect(yield* methods).toEqual([])
-        expect(yield* sessions.messages({ sessionID: acp.id })).toEqual([])
+        // The user message is written before startup; the rejection is its reply.
+        const rejected = yield* sessions.messages({ sessionID: acp.id })
+        expect(rejected.map((row) => row.info.role)).toEqual(["user", "assistant"])
+        expect(JSON.stringify(rejected[1].info.error)).toMatch(/process limit/i)
         expect(process.kill(pid, 0)).toBe(true)
 
         yield* channel.cancel(cli.id)

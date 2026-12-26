@@ -796,7 +796,8 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     let createdSession = input.info()
     let prepared: FollowupSendInput["prepared"]
     let navigatedEarly = false
-    let deferredRun: Promise<unknown> | undefined
+    // Resolves once the optimistic first message is in the timeline (false: abandoned).
+    let seed: Promise<boolean> | undefined
     const firstMessageID = isNewSession && mode === "normal" ? Identifier.ascending("message") : undefined
     // Mint the session id up-front so the optimistic first message can render
     // directly in the real session timeline — no draft-route preview overlay.
@@ -878,7 +879,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
         parts: preview.optimisticParts,
         sessionID: earlyDirectory ? firstSessionID : undefined,
         sessionDirectory: earlyDirectory ? sessionDirectory : undefined,
-        phase: "preparing",
+        phase: earlyDirectory ? "creating" : "creating-worktree",
         retry: () => {
           void run(true)
         },
@@ -886,13 +887,16 @@ export function createPromptSubmit(input: PromptSubmitInput) {
           const entry = pendingSessionSubmissions.entries[submissionKey]
           if (entry?.phase !== "failed" || sdk.url !== submissionServer) return
           if (entry.sessionID && !entry.created) {
-            // The session never reached the server: drop the provisional
-            // record and reopen the prompt on a fresh draft.
+            // The session never reached the server: drop the optimistic
+            // message (and its tab, if it was entered) and reopen the prompt
+            // on a fresh draft.
             const dir = entry.sessionDirectory ?? currentDirectory
             const tab = { directory: dir, id: entry.sessionID }
+            console.debug(`[new-session-submit] edit uncreated key=${submissionKey} session=${tab.id} seeded=${String(navigatedEarly)}`)
             batch(() => {
               pendingSessionSubmissions.finish(submissionKey)
-              if (sync.session.discardProvisional(tab.id, dir)) void sessionTabs.remove(tab, "deleted", { navigate: false })
+              sync.session.optimistic.remove({ directory: dir, sessionID: tab.id, messageID: entry.message.id })
+              if (navigatedEarly) void sessionTabs.remove(tab, "deleted", { navigate: false })
             })
             const draft = sessionTabs.createDraft(dir, "menu")
             if (localSelection) local.session.recoverDraft(dir, draft.id, localSelection, tab)
@@ -936,12 +940,14 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       resetEarly()
       const owned = pendingSessionSubmissions.entries[submissionKey]
       if (earlyDirectory) {
-        // Warm the markdown cache first: the timeline's first paint must be
-        // the final render, not the instant raw-text fallback. During the
-        // bounded wait the draft route shows the slim "preparing" banner, then
-        // seed the message plus a provisional session record and enter the
-        // session route. One renderer, one lifecycle, no handoff.
+        // Warm the markdown cache so the timeline's first paint is the final
+        // render, not the raw-text fallback. Session creation runs in
+        // parallel (see `run` below); the optimistic message is the only data
+        // written before the server answers, and no provisional session
+        // record is invented. Entering the session route keeps the same
+        // SessionRoute instance (draft and session share one <Route>).
         const md = userMessageMarkdownInput({ parts: preview.optimisticParts, expanded: false })
+        const warmStarted = performance.now()
         const warm = md
           ? prewarmMarkdown({
               marked,
@@ -951,9 +957,14 @@ export function createPromptSubmit(input: PromptSubmitInput) {
               timeoutMs: 600,
             })
           : Promise.resolve(false)
-        deferredRun = (async () => {
+        seed = (async () => {
           await warm
           const live = pendingSessionSubmissions.entries[submissionKey]
+          diagnose("preview-warm", {
+            ms: Math.round(performance.now() - warmStarted),
+            phase: live?.phase ?? "gone",
+            created: !!live?.created,
+          })
           if (!live || live !== owned) {
             console.warn(`[new-session-submit] entry gone during warm key=${submissionKey}; restoring input`)
             attachments.restore(captured, {
@@ -965,37 +976,19 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             input.setMode(mode)
             return false
           }
-          const now = Date.now()
-          sync.session.created({
-            directory: sessionDirectory,
-            info: {
-              id: firstSessionID!,
-              slug: "",
-              directory: sessionDirectory,
-              projectID: sync.project?.id ?? "",
-              title: text.slice(0, 60),
-              version: "",
-              time: { created: now, updated: now },
-            },
-          })
-          if (sessionDirectory === currentDirectory) {
-            globalSync.session.status.set(sessionDirectory, firstSessionID!, { type: "busy" })
-            setSessionStatusPending(sessionDirectory, firstSessionID!, true, firstMessageID)
-          }
           prepared = { ...preview, message: live.message }
-          sync.session.optimistic.add({
-            directory: sessionDirectory,
-            sessionID: firstSessionID!,
-            message: prepared.message,
-            parts: prepared.optimisticParts,
-          })
           batch(() => {
+            sync.session.optimistic.add({
+              directory: sessionDirectory,
+              sessionID: firstSessionID!,
+              message: prepared!.message,
+              parts: prepared!.optimisticParts,
+            })
             navigatedEarly = true
-            pendingSessionSubmissions.send(submissionKey)
             if (localSelection) local.session.promote(sessionDirectory, firstSessionID!, localSelection, ownsDraft())
             promoteDraft(firstSessionID!)
           })
-          diagnose("preview-seeded", { sessionID: firstSessionID, messageID: firstMessageID })
+          diagnose("preview-seeded", { sessionID: firstSessionID, messageID: firstMessageID, phase: live.phase })
           return true
         })()
       }
@@ -1099,17 +1092,50 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             advisor: created?.channel?.advisor,
           })
           if (created) {
+            // The optimistic message must be in place before binding.
+            if (seed && !(await seed)) {
+              diagnose("skip", { reason: "seed-abandoned", sessionID: created.id })
+              return
+            }
             // Older servers (e.g. official builds on an SSH host) ignore the
-            // client-minted id. The early-navigated placeholder would then
-            // linger as a second, never-answered session: drop it and its
-            // busy status; the draft transition below retargets the tab.
+            // client-minted id. Move the optimistic message to the server's id
+            // and retarget the tab; only these servers rebuild the timeline.
             if (navigatedEarly && firstSessionID && created.id !== firstSessionID) {
               console.warn(
                 `[submit] server ignored client session id requested=${firstSessionID} created=${created.id} directory=${sessionDirectory}`,
               )
-              if (firstMessageID) setSessionStatusPending(sessionDirectory, firstSessionID, false, firstMessageID)
-              globalSync.session.status.set(sessionDirectory, firstSessionID, { type: "idle" })
-              sync.session.discard({ directory: sessionDirectory, sessionID: firstSessionID })
+              const active = params.id === firstSessionID && sdk.directory === sessionDirectory
+              const message = { ...prepared!.message, sessionID: created.id }
+              prepared = {
+                ...buildRequestParts({
+                  prompt: submittedPrompt,
+                  context: currentContext,
+                  images,
+                  text,
+                  sessionID: created.id,
+                  messageID: firstMessageID!,
+                  sessionDirectory,
+                  gptProBackground,
+                }),
+                message,
+              }
+              batch(() => {
+                sync.session.optimistic.remove({ directory: sessionDirectory, sessionID: firstSessionID, messageID: firstMessageID! })
+                sync.session.optimistic.add({
+                  directory: sessionDirectory,
+                  sessionID: created.id,
+                  message,
+                  parts: prepared!.optimisticParts,
+                })
+                void sessionTabs.remove({ directory: sessionDirectory, id: firstSessionID }, "deleted", { navigate: false })
+                if (localSelection) local.session.promote(sessionDirectory, created.id, localSelection, active)
+                handoffCreatedSession({
+                  tab: { directory: sessionDirectory, id: created.id },
+                  active,
+                  tabs: sessionTabs,
+                  navigate,
+                })
+              })
             }
             batch(() => {
               if (attempt) pendingSessionSubmissions.promote(submissionKey, sessionDirectory, created.id)
@@ -1541,25 +1567,14 @@ export function createPromptSubmit(input: PromptSubmitInput) {
         return send(session)
       } catch (err) {
         if (!early) throw err
-        if (navigatedEarly && sessionDirectory === currentDirectory) {
-          setSessionStatusPending(sessionDirectory, firstSessionID, false, firstMessageID)
-          globalSync.session.status.set(sessionDirectory, firstSessionID, { type: "idle" })
-        }
+        console.warn(
+          `[new-session-submit] create failed key=${submissionKey} session=${firstSessionID ?? "none"} seeded=${String(navigatedEarly)} error=${errorMessage(err)}`,
+        )
         pendingSessionSubmissions.fail(submissionKey, errorMessage(err))
       }
     }
-    // The early seed path defers `run` until the provisional session and
-    // optimistic message are committed; `run` is only referenced lazily so the
-    // declaration order does not matter.
-    if (deferredRun) {
-      return deferredRun.then(
-        (ok) => (ok === false ? undefined : run()),
-        (err) => {
-          pendingSessionSubmissions.fail(submissionKey, errorMessage(err))
-          throw err
-        },
-      )
-    }
+    // `run` creates the session while `seed` warms markdown and inserts the
+    // optimistic message; `run` waits for `seed` before binding and sending.
     return run()
   }
 

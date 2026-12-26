@@ -552,8 +552,10 @@ function ServerScopedApp(
                 <Route path="/:dir" component={DirectoryLayout}>
                   <Route path="/" component={ProjectIndexRoute} />
                   <Route path="/session" component={ProjectIndexRoute} />
-                  <Route path="/session/new/:draftID" component={SessionRoute} />
-                  <Route path="/session/:id" component={SessionRoute} />
+                  {/* One <Route> for drafts and sessions: Solid Router keys route
+                      components by route definition, so promoting a draft into its
+                      session keeps the same SessionRoute (timeline, composer, toolbar). */}
+                  <Route path={["/session/new/:draftID", "/session/:id"]} component={SessionRoute} />
                   <Route path="/scheduled" component={Scheduled} />
                   <Route path="/project-tasks" component={ProjectTasks} />
                   <Route path="/config" component={ConfigRoute} />

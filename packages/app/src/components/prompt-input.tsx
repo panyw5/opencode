@@ -20,7 +20,7 @@ import {
 } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useLocal } from "@/context/local"
-import { loadChannelOptions } from "@/context/channel-options-cache"
+import { loadChannelOptions, loadSessionChannel } from "@/context/channel-options-cache"
 import { selectionFromLines, type SelectedLineRange, useFile } from "@/context/file"
 import {
   ContentPart,
@@ -667,12 +667,22 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     return paths
   })
   const info = createMemo(() => (params.id ? sync.session.get(params.id) : undefined))
-  const sessionChannel = createMemo(() => info()?.channel?.advisor)
+  // While the first message's session is being created the route already
+  // points at it but no server record exists yet; the channel it was
+  // created with keeps the toolbar unchanged across that window.
+  const pendingChannel = createMemo(() => {
+    if (!params.id || info()) return undefined
+    return pendingSessionSubmissions.get(sdk.url, sdk.directory, params)?.creation.channel
+  })
+  const sessionChannel = createMemo(() => info()?.channel?.advisor ?? pendingChannel()?.advisor)
+  // Server requests for the session need its record; the pending channel only drives display.
+  const boundSessionID = () => (info() ? params.id : undefined)
   const draftChannel = createMemo(() => local.channel.current()?.advisor)
   const draftChannelModel = createMemo(() => local.channel.current()?.model)
   const draftChannelMode = createMemo(() => local.channel.current()?.mode)
   const currentChannel = createMemo(() => (params.id ? sessionChannel() : draftChannel()))
-  const channelKind = () => (params.id ? info()?.channel?.kind : local.channel.current()?.kind)
+  const channelKind = () =>
+    params.id ? (info()?.channel?.kind ?? pendingChannel()?.kind) : local.channel.current()?.kind
   const controls = createMemo(() =>
     composerControls({
       width: composerSize.width,
@@ -1585,14 +1595,16 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   let channelCommandsKey = ""
   createEffect(() => {
     const advisor = channelKind() === "cli" ? undefined : currentChannel()
-    const sessionID = sessionChannel() ? params.id : undefined
+    const sessionID = info()?.channel ? params.id : undefined
     const key = advisor ? `${advisor}|${sessionID ?? "draft"}` : ""
     if (key === channelCommandsKey) return
+    const sameAdvisor = channelCommandsKey.split("|")[0] === advisor
     channelCommandsKey = key
-    setChannelCommands([])
+    // A draft binding to its session keeps the draft's commands until the session answers.
+    if (!sameAdvisor) setChannelCommands([])
     if (!advisor) return
     const request = sessionID
-      ? sdk.client.session.channel({ sessionID })
+      ? loadSessionChannel({ url: sdk.url, sessionID }, () => sdk.client.session.channel({ sessionID }))
       : loadChannelOptions({ url: sdk.url, directory: sdk.directory, advisor }, () =>
           sdk.client.agentBackend.channelOptions({ advisor: advisor as ChannelID }),
         )
@@ -3458,7 +3470,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                             <Show when={isMultiAccountAdvisor(advisor)}>
                               <ExternalAgentAccountPicker
                                 advisor={advisor}
-                                sessionID={params.id}
+                                sessionID={boundSessionID()}
                                 profileID={params.id ? info()?.channel?.profileID : local.channel.current()?.profileID}
                                 onSelectProfile={setChannelProfile}
                                 compact={compactComposer()}
@@ -3467,9 +3479,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                             </Show>
                             <CliModePicker
                               advisor={advisor}
-                              sessionID={params.id}
+                              sessionID={boundSessionID()}
                               draftID={params.draftID}
-                              mode={params.id ? info()?.channel?.mode : draftChannelMode()}
+                              mode={params.id ? (info()?.channel?.mode ?? pendingChannel()?.mode) : draftChannelMode()}
                               onSelectMode={setChannelMode}
                               compact={compactComposer()}
                               triggerStyle={control()}
@@ -3480,7 +3492,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                       <Show when={channelKind() !== "cli" && currentChannel()} keyed>
                         {(advisor) => (
                           <ChannelControls
-                            sessionID={params.id}
+                            sessionID={boundSessionID()}
                             advisor={advisor}
                             profileID={params.id ? info()?.channel?.profileID : local.channel.current()?.profileID}
                             onSelectProfile={setChannelProfile}

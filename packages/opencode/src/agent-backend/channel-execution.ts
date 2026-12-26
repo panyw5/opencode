@@ -160,6 +160,8 @@ export function makeChannelExecution({ sessions, permission, config, storage }: 
     projector: ReturnType<typeof makeTranscriptProjector>
     started: number
     modelID: ModelID
+    /** Receives the exact text sent to the agent (title echo detection). */
+    onPrompt?: (prompt: string) => void
   }): Effect.fn.Return<ExecuteResult> {
     const { entry, turn, work, close, session, info, input, userID, text, projector, started, modelID } = args
     const channel = session.channel
@@ -199,6 +201,7 @@ export function makeChannelExecution({ sessions, permission, config, storage }: 
     checkCancelled(turn.abort.signal)
     const seed = SessionLineage.admitSeed(session.id, userID, "unknown")
     if (seed) blocks[0] = { type: "text", text: `${seed}\n\n${prompt}` }
+    args.onPrompt?.(blocks[0]?.type === "text" ? blocks[0].text : prompt)
     const settled = entry.client.prompt(blocks, turn.abort.signal, timeout)
     turn.settled = settled.then(() => {}, () => {})
     const outcome = yield* Effect.exit(Effect.promise(() => settled))

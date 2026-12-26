@@ -8,6 +8,20 @@ import { isDismissedQuestion } from "@opencode-ai/ui/message-question"
 import { Data } from "effect"
 
 export type SummaryDiff = SnapshotFileDiff & { file: string }
+/**
+ * Progress shown under a user message until its reply starts. Client phases
+ * (worktree, creating, sending) come first; once the server's busy status
+ * names this message it owns the phase (starting the agent, then waiting).
+ */
+export type UserTurnStatus = "creating-worktree" | "creating" | "sending" | "starting" | "waiting"
+export type UserTurnProgress = {
+  /** Client phase of a first message whose session is still being created or sent. */
+  pending?: "creating-worktree" | "creating" | "sending"
+  /** `execution.activeUserMessageID` of the session's busy status. */
+  activeUserMessageID?: string
+  /** The busy status reports an external agent process starting. */
+  starting?: boolean
+}
 
 export type TimelineRowMap = {
   TurnGap: { userMessageID: string }
@@ -17,7 +31,7 @@ export type TimelineRowMap = {
   UserMessage: {
     userMessageID: string
     anchor: boolean
-    sending?: boolean
+    status?: UserTurnStatus
   }
   TurnDivider: {
     userMessageID: string
@@ -53,7 +67,7 @@ export namespace TimelineRow {
   export class UserMessage extends Data.TaggedClass("UserMessage")<{
     userMessageID: string
     anchor: boolean
-    sending?: boolean
+    status?: UserTurnStatus
   }> {}
   export class TurnDivider extends Data.TaggedClass("TurnDivider")<{
     userMessageID: string
@@ -138,7 +152,7 @@ export namespace TimelineRow {
       case "Retry":
         return b._tag === "Retry"
       case "UserMessage":
-        return b._tag === "UserMessage" && a.anchor === b.anchor && a.sending === b.sending
+        return b._tag === "UserMessage" && a.anchor === b.anchor && a.status === b.status
       case "TurnDivider":
         return b._tag === "TurnDivider" && a.label === b.label
       case "Thinking":
@@ -264,6 +278,7 @@ export namespace Timeline {
     showCustomHookParts: boolean,
     status: SessionStatus["type"],
     isActive: boolean,
+    progress?: UserTurnProgress,
   ) {
     const rows: TimelineRow.TimelineRow[] = []
 
@@ -323,7 +338,16 @@ export namespace Timeline {
       getMessageParts(message.id).filter((part) => part.type === "reasoning" && !!part.text?.trim()),
     )
     const hasReasoning = reasoningParts.length > 0
-    const sending = isActive && status === "busy" && !error && assistantPartRefs.length === 0 && !hasReasoning
+    const awaitingReply = !error && assistantPartRefs.length === 0 && !hasReasoning
+    const serverActive = status === "busy" && progress?.activeUserMessageID === userMessage.id
+    const userStatus: UserTurnStatus | undefined = !awaitingReply
+      ? undefined
+      : serverActive
+        ? progress?.starting
+          ? "starting"
+          : "waiting"
+        : (progress?.pending ?? (isActive && status === "busy" ? "sending" : undefined))
+    const sending = !!userStatus
     if (comments.length > 0)
       rows.push(
         new TimelineRow.CommentStrip({
@@ -336,7 +360,7 @@ export namespace Timeline {
         new TimelineRow.UserMessage({
           userMessageID: userMessage.id,
           anchor: comments.length === 0,
-          sending,
+          status: userStatus,
         }),
       )
 

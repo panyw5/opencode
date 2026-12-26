@@ -310,10 +310,13 @@ console.log(JSON.stringify({ type: "turn.completed" }))
         })
         expect(started.status).toBe(204)
 
+        // The user message is written before the agent starts; wait until the
+        // startup phase ends so this stops a running turn, not the startup.
         yield* pollWithTimeout(
           Effect.gen(function* () {
             const list = yield* messages(instance, sessionID)
-            return list.some(
+            const status = (yield* call(instance, "/session/status")).body?.[sessionID]
+            return status?.type === "busy" && !status.phase && list.some(
               (message) =>
                 message.info.role === "user" &&
                 message.parts?.some((part: any) => part.type === "text" && part.text === "hang"),
@@ -610,6 +613,79 @@ console.log(JSON.stringify({ type: "turn.completed" }))
       expect(manualBody).toContain("investigate ACP channel title generation")
       expect(manualBody).toContain("add fallback model coverage")
     }),
+    // The agent gets a 5s window to publish its own title before OpenCode takes over.
+    30_000,
+  )
+
+  llmIt.instance("lets OpenCode replace an ACP title that only echoes the first prompt", () =>
+    Effect.gen(function* () {
+      const instance = yield* TestInstance
+      const llm = yield* TestLLMServer
+      const echoed = "echo takeover check"
+      yield* Effect.promise(() =>
+        writeFile(
+          path.join(instance.directory, "opencode.json"),
+          JSON.stringify(
+            {
+              ...config,
+              agent_backends: {
+                codex: { type: "acp", command: [process.execPath, fixture], env: { ACP_FIXTURE_SESSION_TITLE: echoed } },
+              },
+              model: "test/test-model",
+              provider: {
+                test: {
+                  name: "Test",
+                  id: "test",
+                  env: [],
+                  npm: "@ai-sdk/openai-compatible",
+                  models: {
+                    "test-model": {
+                      id: "test-model",
+                      name: "Test Model",
+                      attachment: false,
+                      reasoning: false,
+                      temperature: false,
+                      tool_call: true,
+                      release_date: "2025-01-01",
+                      limit: { context: 100000, output: 10000 },
+                      cost: { input: 0, output: 0 },
+                      options: {},
+                    },
+                  },
+                  options: { apiKey: "test-key", baseURL: llm.url },
+                },
+              },
+            },
+            null,
+            2,
+          ),
+        ),
+      )
+      const created = yield* create(instance)
+      expect(created.status).toBe(200)
+      const sessionID = created.body.id as string
+      const reply = yield* prompt(instance, sessionID, [textPart(echoed)])
+      expect(reply.status).toBe(200)
+      const echo = yield* pollWithTimeout(
+        Effect.gen(function* () {
+          const info = yield* call(instance, `/session/${sessionID}`)
+          return info.body?.title === echoed ? info.body : undefined
+        }),
+        "ACP echo title was not used as the provisional title",
+        10000,
+      )
+      expect(echo.title).toBe(echoed)
+      const titled = yield* pollWithTimeout(
+        Effect.gen(function* () {
+          const info = yield* call(instance, `/session/${sessionID}`)
+          return info.body?.title === "E2E Title" ? info.body : undefined
+        }),
+        "OpenCode did not take over the echoed ACP title",
+        15000,
+      )
+      expect(titled.title).toBe("E2E Title")
+    }),
+    30_000,
   )
 
   it.instance(
@@ -699,6 +775,108 @@ describe("ACP error classification", () => {
 })
 
 describe("channel creation and startup cancellation", () => {
+  const gated = {
+    ...config,
+    agent_backends: {
+      codex: {
+        type: "acp",
+        command: [
+          process.execPath,
+          "-e",
+          `
+            const fs = require("node:fs");
+            fs.writeFileSync("acp-started", "1");
+            const wait = () => fs.existsSync("acp-release") ? import(${JSON.stringify(fixture)}) : setTimeout(wait, 10);
+            wait();
+          `,
+        ],
+      },
+    },
+  } satisfies Partial<Config.Info>
+  const started = (instance: { directory: string }) =>
+    pollWithTimeout(
+      Effect.promise(async () => ((await Bun.file(path.join(instance.directory, "acp-started")).exists()) ? true : undefined)),
+      "ACP startup did not begin",
+      10000,
+    )
+  it.instance(
+    "writes the user message before the agent starts and reports the starting phase",
+    () =>
+      Effect.gen(function* () {
+        const instance = yield* TestInstance
+        const created = yield* create(instance)
+        expect(created.status).toBe(200)
+        const sessionID = created.body.id as string
+        const messageID = MessageID.ascending()
+        const [reply, during] = yield* Effect.all(
+          [
+            call(instance, `/session/${sessionID}/message`, {
+              method: "POST",
+              body: { messageID, parts: [textPart("first while starting")] },
+            }),
+            Effect.gen(function* () {
+              yield* started(instance)
+              const status = yield* pollWithTimeout(
+                call(instance, "/session/status").pipe(
+                  Effect.map((result) => (result.body?.[sessionID]?.type === "busy" ? result.body[sessionID] : undefined)),
+                ),
+                "busy status was not published",
+                10000,
+              )
+              const history = yield* messages(instance, sessionID)
+              yield* Effect.promise(() => writeFile(path.join(instance.directory, "acp-release"), "1"))
+              return { status, history }
+            }),
+          ],
+          { concurrency: "unbounded" },
+        )
+        expect(during.status.phase).toBe("starting")
+        expect(during.status.execution?.activeUserMessageID).toBe(messageID)
+        expect(during.history.map((message: any) => message.info.id)).toEqual([messageID])
+        expect(textOf(during.history[0])).toBe("first while starting")
+        expect(reply.status).toBe(200)
+        expect(textOf(reply.body)).toContain("ACP_REPLY_1")
+        const after = yield* messages(instance, sessionID)
+        expect(after.filter((message: any) => message.info.role === "user").map((message: any) => message.info.id)).toEqual([
+          messageID,
+        ])
+        const status = (yield* call(instance, "/session/status")).body?.[sessionID]
+        expect(status?.phase).toBeUndefined()
+        const second = yield* prompt(instance, sessionID, [textPart("second")])
+        expect(second.status).toBe(200)
+        expect(textOf(second.body)).toContain("ACP_REPLY_2")
+      }),
+    { config: gated },
+  )
+  it.instance(
+    "records one user message with an errored reply when the agent fails to start",
+    () =>
+      Effect.gen(function* () {
+        const instance = yield* TestInstance
+        const created = yield* create(instance)
+        expect(created.status).toBe(200)
+        const sessionID = created.body.id as string
+        const messageID = MessageID.ascending()
+        yield* call(instance, `/session/${sessionID}/message`, {
+          method: "POST",
+          body: { messageID, parts: [textPart("start will fail")] },
+        })
+        const history = yield* messages(instance, sessionID)
+        const users = history.filter((message: any) => message.info.role === "user")
+        expect(users.map((message: any) => message.info.id)).toEqual([messageID])
+        expect(textOf(users[0])).toBe("start will fail")
+        const replies = history.filter((message: any) => message.info.role === "assistant")
+        expect(replies).toHaveLength(1)
+        expect(replies[0].info.parentID).toBe(messageID)
+        expect(replies[0].info.error).toBeDefined()
+      }),
+    {
+      config: {
+        ...config,
+        agent_backends: { codex: { type: "acp", command: [process.execPath, "-e", "process.exit(3)"] } },
+      },
+    },
+  )
   it.instance(
     "returns the same persisted session for concurrent client-minted IDs",
     () =>

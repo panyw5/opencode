@@ -532,6 +532,7 @@ export type SessionStatus =
   | {
       type: "busy"
       execution?: SessionExecution
+      phase?: "starting"
       stopAfterStep?: boolean
       stopping?: boolean
     }

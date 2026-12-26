@@ -97,7 +97,9 @@ import { assistantCopySummary, createDisplayPartIndex, selectTimelineMessages } 
 import { same } from "@/utils/same"
 import { createTimelineProjection } from "./projection"
 import { sortMessages } from "@/utils/message-order"
-import { MessageComment, type SummaryDiff, TimelineRow, TimelineRowMap } from "./rows"
+import { MessageComment, type SummaryDiff, TimelineRow, TimelineRowMap, type UserTurnStatus } from "./rows"
+import { pendingSessionSubmissions } from "@/components/prompt-input/pending-session"
+import { CHANNEL_LABELS } from "@/components/session-channel-picker"
 import { rowLayoutVersion, timelineRowCache } from "./row-cache"
 import { DEFAULT_TIMELINE_OVERSCAN, timelineOverscan } from "./windows-performance"
 import { createSessionFind } from "./session-find"
@@ -1090,8 +1092,32 @@ export function MessageTimeline(props: {
     showReasoningSummaries: settings.general.showReasoningSummaries,
     showCustomHookParts: settings.general.showCustomHookParts,
     toolGroupExpanded: (key) => expandedToolGroups[key] === true,
+    pendingPhase: (messageID) => pendingSessionSubmissions.phaseOf(sdk.url, id, messageID),
   })
+  const userStatusText = (status: UserTurnStatus | undefined) => {
+    if (!status) return undefined
+    if (status === "creating-worktree") return language.t("prompt.session.status.creatingWorktree")
+    if (status === "creating") return language.t("prompt.session.status.creating")
+    if (status === "sending") return language.t("prompt.session.status.sending")
+    if (status === "waiting") return language.t("prompt.session.status.waiting")
+    const channel = sync.session.get(id)?.channel
+    const agent = channel ? (CHANNEL_LABELS[channel.advisor] ?? channel.advisor) : ""
+    return language.t("prompt.session.status.starting", { agent })
+  }
   const timelineRows = projection.rows
+  createEffect(
+    on(
+      () =>
+        timelineRows()
+          .filter((row): row is TimelineRow.UserMessage => row._tag === "UserMessage" && !!row.status)
+          .map((row) => `${row.userMessageID}:${row.status}`)
+          .join(","),
+      (value, previous) => {
+        if (value === previous || (!value && !previous)) return
+        console.debug(`[timeline-status] session=${id} status=${value || "none"} previous=${previous || "none"}`)
+      },
+    ),
+  )
   const timelineIndexByKey = createMemo(
     () => new Map(timelineRows().map((row, index) => [TimelineRow.key(row), index])),
   )
@@ -2428,7 +2454,7 @@ export function MessageTimeline(props: {
                     parts={getMessageParts(value().id)}
                     animate={props.shouldAnimateMessage?.(value().id)}
                     queued={queuedMessageIDs().has(value().id)}
-                    sending={item().sending}
+                    status={userStatusText(item().status)}
                     onSendQueued={props.onSendQueued}
                     onEditQueued={props.onEditQueued ? () => props.onEditQueued?.(value().id) : undefined}
                     onCancelQueued={props.onCancelQueued ? () => props.onCancelQueued?.(value().id) : undefined}

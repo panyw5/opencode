@@ -315,7 +315,12 @@ export default function Page() {
   }
 
   const info = createMemo(() => (params.id ? sync.session.get(params.id) : undefined))
-  const isProvisional = () => info()?.version === ""
+  // The first message's session is client-minted; until the server creates it
+  // the page renders only the optimistic message and requests nothing for it.
+  const sessionCreating = () => {
+    const entry = pendingSubmission()
+    return !!params.id && entry?.sessionID === params.id && !entry.created
+  }
 
   // Track visited opencode sessions in a global history list so the
   // extra-agent (GenericAgent / Hermes / OpenClaw) prompt-input picker can
@@ -325,7 +330,7 @@ export default function Page() {
     const id = params.id
     if (!id) return
     const directory = info()?.directory
-    if (!directory || isProvisional()) return
+    if (!directory || sessionCreating()) return
     if (isExtraAgentDirectory(directory)) return
     const title = info()?.title ?? ""
     sessionHistory.record({ id, title, directory })
@@ -370,7 +375,7 @@ export default function Page() {
   const [apiChildSessions, setApiChildSessions] = createSignal<Session[]>([])
   createEffect(
     on(
-      [() => params.id, isProvisional] as const,
+      [() => params.id, sessionCreating] as const,
       ([id, provisional], previous) => {
         setApiChildSessions([])
         if (!id || provisional || (previous?.[0] === id && previous[1] && !info())) return
@@ -744,7 +749,10 @@ export default function Page() {
   const [sessionRenderState, setSessionRenderState] = createSignal(initialSessionRenderState)
   // The session whose first submission is still in flight renders its optimistic message, not a loading overlay.
   // A failed entry has no optimistic message left, so it must not suppress loading states.
-  const optimisticSessionEntry = () => !!params.id && pendingSubmission()?.phase === "sending"
+  const optimisticSessionEntry = () => {
+    const phase = pendingSubmission()?.phase
+    return !!params.id && (phase === "creating" || phase === "sending")
+  }
   const dispatchSessionRender = (event: SessionRenderEvent, reason?: string) => {
     const previous = sessionRenderState()
     const next = reduceSessionRenderState(previous, event)
@@ -831,7 +839,7 @@ export default function Page() {
   const scheduleUserMessageIndex = () => {
     const state = sessionRenderState()
     const id = state.sessionID
-    if (!id || isProvisional() || !sessionContentVisible(state) || document.visibilityState === "hidden") return
+    if (!id || sessionCreating() || !sessionContentVisible(state) || document.visibilityState === "hidden") return
     if (userMessageIndexScheduledFor === id) return
     cancelUserMessageIndex()
     userMessageIndexScheduledFor = id
@@ -1362,7 +1370,7 @@ export default function Page() {
   }
 
   createEffect(
-    on([() => sdk.directory, () => params.id, isProvisional] as const, ([directory, id, provisional], previous) => {
+    on([() => sdk.directory, () => params.id, sessionCreating] as const, ([directory, id, provisional], previous) => {
       const run = ++refreshRun
       if (refreshFrame !== undefined) cancelAnimationFrame(refreshFrame)
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
@@ -2472,7 +2480,7 @@ export default function Page() {
     const id = params.id
     if (!id) return
 
-    if (!info() || isProvisional() || !wantsReview()) return
+    if (!info() || sessionCreating() || !wantsReview()) return
     if (globalSync.session.diff.get(sdk.directory, id) !== undefined) return
     if (sync.status === "loading") return
 
@@ -3534,7 +3542,8 @@ export default function Page() {
     fork: canNativeFork()
       ? (input: { sessionID: string; messageID: string }) => forkMessage(input, "before")
       : undefined,
-    revert,
+    // Undo needs a server-side session; the first message's session may not exist yet.
+    revert: info() ? revert : undefined,
     forkAfter: canNativeFork()
       ? (input: { sessionID: string; messageID: string }) => forkMessage(input, "after")
       : undefined,
@@ -3806,15 +3815,15 @@ export default function Page() {
                   </Show>
                 </Match>
                 <Match when={true}>
-                  <Show when={!pendingSubmission()}>
-                    <NewSessionView
-                      worktree={newSessionWorktree()}
-                      onWorktreeChange={(value) => {
-                        setStore("newSessionWorktree", value)
-                        setStore("newSessionPicked", true)
-                      }}
-                    />
-                  </Show>
+                  {/* Stays up while the first message is warmed and its session created;
+                      the session route replaces it in place once the message is shown. */}
+                  <NewSessionView
+                    worktree={newSessionWorktree()}
+                    onWorktreeChange={(value) => {
+                      setStore("newSessionWorktree", value)
+                      setStore("newSessionPicked", true)
+                    }}
+                  />
                 </Match>
               </Switch>
               <Show when={pendingSubmission()}>

@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
+import { For, Show, createComputed, createEffect, createMemo, createSignal, onCleanup, onMount, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { JSX } from "solid-js"
 import { Popover as Kobalte } from "@kobalte/core/popover"
@@ -14,7 +14,7 @@ import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { showToast } from "@opencode-ai/ui/toast"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { handoffCreatedSession } from "@/context/session-draft-handoff"
-import { loadChannelOptions } from "@/context/channel-options-cache"
+import { loadChannelOptions, loadSessionChannel } from "@/context/channel-options-cache"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { Identifier } from "@/utils/id"
 import { useNavigate } from "@solidjs/router"
@@ -422,8 +422,9 @@ export function ChannelModelSelect(props: {
 
   const loadSessionOptions = async () => {
     if (!sdk) return
-    const result = props.sessionID
-      ? await sdk.client.session.channel({ sessionID: props.sessionID })
+    const sessionID = props.sessionID
+    const result = sessionID
+      ? await loadSessionChannel({ url: sdk.url, sessionID }, () => sdk.client.session.channel({ sessionID }))
       : await loadChannelOptions({ url: sdk.url, directory: sdk.directory, advisor: props.advisor! }, () =>
           sdk.client.agentBackend.channelOptions({ advisor: props.advisor as ChannelID }),
         )
@@ -485,6 +486,49 @@ export function ChannelModelSelect(props: {
   // Load before the menu opens so the list is ready when the popover shows.
   createEffect(() => {
     if (!props.settings && (props.sessionID || props.advisor)) void load()
+  })
+  // A draft that becomes a session keeps this instance: carry the draft's
+  // selection over synchronously (no placeholder frame), then reconcile with
+  // the session's live options in the background.
+  let boundSession = untrack(() => props.sessionID)
+  createComputed(() => {
+    const id = props.sessionID
+    const from = boundSession
+    boundSession = id
+    if (!id || id === from || from || !untrack(() => state.loaded)) return
+    untrack(() => {
+      const model = props.draftModel ?? state.current
+      const mode = props.draftMode ?? state.currentMode
+      console.debug(
+        `[channel] bound draft to session=${id} keep model=${model ?? "none"} mode=${mode ?? "none"} options=${state.options.length}`,
+      )
+      setState({ current: model, currentMode: mode })
+      const target = sdk
+      if (!target) return
+      void loadSessionChannel({ url: target.url, sessionID: id }, () => target.client.session.channel({ sessionID: id }))
+        .then((result) => {
+          const data = result.data
+          if (props.sessionID !== id || abort.signal.aborted || !data) return
+          console.debug(
+            `[channel] bound session refreshed session=${id} model=${data.model ?? "none"} mode=${data.mode ?? "none"} models=${data.models?.length ?? 0}`,
+          )
+          // Replace only what changed: a new options array makes the mode Select
+          // re-emit its value, which would PATCH the mode of a busy session.
+          const same = (a: Array<{ id: string; name: string }>, b: Array<{ id: string; name: string }>) =>
+            a.length === b.length && a.every((item, index) => item.id === b[index]?.id && item.name === b[index]?.name)
+          const next = {
+            ...(data.models?.length && !same(state.options, data.models) ? { options: data.models } : {}),
+            ...(data.modes?.length && !same(state.modes, data.modes) ? { modes: data.modes } : {}),
+            ...((data.model ?? model) !== state.current ? { current: data.model ?? model } : {}),
+            ...((data.mode ?? mode) !== state.currentMode ? { currentMode: data.mode ?? mode } : {}),
+          }
+          console.debug(`[channel] bound session reconcile session=${id} changed=${Object.keys(next).join(",") || "none"}`)
+          if (!Object.keys(next).length) return
+          setState(next)
+          setRevision((value) => value + 1)
+        })
+        .catch((error) => console.warn(`[channel] bound session refresh failed session=${id} error=${String(error)}`))
+    })
   })
   const selected = () => (props.sessionID ? state.current : (props.draftModel ?? state.current))
   const current = createMemo(() => {

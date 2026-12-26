@@ -510,7 +510,7 @@ function createGlobalSync() {
     isolated,
     provisional: (directory, id) => untrack(() => {
       const url = server.currentFor(domainFromDirectory(directory))?.http.url
-      return !!url && pendingSessionSubmissions.provisional(url, directory, id)
+      return !!url && pendingSessionSubmissions.creating(url, directory, id)
     }),
     sdk: sdkFor,
     child: (directory) => children.peek(directory, { bootstrap: false }) as SessionChildStore,

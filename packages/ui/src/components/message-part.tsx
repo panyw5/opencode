@@ -281,7 +281,8 @@ export interface MessageProps {
   parts: PartType[]
   animate?: boolean
   queued?: boolean
-  sending?: boolean
+  /** Translated progress shown in the meta line until the reply starts (e.g. "Sending", "Starting Kiro"). */
+  status?: string
   onSendQueued?: () => void
   onEditQueued?: () => void
   onCancelQueued?: () => void
@@ -1112,7 +1113,7 @@ export function Message(props: MessageProps) {
             parts={props.parts}
             animate={props.animate}
             queued={props.queued}
-            sending={props.sending}
+            status={props.status}
             onSendQueued={props.onSendQueued}
             onEditQueued={props.onEditQueued}
             onCancelQueued={props.onCancelQueued}
@@ -1382,7 +1383,8 @@ export function UserMessageDisplay(props: {
   parts: PartType[]
   animate?: boolean
   queued?: boolean
-  sending?: boolean
+  /** Translated progress shown in the meta line until the reply starts (e.g. "Sending", "Starting Kiro"). */
+  status?: string
   onSendQueued?: () => void
   onEditQueued?: () => void
   onCancelQueued?: () => void
@@ -1539,8 +1541,8 @@ export function UserMessageDisplay(props: {
     <div
       data-component="user-message"
       data-queued={props.queued ? "" : undefined}
-      data-sending={props.sending ? "" : undefined}
-      aria-busy={props.queued || props.sending}
+      data-sending={props.status ? "" : undefined}
+      aria-busy={props.queued || !!props.status}
     >
       <Show when={sessionReferences().length}>
         <div data-slot="user-message-session-references">
@@ -1702,7 +1704,7 @@ export function UserMessageDisplay(props: {
             </div>
           </div>
           <div data-slot="user-message-meta-bar">
-            <Show when={agent() || provider() || model() || metaTail() || props.queued || props.sending}>
+            <Show when={agent() || provider() || model() || metaTail() || props.queued || props.status}>
               <span data-slot="user-message-meta-wrap">
                 <Show when={agent()}>
                   <span data-slot="user-message-meta-agent" class="text-12-regular cursor-default">
@@ -1795,14 +1797,14 @@ export function UserMessageDisplay(props: {
                     </button>
                   </Show>
                 </Show>
-                <Show when={props.sending}>
+                <Show when={props.status}>
                   <Show when={agent() || provider() || model() || metaTail() || props.queued}>
                     <span data-slot="user-message-meta-sep" class="text-12-regular cursor-default">
                       {"\u00A0\u00B7\u00A0"}
                     </span>
                   </Show>
                   <span data-slot="user-message-sending" class="text-12-regular cursor-default" role="status">
-                    {i18n.t("ui.sessionTurn.status.sending")}
+                    {props.status}
                   </span>
                 </Show>
               </span>

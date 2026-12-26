@@ -6,14 +6,20 @@ import { useLanguage } from "@/context/language"
 import type { PendingSessionSubmission } from "@/components/prompt-input/pending-session"
 
 // Slim, non-covering status for the first submission. On the session route the
-// timeline's optimistic message owns "sending"; while still on the draft route
-// (e.g. awaiting project-task mount before navigation) the banner covers it,
-// along with "preparing" and "failed" (retry/edit).
+// optimistic message's status line owns progress; the banner covers the draft
+// route (a new worktree, before the message can be shown) and failures
+// (retry/edit).
 export function PendingSessionBanner(props: { submission: PendingSessionSubmission }) {
   const language = useLanguage()
   const params = useParams()
+  const label = () => {
+    const phase = props.submission.phase
+    if (phase === "creating-worktree") return language.t("prompt.session.status.creatingWorktree")
+    if (phase === "sending") return language.t("prompt.session.status.sending")
+    return language.t("prompt.session.status.creating")
+  }
   return (
-    <Show when={props.submission.phase !== "sending" || !params.id}>
+    <Show when={props.submission.phase === "failed" || (!params.id && props.submission.phase === "creating-worktree")}>
       <div
         data-component="pending-session"
         data-phase={props.submission.phase}
@@ -38,11 +44,7 @@ export function PendingSessionBanner(props: { submission: PendingSessionSubmissi
             }
           >
             <Spinner class="size-4" />
-            <span>
-              {props.submission.phase === "sending"
-                ? language.t("ui.sessionTurn.status.sending")
-                : language.t("prompt.session.preparing")}
-            </span>
+            <span>{label()}</span>
           </Show>
         </div>
       </div>

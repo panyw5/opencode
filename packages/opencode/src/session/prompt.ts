@@ -484,10 +484,13 @@ export const layer = Layer.effect(
       providerID: ProviderID
       modelID: ModelID
       force?: boolean
+      /** Non-default titles that may still be overwritten (ACP agent echoes of the first prompt). */
+      replaceable?: (title: string) => boolean
     }) {
+      const locked = (title: string) => !Session.isDefaultTitle(title) && !input.replaceable?.(title)
       if (!input.force) {
         if (input.session.parentID) return undefined as string | undefined
-        if (!Session.isDefaultTitle(input.session.title)) return undefined as string | undefined
+        if (locked(input.session.title)) return undefined as string | undefined
       }
 
       const real = (m: MessageV2.WithParts) =>
@@ -681,7 +684,7 @@ export const layer = Layer.effect(
         if (attempt) {
           if (!input.force) {
             const latest = yield* sessions.get(input.session.id).pipe(Effect.option)
-            if (Option.isSome(latest) && !Session.isDefaultTitle(latest.value.title)) {
+            if (Option.isSome(latest) && locked(latest.value.title)) {
               yield* elog.info("ensureTitle skipped write because session title already changed", {
                 sessionID: input.session.id,
                 currentTitle: latest.value.title,
@@ -715,6 +718,7 @@ export const layer = Layer.effect(
       history: MessageV2.WithParts[]
       providerID: ProviderID
       modelID: ModelID
+      replaceable?: (title: string) => boolean
     }) {
       yield* runTitleGeneration(input)
     })
@@ -2275,12 +2279,12 @@ export const layer = Layer.effect(
           advisor: existing.channel.advisor,
         })
         return yield* channel.prompt(input, {
-          onTurnStart: ({ providerID, modelID }) =>
+          onTurnStart: ({ providerID, modelID, replaceable }) =>
             Effect.gen(function* () {
               const current = yield* sessions.get(input.sessionID).pipe(Effect.option)
               if (Option.isNone(current)) return
-              if (!Session.isDefaultTitle(current.value.title)) {
-                yield* elog.debug("channel title generation skipped (non-default title)", {
+              if (!Session.isDefaultTitle(current.value.title) && !replaceable?.(current.value.title)) {
+                yield* elog.info("channel title generation skipped (non-default title)", {
                   sessionID: input.sessionID,
                   title: current.value.title,
                 })
@@ -2299,6 +2303,7 @@ export const layer = Layer.effect(
                 history: msgs,
                 providerID,
                 modelID,
+                replaceable,
               }).pipe(Effect.ignore, Effect.forkIn(scope))
             }),
         })

@@ -64,3 +64,25 @@ export function invalidateChannelOptions(url?: string, directory?: string) {
     for (const id of [...fingerprints.keys()]) if (id.startsWith(prefix)) fingerprints.delete(id)
   }
 }
+
+const sessionLoads = new Map<string, Promise<unknown>>()
+
+/**
+ * Deduplicate concurrent `GET /session/:id/channel` calls (model selector and
+ * slash-command loader ask at the same time). Only in-flight requests are
+ * shared; a settled result is never reused, so the next caller sees fresh data.
+ */
+export function loadSessionChannel<T>(key: { url: string; sessionID: string }, load: () => Promise<T>): Promise<T> {
+  const id = `${key.url}\n${key.sessionID}`
+  const hit = sessionLoads.get(id) as Promise<T> | undefined
+  if (hit) {
+    console.debug(`[channel] session options joined in-flight session=${key.sessionID}`)
+    return hit
+  }
+  console.debug(`[channel] session options request session=${key.sessionID}`)
+  const promise = load().finally(() => {
+    if (sessionLoads.get(id) === promise) sessionLoads.delete(id)
+  })
+  sessionLoads.set(id, promise)
+  return promise
+}

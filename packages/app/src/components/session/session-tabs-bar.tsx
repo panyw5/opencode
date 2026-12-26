@@ -48,6 +48,7 @@ import {
 } from "@/context/session-tabs"
 import { useServer } from "@/context/server"
 import { sessionTabOnServer } from "@/context/session-tab-owner"
+import { displaySessionTitle, firstUserMessageText } from "@/utils/session-display-title"
 import { pendingSessionSubmissions } from "@/components/prompt-input/pending-session"
 import { ChannelIcon } from "@/components/session-channel-picker"
 import { isConfigRoute } from "@/pages/config-navigation"
@@ -226,7 +227,12 @@ export function SessionTabsBar() {
     return child.session.find((session) => session.id === tab.id)
   })
   const currentSessionTitle = createMemo(() => {
-    const title = activeSession()?.title ?? activeTab()?.title
+    const tab = activeTab()
+    const title = displaySessionTitle(activeSession()?.title ?? tab?.title, () => {
+      if (!tab) return undefined
+      const [child] = globalSync.child(tab.directory, { bootstrap: false })
+      return firstUserMessageText(child.message?.[tab.id], child.part ?? {})
+    })
     return cleanTitle(title ?? language.t("session.tab.session"))
   })
   const projectName = (directory: string) => {
@@ -312,7 +318,7 @@ export function SessionTabsBar() {
         snapshot.map(async (tab) => {
           // A client-minted session whose create request is still in flight
           // legitimately 404s; probing it as "deleted" would evict the tab.
-          if (pendingSessionSubmissions.provisional(runtime.url, tab.directory, tab.id)) {
+          if (pendingSessionSubmissions.creating(runtime.url, tab.directory, tab.id)) {
             console.debug(
               `[session-tabs] persisted reconcile probe directory=${tab.directory} id=${tab.id} epoch=${epoch} status=pending-create`,
             )
@@ -1285,7 +1291,9 @@ function SessionTab(props: {
   const session = createMemo(() => (child.session ?? []).find((item) => item.id === props.tab.id))
   const subagent = createMemo(() => !!(session()?.parentID ?? props.tab.parentID))
   const title = createMemo(() => {
-    const raw = session()?.title || props.tab.title
+    const raw = displaySessionTitle(session()?.title || props.tab.title, () =>
+      firstUserMessageText(child.message?.[props.tab.id], child.part ?? {}),
+    )
     if (!raw) return language.t("session.tab.session")
     return cleanTitle(raw)
   })

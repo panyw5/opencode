@@ -40,6 +40,8 @@ export const Info = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("busy"),
     execution,
+    /** Set only while an external agent process is starting for this turn. */
+    phase: Schema.optional(Schema.Literals(["starting"])),
     stopAfterStep: Schema.optional(Schema.Boolean),
     stopping: Schema.optional(Schema.Boolean),
   }),

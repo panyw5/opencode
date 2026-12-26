@@ -9,6 +9,8 @@ export type SessionCreationInput = Readonly<{
   target: Readonly<SessionCreationTarget> | Readonly<{ newWorktreeAt: string }>
 }>
 
+export type PendingSessionPhase = "creating-worktree" | "creating" | "sending" | "failed"
+
 export type PendingSessionSubmission = {
   key: string
   directory: string
@@ -17,13 +19,17 @@ export type PendingSessionSubmission = {
   resolvedTarget?: SessionCreationTarget
   message: UserMessage
   parts: Part[]
-  phase: "preparing" | "sending" | "failed"
+  /**
+   * Client-owned progress of the first message. After `finish` the server's
+   * session status takes over (starting → waiting → reply).
+   */
+  phase: PendingSessionPhase
+  /** Minted on submit and unchanged afterwards; unset only while a new worktree is created. */
   sessionID?: string
   sessionDirectory?: string
   // True once the backend acknowledged the session (create returned real info).
-  // A failed entry without it means the session only exists as a local
-  // provisional record and "edit" must go back to a draft, not the session
-  // composer.
+  // Until then the session exists only as the optimistic message: no server
+  // request may target it, and "edit" goes back to a draft.
   created?: boolean
   error?: string
   retry: () => void
@@ -51,7 +57,8 @@ export const pendingSessionSubmissions = {
   release(key: string) {
     inFlight.delete(key)
   },
-  provisional(server: string, directory: string, sessionID: string) {
+  /** True while a client-minted session is not yet created on the server; callers skip server requests for it. */
+  creating(server: string, directory: string, sessionID: string) {
     return untrack(() => {
       for (const key in entries) {
         const entry = entries[key]
@@ -66,6 +73,16 @@ export const pendingSessionSubmissions = {
       }
       return false
     })
+  },
+  /** Reactive client phase for a first message, shown under it until the server's status takes over. */
+  phaseOf(server: string, sessionID: string, messageID: string) {
+    for (const key in entries) {
+      const entry = entries[key]
+      if (!entry || entry.message.id !== messageID || entry.sessionID !== sessionID) continue
+      if (key !== pendingSessionKey(server, entry.directory, entry.draftID)) continue
+      return entry.phase === "failed" ? undefined : entry.phase
+    }
+    return undefined
   },
   get(server: string, directory: string, route: { id?: string; draftID?: string }) {
     if (!route.id) return entries[pendingSessionKey(server, directory, route.draftID)]
@@ -82,18 +99,21 @@ export const pendingSessionSubmissions = {
   retry(key: string) {
     if (entries[key]?.phase !== "failed") return false
     console.debug(`[new-session-submit] retry key=${key}`)
-    setEntries(key, { phase: entries[key]?.created ? "sending" : "preparing", error: undefined })
+    const entry = entries[key]
+    const phase = entry?.created ? "sending" : entry && !entry.sessionID ? "creating-worktree" : "creating"
+    setEntries(key, { phase, error: undefined })
     return true
   },
   resolveTarget(key: string, target: SessionCreationTarget) {
     if (!entries[key]) return
     console.debug(`[new-session-submit] target resolved key=${key} directory=${target.directory}`)
-    setEntries(key, "resolvedTarget", target)
+    setEntries(key, { resolvedTarget: target, phase: "creating" })
   },
-  send(key: string) {
+  /** Session minted for a new worktree once its directory is known. */
+  assign(key: string, directory: string, sessionID: string) {
     if (!entries[key]) return
-    console.debug(`[new-session-submit] send key=${key}`)
-    setEntries(key, { phase: "sending" })
+    console.debug(`[new-session-submit] assign key=${key} session=${sessionID} directory=${directory}`)
+    setEntries(key, { sessionID, sessionDirectory: directory })
   },
   promote(key: string, directory: string, sessionID: string) {
     if (!entries[key]) return

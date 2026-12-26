@@ -337,7 +337,41 @@ describe("constructMessageRows", () => {
     )
 
     expect(rows.map((row) => row._tag)).toEqual(["UserMessage"])
-    expect(rows[0]).toMatchObject({ sending: true })
+    expect(rows[0]).toMatchObject({ status: "sending" })
+  })
+  test("first-message status follows the client phase, then the server's busy status", () => {
+    const message = userMessage("user-first")
+    const parts = partsByID([textPart(message.id, "hello")])
+    const status = (state: "idle" | "busy", active: boolean, progress?: Parameters<typeof construct>[8]) =>
+      (construct(message, parts, [], 0, true, true, state, active, progress)[0] as { status?: string }).status
+    // Session still being created: no server status yet.
+    expect(status("idle", false, { pending: "creating" })).toBe("creating")
+    expect(status("idle", false, { pending: "creating-worktree" })).toBe("creating-worktree")
+    // Bound and sent, optimistic busy without an execution owner.
+    expect(status("busy", true, { pending: "sending" })).toBe("sending")
+    expect(status("busy", true, {})).toBe("sending")
+    // The server names this message: it owns the phase from here on.
+    expect(status("busy", true, { pending: "sending", activeUserMessageID: message.id, starting: true })).toBe("starting")
+    expect(status("busy", true, { activeUserMessageID: message.id })).toBe("waiting")
+    // Another message is active, or the turn ended.
+    expect(status("busy", false, { activeUserMessageID: "other" })).toBeUndefined()
+    expect(status("idle", false, {})).toBeUndefined()
+  })
+  test("status clears once assistant content arrives", () => {
+    const message = userMessage("user-reply")
+    const assistant = assistantMessage("assistant-reply", message.id)
+    const rows = construct(
+      message,
+      partsByID([textPart(message.id, "hello"), textPart(assistant.id, "reply")]),
+      [assistant],
+      0,
+      true,
+      true,
+      "busy",
+      true,
+      { activeUserMessageID: message.id },
+    )
+    expect((rows[0] as { status?: string }).status).toBeUndefined()
   })
 
   test("collapses consecutive tool groups into one timeline row", () => {

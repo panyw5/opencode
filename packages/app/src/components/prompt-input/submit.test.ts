@@ -84,7 +84,6 @@ let onAbort: (() => void) | undefined
 let onNavigate: (() => void) | undefined
 let promptDirty = false
 let statusRefreshed: ((directory: string, reason: string) => void) | undefined
-let discardProvisional: (id: string, directory: string) => boolean = () => false
 
 const promptValue: Prompt = [{ type: "text", content: "ls", start: 0, end: 2 }]
 
@@ -322,7 +321,6 @@ beforeAll(async () => {
           remove: () => undefined,
         },
         evict: () => undefined,
-        discardProvisional: (id: string, directory: string) => discardProvisional(id, directory),
       },
       set: () => undefined,
     }),
@@ -432,7 +430,6 @@ beforeEach(() => {
   onNavigate = undefined
   promptDirty = false
   statusRefreshed = undefined
-  discardProvisional = () => false
   localModel = { id: "model", provider: { id: "provider" } }
   localAgent = { name: "agent" }
   sessionInfo = undefined
@@ -480,7 +477,7 @@ describe("prompt submit worktree selection", () => {
     const operation = submit.handleSubmit(event)
     const key = pendingSessionKey("http://localhost:4096", current, "draft-1")
     const entry = pendingSessionSubmissions.entries[key]!
-    expect(entry.phase).toBe("preparing")
+    expect(entry.phase).toBe("creating")
     expect(entry.parts.find((part) => part.type === "text")?.text).toBe("ls")
     expect(promptResetScopes).toEqual([{ dir: current, id: "draft-1" }])
     expect(createdSessions).toHaveLength(0)
@@ -662,12 +659,11 @@ describe("prompt submit worktree selection", () => {
     expect(entry.phase).toBe("failed")
     expect(contextItems).toEqual([])
     expect(promptResetScopes).toEqual([{ dir: current, id: "draft-1" }])
-    expect(pendingSessionSubmissions.provisional("http://localhost:4096", current, entry.message.sessionID)).toBe(true)
-    expect(pendingSessionSubmissions.provisional("http://localhost:4097", current, entry.message.sessionID)).toBe(false)
-    discardProvisional = (id, directory) => id === entry.message.sessionID && directory === current
+    expect(pendingSessionSubmissions.creating("http://localhost:4096", current, entry.message.sessionID)).toBe(true)
+    expect(pendingSessionSubmissions.creating("http://localhost:4097", current, entry.message.sessionID)).toBe(false)
     entry.edit()
     expect(sessionTabEvents).toContain(`remove:${current}:${entry.message.sessionID}:deleted:false`)
-    expect(pendingSessionSubmissions.provisional("http://localhost:4096", current, entry.message.sessionID)).toBe(false)
+    expect(pendingSessionSubmissions.creating("http://localhost:4096", current, entry.message.sessionID)).toBe(false)
     expect(contextItems).toEqual([file])
     expect(restoredContextScopes).toEqual([{ dir: current, id: "draft-restored" }])
     expect(promptSets.at(-1)).toMatchObject({ prompt: promptValue, scope: { dir: current, id: "draft-restored" } })
@@ -707,7 +703,7 @@ describe("prompt submit worktree selection", () => {
     const entry = pendingSessionSubmissions.entries[key]!
     expect(entry.phase).toBe("failed")
     expect(createdSessions).toHaveLength(1)
-    expect(pendingSessionSubmissions.provisional("http://localhost:4096", current, entry.message.sessionID)).toBe(false)
+    expect(pendingSessionSubmissions.creating("http://localhost:4096", current, entry.message.sessionID)).toBe(false)
     onPrompt = undefined
     entry.retry()
     expect(entry.phase).toBe("sending")
@@ -967,7 +963,7 @@ describe("prompt submit worktree selection", () => {
     expect(syncEvents.slice(0, 2)).toEqual(["optimistic:add", "status:busy"])
   })
 
-  test("seeds new sessions before optimistic prompts are added", async () => {
+  test("shows the optimistic first message without inventing a session record", async () => {
     const submit = createPromptSubmit({
       info: () => undefined,
       imageAttachments: () => [],
@@ -992,10 +988,12 @@ describe("prompt submit worktree selection", () => {
 
     await submit.handleSubmit(event)
 
+    // Only the server's record is stored, and the message is added before it
+    // arrives: creation runs in parallel with the markdown warm-up.
     expect(storedSessions["/repo/worktree-a"]).toEqual([
       { id: sessionCreateOptions[0]!.body!.id!, title: "New session 1" },
     ])
-    expect(optimisticSeeded).toEqual([true])
+    expect(optimisticSeeded).toEqual([false])
   })
 
   test("treats command send as delivered when message appears after request failure", async () => {
@@ -1157,7 +1155,7 @@ describe("prompt submit worktree selection", () => {
     expect(toasts[0]?.description).toBe("create unavailable")
   })
 
-  test("entry cleared during the warm window neither throws nor creates a session", async () => {
+  test("entry cleared during the warm window neither throws nor sends", async () => {
     const submit = newPromptSubmit()
     const key = pendingSessionKey("http://localhost:4096", current, "draft-1")
     const pending = submit.handleSubmit({ preventDefault() {} } as Event)
@@ -1166,7 +1164,8 @@ describe("prompt submit worktree selection", () => {
 
     await expect(pending).resolves.toBeUndefined()
 
-    expect(sessionCreateCalls).toBe(0)
+    // Creation already started on submit; nothing is shown or sent for it.
+    expect(sentPrompts).toHaveLength(0)
     expect(optimistic).toHaveLength(0)
     expect(sessionTabEvents).toEqual([])
     expect(pendingSessionSubmissions.entries[key]).toBeUndefined()

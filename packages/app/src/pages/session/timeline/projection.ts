@@ -1,7 +1,7 @@
 import type { AssistantMessage, Message, Part, SessionStatus, UserMessage } from "@opencode-ai/sdk/v2"
 import { sessionActivity } from "@opencode-ai/ui/session-activity"
 import { createEffect, createMemo, createSignal, mapArray, onCleanup, untrack, type Accessor } from "solid-js"
-import { Timeline, TimelineRow } from "./rows"
+import { Timeline, TimelineRow, type UserTurnProgress } from "./rows"
 import { messageAnchorRowIndices } from "./message-anchor"
 import {
   advanceStickyActiveMessageID,
@@ -20,6 +20,8 @@ export function createTimelineProjection(input: {
   showReasoningSummaries: Accessor<boolean>
   showCustomHookParts: Accessor<boolean>
   toolGroupExpanded?: (key: string) => boolean
+  /** Client phase of a first message still being created or sent (see pending-session). */
+  pendingPhase?: (messageID: string) => UserTurnProgress["pending"]
 }) {
   const messageByID = createMemo(() => new Map(input.messages().map((message) => [message.id, message] as const)))
   const assistantMessagesByParent = createMemo(() => {
@@ -99,6 +101,15 @@ export function createTimelineProjection(input: {
     }),
   )
 
+  const busyProgress = createMemo(
+    () => {
+      const status = input.status()
+      if (status?.type !== "busy") return {}
+      return { activeUserMessageID: status.execution?.activeUserMessageID, starting: status.phase === "starting" }
+    },
+    undefined,
+    { equals: (a, b) => a.activeUserMessageID === b.activeUserMessageID && a.starting === b.starting },
+  )
   const messageRowMemos = createMemo(
     mapArray(input.userMessages, (userMessage, indexAccessor) =>
       createMemo((previous: TimelineRow.TimelineRow[] | undefined) =>
@@ -113,6 +124,7 @@ export function createTimelineProjection(input: {
             input.showCustomHookParts(),
             thinkingStatus(),
             activeMessageID() === userMessage.id,
+            { ...busyProgress(), pending: input.pendingPhase?.(userMessage.id) },
           ),
         ),
       ),

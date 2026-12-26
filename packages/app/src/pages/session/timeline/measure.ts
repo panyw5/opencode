@@ -530,7 +530,7 @@ export type RowContentVersionInput = {
     refs?: ReadonlyArray<{ messageID: string; partID: string }>
   }>
   label?: string
-  sending?: boolean
+  status?: string
   phase?: string
   reasoningHeading?: string
   diffs?: ReadonlyArray<{ file: string }>
@@ -558,7 +558,8 @@ export function rowContentVersion(
       return `comments:${row.userMessageID ?? ""}`
 
     case "UserMessage":
-      return `user:${row.userMessageID ?? ""}:${row.sending ? "sending" : "idle"}`
+      // Any status keeps one line height: only presence changes the measured row.
+      return `user:${row.userMessageID ?? ""}:${row.status ? "sending" : "idle"}`
 
     case "TurnDivider":
       return `divider:${row.userMessageID ?? ""}:${row.label ?? ""}`

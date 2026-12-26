@@ -462,7 +462,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
               if (
                 !(cached && !opts?.force) &&
                 limit === initialMessagePageSize &&
-                !pendingSessionSubmissions.provisional(sdk.url, directory, sessionID)
+                !pendingSessionSubmissions.creating(sdk.url, directory, sessionID)
               ) {
                 void globalSync.session.overview.load(directory, sessionID, { fresh: !!opts?.force }).catch(() => {})
               }
@@ -618,17 +618,6 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
           const [, setStore] = globalSync.child(directory)
           seenFor(directory).delete(sessionID)
           evict(directory, setStore, [sessionID])
-        },
-        discardProvisional(sessionID: string, directory: string) {
-          const [store, setStore] = target(directory)
-          const match = Binary.search(store.session, sessionID, (session) => session.id)
-          if (!match.found || store.session[match.index].version !== "") return false
-          batch(() => {
-            seenFor(directory).delete(sessionID)
-            evict(directory, setStore, [sessionID])
-            setStore("session", (sessions) => sessions.filter((session) => session.id !== sessionID))
-          })
-          return true
         },
         fetch: async (count = 10) => {
           const directory = sdk.directory

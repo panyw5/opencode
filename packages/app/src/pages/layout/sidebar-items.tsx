@@ -32,6 +32,7 @@ import { Portal } from "solid-js/web"
 import { useCommand } from "@/context/command"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
+import { displaySessionTitle, firstUserMessageText } from "@/utils/session-display-title"
 import { useLanguage } from "@/context/language"
 import { getAvatarColors, type LocalProject, useLayout } from "@/context/layout"
 import { useNotification } from "@/context/notification"
@@ -467,7 +468,15 @@ const SessionRow = (props: {
   renameSession: (next: string) => void
 }): JSX.Element => {
   const scheduled = createMemo(() => isScheduledSessionTitle(props.session.title))
-  const displayTitle = createMemo(() => stripScheduledSessionTitle(props.session.title))
+  const titleSync = useGlobalSync()
+  const displayTitle = createMemo(() =>
+    stripScheduledSessionTitle(
+      displaySessionTitle(props.session.title, () => {
+        const [store] = titleSync.child(props.session.directory, { bootstrap: false })
+        return firstUserMessageText(store.message[props.session.id], store.part)
+      }) ?? props.session.title,
+    ),
+  )
   const shimmering = createMemo(() => props.shimmer())
   const language = useLanguage()
   const channelID = createMemo(() => props.session.channel?.advisor ?? "opencode")
