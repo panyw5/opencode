@@ -665,8 +665,15 @@ export function ForkMap(props: {
         closeMenu()
         event.preventDefault()
         event.stopPropagation()
+        const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1
+        const page = event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+        const delta = event.deltaY * (page ? size.height : unit)
+        // Chromium sends trackpad pinches as Ctrl+wheel.
+        if (!event.ctrlKey) {
+          setView({ x: view.x - event.deltaX * (page ? size.width : unit), y: view.y - delta })
+          return
+        }
         const rect = viewport.getBoundingClientRect()
-        const delta = event.deltaY * (event.deltaMode === 1 ? 16 : 1)
         zoom(Math.exp(-Math.max(-100, Math.min(100, delta)) * 0.005), {
           x: event.clientX - rect.left,
           y: event.clientY - rect.top,
