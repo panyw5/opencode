@@ -245,6 +245,23 @@
   }
 }
 
+.quick-qa-turn-images {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.quick-qa-turn-image {
+  width: 96px;
+  height: 96px;
+  object-fit: contain;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-weak-base);
+  background: var(--surface-weak);
+}
+
 .quick-qa-turn[data-role="assistant"] {
   padding: 6px 2px;
   color: var(--text-strong);

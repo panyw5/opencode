@@ -114,6 +114,10 @@ function toWirePayload(item: QuickQAItem) {
   }
 }
 
+type QuickQAImage = { url: string; filename?: string }
+
+const QA_HISTORY_LIMIT = 100
+
 export type QuickQAAskInput = {
   anchor: QuickQAAnchor
   question: string
@@ -146,10 +150,13 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
       sending: Record<string, boolean | undefined>
       error: Record<string, string | undefined>
       pendingUserMsg: Record<string, string | undefined>
+      // In-memory only: images of a just-sent user turn until the QA session's own parts arrive.
+      pendingImages: Record<string, QuickQAImage[] | undefined>
     }>({
       sending: {},
       error: {},
       pendingUserMsg: {},
+      pendingImages: {},
     })
 
     const [pendingOpenID, setPendingOpenID] = createSignal<string | undefined>()
@@ -436,6 +443,50 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
       return sessionQuestionRequests(store.session, store.question, sid)
     }
 
+    // User-turn images are read from the QA child session's message parts (turn.id === messageID),
+    // so the original image data is never duplicated into the quick-qa cache or SQLite record.
+    const turnImages = (item: QuickQAItem | undefined, turnID: string): QuickQAImage[] => {
+      const parts = storeFor(item)?.part[turnID] ?? []
+      const images = parts.flatMap((p) =>
+        p.type === "file" && p.url.startsWith("data:") && p.mime.startsWith("image/") ? [p] : [],
+      )
+      const pending = runtime.pendingImages[turnID]
+      return pending && pending.length > images.length ? pending : images
+    }
+
+    const historyLoads = new Set<string>()
+    const loadHistory = async (item: QuickQAItem) => {
+      const sid = item.qaSessionID
+      const dir = directoryFor(item)
+      if (!sid || !dir || runtime.sending[item.id]) return
+      const key = `${dir}\n${sid}`
+      const store = storeFor(item)
+      const users = item.turns.filter((t) => t.role === "user")
+      for (const turn of users) {
+        const pending = runtime.pendingImages[turn.id]
+        if (pending && turnImages(item, turn.id) !== pending) setRuntime("pendingImages", turn.id, undefined)
+      }
+      const missing = () => users.some((t) => !store?.part[t.id]?.length || runtime.pendingImages[t.id])
+      if (!missing() || historyLoads.has(key)) return
+      historyLoads.add(key)
+      console.debug(`[quick-qa] history load start id=${item.id} qaSession=${sid} dir=${dir}`)
+      try {
+        let before: string | undefined
+        do {
+          const page = await globalSync.session.messages.load({
+            directory: dir, sessionID: sid, limit: QA_HISTORY_LIMIT, mode: "prepend", before,
+          })
+          console.debug(`[quick-qa] history page qaSession=${sid} count=${page.count} committed=${page.committed}`)
+          if (!page.committed || !page.cursor || page.cursor === before) break
+          before = page.cursor
+        } while (missing())
+      } catch (err) {
+        console.warn(`[quick-qa] history load failed id=${item.id} qaSession=${sid} error=${String(err)}`)
+      } finally {
+        historyLoads.delete(key)
+      }
+    }
+
     const streamingText = (item: QuickQAItem | undefined): string => {
       if (!item?.qaSessionID) return ""
       const store = storeFor(item)
@@ -493,6 +544,11 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
       setRuntime("sending", itemID, true)
       setRuntime("error", itemID, undefined)
       setRuntime("pendingUserMsg", itemID, userTurnID)
+      const images = input.prompt?.filter((part): part is ImageAttachmentPart => part.type === "image") ?? []
+      if (images.length) {
+        setRuntime("pendingImages", userTurnID, images.map((img) => ({ url: img.dataUrl, filename: img.filename })))
+        console.debug(`[quick-qa] pending images id=${itemID} turn=${userTurnID} count=${images.length}`)
+      }
 
       const dir = qaRoot() || input.anchor.directory
       console.debug(
@@ -563,7 +619,6 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
         const draft = input.prompt
         const requestParts = draft?.length
           ? (() => {
-              const images = draft.filter((part): part is ImageAttachmentPart => part.type === "image")
               const trimmed = promptText(draft).trim()
               const leading = quickPromptText(draft).length - quickPromptText(draft).trimStart().length
               const offset = Math.max(0, promptBody.length - trimmed.length - leading)
@@ -630,6 +685,9 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
       }
       const next = saved.items.filter((item) => item.id !== itemID)
       if (next.length === saved.items.length) return
+      for (const turn of saved.items.find((item) => item.id === itemID)?.turns ?? []) {
+        setRuntime("pendingImages", turn.id, undefined)
+      }
       console.debug(`[quick-qa] remove id=${itemID} remaining=${next.length}`)
       setSaved("items", next)
       void deleteItemFromBackend(itemID)
@@ -673,6 +731,8 @@ export const { use: useQuickQA, provider: QuickQAProvider } = createSimpleContex
       remove,
       isBusy,
       streamingText,
+      turnImages,
+      loadHistory,
       qaDirectory: directoryFor,
       qaStore: storeFor,
       permissions,

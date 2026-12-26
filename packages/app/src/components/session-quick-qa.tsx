@@ -402,6 +402,14 @@ export function SessionQuickQA(props: {
     ),
   )
 
+  // Reopen/reload: pull the QA child session's messages so user-turn image parts can be rendered.
+  createEffect(() => {
+    if (!popover.open) return
+    const item = activeItem()
+    if (!item?.qaSessionID || !item.turns.some((t) => t.role === "user")) return
+    void quickQA.loadHistory(item)
+  })
+
   // Auto-scroll turns list as assistant streams.
   createEffect(() => {
     const item = activeItem()
@@ -900,6 +908,25 @@ export function SessionQuickQA(props: {
                 <For each={activeItem()?.turns ?? []}>
                   {(turn) => (
                     <div ref={observeTurnsNode} class="quick-qa-turn" data-role={turn.role}>
+                      <Show when={turn.role === "user" && quickQA.turnImages(activeItem(), turn.id)}>
+                        {(images) => (
+                          <Show when={images().length > 0}>
+                            <div class="quick-qa-turn-images" data-count={images().length}>
+                              <For each={images()}>
+                                {(image) => (
+                                  <img
+                                    class="quick-qa-turn-image"
+                                    src={image.url}
+                                    alt={image.filename || language.t("model.input.image")}
+                                    title={image.filename}
+                                    loading="lazy"
+                                  />
+                                )}
+                              </For>
+                            </div>
+                          </Show>
+                        )}
+                      </Show>
                       <Markdown
                         text={turn.role === "user" ? formatUserMessageMarkdown(turn.text) : turn.text}
                         math="full"
