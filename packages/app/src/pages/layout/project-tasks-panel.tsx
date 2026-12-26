@@ -36,6 +36,7 @@ import { setPendingProjectTaskMount } from "@/components/session/pending-project
 import { errorMessage } from "./helpers"
 import { directoriesFromSessions, groupProjectTasksByWorktree, taskNeedsDirectoryHydrate } from "./project-task-groups"
 import { projectTaskEventMatchesScope, sameProjectTaskPanelScope } from "./project-tasks-panel-scope"
+import { canLeaveProjectTaskDetail, mergeProjectTaskDetailLoad } from "../project-tasks-utils"
 import { filterTasks } from "./task-search"
 import { TaskSearchField } from "./task-search-field"
 import { sortProjectTasks, type TaskSort } from "./task-sort"
@@ -282,6 +283,7 @@ export function ProjectTaskDetailDialog(props: {
   projectName?: string
   client: ReturnType<ReturnType<typeof useGlobalSDK>["createClient"]>
   onChanged: () => void | Promise<void>
+  onDetailLoaded?: (detail: ProjectTaskDetail) => void
   embedded?: boolean
   onClose?: () => void
   onBeforeLeave?: (guard: (() => Promise<boolean>) | undefined) => void
@@ -299,17 +301,20 @@ export function ProjectTaskDetailDialog(props: {
   const [maximized, setMaximized] = createSignal(false)
   const [idCopied, setIdCopied] = createSignal(false)
   let idCopiedTimer: ReturnType<typeof setTimeout> | undefined
-  const restored = props.initialState
+  let loadRequest = 0
+  let disposed = false
+  let pendingRestore = props.initialState
   const [state, setState] = createStore({
     titleDraft: props.task.title,
     detail: undefined as ProjectTaskDetail | undefined,
     loading: true,
+    refreshing: false,
     pending: false,
     error: "",
-    mode: restored?.mode ?? ("preview" as "preview" | "edit"),
-    document: restored?.document ?? ("description" as "description" | "progress"),
-    draft: restored?.draft ?? props.task.description,
-    dirty: restored?.dirty ?? false,
+    mode: pendingRestore?.mode ?? ("preview" as "preview" | "edit"),
+    document: pendingRestore?.document ?? ("description" as "description" | "progress"),
+    draft: pendingRestore?.draft ?? props.task.description,
+    dirty: pendingRestore?.dirty ?? false,
     saved: props.task.description,
   })
 
@@ -358,35 +363,74 @@ export function ProjectTaskDetailDialog(props: {
         },
   )
 
-  async function load() {
-    console.debug(`[project-task] editor load-start task=${props.task.id} document=${state.document}`)
-    setState({ loading: true, error: "" })
+  async function load(options?: { background?: boolean }) {
+    if (state.pending) {
+      console.debug(`[project-task] editor load-skipped task=${props.task.id} reason=pending`)
+      return
+    }
+    const background = Boolean(options?.background && state.detail)
+    const requestID = ++loadRequest
+    console.debug(
+      `[project-task] editor load-start task=${props.task.id} document=${state.document} background=${background} request=${requestID}`,
+    )
+    if (background) {
+      setState("refreshing", true)
+    } else {
+      setState({ loading: true, refreshing: false, error: "" })
+    }
     try {
       const result = await props.client.projectTask.detail({ taskID: props.task.id })
-      if (result.data) {
-        // A restored editing session keeps its draft; the server description
-        // stays the "saved" baseline so dirty state remains meaningful.
-        const content = state.document === "progress" ? (result.data.progressContent ?? "") : result.data.description
-        setState({
-          detail: result.data,
-          titleDraft: result.data.title,
-          draft: restored ? restored.draft : content,
-          saved: content,
-          dirty: restored ? restored.draft !== content : false,
-        })
+      if (disposed || requestID !== loadRequest || state.pending) {
         console.debug(
-          `[project-task] editor load-success task=${props.task.id} document=${state.document} length=${content.length}`,
+          `[project-task] editor load-stale task=${props.task.id} request=${requestID} current=${loadRequest} disposed=${disposed} pending=${state.pending}`,
+        )
+        return
+      }
+      if (result.data) {
+        const merged = mergeProjectTaskDetailLoad(
+          {
+            detail: state.detail,
+            fallbackTitle: props.task.title,
+            document: state.document,
+            titleDraft: state.titleDraft,
+            draft: state.draft,
+            saved: state.saved,
+            dirty: state.dirty,
+            restoredDraft: pendingRestore?.draft,
+          },
+          result.data,
+        )
+        pendingRestore = undefined
+        setState({
+          detail: merged.detail,
+          titleDraft: merged.titleDraft,
+          draft: merged.draft,
+          saved: merged.saved,
+          dirty: merged.dirty,
+          error: "",
+        })
+        props.onDetailLoaded?.(result.data)
+        console.debug(
+          `[project-task] editor load-success task=${props.task.id} document=${state.document} background=${background} request=${requestID} length=${merged.saved.length} preservedDraft=${merged.preservedDraft} preservedTitle=${merged.preservedTitle}`,
         )
       } else {
         throw new Error(language.t("common.requestFailed"))
       }
     } catch (error) {
+      if (disposed || requestID !== loadRequest || state.pending) {
+        console.debug(
+          `[project-task] editor load-error-stale task=${props.task.id} request=${requestID} current=${loadRequest} disposed=${disposed} pending=${state.pending}`,
+        )
+        return
+      }
       console.error(
-        `[project-task] editor load-failed task=${props.task.id} error=${error instanceof Error ? error.message : String(error)}`,
+        `[project-task] editor load-failed task=${props.task.id} background=${background} request=${requestID} error=${error instanceof Error ? error.message : String(error)}`,
       )
       setState("error", error instanceof Error ? error.message : String(error))
     } finally {
-      setState("loading", false)
+      if (!disposed && requestID === loadRequest) {
+        setState({ loading: false, refreshing: false })
+      }
     }
   }
 
@@ -411,11 +455,16 @@ export function ProjectTaskDetailDialog(props: {
 
   async function archive() {
     if (!window.confirm(language.t("projectTask.archive.confirm", { title: props.task.title }))) return
-    setState({ pending: true, error: "" })
+    loadRequest++
+    setState({ pending: true, refreshing: false, error: "" })
     try {
       console.debug(`[project-task] archive-start task=${props.task.id} embedded=${!!props.embedded}`)
       const result = await props.client.projectTask.archive({ taskID: props.task.id })
-      if (result.data && state.detail) setState("detail", { ...state.detail, ...result.data, sessions: [] })
+      if (result.data && state.detail) {
+        const nextDetail = { ...state.detail, ...result.data, sessions: [] }
+        setState("detail", nextDetail)
+        props.onDetailLoaded?.(nextDetail)
+      }
       await props.onChanged()
       if (!props.embedded) dialog.close()
       setState("pending", false)
@@ -446,7 +495,9 @@ export function ProjectTaskDetailDialog(props: {
     console.debug(
       `[project-task] document-save start task=${props.task.id} document=${document} preview=${String(!!options?.preview)} length=${draft.length}`,
     )
-    setState({ pending: true, error: "" })
+    // Invalidate any in-flight background load so a late response cannot overwrite saved state.
+    loadRequest++
+    setState({ pending: true, refreshing: false, error: "" })
     try {
       const result = await props.client.projectTask.update({
         taskID: props.task.id,
@@ -462,6 +513,7 @@ export function ProjectTaskDetailDialog(props: {
           throw new Error(language.t("projectTask.progress.saveFailed"))
         }
         setState("detail", verified.data)
+        props.onDetailLoaded?.(verified.data)
         console.debug(
           `[project-task] document-save verified task=${props.task.id} document=progress length=${draft.length}`,
         )
@@ -473,7 +525,12 @@ export function ProjectTaskDetailDialog(props: {
           sessions: state.detail?.sessions ?? [],
         })
       }
-      setState({ dirty: false, saved: draft, mode: options?.preview ? "preview" : state.mode })
+      setState({
+        dirty: false,
+        saved: draft,
+        ...(titleChanged ? { titleDraft: result.data.title } : {}),
+        mode: options?.preview ? "preview" : state.mode,
+      })
       await props.onChanged()
       console.debug(
         `[project-task] document-save success task=${props.task.id} document=${document} preview=${String(!!options?.preview)}`,
@@ -506,7 +563,8 @@ export function ProjectTaskDetailDialog(props: {
   async function setStatus(next: ProjectTaskStatus) {
     if (state.pending || state.loading) return
     console.debug(`[project-task] status-start task=${props.task.id} status=${next}`)
-    setState({ pending: true, error: "" })
+    loadRequest++
+    setState({ pending: true, refreshing: false, error: "" })
     try {
       const result = await props.client.projectTask.update({
         taskID: props.task.id,
@@ -600,8 +658,16 @@ export function ProjectTaskDetailDialog(props: {
   onMount(() => {
     void load()
     props.onBeforeLeave?.(async () => {
-      if (state.pending || state.loading) return false
-      if (!state.dirty && state.titleDraft.trim() === title()) return true
+      const decision = canLeaveProjectTaskDetail({
+        pending: state.pending,
+        loading: state.loading,
+        dirty: state.dirty,
+        embedded: !!props.embedded,
+        titleDraft: state.titleDraft,
+        currentTitle: title(),
+      })
+      if (decision === "allow") return true
+      if (decision === "block") return false
       return saveDocument()
     })
   })
@@ -609,13 +675,19 @@ export function ProjectTaskDetailDialog(props: {
     on(
       () => props.refreshToken,
       () => {
-        if (props.embedded && !state.loading && !state.pending && !state.dirty && state.titleDraft.trim() === title())
-          void load()
+        if (!props.embedded) return
+        if (state.pending) {
+          console.debug(`[project-task] editor refresh-skipped task=${props.task.id} reason=pending`)
+          return
+        }
+        void load({ background: Boolean(state.detail) })
       },
       { defer: true },
     ),
   )
   onCleanup(() => {
+    disposed = true
+    loadRequest++
     props.onBeforeLeave?.(undefined)
     if (idCopiedTimer) clearTimeout(idCopiedTimer)
   })

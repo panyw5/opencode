@@ -101,12 +101,6 @@ export const layer = Layer.effect(
       return ProjectTaskRepository.toInfo({ ...meta, descriptionPath: ensured.descriptionPath }, ensured.content)
     })
 
-    const find = Effect.fn("ProjectTask.find")(function* (id: ProjectTaskID) {
-      const meta = yield* ProjectTaskRepository.getRow(id)
-      if (!meta) return yield* new NotFoundError({ taskID: id })
-      return yield* hydrate(meta)
-    })
-
     const list: Interface["list"] = Effect.fn("ProjectTask.list")(function* (input) {
       const pid = yield* projectID()
       const dir = yield* anchorDirectory()
@@ -127,10 +121,11 @@ export const layer = Layer.effect(
     })
 
     const get: Interface["get"] = Effect.fn("ProjectTask.get")(function* (id) {
-      const task = yield* find(id)
+      const meta = yield* ProjectTaskRepository.getRow(id)
+      if (!meta) return yield* new NotFoundError({ taskID: id })
       const pid = yield* projectID()
-      if (task.projectID !== pid) return yield* new NotFoundError({ taskID: id })
-      return task
+      if (meta.projectID !== pid) return yield* new NotFoundError({ taskID: id })
+      return yield* hydrate(meta)
     })
 
     const detail: Interface["detail"] = Effect.fn("ProjectTask.detail")(function* (id) {

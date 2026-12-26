@@ -214,6 +214,8 @@ function requestRegistration(directory: string, project: Project.Interface) {
 export function canUseLightweightInstanceContext(input: { readonly group: string; readonly endpoint: string }) {
   if (input.group === "file") return input.endpoint === "watch"
   if (input.group === "project") return ["list", "current", "open"].includes(input.endpoint)
+  if (input.group === "project-task") return ["list", "get", "detail"].includes(input.endpoint)
+  if (input.group === "experimental") return ["projectTasks", "recentProjectTasks"].includes(input.endpoint)
   if (input.group === "session") {
     return [
       "list",
@@ -240,12 +242,18 @@ function provideLightweightInstanceContext<E>(
   effect: Effect.Effect<HttpServerResponse.HttpServerResponse, E>,
   project: Project.Interface,
   fs: AppFileSystem.Interface,
+  target: { readonly group: string; readonly endpoint: string },
 ): Effect.Effect<HttpServerResponse.HttpServerResponse, E, WorkspaceRouteContext> {
   return Effect.gen(function* () {
     const route = yield* WorkspaceRouteContext
     const directory = decode(route.directory)
     const resolvedDirectory = AppFileSystem.resolve(directory)
-    log.info("lightweight instance context start", { rawDirectory: route.directory, directory: resolvedDirectory })
+    log.info("lightweight instance context start", {
+      group: target.group,
+      endpoint: target.endpoint,
+      rawDirectory: route.directory,
+      directory: resolvedDirectory,
+    })
     if (!(yield* fs.existsSafe(resolvedDirectory))) {
       return yield* Effect.die(missingDirectoryResponse(directory))
     }
@@ -258,6 +266,8 @@ function provideLightweightInstanceContext<E>(
         ? { project: problemOwner.project, location: problemOwner.location, sandbox: problemOwner.project.worktree }
         : yield* project.fromDirectory(directory, registration)
     log.info("lightweight instance context resolved", {
+      group: target.group,
+      endpoint: target.endpoint,
       directory,
       projectID: result.project.id,
       visibility: result.project.visibility,
@@ -291,8 +301,9 @@ export const instanceContextLayer = Layer.effect(
     const project = yield* Project.Service
     const fs = yield* AppFileSystem.Service
     return InstanceContextMiddleware.of((effect, options) => {
-      if (canUseLightweightInstanceContext({ group: options.group.identifier, endpoint: options.endpoint.name })) {
-        return provideLightweightInstanceContext(effect, project, fs)
+      const target = { group: options.group.identifier, endpoint: options.endpoint.name }
+      if (canUseLightweightInstanceContext(target)) {
+        return provideLightweightInstanceContext(effect, project, fs, target)
       }
       if (ConfigDiagnostics.enabled && options.group.identifier === "config" && options.endpoint.name === "get") {
         return ConfigDiagnostics.before("instanceContext", effect, (next) =>

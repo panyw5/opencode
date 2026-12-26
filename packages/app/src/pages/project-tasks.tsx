@@ -26,7 +26,14 @@ import {
   ProjectTaskCard,
   ProjectTaskDetailDialog,
 } from "./layout/project-tasks-panel"
-import { filterManagedProjectTasks, type ProjectTaskFilter } from "./project-tasks-utils"
+import {
+  buildProjectTasksCacheKey,
+  createProjectTaskEventTracker,
+  createProjectTaskRefreshQueue,
+  filterManagedProjectTasks,
+  projectTasksCache,
+  type ProjectTaskFilter,
+} from "./project-tasks-utils"
 import { filterActiveProjects, filterTasksForActiveProjects } from "./scheduled-utils"
 import "./task-editor.css"
 
@@ -92,9 +99,20 @@ export default function ProjectTasks() {
   const navigate = useNavigate()
   const location = useLocation()
   const params = useParams()
+  const cacheKey = createMemo(() =>
+    buildProjectTasksCacheKey({
+      domain: server.domain,
+      serverKey: server.key,
+      url: sdk.url,
+      sdkVersion: sdk.version,
+      client: sdk.client,
+    }),
+  )
+  const initialCached = projectTasksCache.get(untrack(cacheKey))
   const [state, setState] = createStore({
-    tasks: [] as RecentProjectTask[],
-    loading: true,
+    tasks: initialCached ?? ([] as RecentProjectTask[]),
+    loading: initialCached === undefined,
+    refreshing: false,
     error: "",
     selectedID: new URLSearchParams(location.search).get("task") ?? "",
     projectID: "all",
@@ -103,7 +121,7 @@ export default function ProjectTasks() {
     sort: "recent" as "recent" | "created",
     limit: TASK_LIST_PAGE_SIZE,
     switching: false,
-    revision: 0,
+    detailRevisions: {} as Record<string, number>,
   })
   const routeDirectory = createMemo(() => decode64(params.dir) ?? "")
   const projects = createMemo((): TaskProject[] =>
@@ -153,26 +171,64 @@ export default function ProjectTasks() {
   const hasMore = createMemo(() => filtered().length > state.limit)
   const selected = createMemo(() => state.tasks.find((task) => task.id === state.selectedID))
   let request = 0
+  let disposed = false
+  let selectedDetailLoadedID = ""
   let guard: (() => Promise<boolean>) | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
+  const tracker = createProjectTaskEventTracker()
+  const refreshQueue = createProjectTaskRefreshQueue()
 
-  async function load(reset = false) {
+  function bumpDetailRefresh(taskID: string, reason: string) {
+    if (!taskID) return
+    const next = (state.detailRevisions[taskID] ?? 0) + 1
+    setState("detailRevisions", taskID, next)
+    console.debug(`[project-task-manager] detail-refresh task=${taskID} reason=${reason} token=${next}`)
+  }
+
+  async function load(options?: { background?: boolean; refreshSelectedDetail?: boolean }) {
+    const key = untrack(cacheKey)
     const generation = ++request
-    if (reset) setState({ tasks: [], selectedID: "", loading: true })
-    setState("error", "")
-    console.debug(`[project-task-manager] list-start request=${generation} reset=${reset}`)
+    const cacheSeq = projectTasksCache.beginRequest(key)
+    const background = Boolean(options?.background && !state.loading)
+    if (background) {
+      setState("refreshing", true)
+    } else {
+      setState({ loading: true, refreshing: false, error: "" })
+    }
+    console.debug(
+      `[project-task-manager] list-start request=${generation} seq=${cacheSeq} background=${background} refreshDetail=${Boolean(options?.refreshSelectedDetail)}`,
+    )
+    if (options?.refreshSelectedDetail && state.selectedID) {
+      bumpDetailRefresh(state.selectedID, "manual-refresh")
+    }
     try {
       const result = await sdk.client.experimental.projectTasks({ includeArchived: "true" })
-      if (generation !== request) return
-      setState("tasks", reconcile(result.data ?? [], { key: "id" }))
-      setState("revision", (value) => value + 1)
-      console.debug(`[project-task-manager] list-end request=${generation} count=${result.data?.length ?? 0}`)
+      if (disposed || generation !== request || key !== untrack(cacheKey)) {
+        console.debug(
+          `[project-task-manager] list-stale request=${generation} seq=${cacheSeq} disposed=${disposed} current=${request} keyChanged=${key !== untrack(cacheKey)}`,
+        )
+        return
+      }
+      const nextTasks = result.data ?? []
+      const cached = projectTasksCache.commit(key, cacheSeq, nextTasks)
+      setState("tasks", reconcile(nextTasks, { key: "id" }))
+      setState("error", "")
+      if (state.selectedID && !nextTasks.some((task) => task.id === state.selectedID)) {
+        console.debug(`[project-task-manager] selected-removed task=${state.selectedID}`)
+        setState("selectedID", "")
+        selectedDetailLoadedID = ""
+      }
+      console.debug(
+        `[project-task-manager] list-end request=${generation} seq=${cacheSeq} count=${nextTasks.length} cached=${cached}`,
+      )
     } catch (error) {
-      if (generation !== request) return
-      console.error(`[project-task-manager] list-failed request=${generation}`, error)
+      if (disposed || generation !== request || key !== untrack(cacheKey)) return
+      console.error(`[project-task-manager] list-failed request=${generation} seq=${cacheSeq}`, error)
       setState("error", error instanceof Error ? error.message : String(error))
     } finally {
-      if (generation === request) setState("loading", false)
+      if (!disposed && generation === request) {
+        setState({ loading: false, refreshing: false })
+      }
     }
   }
 
@@ -182,6 +238,7 @@ export default function ProjectTasks() {
     try {
       if (guard && !(await guard())) return
       console.debug(`[project-task-manager] select task=${id}`)
+      selectedDetailLoadedID = ""
       setState("selectedID", id)
     } finally {
       setState("switching", false)
@@ -195,7 +252,8 @@ export default function ProjectTasks() {
       const client = sdk.createClient({ directory: task.directory, throwOnError: true })
       await client.projectTask.archive({ taskID: task.id })
       console.debug(`[project-task-manager] archive-end task=${task.id}`)
-      await load()
+      await load({ background: true })
+      if (state.selectedID === task.id) bumpDetailRefresh(task.id, "archive-action")
     } catch (error) {
       console.error(`[project-task-manager] archive-failed task=${task.id}`, error)
       setState("error", error instanceof Error ? error.message : String(error))
@@ -209,8 +267,9 @@ export default function ProjectTasks() {
         projects={routeDirectory() ? projects().filter((project) => project.id === projectID()) : projects()}
         initialID={projectID() === "all" ? (selected()?.projectID ?? "") : projectID()}
         onCreated={(id, projectID) => {
+          selectedDetailLoadedID = ""
           setState({ selectedID: id, projectID, status: "active", query: "" })
-          void load()
+          void load({ background: true })
         }}
       />
     ))
@@ -224,30 +283,97 @@ export default function ProjectTasks() {
     })
   })
   createEffect(
-    on(
-      () => [server.domain, sdk.version] as const,
-      (_, previous) => {
-        void load(!!previous)
-      },
-    ),
+    on(cacheKey, (key, previous) => {
+      if (previous !== undefined) {
+        if (timer) {
+          clearTimeout(timer)
+          timer = undefined
+        }
+        refreshQueue.clear()
+        tracker.reset()
+        selectedDetailLoadedID = ""
+        const cached = projectTasksCache.get(key)
+        if (cached !== undefined) {
+          console.debug(`[project-task-manager] cache-hit switched=true count=${cached.length}`)
+          setState({
+            selectedID: "",
+            loading: false,
+            refreshing: false,
+            error: "",
+            detailRevisions: {},
+          })
+          setState("tasks", reconcile(cached, { key: "id" }))
+          void load({ background: true })
+          return
+        }
+        console.debug(`[project-task-manager] cache-miss switched=true`)
+        setState({
+          tasks: [],
+          selectedID: "",
+          loading: true,
+          refreshing: false,
+          error: "",
+          detailRevisions: {},
+        })
+        void load({ background: false })
+        return
+      }
+      if (initialCached !== undefined) {
+        console.debug(`[project-task-manager] cache-hit switched=false count=${initialCached.length}`)
+        void load({ background: true })
+      } else {
+        console.debug(`[project-task-manager] cache-miss switched=false`)
+        void load({ background: false })
+      }
+    }),
   )
   const stop = sdk.listenAll((event) => {
     if (event.domain !== server.domain) return
-    if (
-      !event.details.type.startsWith("project-task.") &&
-      !["session.updated", "session.deleted", "todo.updated"].includes(event.details.type)
-    )
+    const properties = "properties" in event.details ? event.details.properties : undefined
+    const classification = tracker.classify({
+      eventType: event.details.type,
+      directory: event.name,
+      properties,
+      tasks: state.tasks,
+      selectedID: state.selectedID,
+      selectedDetailLoaded: Boolean(state.selectedID && selectedDetailLoadedID === state.selectedID),
+      lookupSessionMountedTask: (directory, sessionID) => {
+        if (!directory || directory === "global" || !sync.loaded(directory)) return { found: false }
+        const found = sync.peek(directory, { bootstrap: false })[0].session.find((item) => item.id === sessionID)
+        if (!found) return { found: false }
+        return { found: true, mountedTaskID: found.mountedTaskID }
+      },
+    })
+    if (!classification.relevant) {
+      if (["session.updated", "session.deleted", "todo.updated"].includes(event.details.type)) {
+        console.debug(
+          `[project-task-manager] event-skip type=${event.details.type} reason=${classification.reason}`,
+        )
+      }
       return
+    }
+    refreshQueue.enqueue(classification)
+    console.debug(
+      `[project-task-manager] event-queue type=${event.details.type} reason=${classification.reason} refreshList=${classification.refreshList} detailTasks=${classification.detailTaskIDs.join(",") || "none"} deleted=${classification.deletedTaskID ?? "none"}`,
+    )
     if (timer) return
-    console.debug(`[project-task-manager] event=${event.details.type} action=refresh`)
     timer = setTimeout(() => {
       timer = undefined
-      void load()
+      const batch = refreshQueue.drain(state.selectedID)
+      console.debug(
+        `[project-task-manager] event-flush refreshList=${batch.refreshList} refreshSelectedDetail=${batch.refreshSelectedDetail} selected=${state.selectedID || "none"}`,
+      )
+      if (batch.refreshList) void load({ background: true })
+      if (batch.refreshSelectedDetail && state.selectedID) {
+        bumpDetailRefresh(state.selectedID, "event")
+      }
     }, 250)
   })
   onCleanup(() => {
+    disposed = true
     request++
     if (timer) clearTimeout(timer)
+    refreshQueue.clear()
     stop()
   })
 
@@ -275,7 +401,7 @@ export default function ProjectTasks() {
           <IconButton
             icon="refresh"
             aria-label={language.t("projectTask.refresh")}
-            onClick={() => void load()}
+            onClick={() => void load({ background: !state.loading, refreshSelectedDetail: true })}
             disabled={state.loading}
           />
           <Button icon="plus" variant="primary" onClick={() => void createTask()} disabled={!projects().length}>
@@ -289,7 +415,7 @@ export default function ProjectTasks() {
           class="flex shrink-0 items-center justify-between gap-3 bg-surface-critical-base/40 px-4 py-2 text-12-regular text-text-danger"
         >
           <span>{state.error}</span>
-          <Button size="small" variant="ghost" onClick={() => void load()}>
+          <Button size="small" variant="ghost" onClick={() => void load({ background: !state.loading })}>
             {language.t("common.refresh")}
           </Button>
         </div>
@@ -422,12 +548,24 @@ export default function ProjectTasks() {
                   directory={task.directory}
                   projectName={task.projectName || getFilename(task.directory)}
                   client={sdk.createClient({ directory: task.directory, throwOnError: true })}
-                  refreshToken={state.revision}
+                  refreshToken={state.detailRevisions[id] ?? 0}
+                  onDetailLoaded={(detail) => {
+                    tracker.recordDetailSessions(
+                      detail.id,
+                      detail.sessions.map((session) => session.sessionID),
+                    )
+                    if (state.selectedID === detail.id) {
+                      selectedDetailLoadedID = detail.id
+                    }
+                  }}
                   onBeforeLeave={(next) => {
                     guard = next
                   }}
-                  onClose={() => setState("selectedID", "")}
-                  onChanged={() => load()}
+                  onClose={() => {
+                    selectedDetailLoadedID = ""
+                    setState("selectedID", "")
+                  }}
+                  onChanged={() => load({ background: true })}
                 />
               )
             }}
