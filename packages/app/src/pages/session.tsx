@@ -108,7 +108,7 @@ import { SessionUserMessageRail, type SessionUserMessageEntry } from "@/pages/se
 import { EmptyForkNotice } from "@/components/session-graph/empty-fork-notice"
 import { ForkMap } from "@/components/session-graph/fork-map"
 import { timelineBranch } from "@/components/session-graph/fork-data"
-import { supportsNativeHistoryFork } from "@/components/session-graph/fork-state"
+import { supportsForkMap, supportsNativeHistoryFork } from "@/components/session-graph/fork-state"
 import { userMessageRailPad, userMessageRailPreview } from "@/pages/session/session-user-message-rail-model"
 import { working } from "@opencode-ai/ui/session-activity"
 import { TerminalPanel } from "@/pages/session/terminal-panel"
@@ -3537,6 +3537,7 @@ export default function Page() {
   })
 
   const canNativeFork = createMemo(() => supportsNativeHistoryFork(info()))
+  const canForkMap = createMemo(() => supportsForkMap(info()))
 
   const actions = createMemo(() => ({
     fork: canNativeFork()
@@ -3809,7 +3810,8 @@ export default function Page() {
                           !!(params.id && sync.session.userMessageIndex.failed(params.id))
                         }
                         onOpen={openUserMessage}
-                        onFork={canNativeFork() ? openForkMap : undefined}
+                        onFork={canForkMap() ? openForkMap : undefined}
+                        forkable={canNativeFork()}
                       />
                     </Show>
                   </Show>

@@ -20,7 +20,7 @@ import { DialogSelectFile } from "@/components/dialog-select-file"
 import { DialogSelectModel } from "@/components/dialog-select-model"
 import { DialogSelectMcp } from "@/components/dialog-select-mcp"
 import { DialogSelectSkill } from "@/components/dialog-select-skill"
-import { supportsNativeHistoryFork } from "@/components/session-graph/fork-state"
+import { supportsForkMap, supportsNativeHistoryFork } from "@/components/session-graph/fork-state"
 import { showToast } from "@opencode-ai/ui/toast"
 import { findLast } from "@opencode-ai/core/util/array"
 import { base64Encode } from "@opencode-ai/core/util/encode"
@@ -702,11 +702,11 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       }),
       sessionCommand({
         id: "session.fork",
-        title: language.t("sessionGraph.tree"),
+        title: language.t(supportsNativeHistoryFork(info()) ? "sessionGraph.tree" : "sessionGraph.treeReadonly"),
         description: language.t("command.session.fork.description"),
         keywords: kw("command.session.fork", "command.session.fork.description"),
         slash: "fork",
-        disabled: !params.id || !supportsNativeHistoryFork(info()),
+        disabled: !params.id || !supportsForkMap(info()),
         onSelect: () => actions.openForkMap(),
       }),
       ...share,

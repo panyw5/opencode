@@ -30,6 +30,8 @@ export function SessionUserMessageRail(props: {
   space?: number
   onOpen: (entry: SessionUserMessageEntry) => void
   onFork?: () => void
+  // False when the map is view-only (no native fork for this session).
+  forkable?: boolean
 }) {
   const language = useLanguage()
   const [preview, setPreview] = createSignal<{
@@ -140,11 +142,14 @@ export function SessionUserMessageRail(props: {
           <Show when={props.onFork}>
             {(onFork) => (
               <div class="pointer-events-auto ml-0.5 mt-1.5">
-                <Tooltip value={language.t("sessionGraph.tree")} placement="right">
+                <Tooltip
+                  value={language.t(props.forkable === false ? "sessionGraph.treeReadonly" : "sessionGraph.tree")}
+                  placement="right"
+                >
                   <Button
                     variant="ghost"
                     class="flex !size-9 !p-0 items-center justify-center rounded-lg text-icon-base hover:text-icon-strong"
-                    aria-label={`Fork · ${language.t("sessionGraph.tree")}`}
+                    aria-label={`Fork · ${language.t(props.forkable === false ? "sessionGraph.treeReadonly" : "sessionGraph.tree")}`}
                     data-action="fork-map"
                     onClick={() => onFork()()}
                   >

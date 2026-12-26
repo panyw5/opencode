@@ -6,6 +6,7 @@ import {
   referenceAfterOperation,
   referenceForkAvailable,
   supportsAnchor,
+  supportsForkMap,
   supportsNativeHistoryFork,
 } from "./fork-state"
 import { enabledCliAdvisors, cliModes } from "@opencode-ai/util/cli-capabilities"
@@ -74,4 +75,12 @@ test("supportsNativeHistoryFork hides fork actions on unsupported channels", () 
   expect(supportsNativeHistoryFork({ channel: { kind: "acp", advisor: "codex" } })).toBe(true)
   expect(supportsNativeHistoryFork({ channel: { kind: "acp", advisor: "kiro" } })).toBe(false)
   expect(supportsNativeHistoryFork({ channel: { kind: "acp", advisor: "antigravity" } })).toBe(false)
+})
+
+test("supportsForkMap opens the view-only map for standalone channels but not consult sessions", () => {
+  expect(supportsForkMap(undefined)).toBe(false)
+  expect(supportsForkMap({})).toBe(true)
+  expect(supportsForkMap({ external: { advisor: "kiro" } as never })).toBe(false)
+  expect(supportsForkMap({ channel: { kind: "acp", advisor: "kiro" } } as never)).toBe(true)
+  expect(supportsForkMap({ channel: { kind: "cli", advisor: "kiro" } } as never)).toBe(true)
 })

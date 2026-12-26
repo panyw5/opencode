@@ -20,6 +20,12 @@ export function supportsNativeHistoryFork(session?: Pick<Session, "channel" | "e
   return supportsAcpHistory(session.channel.advisor)
 }
 
+// The fork map doubles as a read-only timeline with quick Q&A, so standalone ACP/CLI sessions get it
+// even without native fork; fork actions inside the map stay gated per bubble. Consult sessions stay excluded.
+export function supportsForkMap(session?: Pick<Session, "external">): boolean {
+  return !!session && !session.external
+}
+
 export function nativeFork(channel: Session["channel"]): { strategy: ForkStrategy; target: ForkTarget } {
   if (!channel) return { strategy: "native-copy", target: { backend: "native" } }
   if (channel.kind === "cli") {

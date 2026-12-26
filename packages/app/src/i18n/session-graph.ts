@@ -1,5 +1,6 @@
 export const en = {
   "sessionGraph.tree": "Conversation tree",
+  "sessionGraph.treeReadonly": "Conversation tree (view only)",
   "sessionGraph.overview": "Fit all",
   "sessionGraph.showTools": "Show toolbar",
   "sessionGraph.hideTools": "Collapse toolbar",
@@ -100,6 +101,7 @@ export const en = {
 type Keys = keyof typeof en
 export const zh: Record<Keys, string> = {
   "sessionGraph.tree": "会话树",
+  "sessionGraph.treeReadonly": "会话树（只读）",
   "sessionGraph.overview": "全览",
   "sessionGraph.showTools": "展开工具栏",
   "sessionGraph.hideTools": "收起工具栏",
@@ -190,6 +192,7 @@ export const zh: Record<Keys, string> = {
 
 export const zht: Record<Keys, string> = {
   "sessionGraph.tree": "會話樹",
+  "sessionGraph.treeReadonly": "會話樹（唯讀）",
   "sessionGraph.overview": "全覽",
   "sessionGraph.showTools": "展開工具列",
   "sessionGraph.hideTools": "收合工具列",
