@@ -235,6 +235,7 @@ const NORMAL_MIN_OVERSCAN_PX = 600
 const FAST_SCROLL_BUDGET_SHARE = 0.4
 const FAST_SCROLL_SPEED = 1.5 // px per ms
 const FAST_SCROLL_WINDOW_MS = 140
+const WAITING_FOR_MODEL_DELAY_MS = 500
 const normalTimelineOverscan =
   typeof navigator === "undefined" ? DEFAULT_TIMELINE_OVERSCAN : timelineOverscan(navigator.userAgent)
 
@@ -2370,16 +2371,12 @@ export function MessageTimeline(props: {
       return part?.type === "tool" ? part : undefined
     }
     const groupParts = createMemo(() => refs().flatMap((ref) => toolPart(ref) ?? []))
-    const current = createMemo(() => {
-      const parts = groupParts()
-      return (
-        parts.findLast((part) => part.state.status === "pending" || part.state.status === "running") ?? parts.at(-1)
-      )
-    })
-    const running = createMemo(() => {
-      const part = current()
-      return input.item().continuing === true || part?.state.status === "pending" || part?.state.status === "running"
-    })
+    const activeTool = createMemo(() =>
+      groupParts().findLast((part) => part.state.status === "pending" || part.state.status === "running"),
+    )
+    const current = createMemo(() => activeTool() ?? groupParts().at(-1))
+    const running = createMemo(() => input.item().continuing === true || activeTool() !== undefined)
+    const awaitingModel = createMemo(() => input.item().continuing === true && activeTool() === undefined)
     const currentInfo = createMemo(() => {
       const part = current()
       if (!part) return
@@ -2399,12 +2396,47 @@ export function MessageTimeline(props: {
       if (!line) return ""
       return line.length > 200 ? line.slice(0, 200) + "…" : line
     })
-    const statusLabel = createMemo(() =>
-      language.t(running() ? "ui.sessionTurn.tools.running" : "ui.sessionTurn.tools.completed", {
-        title: title(),
-      }),
-    )
     const [now, setNow] = createSignal(Date.now())
+    const [waitingSince, setWaitingSince] = createSignal<number>()
+    createEffect(() => {
+      if (!awaitingModel()) {
+        setWaitingSince(undefined)
+        return
+      }
+      if (waitingSince() !== undefined) return
+      const part = current()
+      const ended =
+        part && part.state.status !== "pending" && part.state.status !== "running" ? part.state.time.end : undefined
+      const nowMs = Date.now()
+      const since = typeof ended === "number" && ended > 0 && ended <= nowMs ? ended : nowMs
+      setWaitingSince(since)
+      console.debug(
+        `[tool-group] awaiting-model sid=${sessionID()} part=${part?.id} tool=${part?.tool} since=${since} ended=${ended ?? "none"}`,
+      )
+    })
+    const formatElapsed = (seconds: number) => {
+      if (seconds < 60) return language.t("ui.message.duration.seconds", { count: seconds.toFixed(1) })
+      return language.t("ui.message.duration.minutesSeconds", {
+        minutes: Math.floor(seconds / 60),
+        seconds: (seconds % 60).toFixed(1),
+      })
+    }
+    const waitingElapsedMs = createMemo(() => {
+      const since = waitingSince()
+      if (!awaitingModel() || since === undefined) return 0
+      return Math.max(0, now() - since)
+    })
+    const waitingForModel = createMemo(() => awaitingModel() && waitingElapsedMs() >= WAITING_FOR_MODEL_DELAY_MS)
+    const statusLabel = createMemo(() => {
+      if (waitingForModel()) {
+        return language.t("ui.sessionTurn.tools.waitingForModel", {
+          duration: formatElapsed(waitingElapsedMs() / 1000),
+        })
+      }
+      return language.t(running() ? "ui.sessionTurn.tools.running" : "ui.sessionTurn.tools.completed", {
+        title: title(),
+      })
+    })
     createEffect(
       on(
         () => {
@@ -2474,12 +2506,7 @@ export function MessageTimeline(props: {
       if (typeof start !== "number") return ""
       const end = running() ? now() : groupEnd()
       if (typeof end !== "number") return ""
-      const seconds = Math.max(0, (end - start) / 1000)
-      if (seconds < 60) return language.t("ui.message.duration.seconds", { count: seconds.toFixed(1) })
-      return language.t("ui.message.duration.minutesSeconds", {
-        minutes: Math.floor(seconds / 60),
-        seconds: (seconds % 60).toFixed(1),
-      })
+      return formatElapsed(Math.max(0, (end - start) / 1000))
     })
     const onOpenChange = (value: boolean) => {
       if (!canLayout()) return
@@ -2507,10 +2534,18 @@ export function MessageTimeline(props: {
           aria-expanded={open()}
           onClick={() => onOpenChange(!open())}
         >
-          <div data-component="tool-activity-group-trigger">
-            <Show when={currentInfo()}>{(info) => <Icon name={info().icon} size="small" />}</Show>
+          <div
+            data-component="tool-activity-group-trigger"
+            data-waiting-for-model={waitingForModel() ? "true" : undefined}
+          >
+            <Show
+              when={!waitingForModel()}
+              fallback={<Icon name="lightbulb" size="small" />}
+            >
+              <Show when={currentInfo()}>{(info) => <Icon name={info().icon} size="small" />}</Show>
+            </Show>
             <TextShimmer text={statusLabel()} active={running()} />
-            <Show when={description()}>
+            <Show when={!waitingForModel() && description()}>
               {(value) => (
                 <span data-slot="tool-activity-description" title={fullDescription().slice(0, 2000)}>
                   {value()}
