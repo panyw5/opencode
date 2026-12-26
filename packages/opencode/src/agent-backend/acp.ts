@@ -38,7 +38,7 @@ export function acpBackend(
           const bridge = yield* EffectBridge.make()
           const prompt = input.prompt.trim()
           if (!prompt) throw new Error("prompt must be a non-empty string")
-          const mode = input.permission_mode ?? "ask"
+          const mode = input.permission_mode ?? "workspace-write"
           const directory = path.resolve(instance.directory, input.working_directory?.trim() || ".")
           const cwd = yield* Effect.promise(() => realpath(directory))
           const timeout = Number.isFinite(input.timeout_ms)

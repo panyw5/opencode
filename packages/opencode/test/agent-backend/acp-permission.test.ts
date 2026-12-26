@@ -26,27 +26,6 @@ test("consult checks every reported target, including new files and symlink ance
   expect(await check()).toBe("confirm")
   expect(await AcpPermission.consultDecision(scope, { toolCallId: "unknown" })).toBe("confirm")
   expect(await AcpPermission.consultDecision({ ...scope, mode: "read-only" }, { toolCallId: "unknown" })).toBe("deny")
-  expect(
-    await AcpPermission.consultDecision(
-      { ...scope, mode: "ask" },
-      { toolCallId: "read", kind: "read", locations: [{ path: "src/a.ts" }] },
-    ),
-  ).toBe("normal")
-  expect(
-    await AcpPermission.consultDecision(
-      { ...scope, mode: "ask" },
-      { toolCallId: "edit", kind: "edit", locations: [{ path: "src/a.ts" }] },
-    ),
-  ).toBe("confirm")
-  expect(
-    await AcpPermission.consultDecision({ ...scope, mode: "ask" }, { toolCallId: "exec", kind: "execute" }),
-  ).toBe("confirm")
-  expect(
-    await AcpPermission.consultDecision(
-      { ...scope, mode: "ask" },
-      { toolCallId: "escape", kind: "edit", locations: [{ path: "outside/new/file.ts" }] },
-    ),
-  ).toBe("deny")
 })
 
 test("permission details prefer the request and never carry over to the next turn", () => {

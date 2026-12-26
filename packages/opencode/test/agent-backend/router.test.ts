@@ -225,12 +225,9 @@ describe("unified AgentBackend routing", () => {
 
   for (const [mode, kind, target, expected, separate] of [
     [undefined, "execute", "", "allow", true],
-    [undefined, "edit", "src/new.txt", "allow", true],
+    [undefined, "edit", "src/new.txt", "allow", false],
     [undefined, "read", "src/new.txt", "allow", false],
-    [undefined, "read", "../outside.txt", "reject", false],
-    ["ask", "execute", "src", "allow", true],
-    ["ask", "edit", "src/new.txt", "allow", true],
-    ["ask", "delete", "../outside.txt", "reject", false],
+    [undefined, "delete", "../outside.txt", "reject", false],
     ["read-only", "edit", "file.txt", "reject", false],
     ["read-only", "read", "../outside.txt", "reject", false],
     ["read-only", "search", "", "allow", true],
@@ -240,7 +237,7 @@ describe("unified AgentBackend routing", () => {
     ["workspace-write", "execute", "src", "allow", true],
     ["workspace-write", "edit", "", "allow", true],
   ] as const) {
-    it.instance(`ACP ${mode ?? "default(ask)"} ${kind} on ${target || "unknown location"} requires appropriate scope`, () =>
+    it.instance(`ACP ${mode ?? "default(workspace-write)"} ${kind} on ${target || "unknown location"} requires appropriate scope`, () =>
       Effect.gen(function* () {
         const tool = routeAgentBackend(
           "kiro",
@@ -287,7 +284,7 @@ describe("unified AgentBackend routing", () => {
     )
   }
 
-  it.instance("read-only ACP consult withholds configured MCP servers and bridge while default ask allows them", () =>
+  it.instance("read-only ACP consult withholds configured MCP servers and bridge while default workspace-write allows them", () =>
     Effect.gen(function* () {
       const tool = routeAgentBackend(
         "kiro",
@@ -384,7 +381,11 @@ describe("unified AgentBackend routing", () => {
           },
         )
         expect(result.output).toBe(policy === "ask" ? "PERMISSION_allow" : "PERMISSION_reject")
-        expect(requests).toEqual(policy === "ask" ? ["claude_consult", "external_agent_tool"] : ["claude_consult"])
+        expect(requests).toEqual(
+          policy === "ask"
+            ? ["claude_consult", "external_consult_write", "external_agent_tool"]
+            : ["claude_consult", "external_consult_write"],
+        )
       }),
     )
   }

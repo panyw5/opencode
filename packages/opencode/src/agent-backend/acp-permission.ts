@@ -91,7 +91,6 @@ export async function consultDecision({ mode, cwd }: ConsultScope, tool: ToolCal
   } catch {
     return "deny"
   }
-  if (mode === "ask") return reading ? "normal" : "confirm"
   // A command's working directory does not bound its effects. A move can hide a destination.
   return reading || tool.kind === "edit" || tool.kind === "delete" ? "normal" : "confirm"
 }
