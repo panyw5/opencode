@@ -2456,7 +2456,7 @@ export function MessageTimeline(props: {
             if (typeof document !== "undefined" && document.hidden) return
             setNow(Date.now())
           }
-          const timer = setInterval(tick, 500)
+          const timer = setInterval(tick, 100)
           const onVisibility = () => {
             if (!document.hidden) setNow(Date.now())
           }
