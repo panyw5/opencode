@@ -39,6 +39,7 @@ export function MarkdownEditorField(props: {
   const fileSearch = props.searchFilesAndDirectories ?? (async () => [])
   const [mode, setMode] = createSignal<MarkdownEditorMode>(props.defaultMode ?? "source")
   const [popover, setPopover] = createSignal<"at" | null>(null)
+  const [previewViewport, setPreviewViewport] = createSignal<HTMLDivElement | undefined>(undefined)
   const [menu, setMenu] = createStore({ top: 12, left: 12, max: 320 })
   let box: HTMLTextAreaElement | undefined
   let back: HTMLDivElement | undefined
@@ -403,8 +404,11 @@ export function MarkdownEditorField(props: {
               </div>
             }
           >
-            <div class="config-scrollbar min-h-0 flex-1 overflow-auto px-5 py-4">
-              <Markdown text={props.text} math="full" highlight="defer" />
+            <div
+              ref={(el) => setPreviewViewport(el)}
+              class="config-scrollbar min-h-0 flex-1 overflow-auto px-5 py-4"
+            >
+              <Markdown text={props.text} math="full" highlight="defer" viewport={previewViewport()} />
             </div>
           </Show>
         </Show>

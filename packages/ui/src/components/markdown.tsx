@@ -294,7 +294,16 @@ function clip(text: string, size = 40) {
 }
 
 function view(node: HTMLElement) {
-  return node.closest("[data-slot='scroll-view-viewport'],[data-slot='session-turn-content']") as HTMLElement | null
+  const known = node.closest("[data-slot='scroll-view-viewport'],[data-slot='session-turn-content']") as HTMLElement | null
+  if (known) return known
+  if (typeof getComputedStyle !== "function") return null
+  let cur = node.parentElement
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    const overflowY = getComputedStyle(cur).overflowY
+    if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") return cur
+    cur = cur.parentElement
+  }
+  return null
 }
 
 function snap(node: HTMLElement | null) {

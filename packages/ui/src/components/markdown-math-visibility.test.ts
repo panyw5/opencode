@@ -595,4 +595,63 @@ describe("standalone Markdown math visibility", () => {
       globalThis.CSS.supports = origSupports
     }
   })
+
+  test("observeMarkdownSections falls back to the nearest scrollable ancestor when no viewport prop or scroll-view slot is present", () => {
+    const origIO = globalThis.IntersectionObserver
+    const origRO = globalThis.ResizeObserver
+    let observedRoot: Element | Document | null | undefined
+
+    globalThis.IntersectionObserver = class {
+      constructor(_cb: IntersectionObserverCallback, init?: IntersectionObserverInit) {
+        observedRoot = init?.root
+      }
+      observe() {}
+      disconnect() {}
+    } as unknown as typeof IntersectionObserver
+
+    globalThis.ResizeObserver = class {
+      constructor(_cb: ResizeObserverCallback) {}
+      observe() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+
+    try {
+      const scroller = document.createElement("div")
+      scroller.style.overflowY = "auto"
+      const wrapper = document.createElement("div")
+      const root = document.createElement("div")
+      wrapper.appendChild(root)
+      scroller.appendChild(wrapper)
+      document.body.appendChild(scroller)
+
+      root.innerHTML = Array.from({ length: MARKDOWN_SECTION_MIN_BLOCKS + 5 }, (_, i) => `<p>Paragraph ${i}</p>`).join(
+        "",
+      )
+      expect(partitionMarkdownSections(root, MARKDOWN_SECTION_MIN_HTML, { supportsContentVisibility: true })).toBe(true)
+
+      const release = observeMarkdownSections(root, undefined, () => true)!
+      expect(observedRoot).toBe(scroller)
+
+      release()
+      scroller.remove()
+    } finally {
+      globalThis.IntersectionObserver = origIO
+      globalThis.ResizeObserver = origRO
+    }
+  })
+
+  test("markdown.css scales list padding-left in em above the task-list checkbox negative margin", async () => {
+    const css = await Bun.file(new URL("./markdown.css", import.meta.url)).text()
+    const checkboxMarginMatch = /input\[type="checkbox"\][\s\S]*?margin:\s*0\s+[\d.]+em\s+0\s+-([\d.]+)em;/.exec(css)
+    expect(checkboxMarginMatch).not.toBeNull()
+    const checkboxLeftPull = Number(checkboxMarginMatch![1])
+
+    const ulBlock = /ul,\s*ol\s*\{[\s\S]*?padding-left:\s*([\d.]+)em;/.exec(css)
+    expect(ulBlock).not.toBeNull()
+    expect(Number(ulBlock![1])).toBeGreaterThan(checkboxLeftPull)
+
+    const nestedUlBlock = /li\s*>\s*ul,\s*li\s*>\s*ol\s*\{[\s\S]*?padding-left:\s*([\d.]+)em;/.exec(css)
+    expect(nestedUlBlock).not.toBeNull()
+    expect(Number(nestedUlBlock![1])).toBeGreaterThan(checkboxLeftPull)
+  })
 })
