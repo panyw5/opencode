@@ -8,7 +8,12 @@ import { Popover } from "@opencode-ai/ui/popover"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
-import { breadcrumbSegments, pickerTarget, type BreadcrumbSegment } from "./file-preview-path"
+import {
+  breadcrumbSegments,
+  FILE_PREVIEW_PATH_TEXT_CLASS,
+  pickerTarget,
+  type BreadcrumbSegment,
+} from "./file-preview-path"
 import { FilePreviewPathPicker } from "./file-preview-path-picker"
 import type { FileTabMode } from "./file-edit-model"
 import { FileEditorStyle, type FileEditorStyleProps } from "./file-editor-style"
@@ -336,7 +341,7 @@ export function FilePreviewBreadcrumb(props: {
       ref={container}
       aria-label={language.t("session.fileTab.toolbar.breadcrumb")}
       data-component="file-preview-breadcrumb"
-      class="flex-1 min-w-0 overflow-x-auto no-scrollbar whitespace-nowrap text-14-regular [direction:rtl]"
+      class={`flex-1 min-w-0 overflow-x-auto no-scrollbar whitespace-nowrap font-normal [direction:rtl] ${FILE_PREVIEW_PATH_TEXT_CLASS}`}
     >
       {/* RTL scroll origin pins the overflow to the left edge, so the file segment stays in view while the
           panel resizes with no measurement work. The LTR row keeps reading and tab order unchanged. */}
@@ -364,8 +369,8 @@ export function FilePreviewBreadcrumb(props: {
                         "data-path": segment.path,
                         "data-kind": segment.kind,
                         class: file
-                          ? "flex items-center gap-1 px-1 h-6 rounded text-text-strong hover:bg-surface-raised-base-hover"
-                          : "flex items-center px-1 h-6 rounded text-text-weak hover:text-text-base hover:bg-surface-raised-base-hover",
+                          ? "flex items-center gap-1.5 px-1.5 h-6 rounded font-medium text-text-strong hover:bg-surface-raised-base-hover"
+                          : "flex items-center px-1.5 h-6 rounded text-text-weak hover:text-text-base hover:bg-surface-raised-base-hover",
                         onPointerDown: (event: PointerEvent) => {
                           if (event.button !== 0) return
                           if (open()) {

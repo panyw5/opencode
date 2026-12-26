@@ -11,6 +11,9 @@ export type PickerRow = { node: FileNode; depth: number; expanded: boolean }
 
 export const PICKER_VIRTUALIZE_THRESHOLD = 200
 
+export const FILE_PREVIEW_PATH_TEXT_CLASS =
+  "font-[-apple-system,BlinkMacSystemFont,'Segoe_UI',ui-sans-serif,system-ui,sans-serif] text-[length:clamp(13px,calc(var(--font-size-base)-4px),14px)] leading-5 tracking-normal"
+
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" })
 
 const components = (path: string) => path.replace(/\\/g, "/").split("/").filter(Boolean)

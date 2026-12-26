@@ -7,6 +7,7 @@ import { Spinner } from "@opencode-ai/ui/spinner"
 import { useFile } from "@/context/file"
 import { useLanguage } from "@/context/language"
 import {
+  FILE_PREVIEW_PATH_TEXT_CLASS,
   flattenPickerRows,
   moveHighlight,
   PICKER_VIRTUALIZE_THRESHOLD,
@@ -14,7 +15,7 @@ import {
   type PickerRow,
 } from "./file-preview-path"
 
-const ROW_HEIGHT = 28
+const ROW_HEIGHT = 32
 
 type PickerItem =
   | { kind: "row"; row: PickerRow; index: number }
@@ -159,7 +160,7 @@ export function FilePreviewPathPicker(props: {
     revealSoon(index)
   })
 
-  const indent = (depth: number) => ({ "padding-left": `${4 + depth * 12}px` })
+  const indent = (depth: number) => ({ "padding-left": `${6 + depth * 14}px` })
 
   const renderItem = (item: PickerItem) => (
     <Switch>
@@ -167,23 +168,24 @@ export function FilePreviewPathPicker(props: {
         {(entry) => {
           const node = () => entry().row.node
           const directory = () => node().type === "directory"
+          const active = () => store.cursor === entry().index
           return (
             <div
               role="option"
               data-index={entry().index}
-              aria-selected={store.cursor === entry().index}
+              aria-selected={active()}
               aria-expanded={directory() ? entry().row.expanded : undefined}
-              class="flex h-7 items-center gap-1 rounded-md pr-2 text-12-regular cursor-default select-none"
+              class={`flex h-8 items-center gap-1.5 rounded-md pr-2.5 font-normal cursor-default select-none ${FILE_PREVIEW_PATH_TEXT_CLASS}`}
               classList={{
-                "bg-surface-raised-base-hover": store.cursor === entry().index,
-                "text-text-weaker": node().ignored,
-                "text-text-base": !node().ignored,
+                "bg-surface-raised-base-hover text-text-strong": active(),
+                "text-text-weaker": !active() && node().ignored,
+                "text-text-weak": !active() && !node().ignored,
               }}
               style={indent(entry().row.depth)}
               onPointerMove={() => store.cursor !== entry().index && setStore("cursor", entry().index)}
               onClick={() => activate(entry().index)}
             >
-              <div class="size-4 shrink-0 flex items-center justify-center text-icon-weak">
+              <div class="size-3.5 shrink-0 flex items-center justify-center text-icon-weaker">
                 <Show when={directory()}>
                   <Icon name={entry().row.expanded ? "chevron-down" : "chevron-right"} size="small" />
                 </Show>
@@ -198,7 +200,7 @@ export function FilePreviewPathPicker(props: {
         {(entry) => (
           <div
             data-slot={`picker-${entry().kind}`}
-            class="flex h-7 items-center gap-2 pr-2 text-12-regular text-text-weak"
+            class={`flex h-8 items-center gap-2 pr-2.5 font-normal text-text-weak ${FILE_PREVIEW_PATH_TEXT_CLASS}`}
             style={indent(entry().depth)}
           >
             <Show
@@ -220,7 +222,7 @@ export function FilePreviewPathPicker(props: {
       role="listbox"
       tabIndex={0}
       data-component="file-preview-path-picker"
-      class="max-h-96 min-w-[250px] overflow-auto p-1 outline-none"
+      class="max-h-[calc(var(--kb-popper-content-available-height,calc(100dvh-120px))-16px)] w-[min(300px,calc(100vw-24px))] overflow-auto p-1.5 outline-none"
       onKeyDown={onKeyDown}
     >
       <Show when={virtual()} fallback={<For each={items()}>{renderItem}</For>}>
