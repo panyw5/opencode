@@ -634,7 +634,7 @@ export function markMarkdownAlerts(root: HTMLElement) {
     const title = document.createElement("div")
     title.dataset.slot = "markdown-callout-title"
     title.textContent = MARKDOWN_ALERT_TITLES[kind]
-    quote.prepend(title)
+    quote.insertBefore(title, quote.firstChild)
   }
 }
 
