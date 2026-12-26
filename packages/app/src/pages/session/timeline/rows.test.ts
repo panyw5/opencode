@@ -439,6 +439,66 @@ describe("constructMessageRows", () => {
     console.info("[tool-group-test] gap=continuing retry=continuing idle=stopped text=closed history=stopped")
   })
 
+  test("closes the trailing tool group once the model starts responding or finishes", () => {
+    const user = userMessage("user-tool-close")
+    const step1 = {
+      ...assistantMessage("assistant-tool-close-1", user.id),
+      finish: "tool-calls",
+      time: { created: 100, completed: 200 },
+    }
+    const step2 = assistantMessage("assistant-tool-close-2", user.id)
+    const baseParts: Part[] = [textPart(user.id, "work"), toolPart(step1.id, "t1", "bash")]
+
+    // Normal gap between tool-calls and next step stays continuing.
+    const gapRows = construct(user, partsByID(baseParts), [step1, step2], 0, false, true, "busy", true)
+    expect(gapRows.find((row) => row._tag === "ToolGroup")?.continuing).toBe(true)
+
+    // Hidden reasoning after tool closes the trailing tool group even when showReasoning is false.
+    const withHiddenReasoning: Part[] = [
+      ...baseParts,
+      {
+        id: "r1",
+        sessionID: "session",
+        messageID: step2.id,
+        type: "reasoning",
+        text: "Thinking about the result",
+        time: { start: 210 },
+      } as Part,
+    ]
+    const reasoningRows = construct(user, partsByID(withHiddenReasoning), [step1, step2], 0, false, true, "busy", true)
+    expect(reasoningRows.find((row) => row._tag === "ToolGroup")?.continuing).toBe(false)
+
+    // Empty streaming text part after tool closes the trailing tool group.
+    const withEmptyText: Part[] = [...baseParts, textPart(step2.id, "")]
+    const emptyTextRows = construct(user, partsByID(withEmptyText), [step1, step2], 0, true, true, "busy", true)
+    expect(emptyTextRows.find((row) => row._tag === "ToolGroup")?.continuing).toBe(false)
+
+    // Pending question tool after tool closes the trailing tool group.
+    const withPendingQuestion: Part[] = [
+      ...baseParts,
+      {
+        id: "q1",
+        sessionID: "session",
+        messageID: step2.id,
+        type: "tool",
+        callID: "call-q1",
+        tool: "question",
+        state: { status: "pending", input: {}, raw: "" },
+      } as ToolPart,
+    ]
+    const questionRows = construct(user, partsByID(withPendingQuestion), [step1, step2], 0, true, true, "busy", true)
+    expect(questionRows.find((row) => row._tag === "ToolGroup")?.continuing).toBe(false)
+
+    // Completed assistant message with finish !== "tool-calls" closes continuing even before status flips to idle.
+    const doneAssistant = {
+      ...step1,
+      finish: "stop",
+      time: { created: 100, completed: 250 },
+    }
+    const doneRows = construct(user, partsByID(baseParts), [doneAssistant], 0, true, true, "busy", true)
+    expect(doneRows.find((row) => row._tag === "ToolGroup")?.continuing).toBe(false)
+  })
+
   test("does not keep interrupted or failed trailing activity alive", () => {
     const user = userMessage("user-tool-error")
     const assistant = assistantMessage("assistant-tool-error", user.id)

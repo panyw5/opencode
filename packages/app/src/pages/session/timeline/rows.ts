@@ -447,10 +447,38 @@ export namespace Timeline {
       )
       assistantGroupIndex += 1
     })
+    const hasTrailingModelResponse = () => {
+      const lastGroup = pendingToolGroups.at(-1)
+      const lastRef = lastGroup ? (lastGroup.type === "part" ? lastGroup.ref : lastGroup.refs.at(-1)) : undefined
+      if (!lastRef) return false
+      const startIndex = assistantMessages.findIndex((message) => message.id === lastRef.messageID)
+      if (startIndex < 0) return false
+      for (let i = startIndex; i < assistantMessages.length; i += 1) {
+        const message = assistantMessages[i]!
+        const parts = getMessageParts(message.id)
+        const offset = i === startIndex ? parts.findIndex((part) => part.id === lastRef.partID) + 1 : 0
+        if (i === startIndex && offset <= 0) continue
+        for (let j = offset; j < parts.length; j += 1) {
+          const part = parts[j]!
+          if (part.type === "text") return true
+          if (part.type === "reasoning" && !!part.text?.trim()) return true
+          if (part.type === "tool" && part.tool === "question" && part.state.status === "pending") return true
+        }
+      }
+      return false
+    }
+    const lastAssistant = assistantMessages.at(-1)
+    const lastAssistantFinished =
+      lastAssistant !== undefined &&
+      typeof lastAssistant.time.completed === "number" &&
+      lastAssistant.finish !== undefined &&
+      lastAssistant.finish !== "tool-calls"
     // Only the trailing group can receive another tool after the model's next
-    // step. A completed tool does not mean this activity group has finished.
-    const continuing = isActive && status !== "idle" && !error
-    flushToolGroups(continuing, continuing ? undefined : assistantMessages.at(-1)?.time.completed)
+    // step. A completed tool does not mean this activity group has finished,
+    // unless the model has already produced a subsequent response or finished.
+    const continuing =
+      isActive && status !== "idle" && !error && !lastAssistantFinished && !hasTrailingModelResponse()
+    flushToolGroups(continuing, continuing ? undefined : lastAssistant?.time.completed)
 
     if (!sending && isActive && status === "busy" && !error && (showReasoning ? assistantPartRefs.length === 0 : true)) {
       // Before the first reasoning token arrives the request is still in flight —

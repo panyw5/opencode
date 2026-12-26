@@ -2371,12 +2371,15 @@ export function MessageTimeline(props: {
       return part?.type === "tool" ? part : undefined
     }
     const groupParts = createMemo(() => refs().flatMap((ref) => toolPart(ref) ?? []))
+    const partsLoaded = createMemo(() => refs().length > 0 && groupParts().length === refs().length)
     const activeTool = createMemo(() =>
       groupParts().findLast((part) => part.state.status === "pending" || part.state.status === "running"),
     )
     const current = createMemo(() => activeTool() ?? groupParts().at(-1))
     const running = createMemo(() => input.item().continuing === true || activeTool() !== undefined)
-    const awaitingModel = createMemo(() => input.item().continuing === true && activeTool() === undefined)
+    const awaitingModel = createMemo(
+      () => input.item().continuing === true && partsLoaded() && activeTool() === undefined,
+    )
     const currentInfo = createMemo(() => {
       const part = current()
       if (!part) return
@@ -2396,22 +2399,51 @@ export function MessageTimeline(props: {
       if (!line) return ""
       return line.length > 200 ? line.slice(0, 200) + "…" : line
     })
+    const latestCompletedTool = createMemo(() => {
+      let latest: { id: string; tool: string; end?: number } | undefined
+      for (const part of groupParts()) {
+        if (part.state.status === "pending" || part.state.status === "running") continue
+        const end = typeof part.state.time.end === "number" && part.state.time.end > 0 ? part.state.time.end : undefined
+        if (!latest) {
+          latest = { id: part.id, tool: part.tool, end }
+          continue
+        }
+        if (end !== undefined && (latest.end === undefined || end >= latest.end)) {
+          latest = { id: part.id, tool: part.tool, end }
+        } else if (end === undefined && latest.end === undefined) {
+          latest = { id: part.id, tool: part.tool, end }
+        }
+      }
+      return latest
+    })
     const [now, setNow] = createSignal(Date.now())
-    const [waitingSince, setWaitingSince] = createSignal<number>()
+    const [waitingAnchor, setWaitingAnchor] = createSignal<{ partID?: string; since: number }>()
+    const waitingSince = () => waitingAnchor()?.since
     createEffect(() => {
       if (!awaitingModel()) {
-        setWaitingSince(undefined)
+        const previous = untrack(() => waitingAnchor())
+        if (previous !== undefined) {
+          const active = activeTool()
+          console.debug(
+            `[tool-group] awaiting-model-exit sid=${sessionID()} continuing=${input.item().continuing === true} partsLoaded=${partsLoaded()} activePart=${active?.id ?? "none"} activeTool=${active?.tool ?? "none"} activeStatus=${active?.state.status ?? "none"} waitedMs=${Math.max(0, Date.now() - previous.since)}`,
+          )
+        }
+        setWaitingAnchor(undefined)
         return
       }
-      if (waitingSince() !== undefined) return
+      const latest = latestCompletedTool()
       const part = current()
-      const ended =
-        part && part.state.status !== "pending" && part.state.status !== "running" ? part.state.time.end : undefined
+      const targetID = latest?.id ?? part?.id
+      const ended = latest?.end
+      const previous = untrack(() => waitingAnchor())
+      if (previous !== undefined && previous.partID === targetID && (ended === undefined || previous.since === ended)) {
+        return
+      }
       const nowMs = Date.now()
       const since = typeof ended === "number" && ended > 0 && ended <= nowMs ? ended : nowMs
-      setWaitingSince(since)
+      setWaitingAnchor({ partID: targetID, since })
       console.debug(
-        `[tool-group] awaiting-model sid=${sessionID()} part=${part?.id} tool=${part?.tool} since=${since} ended=${ended ?? "none"}`,
+        `[tool-group] awaiting-model sid=${sessionID()} part=${targetID} tool=${latest?.tool ?? part?.tool} since=${since} ended=${ended ?? "none"} replacedPart=${previous?.partID ?? "none"}`,
       )
     })
     const formatElapsed = (seconds: number) => {
@@ -2427,6 +2459,15 @@ export function MessageTimeline(props: {
       return Math.max(0, now() - since)
     })
     const waitingForModel = createMemo(() => awaitingModel() && waitingElapsedMs() >= WAITING_FOR_MODEL_DELAY_MS)
+    createEffect(
+      on(waitingForModel, (shown, previous) => {
+        if (previous === undefined && !shown) return
+        const part = current()
+        console.debug(
+          `[tool-group] waiting-for-model-ui sid=${sessionID()} shown=${shown} continuing=${input.item().continuing === true} part=${part?.id ?? "none"} tool=${part?.tool ?? "none"} status=${part?.state.status ?? "none"} elapsedMs=${waitingElapsedMs()}`,
+        )
+      }),
+    )
     const statusLabel = createMemo(() => {
       if (waitingForModel()) {
         return language.t("ui.sessionTurn.tools.waitingForModel", {
