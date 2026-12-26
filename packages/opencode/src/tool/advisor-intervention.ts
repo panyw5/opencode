@@ -44,6 +44,7 @@ type Entry = {
     reject: (error: unknown) => void
   }
   onChange?: () => void
+  onInterrupt?: () => void
   requests?: Map<string, string>
 }
 
@@ -179,6 +180,7 @@ export function registerAdvisorIntervention(input: {
   callID: string
   advisor: AdvisorKind
   onChange?: () => void
+  onInterrupt?: () => void
 }): AdvisorInterventionHandle {
   const entry: Entry = {
     sessionID: input.sessionID,
@@ -188,6 +190,7 @@ export function registerAdvisorIntervention(input: {
     busy: false,
     waitingForInput: false,
     onChange: input.onChange,
+    onInterrupt: input.onInterrupt,
   }
   const existing = entries.get(key(input.sessionID, input.callID))
   if (existing) {
@@ -271,13 +274,36 @@ export function sendAdvisorIntervention(input: {
   const command = { type: "message" as const, message }
   if (input.requestID) (entry.requests ??= new Map()).set(input.requestID, message)
   const deliveredToWaiter = entry.waitingForInput
-  if (deliveredToWaiter) resolveWaiter(entry, command)
-  else entry.queued = command
+  let interrupted = false
+  if (deliveredToWaiter) {
+    resolveWaiter(entry, command)
+  } else {
+    entry.queued = command
+    if (entry.onInterrupt) {
+      interrupted = true
+      log.info("triggering in-flight advisor interrupt for intervention message", {
+        sessionID: input.sessionID,
+        callID: input.callID,
+        advisor: entry.advisor,
+      })
+      try {
+        entry.onInterrupt()
+      } catch (error) {
+        log.warn("advisor interrupt callback failed", {
+          sessionID: input.sessionID,
+          callID: input.callID,
+          advisor: entry.advisor,
+          error: String(error),
+        })
+      }
+    }
+  }
   log.info("advisor intervention message accepted", {
     sessionID: input.sessionID,
     callID: input.callID,
     advisor: entry.advisor,
     deliveredToWaiter,
+    interrupted,
   })
   notify(entry)
   return true

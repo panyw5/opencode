@@ -12,7 +12,7 @@ import type { Advisor } from "@/session/external-schema"
 import type { Config } from "@/config/config"
 import type { AgentBackend } from "./backend"
 import type { AcpConfig } from "./schema"
-import { AcpAgentClient } from "./acp-client"
+import { AcpAgentClient, AcpPromptAborted } from "./acp-client"
 import { AcpPermission } from "./acp-permission"
 import { askConsult, frameConsult } from "@/tool/consult-permission"
 import { AcpTranscript } from "./acp-transcript"
@@ -38,7 +38,7 @@ export function acpBackend(
           const bridge = yield* EffectBridge.make()
           const prompt = input.prompt.trim()
           if (!prompt) throw new Error("prompt must be a non-empty string")
-          const mode = input.permission_mode ?? "read-only"
+          const mode = input.permission_mode ?? "ask"
           const directory = path.resolve(instance.directory, input.working_directory?.trim() || ".")
           const cwd = yield* Effect.promise(() => realpath(directory))
           const timeout = Number.isFinite(input.timeout_ms)
@@ -64,12 +64,27 @@ export function acpBackend(
           let publishing = Promise.resolve()
           let publicationError: unknown
           let timer: ReturnType<typeof setTimeout> | undefined
+          let currentTurnAbort: AbortController | undefined
+          let interruptedByIntervention = false
           const intervention = ctx.callID
             ? registerAdvisorIntervention({
                 sessionID: ctx.sessionID,
                 callID: ctx.callID,
                 advisor,
                 onChange: () => queuePublish(),
+                onInterrupt: () => {
+                  if (!currentTurnAbort || currentTurnAbort.signal.aborted) {
+                    log.info(
+                      `skipping intervention interrupt advisor=${advisor} session=${client.sessionID} activeTurn=${!!currentTurnAbort}`,
+                    )
+                    return
+                  }
+                  interruptedByIntervention = true
+                  log.info(
+                    `interrupting active ACP turn for user intervention advisor=${advisor} session=${client.sessionID}`,
+                  )
+                  currentTurnAbort.abort()
+                },
               })
             : undefined
           const model = pickModel(config.model, resolveAdvisorConfig(advisor, info)?.model)
@@ -109,6 +124,7 @@ export function acpBackend(
             cwd,
             advisor,
             model: input.model?.trim() || undefined,
+            keepAlive: true,
             mcpServers: (capabilities) =>
               acpMcpServers({
                 servers: info?.mcp as McpConfig | undefined,
@@ -152,11 +168,28 @@ export function acpBackend(
           const run = (message: string) =>
             Effect.gen(function* () {
               live.beginTurn(message)
-              const response = yield* Effect.promise(() =>
-                client.prompt(frameConsult(message, mode), ctx.abort, timeout, "idle"),
+              const turnAbort = new AbortController()
+              currentTurnAbort = turnAbort
+              interruptedByIntervention = false
+              const turnSignal = AbortSignal.any([ctx.abort, turnAbort.signal])
+              const outcome = yield* Effect.promise(() =>
+                client.prompt(frameConsult(message, mode), turnSignal, timeout, "idle").then(
+                  (response) => ({ kind: "response" as const, response }),
+                  (error: unknown) => {
+                    if (
+                      error instanceof AcpPromptAborted &&
+                      interruptedByIntervention &&
+                      !ctx.abort.aborted
+                    ) {
+                      return { kind: "interrupted" as const, settled: error.settled }
+                    }
+                    throw error
+                  },
+                ),
               ).pipe(
                 Effect.ensuring(
                   Effect.gen(function* () {
+                    if (currentTurnAbort === turnAbort) currentTurnAbort = undefined
                     clearTimeout(timer)
                     timer = undefined
                     yield* Effect.promise(() => publishing)
@@ -164,8 +197,25 @@ export function acpBackend(
                   }),
                 ),
               )
-              if (response.stopReason !== "end_turn") throw new Error(`ACP turn stopped: ${response.stopReason}`)
+              if (outcome.kind === "interrupted") {
+                log.info(
+                  `ACP turn interrupted by user intervention advisor=${advisor} session=${client.sessionID} settled=${outcome.settled}`,
+                )
+                if (!outcome.settled) {
+                  throw new Error("ACP agent did not settle after intervention cancel")
+                }
+                return { interrupted: true }
+              }
+              if (outcome.response.stopReason === "cancelled" && interruptedByIntervention && !ctx.abort.aborted) {
+                log.info(
+                  `ACP turn cancelled by user intervention advisor=${advisor} session=${client.sessionID}`,
+                )
+                return { interrupted: true }
+              }
+              if (outcome.response.stopReason !== "end_turn")
+                throw new Error(`ACP turn stopped: ${outcome.response.stopReason}`)
               if (publicationError) throw publicationError
+              return { interrupted: false }
             })
           const emptyResponseError = () => {
             const tools = live.transcript.filter((item) => item.kind === "tool")
@@ -185,13 +235,15 @@ export function acpBackend(
           const runExpectingAnswer = (message: string) =>
             Effect.gen(function* () {
               const deniedBefore = deniedPermissions
-              yield* run(message)
+              const first = yield* run(message)
+              if (first.interrupted) return
               if (live.text.trim()) return
               if (deniedPermissions > deniedBefore) {
                 log.info(`empty answer after denied tools advisor=${advisor}; nudging`)
-                yield* run(
+                const nudged = yield* run(
                   "Your tool calls were denied by the host permission policy. Answer the request directly from the provided context without using tools.",
                 )
+                if (nudged.interrupted) return
               }
               if (!live.text.trim()) throw emptyResponseError()
             })

@@ -180,6 +180,8 @@ export const dict = {
   "session.external.loading": "正在检查调用状态",
   "session.external.running": "调用运行中",
   "session.external.waiting": "等待你发送消息",
+  "session.external.queued": "消息已排队，正在介入当前步骤",
+  "session.external.queuedHint": "已收到你的介入消息，将在当前步骤中断或结束后立即发送：",
   "session.external.stopping": "正在停止调用",
   "session.external.readOnly": "调用已结束或连接已断开，当前仅可查看历史记录。",
   "session.external.start": "介入",

@@ -186,6 +186,8 @@ export const dict = {
   "session.external.loading": "Checking consultation status",
   "session.external.running": "Consultation running",
   "session.external.waiting": "Waiting for your message",
+  "session.external.queued": "Message queued for intervention",
+  "session.external.queuedHint": "Intervention message received — will be sent as soon as the current step cancels or finishes:",
   "session.external.stopping": "Stopping consultation",
   "session.external.readOnly": "Consultation ended or disconnected. Read-only history.",
   "session.external.start": "Intervene",

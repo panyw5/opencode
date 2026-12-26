@@ -269,12 +269,17 @@ for await (const line of createInterface({ input: process.stdin })) {
       reply(stalled.id, { stopReason: "cancelled" })
       stalled = undefined
     }
-    if (prompt === "stall-ack" || prompt === "stall-ignore") {
-      stalled = { id, mode: prompt === "stall-ack" ? "ack" : "ignore" }
+    if (
+      prompt === "stall-ack" ||
+      prompt === "stall-ignore" ||
+      prompt.endsWith("\n\nstall-ack") ||
+      prompt.endsWith("\n\nstall-ignore")
+    ) {
+      stalled = { id, mode: prompt.endsWith("stall-ack") ? "ack" : "ignore" }
       text(`OLD_A_START pid=${process.pid}`)
       continue
     }
-    if (prompt === "pid") {
+    if (prompt === "pid" || prompt.endsWith("\n\npid")) {
       text(`PID=${process.pid}`)
       reply(id, { stopReason: "end_turn" })
       continue

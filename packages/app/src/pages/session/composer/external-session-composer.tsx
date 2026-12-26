@@ -11,6 +11,7 @@ export function ExternalSessionComposer(props: { session: Session }) {
   const [state, setState] = createStore({
     control: undefined as ExternalSessionState | undefined,
     draft: "",
+    queuedMessage: "",
     requesting: false,
     error: "",
   })
@@ -29,7 +30,7 @@ export function ExternalSessionComposer(props: { session: Session }) {
       (sessionID) => {
         let disposed = false
         let refreshing = false
-        setState({ control: undefined, draft: "", error: "", requesting: false })
+        setState({ control: undefined, draft: "", queuedMessage: "", error: "", requesting: false })
         const refresh = async () => {
           if (refreshing || disposed || state.requesting) return
           refreshing = true
@@ -39,7 +40,13 @@ export function ExternalSessionComposer(props: { session: Session }) {
               { sessionID, action: "status" },
               { throwOnError: true },
             )
-            if (!disposed && current === revision) setState({ control: result.data, error: "" })
+            if (!disposed && current === revision) {
+              setState({
+                control: result.data,
+                error: "",
+                ...(result.data?.queued ? {} : { queuedMessage: "" }),
+              })
+            }
           } catch (error) {
             if (!disposed) setState("error", error instanceof Error ? error.message : String(error))
           } finally {
@@ -61,19 +68,27 @@ export function ExternalSessionComposer(props: { session: Session }) {
     const sessionID = props.session.id
     revision++
     setState({ requesting: true, error: "" })
+    const draft = state.draft.trim()
     console.debug(`[external-session] control child=${sessionID} action=${action}`)
     try {
       const result = await sdk.client.session.externalControl(
         {
           sessionID,
           action,
-          ...(action === "message" ? { message: state.draft.trim(), requestID: crypto.randomUUID() } : {}),
+          ...(action === "message" ? { message: draft, requestID: crypto.randomUUID() } : {}),
         },
         { throwOnError: true },
       )
       if (props.session.id !== sessionID) return
       setState("control", result.data)
-      if (action === "message") setState("draft", "")
+      if (action === "message") {
+        setState({
+          draft: "",
+          queuedMessage: result.data?.queued ? draft : "",
+        })
+      } else if (action === "finish" || action === "stop") {
+        setState("queuedMessage", "")
+      }
     } catch (error) {
       if (props.session.id === sessionID) setState("error", error instanceof Error ? error.message : String(error))
       console.warn(`[external-session] failed child=${sessionID} action=${action} error=${String(error)}`)
@@ -97,9 +112,11 @@ export function ExternalSessionComposer(props: { session: Session }) {
                 ? "session.external.stopping"
                 : !state.control.available
                   ? "session.external.readOnly"
-                  : state.control.waitingForInput
-                    ? "session.external.waiting"
-                    : "session.external.running",
+                  : state.control.queued
+                    ? "session.external.queued"
+                    : state.control.waitingForInput
+                      ? "session.external.waiting"
+                      : "session.external.running",
           )}
         </span>
         <Show when={state.control?.available}>
@@ -123,6 +140,17 @@ export function ExternalSessionComposer(props: { session: Session }) {
         </Show>
       </div>
       <Show when={state.control?.available && state.control.active}>
+        <Show when={state.control?.queued}>
+          <div
+            data-testid="external-session-queued"
+            class="mt-2 rounded-md border border-border-weak-base bg-background-stronger px-3 py-2 text-12-regular text-text-weak"
+          >
+            <div>{language.t("session.external.queuedHint")}</div>
+            <Show when={state.queuedMessage}>
+              <div class="mt-1 truncate text-text-strong">{state.queuedMessage}</div>
+            </Show>
+          </div>
+        </Show>
         <form
           class="mt-3 flex flex-col gap-2"
           onSubmit={(event) => {

@@ -64,4 +64,27 @@ describe("advisor intervention", () => {
     expect(await handle.wait(controller.signal)).toEqual({ type: "abort" })
     handle.close()
   })
+
+  test("invokes onInterrupt when a message arrives during an in-flight turn", async () => {
+    let interrupts = 0
+    const handle = registerAdvisorIntervention({
+      sessionID,
+      callID: "call-interrupt",
+      advisor: "antigravity",
+      onInterrupt: () => {
+        interrupts++
+      },
+    })
+    expect(startAdvisorIntervention({ sessionID, callID: "call-interrupt" })).toBe(true)
+    expect(sendAdvisorIntervention({ sessionID, callID: "call-interrupt", message: "steer now" })).toBe(true)
+    expect(interrupts).toBe(1)
+    expect(handle.snapshot()).toMatchObject({ active: true, queued: true, waitingForInput: false })
+    await expect(handle.wait(new AbortController().signal)).resolves.toEqual({ type: "message", message: "steer now" })
+
+    const waiting = handle.wait(new AbortController().signal)
+    expect(sendAdvisorIntervention({ sessionID, callID: "call-interrupt", message: "next turn" })).toBe(true)
+    expect(interrupts).toBe(1)
+    await expect(waiting).resolves.toEqual({ type: "message", message: "next turn" })
+    handle.close()
+  })
 })
