@@ -45,6 +45,7 @@ import { useComments } from "@/context/comments"
 import { getSessionPrefetch, SESSION_PREFETCH_TTL } from "@/context/global-sync/session-prefetch"
 import { ensureSessionProfile, markSessionProfile, startSessionProfile } from "@/utils/session-profile"
 import { initialTimelineLayoutReady } from "./session/initial-timeline-layout"
+import { resolveFileLinkPath } from "./session/file-link-base"
 import { useComponentMountProfile } from "@/utils/component-mount-profile"
 import {
   resolveSessionRevertBoundary,
@@ -2101,7 +2102,16 @@ export default function Page() {
     if (!(link instanceof HTMLAnchorElement)) return
 
     const raw = link.dataset.path ?? ""
-    const path = file.normalize(raw)
+    // Links inside a file preview resolve against the previewed file's directory.
+    const base = link.closest("[data-file-link-base]")?.getAttribute("data-file-link-base") || undefined
+    const resolved = resolveFileLinkPath(raw, base, sdk.pathContext.platform === "win32")
+    if (base) {
+      console.debug(
+        `[file-link] resolve session=${params.id ?? "none"} base=${base} raw=${raw} resolved=${resolved ?? "outside-workspace"}`,
+      )
+    }
+    if (resolved === undefined) return { link, raw, outside: true as const }
+    const path = file.normalize(resolved)
     const parsedLine = Number.parseInt(link.dataset.line ?? "", 10)
     const line = Number.isFinite(parsedLine) && parsedLine > 0 ? parsedLine : undefined
     const parsedEndLine = Number.parseInt(link.dataset.endLine ?? "", 10)
@@ -2112,7 +2122,7 @@ export default function Page() {
 
   const handleFileLinkHover = (event: MouseEvent) => {
     const entry = fileLinkFromTarget(event.target)
-    if (!entry) return
+    if (!entry || "outside" in entry) return
     const absolute = absoluteFileLinkPath(sdk.directory, entry.path, sdk.pathContext.platform === "win32")
     if (entry.link.title === absolute) return
     entry.link.title = absolute
@@ -2123,7 +2133,7 @@ export default function Page() {
 
   const handleFileLinkContextMenu = (event: MouseEvent) => {
     const entry = fileLinkFromTarget(event.target)
-    if (!entry) {
+    if (!entry || "outside" in entry) {
       if (store.fileLinkMenu.open) setStore("fileLinkMenu", "open", false)
       return
     }
@@ -2193,6 +2203,10 @@ export default function Page() {
     if (!entry) return
 
     event.preventDefault()
+    if ("outside" in entry) {
+      console.warn(`[file-link] click blocked session=${params.id ?? "none"} raw=${entry.raw} reason=outside-workspace`)
+      return
+    }
     const mod = event.metaKey ? "cmd" : event.ctrlKey ? "ctrl" : "none"
     console.debug(
       `[file-link] click session=${params.id ?? "none"} root=${sdk.directory} raw=${entry.raw} path=${entry.path} line=${entry.line ?? "none"} mod=${mod}`,

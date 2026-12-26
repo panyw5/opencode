@@ -1386,7 +1386,10 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
   })
 
   const renderSource = () => (
-    <div class={`relative flex flex-col overflow-hidden ${pdf() || image() ? "h-full" : "min-h-full"}`}>
+    <div
+      data-file-link-base={path() ?? ""}
+      class={`relative flex flex-col overflow-hidden ${pdf() || image() ? "h-full" : "min-h-full"}`}
+    >
       <Dynamic
         component={fileComponent}
         mode="text"
