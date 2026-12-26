@@ -987,12 +987,16 @@ function SessionTabGroup(props: {
   const hoverOpenDelay = 200
   const sortable = createSortable(props.tabKey)
   const language = useLanguage()
+  const globalSync = useGlobalSync()
+  const permission = usePermission()
   const [state, setState] = createStore({ open: false, keepOpen: false })
   let closeTimer: number | undefined
   let autoCloseTimer: number | undefined
   let hoverTimer: number | undefined
+  let permissionCloseTimer: number | undefined
   let revealFrame: number | undefined
   let childrenViewport: HTMLDivElement | undefined
+  let tabTriggerEl: HTMLElement | undefined
   let skipAutoRevealID: string | undefined
   let parentContextMenuOpen = false
   // A tab group can be transiently missing while a tab is being closed: the
@@ -1000,10 +1004,57 @@ function SessionTabGroup(props: {
   // component's effects/getters may still run in between. Render through it
   // instead of throwing and crashing the renderer.
   const group = () => props.group()
+  const rootTab = () => group()?.tab ?? MISSING_SESSION_TAB
+  const rootDirectory = rootTab().directory
+  const [rootChild] = rootDirectory ? globalSync.child(rootDirectory, { bootstrap: false }) : [undefined]
   const childrenByKey = createMemo(
     () => new Map(group()?.children.map((item) => [sessionBarKey(item.tab), item] as const) ?? []),
   )
   const childKeys = createMemo(() => [...childrenByKey().keys()])
+
+  const permissionRequest = createMemo(() => {
+    const value = group()?.tab
+    if (!value || !rootChild) return undefined
+    return sessionPermissionRequest(rootChild.session, rootChild.permission, value.id, (item) => {
+      return !permission.autoResponds(item, value.directory)
+    })
+  })
+  const [permissionCapsule, setPermissionCapsule] = createStore({
+    request: undefined as PermissionRequest | undefined,
+    closing: false,
+  })
+  createEffect(() => {
+    const request = permissionRequest()
+    if (request) {
+      if (permissionCloseTimer !== undefined) window.clearTimeout(permissionCloseTimer)
+      permissionCloseTimer = undefined
+      setPermissionCapsule({ request, closing: false })
+      return
+    }
+    if (!permissionCapsule.request || permissionCapsule.closing) return
+    setPermissionCapsule("closing", true)
+    console.debug(
+      `[session-tab-permission] close animation request=${permissionCapsule.request.id} session=${permissionCapsule.request.sessionID}`,
+    )
+    permissionCloseTimer = window.setTimeout(() => {
+      permissionCloseTimer = undefined
+      setPermissionCapsule({ request: undefined, closing: false })
+    }, SESSION_TAB_PERMISSION_EXIT_MS)
+  })
+  let permissionLog = ""
+  createEffect(() => {
+    if (!rootChild) return
+    const tab = group()?.tab
+    if (!tab) return
+    const requestCount = Object.values(rootChild.permission).reduce((total, items) => total + (items?.length ?? 0), 0)
+    const selected = permissionRequest()
+    const next = `${requestCount}:${selected?.id ?? "none"}`
+    if (next === permissionLog) return
+    permissionLog = next
+    console.debug(
+      `[session-tab-permission] state tab=${tab.id} sessions=${rootChild.session.length} requests=${requestCount} selected=${selected?.id ?? "none"}`,
+    )
+  })
 
   createEffect(() => {
     if (group()) return
@@ -1038,6 +1089,19 @@ function SessionTabGroup(props: {
     if (hoverTimer === undefined) return
     window.clearTimeout(hoverTimer)
     hoverTimer = undefined
+  }
+  const closeNow = (reason?: string) => {
+    const hadPending = hoverTimer !== undefined
+    const wasOpen = state.open
+    cancelHover()
+    cancelClose()
+    cancelAutoClose()
+    if (wasOpen || state.keepOpen) setState({ open: false, keepOpen: false })
+    if (reason && (wasOpen || hadPending)) {
+      console.debug(
+        `[session-bar] info card dismissed parent=${group()?.tab.id ?? "none"} reason=${reason} wasOpen=${wasOpen} hadPending=${hadPending}`,
+      )
+    }
   }
   const open = () => {
     if (parentContextMenuOpen || sortable.isActiveDraggable) return
@@ -1132,25 +1196,20 @@ function SessionTabGroup(props: {
       class="flex h-full min-w-28 items-center"
       onMouseEnter={hoverOpen}
       onMouseLeave={close}
-      onFocusIn={open}
-      onFocusOut={close}
     >
       <SessionTab
-        tab={group()?.tab ?? MISSING_SESSION_TAB}
-        advisor={props.advisor(group()?.tab ?? MISSING_SESSION_TAB)}
+        tab={rootTab()}
+        advisor={props.advisor(rootTab())}
         active={groupActive()}
         relatedTabs={group()?.children.map((item) => item.tab) ?? NO_SESSION_TABS}
         childCount={group()?.children.length ?? 0}
+        hasPermission={Boolean(permissionCapsule.request)}
+        onTriggerRef={(el) => (tabTriggerEl = el)}
         preventPopoverToggle
-        hasOpenDescendants={props.hasOpenDescendants(group()?.tab ?? MISSING_SESSION_TAB)}
+        hasOpenDescendants={props.hasOpenDescendants(rootTab())}
         onMenuOpenChange={(open) => {
           parentContextMenuOpen = open
-          if (open) {
-            cancelHover()
-            cancelClose()
-            cancelAutoClose()
-            setState({ open: false, keepOpen: false })
-          }
+          if (open) closeNow("context-menu")
         }}
         onOpen={() => {
           const value = group()
@@ -1172,6 +1231,7 @@ function SessionTabGroup(props: {
     cancelHover()
     cancelClose()
     cancelAutoClose()
+    if (permissionCloseTimer !== undefined) window.clearTimeout(permissionCloseTimer)
     if (revealFrame !== undefined) cancelAnimationFrame(revealFrame)
   })
 
@@ -1180,8 +1240,12 @@ function SessionTabGroup(props: {
       <Popover
         open={state.open}
         onOpenChange={(open) => {
-          console.debug(`[session-bar] info card toggle parent=${group()?.tab.id ?? "none"} open=${open}`)
-          setState({ open, keepOpen: open && state.keepOpen })
+          if (open) {
+            console.debug(`[session-bar] info card trigger toggle ignored parent=${group()?.tab.id ?? "none"}`)
+            return
+          }
+          console.debug(`[session-bar] info card toggle parent=${group()?.tab.id ?? "none"} open=false`)
+          closeNow()
         }}
         placement="bottom-start"
         class="session-tab-children-popover"
@@ -1257,6 +1321,22 @@ function SessionTabGroup(props: {
           </Show>
         </div>
       </Popover>
+      <Show when={permissionCapsule.request} keyed>
+        {(request) => (
+          <SessionTabPermissionCapsule
+            request={request}
+            directory={rootTab().directory}
+            anchor={() => tabTriggerEl}
+            closing={permissionCapsule.closing}
+            onInteract={(reason) => closeNow(`permission-capsule:${reason}`)}
+            onView={() => {
+              closeNow("permission-capsule:view")
+              const value = group()
+              if (value) props.onOpen(value.tab)
+            }}
+          />
+        )}
+      </Show>
     </div>
   )
 }
@@ -1268,6 +1348,8 @@ function SessionTab(props: {
   nested?: boolean
   relatedTabs?: SessionBarTab[]
   childCount?: number
+  hasPermission?: boolean
+  onTriggerRef?: (el: HTMLElement) => void
   preventPopoverToggle?: boolean
   hasOpenDescendants: boolean
   onMenuOpenChange?: (open: boolean) => void
@@ -1281,12 +1363,10 @@ function SessionTab(props: {
   const sessionTabs = useSessionTabs()
   const language = useLanguage()
   const notification = useNotification()
-  const permission = usePermission()
   const dialog = useDialog()
   const [state, setState] = createStore({ generatingTitle: false })
   const reference = useNewSessionWithReference()
   const [child] = globalSync.child(props.tab.directory, { bootstrap: false })
-  let triggerEl: HTMLElement | undefined
 
   const session = createMemo(() => (child.session ?? []).find((item) => item.id === props.tab.id))
   const subagent = createMemo(() => !!(session()?.parentID ?? props.tab.parentID))
@@ -1319,48 +1399,6 @@ function SessionTab(props: {
   const unseen = createMemo(() =>
     groupTabs().reduce((total, tab) => total + notification.session.unseenCount(tab.id), 0),
   )
-  const permissionRequest = createMemo(() => {
-    return sessionPermissionRequest(child.session, child.permission, props.tab.id, (item) => {
-      return !permission.autoResponds(item, props.tab.directory)
-    })
-  })
-  const [permissionCapsule, setPermissionCapsule] = createStore({
-    request: undefined as PermissionRequest | undefined,
-    closing: false,
-  })
-  let permissionCloseTimer: number | undefined
-  createEffect(() => {
-    const request = permissionRequest()
-    if (request) {
-      if (permissionCloseTimer !== undefined) window.clearTimeout(permissionCloseTimer)
-      permissionCloseTimer = undefined
-      setPermissionCapsule({ request, closing: false })
-      return
-    }
-    if (!permissionCapsule.request || permissionCapsule.closing) return
-    setPermissionCapsule("closing", true)
-    console.debug(
-      `[session-tab-permission] close animation request=${permissionCapsule.request.id} session=${permissionCapsule.request.sessionID}`,
-    )
-    permissionCloseTimer = window.setTimeout(() => {
-      permissionCloseTimer = undefined
-      setPermissionCapsule({ request: undefined, closing: false })
-    }, SESSION_TAB_PERMISSION_EXIT_MS)
-  })
-  onCleanup(() => {
-    if (permissionCloseTimer !== undefined) window.clearTimeout(permissionCloseTimer)
-  })
-  let permissionLog = ""
-  createEffect(() => {
-    const requestCount = Object.values(child.permission).reduce((total, items) => total + (items?.length ?? 0), 0)
-    const selected = permissionRequest()
-    const next = `${requestCount}:${selected?.id ?? "none"}`
-    if (next === permissionLog) return
-    permissionLog = next
-    console.debug(
-      `[session-tab-permission] state tab=${props.tab.id} sessions=${child.session.length} requests=${requestCount} selected=${selected?.id ?? "none"}`,
-    )
-  })
 
   const copy = () => {
     const text = `Session ID: ${props.tab.id}\nProject path: ${props.tab.directory}`
@@ -1478,7 +1516,7 @@ function SessionTab(props: {
   return (
     <ContextMenu modal={false} onOpenChange={props.onMenuOpenChange}>
       <ContextMenu.Trigger
-        ref={(el: HTMLElement) => (triggerEl = el)}
+        ref={(el: HTMLElement) => props.onTriggerRef?.(el)}
         as="div"
         role="button"
         tabIndex={0}
@@ -1487,7 +1525,7 @@ function SessionTab(props: {
         data-directory={props.tab.directory}
         data-active={props.active ? "true" : undefined}
         data-subagent={subagent() ? "true" : undefined}
-        data-permission={!props.nested && permissionCapsule.request ? "true" : undefined}
+        data-permission={props.hasPermission ? "true" : undefined}
         class="group relative flex cursor-pointer select-none items-center gap-1.5 rounded-[10px] pl-2 pr-1 text-13-medium"
         classList={{
           "h-7 min-w-28 max-w-80": !props.nested,
@@ -1561,17 +1599,6 @@ function SessionTab(props: {
           <Icon name="close-small" size="small" />
         </span>
       </ContextMenu.Trigger>
-      <Show when={!props.nested && permissionCapsule.request} keyed>
-        {(request) => (
-          <SessionTabPermissionCapsule
-            request={request}
-            directory={props.tab.directory}
-            anchor={() => triggerEl}
-            closing={permissionCapsule.closing}
-            onView={props.onOpen}
-          />
-        )}
-      </Show>
       <ContextMenu.Portal>
         <ContextMenu.Content>
           <ContextMenu.Item
@@ -1799,6 +1826,7 @@ function SessionTabPermissionCapsule(props: {
   directory: string
   anchor: () => HTMLElement | undefined
   closing: boolean
+  onInteract?: (reason: string) => void
   onView: () => void
 }) {
   const mountedAt = performance.now()
@@ -1922,6 +1950,21 @@ function SessionTabPermissionCapsule(props: {
           left: `${state.left}px`,
           top: `${state.top}px`,
           visibility: state.positioned ? "visible" : "hidden",
+        }}
+        onMouseEnter={() => props.onInteract?.("hover")}
+        onPointerDown={(event: PointerEvent) => {
+          event.stopPropagation()
+          props.onInteract?.("pointerdown")
+        }}
+        onMouseDown={(event: MouseEvent) => event.stopPropagation()}
+        onClick={(event: MouseEvent) => {
+          event.stopPropagation()
+          props.onInteract?.("click")
+        }}
+        onDblClick={(event: MouseEvent) => event.stopPropagation()}
+        onFocusIn={(event: FocusEvent) => {
+          event.stopPropagation()
+          props.onInteract?.("focusin")
         }}
         onAnimationStart={(event: AnimationEvent) => {
           console.debug(

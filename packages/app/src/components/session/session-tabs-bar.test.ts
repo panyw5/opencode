@@ -34,3 +34,31 @@ describe("session tab busy indicator", () => {
     expect(unseen).toBeGreaterThan(slot)
   })
 })
+
+describe("session tab permission capsule isolation from hover info card", () => {
+  test("renders SessionTabPermissionCapsule outside Popover so portal events cannot bubble into the info card trigger", () => {
+    const groupStart = source.indexOf("function SessionTabGroup(")
+    const sessionTabStart = source.indexOf("function SessionTab(", groupStart)
+    const groupBlock = source.slice(groupStart, sessionTabStart)
+    const popoverClose = groupBlock.indexOf("</Popover>")
+    const capsuleMount = groupBlock.indexOf("<SessionTabPermissionCapsule")
+    expect(popoverClose).toBeGreaterThan(-1)
+    expect(capsuleMount).toBeGreaterThan(popoverClose)
+
+    const sessionTabEnd = source.indexOf("function DialogEditSessionTitle(", sessionTabStart)
+    const sessionTabBlock = source.slice(sessionTabStart, sessionTabEnd)
+    expect(sessionTabBlock).not.toContain("<SessionTabPermissionCapsule")
+  })
+
+  test("only opens the tab info card from direct tab hover and ignores trigger click/focus opens", () => {
+    const groupStart = source.indexOf("function SessionTabGroup(")
+    const triggerStart = source.indexOf("const trigger = () =>", groupStart)
+    const triggerEnd = source.indexOf("onCleanup(", triggerStart)
+    const triggerBlock = source.slice(triggerStart, triggerEnd)
+    expect(triggerBlock).toContain("onMouseEnter={hoverOpen}")
+    expect(triggerBlock).toContain("onMouseLeave={close}")
+    expect(triggerBlock).not.toContain("onFocusIn=")
+    expect(triggerBlock).not.toContain("onFocusOut=")
+    expect(source).toContain("info card trigger toggle ignored")
+  })
+})
