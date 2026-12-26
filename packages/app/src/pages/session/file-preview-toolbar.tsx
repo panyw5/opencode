@@ -11,6 +11,7 @@ import { usePlatform } from "@/context/platform"
 import { breadcrumbSegments, pickerTarget, type BreadcrumbSegment } from "./file-preview-path"
 import { FilePreviewPathPicker } from "./file-preview-path-picker"
 import type { FileTabMode } from "./file-edit-model"
+import { FileEditorStyle, type FileEditorStyleProps } from "./file-editor-style"
 
 export type FilePreviewViewerKind = "source" | "preview" | "edit" | "media" | "pdf" | "extension"
 
@@ -48,6 +49,8 @@ export function FilePreviewToolbar(props: {
   onSave: () => void
   onRevert: () => void
   toc: { available: boolean; open: boolean; onToggle: () => void }
+  /** Editor text style controls, shown while the editor is the active view. */
+  editorStyle: FileEditorStyleProps
 }) {
   const language = useLanguage()
   const platform = usePlatform()
@@ -125,6 +128,9 @@ export function FilePreviewToolbar(props: {
             />
           </Tooltip>
         </Show>
+        <Show when={props.viewerKind === "edit"}>
+          <FileEditorStyle {...props.editorStyle} />
+        </Show>
         <Show when={props.modes.length > 1}>
           <FileModeSwitch modes={props.modes} mode={props.mode} onMode={props.onMode} />
         </Show>
@@ -190,7 +196,7 @@ export function FilePreviewToolbar(props: {
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
         </DropdownMenu>
-        <Show when={props.viewerKind === "source" || props.viewerKind === "edit"}>
+        <Show when={props.viewerKind === "source"}>
           <Tooltip value={language.t("session.fileTab.toolbar.wrap")} placement="bottom">
             <IconButton
               icon="enter"

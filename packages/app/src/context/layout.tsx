@@ -286,17 +286,39 @@ export function fileViewerTabCloseGuard(tab: string, session: string): "block" |
 /** Collapse file preview after close when no file tabs remain. */
 export const shouldAutoCollapseFilePreview = (remainingTabs: readonly string[]) => !remainingTabs.some(isSessionFileTab)
 
+/** File editor text size (px) and line height bounds; also the steps of the style popover. */
+export const FILE_EDITOR_FONT_SIZE = { min: 10, max: 24, step: 0.5, default: 13 } as const
+export const FILE_EDITOR_LINE_HEIGHT = { min: 1.2, max: 2.4, step: 0.1, default: 1.65 } as const
+
+export type FilePreviewLayout = { wrap: boolean; fontSize?: number; lineHeight?: number }
+
+const inRange = (value: unknown, range: { min: number; max: number }) =>
+  typeof value === "number" && Number.isFinite(value) && value >= range.min && value <= range.max
+
 /**
  * Normalizes the persisted `filePreview` layout record. Older builds stored
- * `filePreview: { opened }` (now `rightPanel.active`); only a boolean `wrap`
- * survives. Returning `undefined` lets the store default (`wrap: true`) apply.
+ * `filePreview: { opened }` (now `rightPanel.active`); a boolean `wrap` and the
+ * editor's in-range `fontSize` / `lineHeight` survive. Returning `undefined`
+ * lets the store default (`wrap: true`) apply.
  */
-export function migrateFilePreviewLayout(value: unknown): { wrap: boolean } | undefined {
+export function migrateFilePreviewLayout(value: unknown): FilePreviewLayout | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
-  const wrap = (value as Record<string, unknown>).wrap
-  if (typeof wrap !== "boolean") return undefined
-  if (Object.keys(value).length === 1) return value as { wrap: boolean }
-  return { wrap }
+  const record = value as Record<string, unknown>
+  const fontSize = inRange(record.fontSize, FILE_EDITOR_FONT_SIZE) ? (record.fontSize as number) : undefined
+  const lineHeight = inRange(record.lineHeight, FILE_EDITOR_LINE_HEIGHT) ? (record.lineHeight as number) : undefined
+  if (typeof record.wrap !== "boolean" && fontSize === undefined && lineHeight === undefined) return undefined
+  const next: FilePreviewLayout = {
+    wrap: typeof record.wrap === "boolean" ? record.wrap : true,
+    ...(fontSize !== undefined ? { fontSize } : {}),
+    ...(lineHeight !== undefined ? { lineHeight } : {}),
+  }
+  const keys = Object.keys(record)
+  if (
+    keys.length === Object.keys(next).length &&
+    keys.every((key) => record[key] === next[key as keyof FilePreviewLayout])
+  )
+    return value as FilePreviewLayout
+  return next
 }
 
 const sessionPath = (key: string, context: (directory: string) => PathContext) => {
@@ -304,7 +326,10 @@ const sessionPath = (key: string, context: (directory: string) => PathContext) =
   if (!dir) return
   const root = decode64(dir)
   if (!root) return
-  return createPathHelpers(() => root, () => context(root))
+  return createPathHelpers(
+    () => root,
+    () => context(root),
+  )
 }
 
 const normalizeSessionTab = (path: ReturnType<typeof createPathHelpers> | undefined, tab: string) => {
@@ -522,7 +547,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
         },
         filePreview: {
           wrap: true,
-        },
+        } as FilePreviewLayout,
         session: {
           width: DEFAULT_SESSION_WIDTH,
         },
@@ -1300,6 +1325,21 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
           if (!store.filePreview) setStore("filePreview", { wrap: value })
           else setStore("filePreview", "wrap", value)
           console.debug(`[file-preview] wrap=${value}`)
+        },
+        fontSize: createMemo(() => store.filePreview?.fontSize ?? FILE_EDITOR_FONT_SIZE.default),
+        setFontSize(value: number) {
+          const next = Math.min(FILE_EDITOR_FONT_SIZE.max, Math.max(FILE_EDITOR_FONT_SIZE.min, value))
+          if (!store.filePreview) setStore("filePreview", { wrap: true, fontSize: next })
+          else setStore("filePreview", "fontSize", next)
+          console.debug(`[file-preview] editor font-size=${next}`)
+        },
+        lineHeight: createMemo(() => store.filePreview?.lineHeight ?? FILE_EDITOR_LINE_HEIGHT.default),
+        setLineHeight(value: number) {
+          const next = Math.min(FILE_EDITOR_LINE_HEIGHT.max, Math.max(FILE_EDITOR_LINE_HEIGHT.min, value))
+          const rounded = Math.round(next * 100) / 100
+          if (!store.filePreview) setStore("filePreview", { wrap: true, lineHeight: rounded })
+          else setStore("filePreview", "lineHeight", rounded)
+          console.debug(`[file-preview] editor line-height=${rounded}`)
         },
       },
       session: {

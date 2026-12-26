@@ -33,6 +33,12 @@ export type FileEditorHandle = {
   /** 1-based line at the top of the viewport. */
   topLine(): number
   scrollToLine(line: number): void
+  /** Selects lines `start`..`end` (1-based, inclusive) and centers them. */
+  selectLines(start: number, end: number): void
+  /** Replaces the whole text as one undoable user edit (reported through `onChange`). */
+  replaceAll(text: string): void
+  /** Current text, joined with the file's line separator. */
+  text(): string
   openSearch(): void
   focus(): void
 }
@@ -45,13 +51,11 @@ const theme = EditorView.theme({
     height: "100%",
     color: "var(--text-base)",
     backgroundColor: "transparent",
-    fontSize: "13px",
   },
   "&.cm-focused": { outline: "none" },
   ".cm-scroller": {
     fontFamily: "var(--font-family-mono)",
     fontFeatureSettings: "var(--font-family-mono--font-feature-settings)",
-    lineHeight: "1.65",
     overflow: "auto",
   },
   ".cm-content": { padding: "12px 0 96px", caretColor: "var(--text-strong)" },
@@ -161,6 +165,8 @@ export function FileEditor(props: {
   value: string
   revision: number
   wrap: boolean
+  fontSize: number
+  lineHeight: number
   initialLine?: number
   onChange: (text: string) => void
   onSave: () => void
@@ -171,7 +177,9 @@ export function FileEditor(props: {
   const language = new Compartment()
   const wrapping = new Compartment()
   const separator = new Compartment()
-
+  const metrics = new Compartment()
+  const metricsFor = (fontSize: number, lineHeight: number) =>
+    EditorView.theme({ "&": { fontSize: `${fontSize}px` }, ".cm-scroller": { lineHeight: String(lineHeight) } })
   const separatorFor = (text: string) => {
     const value = fileLineSeparator(text)
     return value ? EditorState.lineSeparator.of(value) : []
@@ -233,6 +241,7 @@ export function FileEditor(props: {
             indentWithTab,
           ]),
           theme,
+          metrics.of(metricsFor(props.fontSize, props.lineHeight)),
           language.of([]),
           wrapping.of(props.wrap ? EditorView.lineWrapping : []),
           EditorView.updateListener.of((update) => {
@@ -264,6 +273,29 @@ export function FileEditor(props: {
     props.onReady?.({
       topLine,
       scrollToLine,
+      selectLines: (start, end) => {
+        if (!view) return
+        const doc = view.state.doc
+        const from = doc.line(Math.max(1, Math.min(start, end, doc.lines))).from
+        const to = doc.line(Math.max(1, Math.min(Math.max(start, end), doc.lines))).to
+        view.dispatch({
+          selection: { anchor: from, head: to },
+          effects: EditorView.scrollIntoView(from, { y: "center" }),
+        })
+        console.debug(`[file-editor] select-lines start=${start} end=${end} path=${props.path}`)
+      },
+      replaceAll: (text) => {
+        if (!view) return
+        const top = topLine()
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: text },
+          selection: { anchor: Math.min(view.state.selection.main.head, text.length) },
+          userEvent: "input.format",
+        })
+        scrollToLine(top)
+        console.debug(`[file-editor] replace-all chars=${text.length} top=${top} path=${props.path}`)
+      },
+      text: () => view?.state.sliceDoc() ?? "",
       openSearch: () => {
         if (view) openSearchPanel(view)
       },
@@ -289,6 +321,17 @@ export function FileEditor(props: {
         })
         scrollToLine(top)
         console.debug(`[file-editor] replaced path=${props.path} chars=${next.length} top=${top}`)
+      },
+      { defer: true },
+    ),
+  )
+
+  createEffect(
+    on(
+      () => [props.fontSize, props.lineHeight] as const,
+      ([fontSize, lineHeight]) => {
+        view?.dispatch({ effects: metrics.reconfigure(metricsFor(fontSize, lineHeight)) })
+        console.debug(`[file-editor] metrics font-size=${fontSize} line-height=${lineHeight} path=${props.path}`)
       },
       { defer: true },
     ),

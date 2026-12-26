@@ -18,12 +18,14 @@ describe("file edit model", () => {
     expect(fileTextRevision("")).toBe("0:0")
   })
 
-  test("modes offer preview only for rendered files and edit only when editable", () => {
-    expect(fileTabModes({ rendered: true, editable: true })).toEqual(["preview", "source", "edit"])
-    expect(fileTabModes({ rendered: false, editable: true })).toEqual(["source", "edit"])
+  test("the editor replaces the source view whenever the text is editable", () => {
+    expect(fileTabModes({ rendered: true, editable: true })).toEqual(["preview", "edit"])
+    expect(fileTabModes({ rendered: true, editable: false })).toEqual(["preview", "source"])
+    expect(fileTabModes({ rendered: false, editable: true })).toEqual(["edit"])
     expect(fileTabModes({ rendered: false, editable: false })).toEqual(["source"])
-    expect(fileTabDefaultMode(true)).toBe("preview")
-    expect(fileTabDefaultMode(false)).toBe("source")
+    expect(fileTabDefaultMode({ rendered: true, editable: true })).toBe("preview")
+    expect(fileTabDefaultMode({ rendered: false, editable: true })).toBe("edit")
+    expect(fileTabDefaultMode({ rendered: false, editable: false })).toBe("source")
   })
 
   test("only plain text within the write limit is editable", () => {

@@ -283,6 +283,12 @@ describe("file preview wrap persistence", () => {
   test("drops legacy keys next to a stored wrap", () => {
     expect(migrateFilePreviewLayout({ opened: true, wrap: false })).toEqual({ wrap: false })
   })
+  test("keeps in-range editor font size and line height", () => {
+    const stored = { wrap: false, fontSize: 15.5, lineHeight: 1.8 }
+    expect(migrateFilePreviewLayout(stored)).toBe(stored)
+    expect(load({ filePreview: { fontSize: 14 } })).toEqual({ wrap: true, fontSize: 14 })
+    expect(migrateFilePreviewLayout({ wrap: true, fontSize: 99, lineHeight: "2" })).toEqual({ wrap: true })
+  })
 })
 
 describe("file viewer tab close guard", () => {

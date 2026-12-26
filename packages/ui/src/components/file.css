@@ -101,6 +101,18 @@
   padding: 44px var(--doc-pad) 120px;
 }
 
+/* The maximized preview follows the window: the column fills the dialog minus a slim gutter. */
+[data-file-maximized] [data-slot="file-markdown-document"] {
+  --doc-pad: clamp(20px, 2.5cqw, 36px);
+  --doc-column: calc(100cqw - 2 * var(--doc-pad));
+  padding-top: 28px;
+  padding-bottom: 80px;
+}
+
+[data-file-maximized] [data-slot="file-markdown-document"] > [data-component="markdown"] {
+  font-size: 16px;
+}
+
 @container (max-width: 640px) {
   [data-slot="file-markdown-document"] {
     --doc-pad: 22px;

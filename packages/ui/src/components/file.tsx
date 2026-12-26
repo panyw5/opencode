@@ -1381,7 +1381,7 @@ function TextViewer<T>(props: TextFileProps<T>) {
         class="h-full !overflow-hidden"
         containerStyle={{ width: "95vw", height: "95vh" }}
       >
-        <div class="h-full overflow-auto" style={{ transform: "translateZ(0)" }}>
+        <div data-file-maximized class="h-full overflow-auto" style={{ transform: "translateZ(0)" }}>
           <File {...dialogProps} toolbar={false} class="min-h-full" />
         </div>
       </Dialog>

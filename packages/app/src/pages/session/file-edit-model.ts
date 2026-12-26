@@ -13,15 +13,18 @@ export function fileTextRevision(text: string) {
   return `${text.length}:${checksum(text) ?? "0"}`
 }
 
-/** Modes offered by the file tab switch. Markdown and SVG have a rendered preview. */
+/**
+ * Modes offered by the file tab switch. Markdown and SVG have a rendered preview. The editor is
+ * the text view; the read-only source view only remains for text that cannot be edited.
+ */
 export function fileTabModes(input: { rendered: boolean; editable: boolean }): FileTabMode[] {
-  const modes: FileTabMode[] = input.rendered ? ["preview", "source"] : ["source"]
-  if (input.editable) modes.push("edit")
-  return modes
+  const text: FileTabMode = input.editable ? "edit" : "source"
+  return input.rendered ? ["preview", text] : [text]
 }
 
-export function fileTabDefaultMode(rendered: boolean): FileTabMode {
-  return rendered ? "preview" : "source"
+export function fileTabDefaultMode(input: { rendered: boolean; editable: boolean }): FileTabMode {
+  if (input.rendered) return "preview"
+  return input.editable ? "edit" : "source"
 }
 
 /** Whether loaded content can be edited as text and saved back. */

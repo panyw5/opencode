@@ -63,6 +63,7 @@ import { useExtensionHost } from "@/extensions/host"
 import { OpenInApp } from "@/components/open-in-app"
 import { FileEditor, type FileEditorHandle } from "@/pages/session/file-editor"
 import { createFilePreviewToc, FilePreviewToc } from "@/pages/session/file-preview-toc"
+import { fileFormatSupported, formatFileText } from "@/pages/session/file-format"
 import {
   fileDraftOnDiskChange,
   fileEditable,
@@ -150,6 +151,7 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
     conflict: false,
     line: undefined as number | undefined,
     toc: undefined as boolean | undefined,
+    formatting: false,
   })
   // The maximized dialog mounts a second File that registers its own handles and unregisters them on
   // close. Stacking keeps the outer viewer's handle alive. Unregister names the handle it drops, so a
@@ -292,7 +294,7 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
   const tabMode = createMemo<FileTabMode>(() => {
     const choice = edit.mode
     if (choice && modes().includes(choice)) return choice
-    return fileTabDefaultMode(rendered())
+    return fileTabDefaultMode({ rendered: rendered(), editable: editable() })
   })
   const editing = createMemo(() => tabMode() === "edit" && edit.draft !== undefined)
   const dirty = createMemo(() => edit.draft !== undefined && edit.draft !== edit.base)
@@ -311,6 +313,59 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
   const viewKey = () =>
     tabMode() !== "edit" && edit.draft !== undefined ? fileContentCacheKey(path() ?? "", edit.draft) : cacheKey()
   const [editorHandle, setEditorHandle] = createSignal<FileEditorHandle | null>(null)
+
+  // Text files open straight in the editor: its draft starts as soon as the text is loaded.
+  createEffect(() => {
+    if (tabMode() !== "edit" || edit.draft !== undefined || !state()?.loaded) return
+    const text = untrack(contents)
+    setEdit({ base: text, draft: text, conflict: false })
+    console.debug(`[file-edit] draft start path=${untrack(path) ?? ""} chars=${text.length} reason=default-edit`)
+  })
+
+  const format = async () => {
+    const target = path()
+    const editor = editorHandle()
+    if (!target || !editor || edit.formatting) return
+    setEdit("formatting", true)
+    console.debug(`[file-edit] format start path=${target}`)
+    try {
+      const before = editor.text()
+      const after = await formatFileText(target, before)
+      if (after === before) {
+        console.debug(`[file-edit] format unchanged path=${target}`)
+        showToast({ variant: "success", title: language.t("session.fileTab.style.formatClean") })
+        return
+      }
+      editor.replaceAll(after)
+      console.debug(`[file-edit] format applied path=${target} chars=${before.length}->${after.length}`)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.warn(`[file-edit] format failed path=${target} error=${message}`)
+      showToast({ variant: "error", title: language.t("session.fileTab.style.formatFailed"), description: message })
+    } finally {
+      setEdit("formatting", false)
+    }
+  }
+  const editorStyle = {
+    get fontSize() {
+      return layout.filePreview.fontSize()
+    },
+    get lineHeight() {
+      return layout.filePreview.lineHeight()
+    },
+    get wrap() {
+      return layout.filePreview.wrap()
+    },
+    onFontSize: (value: number) => layout.filePreview.setFontSize(value),
+    onLineHeight: (value: number) => layout.filePreview.setLineHeight(value),
+    onWrap: (value: boolean) => layout.filePreview.setWrap(value),
+    get onFormat() {
+      return fileFormatSupported(path() ?? "") ? () => void format() : undefined
+    },
+    get formatting() {
+      return edit.formatting
+    },
+  }
 
   // First rendered block (preview) or row (source) at the viewport top, as a 1-based source line.
   const visibleLine = (mode: FileTabMode): number | undefined => {
@@ -1269,10 +1324,17 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
     const seq = file.selectionSeq(p)
     if (!file.selectionPending(p)) return
     const range = selectedLines()
+    if (!range || !state()?.loaded) return
+    // The editor is the text view: it selects the requested lines itself.
+    if (editing()) {
+      const editor = editorHandle()
+      if (!editor) return
+      editor.selectLines(range.start, range.end)
+      file.settleSelection(p, seq)
+      return
+    }
     const handle = scrollHandle()
-    if (!range || !handle) return
-    if (!state()?.loaded) return
-
+    if (!handle) return
     handle.scrollToSelection(() => {
       file.settleSelection(p, seq)
       const el = scroll
@@ -1431,6 +1493,8 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
           value={edit.draft ?? ""}
           revision={edit.revision}
           wrap={layout.filePreview.wrap()}
+          fontSize={layout.filePreview.fontSize()}
+          lineHeight={layout.filePreview.lineHeight()}
           initialLine={untrack(() => edit.line)}
           onChange={(text) => setEdit("draft", text)}
           onSave={() => void runSave()}
@@ -1525,6 +1589,7 @@ export function FileTabContent(props: { tab: string; active: boolean }) {
         saving={edit.saving}
         onSave={() => void runSave()}
         onRevert={revert}
+        editorStyle={editorStyle}
         toc={{
           available: tocAvailable(),
           open: tocOpen(),
