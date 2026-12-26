@@ -944,6 +944,15 @@ export function MessageTimeline(props: {
   // landing, deferred hydration, content-visibility un-skip.
   let viewportAnchor: ViewportAnchor | undefined
   let readingAnchor: ViewportAnchor | undefined
+  // A user-toggled disclosure (injected prompt, tool card, tool group,
+  // reasoning) pins its own row on screen for a short window: expanding pushes
+  // following content down, collapsing pulls it back up, so expand → collapse
+  // returns to the original viewport. Overrides the top/reading/successor
+  // anchors, which otherwise pick different rows and move content above.
+  // Any real user scroll or message/find navigation cancels it.
+  let disclosureAnchor: { key: string; offset: number; until: number } | undefined
+  // Long enough to cover collapse animations and lazy markdown/tool hydration.
+  const DISCLOSURE_ANCHOR_MS = 1500
   let navigationResetAt = 0
   // Rows first paint at their estimated offsets; the initial measurement batch
   // corrects them a frame later (visible as a one-frame jump, e.g. the
@@ -997,7 +1006,23 @@ export function MessageTimeline(props: {
       return
     }
     const items = virtualizer.measurementsCache
-    if (viewportAnchor) {
+    if (disclosureAnchor && performance.now() > disclosureAnchor.until) {
+      console.debug(`[timeline] disclosure-anchor expire key=${disclosureAnchor.key}`)
+      disclosureAnchor = undefined
+    }
+    if (disclosureAnchor) {
+      const item = anchorItem(disclosureAnchor.key)
+      if (item) {
+        const correction = item.start - root.scrollTop - disclosureAnchor.offset
+        const delta =
+          Math.abs(correction) > 0.5
+            ? scrollRuntime.apply(root, root.scrollTop + correction, "layout", ownerToken)
+            : 0
+        console.debug(
+          `[timeline] disclosure-anchor restore key=${disclosureAnchor.key} offset=${Math.round(disclosureAnchor.offset)} start=${Math.round(item.start)} size=${Math.round(item.size)} correction=${Math.round(correction)} applied=${Math.round(delta)} top=${Math.round(root.scrollTop)}`,
+        )
+      }
+    } else if (viewportAnchor) {
       // Split the raw scrollTop change into the user's own scrolling and
       // programmatic writes; only height-commit displacement gets corrected.
       const userDelta =
@@ -1595,6 +1620,11 @@ export function MessageTimeline(props: {
     // target row is measured, immediately undoing scrollToIndex.
     viewportAnchor = undefined
     readingAnchor = undefined
+    // A disclosure toggle itself requests reading mode; only real navigation cancels it.
+    if (source !== "reading" && disclosureAnchor) {
+      console.debug(`[timeline] disclosure-anchor cancel reason=navigation-${source} key=${disclosureAnchor.key}`)
+      disclosureAnchor = undefined
+    }
     const root = listRoot()
     if (root) scrollRuntime.rebase(root.scrollTop)
     if (source === "reading" && root) refreshUserScrollAnchors(root, root.scrollTop)
@@ -1968,6 +1998,7 @@ export function MessageTimeline(props: {
     let observer: ResizeObserver | undefined
     let rows: ResizeObserver | undefined
     let handleSectionResize: ((event: Event) => void) | undefined
+    let handleDisclosureClick: ((event: MouseEvent) => void) | undefined
     if (typeof ResizeObserver !== "undefined") {
       observer = new ResizeObserver((entries) => {
         if (!isCurrent()) return
@@ -1991,6 +2022,8 @@ export function MessageTimeline(props: {
         event.preventDefault()
         if (typeof delta !== "number" || !Number.isFinite(delta) || Math.abs(delta) < 0.5) return
         if (activeNavigation() || props.navigationState().following) return
+        // The disclosure anchor already pins the toggled row exactly.
+        if (disclosureAnchor && performance.now() <= disclosureAnchor.until) return
         const target = event.target instanceof HTMLElement ? event.target : undefined
         const rowEl = target?.closest<HTMLElement>("[data-timeline-key]")
         const rowKey = rowEl?.dataset.timelineKey
@@ -2017,6 +2050,25 @@ export function MessageTimeline(props: {
         }
       }
       root.addEventListener("opencode:markdown-section-resize", handleSectionResize)
+      // Capture phase: runs before the trigger's own (delegated) click handler
+      // flips the state, so the row offset is the pre-toggle position.
+      handleDisclosureClick = (event: MouseEvent) => {
+        if (!isCurrent() || activeNavigation()) return
+        const target = event.target instanceof Element ? event.target : undefined
+        const trigger = target?.closest<HTMLElement>("[aria-expanded]:not([aria-haspopup]), [data-slot=injected-prompt-trigger]")
+        if (!trigger || !root.contains(trigger)) return
+        const key = trigger.closest<HTMLElement>("[data-timeline-key]")?.dataset.timelineKey
+        const item = key ? anchorItem(key) : undefined
+        if (!key || !item) return
+        disclosureAnchor = { key, offset: item.start - root.scrollTop, until: performance.now() + DISCLOSURE_ANCHOR_MS }
+        console.debug(
+          `[timeline] disclosure-anchor capture key=${key} slot=${trigger.dataset.slot ?? trigger.tagName} expanded=${trigger.getAttribute("aria-expanded") ?? "none"} offset=${Math.round(disclosureAnchor.offset)} start=${Math.round(item.start)} top=${Math.round(root.scrollTop)} following=${String(props.navigationState().following)}`,
+        )
+        // Layout writes are owned by reading mode; leave live-bottom follow so
+        // the toggled row stays put instead of being snapped to the bottom.
+        if (props.navigationState().target?.kind !== "reading") props.onReadingTakeover?.()
+      }
+      root.addEventListener("click", handleDisclosureClick, true)
       rows = rowObserver = new ResizeObserver((entries) => {
         if (!isCurrent()) return
         for (const entry of entries) {
@@ -2061,6 +2113,8 @@ export function MessageTimeline(props: {
       console.debug(`[timeline] viewport-release sid=${id}`)
       observer?.disconnect()
       if (handleSectionResize) root.removeEventListener("opencode:markdown-section-resize", handleSectionResize)
+      if (handleDisclosureClick) root.removeEventListener("click", handleDisclosureClick, true)
+      disclosureAnchor = undefined
       rows?.disconnect()
       rowObserver = undefined
       if (frame !== undefined) cancelAnimationFrame(frame)
@@ -2180,6 +2234,10 @@ export function MessageTimeline(props: {
       if (activeNavigation()) bottomDetector.cancel()
       sessionFind.refreshHighlights()
       return
+    }
+    if (disclosureAnchor) {
+      console.debug(`[timeline] disclosure-anchor cancel reason=user-scroll key=${disclosureAnchor.key}`)
+      disclosureAnchor = undefined
     }
     refreshUserScrollAnchors(root, geometry.scrollTop)
     props.onUserScroll()
@@ -2843,7 +2901,7 @@ export function MessageTimeline(props: {
         return virtual
       }
       const growthAnchor =
-        root && !activeNavigation() && raw > virtual + 0.5
+        root && !activeNavigation() && !disclosureAnchor && raw > virtual + 0.5
           ? captureVisibleSuccessorAnchor(
               root,
               virtualizer.measurementsCache,
