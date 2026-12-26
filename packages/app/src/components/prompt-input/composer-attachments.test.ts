@@ -9,8 +9,10 @@ import {
   carriedAttachments,
   commentCount,
   createComposerAttachments,
+  fileReferenceContext,
   imagesOf,
   removeImage,
+  removeInlineFileReference,
   toContextItem,
   visibleContextEntries,
   type AttachmentScope,
@@ -341,6 +343,15 @@ describe("attachmentRequestParts", () => {
 })
 
 describe("image and view helpers", () => {
+  const inlineFile = (path: string, sel?: typeof selection): Extract<Prompt[number], { type: "file" }> => ({
+    type: "file",
+    path,
+    selection: sel,
+    content: `@${path}`,
+    start: 0,
+    end: path.length + 1,
+  })
+
   test("imagesOf, appendImage and removeImage", () => {
     const prompt = appendImage([text("hi")], image)
     expect(prompt).toEqual([text("hi"), image])
@@ -354,5 +365,37 @@ describe("image and view helpers", () => {
     expect(visibleContextEntries([text("hi")], context, "shell")).toEqual([file, sel])
     expect(commentCount(context, "normal")).toBe(1)
     expect(commentCount(context, "shell")).toBe(0)
+  })
+
+  test("visibleContextEntries merges inline @file mentions into cards and deduplicates against file chips", () => {
+    const prompt: Prompt = [text("check "), inlineFile("src/a.ts"), text(" and "), inlineFile("src/new.ts")]
+    const items = visibleContextEntries(prompt, [file], "normal")
+    expect(items).toHaveLength(2)
+    expect(items[0]).toEqual(file)
+    expect(items[1]).toMatchObject({ type: "file", path: "src/new.ts" })
+  })
+
+  test("fileReferenceContext deduplicates repeated inline @file mentions", () => {
+    const items = fileReferenceContext([inlineFile("src/x.ts"), text(" "), inlineFile("src/x.ts")], [])
+    expect(items).toHaveLength(1)
+    expect(items[0]).toMatchObject({ type: "file", path: "src/x.ts" })
+  })
+
+  test("removeInlineFileReference removes matching inline @file pills and adjusts cursor", () => {
+    const mention = inlineFile("src/a.ts")
+    const other = inlineFile("src/b.ts")
+    const prompt: Prompt = [
+      { type: "text", content: "see ", start: 0, end: 4 },
+      { ...mention, start: 4, end: 4 + mention.content.length },
+      { type: "text", content: " and ", start: 4 + mention.content.length, end: 9 + mention.content.length },
+      { ...other, start: 9 + mention.content.length, end: 9 + mention.content.length + other.content.length },
+    ]
+    const totalEnd = 9 + mention.content.length + other.content.length
+    const next = removeInlineFileReference(prompt, { path: "src/a.ts" }, totalEnd)
+    expect(next.prompt).toEqual([
+      { type: "text", content: "see  and ", start: 0, end: 9 },
+      { ...other, start: 9, end: 9 + other.content.length },
+    ])
+    expect(next.cursor).toBe(9 + other.content.length)
   })
 })

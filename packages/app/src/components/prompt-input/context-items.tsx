@@ -1,28 +1,185 @@
-import { Component, For, Show } from "solid-js"
+import { Component, For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { FileIcon } from "@opencode-ai/ui/file-icon"
 import { Icon } from "@opencode-ai/ui/icon"
 import { A } from "@solidjs/router"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
-import { getDirectory, getFilename, getFilenameTruncated } from "@opencode-ai/core/util/path"
+import { getDirectory, getFilename } from "@opencode-ai/core/util/path"
+import { useFile } from "@/context/file"
+import { useSDK } from "@/context/sdk"
 import type { ContextItem, FileContextItem } from "@/context/prompt"
 import { attachmentKind } from "./composer-attachments"
+import { contentByteSize, formatFileSize, getCachedFileByteSize, loadFileByteSize } from "./file-card-size"
 
 type PromptContextItem = ContextItem & { key: string }
+type PromptFileContextItem = FileContextItem & { key: string }
 
 type ContextItemsProps = {
   items: PromptContextItem[]
-  active: (item: FileContextItem & { key: string }) => boolean
-  openComment: (item: FileContextItem & { key: string }) => void
+  active: (item: PromptFileContextItem) => boolean
+  openItem: (item: PromptFileContextItem) => void
   remove: (item: PromptContextItem) => void
   t: (key: string) => string
+}
+
+const FileContextCard: Component<{
+  item: PromptFileContextItem
+  selected: boolean
+  onOpen: () => void
+  onRemove: () => void
+  removeLabel: string
+}> = (props) => {
+  const sdk = useSDK()
+  const files = useFile()
+
+  const isDir = createMemo(() => props.item.path.endsWith("/"))
+  const directory = createMemo(() => getDirectory(props.item.path))
+  const filename = createMemo(() => {
+    const raw = isDir() ? props.item.path.replace(/\/+$/, "") : props.item.path
+    return getFilename(raw) || props.item.path
+  })
+
+  const [fetchedSize, setFetchedSize] = createSignal<number | undefined>(undefined)
+
+  const storeSize = createMemo(() => {
+    if (isDir()) return undefined
+    const normalized = files.normalize(props.item.path)
+    const state = files.get(normalized)
+    if (state?.loaded && state.content) return contentByteSize(state.content)
+    return undefined
+  })
+
+  createEffect(() => {
+    if (isDir()) {
+      setFetchedSize(undefined)
+      return
+    }
+    const existing = storeSize()
+    if (existing !== undefined) {
+      setFetchedSize(existing)
+      return
+    }
+    const normalized = files.normalize(props.item.path)
+    const dir = sdk.directory
+    const cached = getCachedFileByteSize(dir, normalized)
+    if (cached !== undefined) {
+      setFetchedSize(cached)
+      return
+    }
+
+    let cancelled = false
+    setFetchedSize(undefined)
+    void loadFileByteSize({
+      directory: dir,
+      normalizedPath: normalized,
+      read: (path) => sdk.client.file.read({ path }).then((res) => res.data),
+    }).then((bytes) => {
+      if (cancelled) return
+      setFetchedSize(bytes)
+    })
+    onCleanup(() => {
+      cancelled = true
+    })
+  })
+
+  const sizeLabel = createMemo(() => {
+    if (isDir()) return "Folder"
+    const bytes = storeSize() ?? fetchedSize()
+    if (bytes === undefined) return ""
+    return formatFileSize(bytes)
+  })
+
+  const lineRange = createMemo(() => {
+    const sel = props.item.selection
+    if (!sel) return ""
+    return sel.startLine === sel.endLine ? `:${sel.startLine}` : `:${sel.startLine}-${sel.endLine}`
+  })
+
+  return (
+    <Tooltip
+      value={
+        <span class="flex max-w-[320px]">
+          <span class="truncate-start [unicode-bidi:plaintext] min-w-0">{directory()}</span>
+          <span class="shrink-0">{filename()}</span>
+        </span>
+      }
+      placement="top"
+      openDelay={800}
+    >
+      <div
+        role="button"
+        tabIndex={0}
+        data-component="file-context-card"
+        data-attachment-kind={attachmentKind(props.item)}
+        data-attachment-key={props.item.key}
+        data-file-path={props.item.path}
+        classList={{
+          "group shrink-0 flex items-center gap-2.5 rounded-xl border px-2.5 py-1.5 min-w-[148px] max-w-[240px] cursor-pointer transition-all duration-150": true,
+          "border-border-weak-base/80 bg-background-stronger hover:border-border-strong-base hover:bg-surface-base-hover hover:shadow-xs":
+            !props.selected,
+          "border-border-strong-base bg-surface-interactive-hover hover:bg-surface-interactive-hover shadow-xs":
+            props.selected,
+        }}
+        onClick={() => props.onOpen()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault()
+            props.onOpen()
+          }
+        }}
+      >
+        <FileIcon node={{ path: props.item.path, type: isDir() ? "directory" : "file" }} class="size-6 shrink-0" />
+
+        <div class="min-w-0 flex-1 flex flex-col justify-center gap-0.5">
+          <div class="flex items-center gap-1 min-w-0">
+            <span class="truncate text-12-medium leading-tight text-text-strong">{filename()}</span>
+            <Show when={lineRange()}>
+              {(range) => (
+                <span class="shrink-0 text-11-regular leading-tight text-text-weak tabular-nums">{range()}</span>
+              )}
+            </Show>
+          </div>
+          <div class="flex items-center gap-1.5 min-w-0 h-3.5">
+            <Show
+              when={props.item.comment}
+              fallback={
+                <span
+                  data-slot="file-context-size"
+                  class="truncate text-11-regular leading-tight text-text-weak tabular-nums"
+                >
+                  {sizeLabel()}
+                </span>
+              }
+            >
+              {(comment) => (
+                <span class="truncate text-11-regular leading-tight text-text-base">{comment()}</span>
+              )}
+            </Show>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          data-slot="file-context-remove"
+          class="ml-auto flex size-6 shrink-0 items-center justify-center rounded-full text-text-weak opacity-75 transition-all duration-150 group-hover:opacity-100 hover:bg-text-base/15 hover:text-text-strong hover:ring-1 hover:ring-border-strong-base focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-border-strong-base"
+          onClick={(e) => {
+            e.stopPropagation()
+            props.onRemove()
+          }}
+          aria-label={props.removeLabel}
+        >
+          <Icon name="close-small" size="small" />
+        </button>
+      </div>
+    </Tooltip>
+  )
 }
 
 export const PromptContextItems: Component<ContextItemsProps> = (props) => {
   return (
     <Show when={props.items.length > 0}>
-      <div class="flex flex-nowrap items-start gap-2 p-2 overflow-x-auto no-scrollbar">
+      <div class="flex flex-nowrap items-start gap-2 px-2.5 pt-2.5 pb-1 overflow-x-auto no-scrollbar">
         <For each={props.items}>
           {(item) => {
             if (item.type === "session")
@@ -66,67 +223,15 @@ export const PromptContextItems: Component<ContextItemsProps> = (props) => {
                   </div>
                 </div>
               )
-            const directory = getDirectory(item.path)
-            const filename = getFilename(item.path)
-            const label = getFilenameTruncated(item.path, 14)
-            const selected = props.active(item)
 
             return (
-              <Tooltip
-                value={
-                  <span class="flex max-w-[300px]">
-                    <span class="truncate-start [unicode-bidi:plaintext] min-w-0">{directory}</span>
-                    <span class="shrink-0">{filename}</span>
-                  </span>
-                }
-                placement="top"
-                openDelay={2000}
-              >
-                <div
-                  data-attachment-kind={attachmentKind(item)}
-                  data-attachment-key={item.key}
-                  classList={{
-                    "group shrink-0 flex flex-col rounded-[6px] pl-4 pr-1 py-1 max-w-[200px] h-12 cursor-default transition-all transition-transform shadow-xs-border hover:shadow-xs-border-hover": true,
-                    "hover:bg-surface-interactive-weak": !!item.commentID && !selected,
-                    "bg-surface-interactive-hover hover:bg-surface-interactive-hover shadow-xs-border-hover": selected,
-                    "bg-background-stronger": !selected,
-                  }}
-                  onClick={() => props.openComment(item)}
-                >
-                  <div class="flex items-center gap-1.5">
-                    <FileIcon
-                      node={{ path: item.path, type: item.path.endsWith("/") ? "directory" : "file" }}
-                      class="shrink-0 size-3.5"
-                    />
-                    <div class="flex items-center text-11-regular min-w-0 font-medium">
-                      <span class="text-text-strong whitespace-nowrap">{label}</span>
-                      <Show when={item.selection}>
-                        {(sel) => (
-                          <span class="text-text-weak whitespace-nowrap shrink-0">
-                            {sel().startLine === sel().endLine
-                              ? `:${sel().startLine}`
-                              : `:${sel().startLine}-${sel().endLine}`}
-                          </span>
-                        )}
-                      </Show>
-                    </div>
-                    <IconButton
-                      type="button"
-                      icon="close-small"
-                      variant="ghost"
-                      class="ml-auto size-3.5 text-text-weak hover:text-text-strong transition-all"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        props.remove(item)
-                      }}
-                      aria-label={props.t("prompt.context.removeFile")}
-                    />
-                  </div>
-                  <Show when={item.comment}>
-                    {(comment) => <div class="text-12-regular text-text-strong ml-5 pr-1 truncate">{comment()}</div>}
-                  </Show>
-                </div>
-              </Tooltip>
+              <FileContextCard
+                item={item}
+                selected={props.active(item)}
+                onOpen={() => props.openItem(item)}
+                onRemove={() => props.remove(item)}
+                removeLabel={props.t("prompt.context.removeFile")}
+              />
             )
           }}
         </For>

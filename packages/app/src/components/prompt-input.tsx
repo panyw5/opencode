@@ -153,7 +153,12 @@ import { uiPerfTriggerDown, uiPerfOpen } from "@/utils/ui-perf"
 import { mayFocusComposer } from "./prompt-input/composer-boundary"
 import { filterAtFileSources } from "./prompt-input/gpt-pro-private-files"
 import { pendingSessionSubmissions } from "./prompt-input/pending-session"
-import { commentCount as countComments, imagesOf, visibleContextEntries } from "./prompt-input/composer-attachments"
+import {
+  commentCount as countComments,
+  imagesOf,
+  removeInlineFileReference,
+  visibleContextEntries,
+} from "./prompt-input/composer-attachments"
 import { useComposerAttachments } from "./prompt-input/use-composer-attachments"
 import { ApprovalModeSelect, type ApprovalChoice } from "./approval-mode-select"
 
@@ -609,8 +614,38 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     return diffs.some((diff) => diff.file === path)
   }
 
-  const openComment = (item: { path: string; commentID?: string; commentOrigin?: "review" | "file" }) => {
-    if (!item.commentID) return
+  const openContextFile = (item: {
+    path: string
+    selection?: { startLine: number; endLine: number }
+    commentID?: string
+    commentOrigin?: "review" | "file"
+  }) => {
+    if (!item.commentID) {
+      if (item.path.endsWith("/")) {
+        if (!view().filePreview.opened()) view().filePreview.open()
+        layout.fileTree.setTab("all")
+        console.debug(`[prompt-context] open-dir path=${item.path}`)
+        return
+      }
+      const tab = files.tab(item.path)
+      void tabs().open(tab)
+      if (!view().filePreview.opened()) view().filePreview.open()
+      layout.fileTree.setTab("all")
+      tabs().setActive(tab)
+      if (item.selection) {
+        files.setSelectedLines(item.path, {
+          start: item.selection.startLine,
+          end: item.selection.endLine,
+        })
+      }
+      requestAnimationFrame(() => {
+        void files.preparePreview(item.path)
+      })
+      console.debug(
+        `[prompt-context] open-file-preview path=${item.path} selection=${item.selection ? `${item.selection.startLine}-${item.selection.endLine}` : "none"}`,
+      )
+      return
+    }
 
     const focus = { file: item.path, id: item.commentID }
     comments.setActive(focus)
@@ -3043,7 +3078,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 const active = comments.active()
                 return !!item.commentID && item.commentID === active?.id && item.path === active?.file
               }}
-              openComment={openComment}
+              openItem={openContextFile}
               remove={(item) => {
                 if (item.type === "session") {
                   const prev = prompt.current()
@@ -3058,8 +3093,19 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   )
                   return
                 }
-                if (item.type === "file" && item.commentID) comments.remove(item.path, item.commentID)
+                if (item.type === "file" && item.commentID) {
+                  comments.remove(item.path, item.commentID)
+                  attachments.remove(item, { source: "chip-close" })
+                  return
+                }
+                const prev = prompt.current()
+                const next = removeInlineFileReference(prev, item, prompt.cursor() ?? promptLength(prev))
+                if (!isPromptEqual(prev, next.prompt)) {
+                  syncInputUndo(next.prompt, next.cursor, prev)
+                  prompt.set(next.prompt, next.cursor)
+                }
                 attachments.remove(item, { source: "chip-close" })
+                console.debug(`[prompt-context] file card removed path=${item.path} key=${item.key}`)
               }}
               t={(key) => language.t(key as Parameters<typeof language.t>[0])}
             />

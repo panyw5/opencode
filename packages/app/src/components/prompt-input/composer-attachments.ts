@@ -191,8 +191,66 @@ export function carriedAttachments(
   return { context: [], images: [] }
 }
 
+export function fileReferenceContext(prompt: Prompt, context: ContextEntry[]): ContextEntry[] {
+  const items = context.slice()
+  const seen = new Set(
+    items.flatMap((item) =>
+      item.type === "file" && !item.comment?.trim() ? [fileIdentityKey(item.path, item.selection)] : [],
+    ),
+  )
+  for (const part of prompt) {
+    if (part.type !== "file" || !part.path) continue
+    const identity = fileIdentityKey(part.path, part.selection)
+    if (seen.has(identity)) continue
+    seen.add(identity)
+    items.push({
+      type: "file",
+      path: part.path,
+      selection: part.selection,
+      key: `inline:file:${identity}`,
+    })
+  }
+  return items
+}
+
+export function removeInlineFileReference(
+  prompt: Prompt,
+  file: Pick<FileContextItem, "path" | "selection">,
+  cursor: number,
+) {
+  const identity = fileIdentityKey(file.path, file.selection)
+  const parts: Prompt = []
+  let position = 0
+  let offset = 0
+  let removed = 0
+  for (const part of prompt) {
+    if (part.type === "image") {
+      parts.push(part)
+      continue
+    }
+    const length = part.content.length
+    if (part.type === "file" && fileIdentityKey(part.path, part.selection) === identity) {
+      removed += Math.max(0, Math.min(length, cursor - offset))
+    } else {
+      const last = parts.at(-1)
+      if (part.type === "text" && last?.type === "text") {
+        last.content += part.content
+        last.end += length
+      } else {
+        parts.push({ ...part, start: position, end: position + length })
+      }
+      position += length
+    }
+    offset += length
+  }
+  return {
+    prompt: parts.length ? parts : createEmptyPrompt(),
+    cursor: Math.max(0, Math.min(position, cursor - removed)),
+  }
+}
+
 export function visibleContextEntries(prompt: Prompt, context: ContextEntry[], mode: "normal" | "shell") {
-  if (mode !== "shell") return sessionReferenceContext(prompt, context)
+  if (mode !== "shell") return fileReferenceContext(prompt, sessionReferenceContext(prompt, context))
   return context.filter((item) => item.type === "file" && !item.comment?.trim())
 }
 
