@@ -45,7 +45,7 @@ import { AcpTitle } from "./acp-title"
 import { acpMcpServers, type McpConfig } from "./mcp-servers"
 import { BRIDGE_SERVER_NAME, ToolExposure } from "./tool-exposure"
 import { channelOptions, commandOptions, modeOptions, modelOptions } from "./options"
-import type { AcpConfig } from "./schema"
+import { normalizeAcpPermissionPolicy, type AcpConfig, type AcpPermissionPolicy } from "./schema"
 
 const log = Log.create({ service: "agent-backend.channel" })
 
@@ -69,7 +69,7 @@ export type Entry = {
   turnClosed?: Deferred.Deferred<void>
   retiring?: Deferred.Deferred<void>
   consultTools: ReadonlySet<string>
-  permissionPolicy: "deny" | "ask"
+  permissionPolicy: AcpPermissionPolicy
   ruleset: Permission.Ruleset
   live?: AcpTranscript
   /** Kiro only: relabels thought chunks its session file records as user-facing narration. */
@@ -443,7 +443,7 @@ export const layer = Layer.effect(
         client,
         connection,
         consultTools,
-        permissionPolicy: selection.permission ?? "ask",
+        permissionPolicy: normalizeAcpPermissionPolicy(selection.permission),
         ruleset: session.permission ? [...session.permission] : [],
         publishing: Promise.resolve(),
         commands: [],

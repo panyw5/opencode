@@ -73,7 +73,7 @@ export const dict = {
   "agentBackend.modeDefault": "Use adapter default",
   "agentBackend.permission": "ACP permission requests",
   "agentBackend.deny": "Deny by default",
-  "agentBackend.ask": "Use OpenCode permission rules",
+  "agentBackend.opencode": "Use OpenCode permission rules",
   "agentTools.title": "Expose OpenCode tools",
   "agentTools.description":
     "Selected tools are offered to this agent through the opencode-tools MCP server. Nothing is exposed by default, and calls follow OpenCode permissions.",

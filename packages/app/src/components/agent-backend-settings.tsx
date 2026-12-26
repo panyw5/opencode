@@ -46,6 +46,8 @@ export type AdvisorID =
 type AcpConfig = Extract<NonNullable<NonNullable<Config["agent_backends"]>["claude"]>, { type: "acp" }>
 type ActionAnchor = "update" | "install" | "remove" | "recommend" | "refresh" | "test" | "message" | "save"
 
+const normalizePermission = (value?: string): "deny" | "opencode" => (value === "deny" ? "deny" : "opencode")
+
 function backendSignature(backend: NonNullable<Config["agent_backends"]>[AdvisorID], advisor: AdvisorID) {
   if (backend?.type !== "acp")
     return JSON.stringify({ type: backend?.type ?? (advisor === "pi" ? "native-rpc" : "cli-json") })
@@ -56,7 +58,7 @@ function backendSignature(backend: NonNullable<Config["agent_backends"]>[Advisor
     env: Object.fromEntries(Object.entries(backend.env ?? {}).sort(([a], [b]) => a.localeCompare(b))),
     model: backend.model?.trim() || undefined,
     mode: backend.mode?.trim() || undefined,
-    permission: backend.permission ?? "ask",
+    permission: normalizePermission(backend.permission),
     tools: backend.tools?.length ? [...backend.tools].sort() : undefined,
   })
 }
@@ -71,7 +73,7 @@ const connectionKey = (config: AcpConfig) =>
     env: Object.fromEntries(Object.entries(config.env ?? {}).sort(([a], [b]) => a.localeCompare(b))),
     model: config.model?.trim() || undefined,
     mode: config.mode?.trim() || undefined,
-    permission: config.permission ?? "ask",
+    permission: normalizePermission(config.permission),
   })
 
 const ADAPTER_OPTIONS_CACHE_TTL_MS = 5 * 60 * 1000
@@ -109,7 +111,7 @@ export function AgentBackendSettings(props: {
     env: "{}",
     model: "",
     mode: "",
-    permission: "ask",
+    permission: "opencode",
     tools: ((props.config.agent_backends?.[props.advisor] as AcpConfig | undefined)?.tools ?? []) as string[],
     confirmation: undefined as AgentBackendPrepareResponse | undefined,
     confirmMessage: false,
@@ -204,7 +206,7 @@ export function AgentBackendSettings(props: {
       env: parseAcpEnvironment(state.env),
       model: state.model.trim() || undefined,
       mode: state.mode.trim() || undefined,
-      permission: state.permission === "deny" ? "deny" : "ask",
+      permission: normalizePermission(state.permission),
       // Saving merges into the stored config, so clearing a saved selection must send an explicit [].
       ...(state.tools.length || (active() as AcpConfig | undefined)?.tools?.length ? { tools: [...state.tools] } : {}),
     }
@@ -387,7 +389,7 @@ export function AgentBackendSettings(props: {
           env: backend?.type === "acp" ? JSON.stringify(backend.env ?? {}) : "{}",
           model: backend?.type === "acp" ? (backend.model ?? "") : "",
           mode: backend?.type === "acp" ? (backend.mode ?? "") : "",
-          permission: backend?.type === "acp" ? (backend.permission ?? "ask") : "ask",
+          permission: backend?.type === "acp" ? normalizePermission(backend.permission) : "opencode",
           tools: backend?.type === "acp" ? [...(backend.tools ?? [])] : [],
           busy: "",
           error: "",
@@ -753,7 +755,7 @@ export function AgentBackendSettings(props: {
   ])
   const permissionOptions = createMemo(() => [
     { value: "deny", label: t("agentBackend.deny") },
-    { value: "ask", label: t("agentBackend.ask") },
+    { value: "opencode", label: t("agentBackend.opencode") },
   ])
   const versionOptions = createMemo(() => {
     const adapter = recipe()

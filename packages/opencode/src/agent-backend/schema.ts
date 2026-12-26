@@ -3,6 +3,14 @@ import { managedAdvisors } from "./catalog"
 
 const NonEmpty = Schema.String.check(Schema.isMinLength(1))
 
+export type AcpPermissionPolicy = "deny" | "opencode"
+export type AcpPermissionPolicyInput = AcpPermissionPolicy | "ask"
+
+/** Normalizes legacy `"ask"` configs to `"opencode"` while keeping `"deny"` strict. */
+export function normalizeAcpPermissionPolicy(policy?: AcpPermissionPolicyInput): AcpPermissionPolicy {
+  return policy === "deny" ? "deny" : "opencode"
+}
+
 export const BackendConfig = Schema.Union([
   Schema.Struct({ type: Schema.Literal("cli-json") }),
   Schema.Struct({ type: Schema.Literal("native-rpc") }),
@@ -18,7 +26,8 @@ export const BackendConfig = Schema.Union([
     env: Schema.optional(Schema.Record(Schema.String, Schema.String)),
     model: Schema.optional(Schema.String),
     mode: Schema.optional(NonEmpty),
-    permission: Schema.optional(Schema.Literals(["deny", "ask"])),
+    /** `"opencode"` delegates tool permission requests to OpenCode's permission rules; `"ask"` is accepted as a legacy alias. */
+    permission: Schema.optional(Schema.Literals(["deny", "opencode", "ask"])),
     /** OpenCode tool ids exposed to this agent through the `opencode-tools` MCP bridge. Omitted or empty exposes nothing. */
     tools: Schema.optional(Schema.mutable(Schema.Array(NonEmpty))),
   }),

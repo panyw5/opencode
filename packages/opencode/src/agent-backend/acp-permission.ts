@@ -5,6 +5,7 @@ import type { EffectBridge } from "@/effect/bridge"
 import type { Permission } from "@/permission"
 import type { Advisor } from "@/session/external-schema"
 import type { ConsultMode } from "@/tool/consult-permission"
+import type { AcpPermissionPolicy } from "./schema"
 import { lstat, realpath } from "node:fs/promises"
 import path from "node:path"
 
@@ -101,7 +102,7 @@ export async function handle<E>(
   toolCall: ToolCall,
   input: {
     advisor: Advisor
-    policy: "ask" | "deny"
+    policy: AcpPermissionPolicy
     consult?: ConsultScope
     bridge?: EffectBridge.Shape
     ask: (input: Ask) => Effect.Effect<void, E>
@@ -117,7 +118,7 @@ export async function handle<E>(
     return reject ? { outcome: { outcome: "selected" as const, optionId: reject.optionId } } : cancelled
   }
   log.info("request", { advisor, session: request.sessionId, tool: toolCall.toolCallId, policy })
-  if (policy !== "ask" || !allow || !bridge) return deny()
+  if (policy !== "opencode" || !allow || !bridge) return deny()
   const decision = input.consult ? await consultDecision(input.consult, toolCall) : "normal"
   if (signal.aborted) return cancelled
   log.info("operation scope", { advisor, kind: toolCall.kind, decision })

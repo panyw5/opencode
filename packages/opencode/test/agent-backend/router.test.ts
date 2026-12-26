@@ -78,7 +78,8 @@ describe("unified AgentBackend routing", () => {
     const value = {
       external_agents: { claude: { binaryPath: "/claude" } },
       agent_backends: {
-        claude: { type: "acp", command: ["adapter", "--acp"], permission: "ask" },
+        claude: { type: "acp", command: ["adapter", "--acp"], permission: "opencode" },
+        codex: { type: "acp", command: ["adapter", "--acp"], permission: "ask" },
         pi: { type: "native-rpc" },
         kiro: { type: "acp", command: ["kiro-cli", "acp"] },
       },
@@ -247,7 +248,7 @@ describe("unified AgentBackend routing", () => {
               kiro: {
                 type: "acp",
                 command: [process.execPath, `${import.meta.dir}/../fixture/acp-agent.mjs`],
-                permission: "ask",
+                permission: "opencode",
                 env: {
                   ACP_FIXTURE_PERMISSION_KIND: kind,
                   ACP_FIXTURE_TARGET: target,
@@ -337,7 +338,7 @@ describe("unified AgentBackend routing", () => {
     )
   }
 
-  for (const policy of ["deny", "ask"] as const) {
+  for (const policy of ["deny", "opencode", "ask"] as const) {
     it.instance(`ACP ${policy} permission policy crosses the OpenCode authorization boundary`, () =>
       Effect.gen(function* () {
         const tool = routeAgentBackend(
@@ -380,9 +381,9 @@ describe("unified AgentBackend routing", () => {
               }),
           },
         )
-        expect(result.output).toBe(policy === "ask" ? "PERMISSION_allow" : "PERMISSION_reject")
+        expect(result.output).toBe(policy !== "deny" ? "PERMISSION_allow" : "PERMISSION_reject")
         expect(requests).toEqual(
-          policy === "ask"
+          policy !== "deny"
             ? ["claude_consult", "external_consult_write", "external_agent_tool"]
             : ["claude_consult", "external_consult_write"],
         )

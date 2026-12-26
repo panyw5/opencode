@@ -1495,7 +1495,7 @@ export class AgentBackend extends HeyApiClient {
             }
             model?: string
             mode?: string
-            permission?: "deny" | "ask"
+            permission?: "deny" | "opencode" | "ask"
             tools?: Array<string>
           }
       authMethod?: string
@@ -1624,7 +1624,7 @@ export class AgentBackend extends HeyApiClient {
             }
             model?: string
             mode?: string
-            permission?: "deny" | "ask"
+            permission?: "deny" | "opencode" | "ask"
             tools?: Array<string>
           }
     },

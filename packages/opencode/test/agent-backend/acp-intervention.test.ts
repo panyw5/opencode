@@ -47,7 +47,7 @@ describe("ACP in-flight advisor intervention", () => {
         const backend = acpBackend("antigravity", {
           type: "acp",
           command: [process.execPath, `${import.meta.dir}/../fixture/acp-agent.mjs`],
-          permission: "ask",
+          permission: "opencode",
           env: { ACP_FIXTURE_LOG: LOG },
         })
         const toolCtx: Tool.Context = {

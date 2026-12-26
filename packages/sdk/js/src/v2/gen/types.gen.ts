@@ -1778,7 +1778,7 @@ export type Config = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     claude?:
@@ -1800,7 +1800,7 @@ export type Config = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     grok?:
@@ -1822,7 +1822,7 @@ export type Config = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     dsh?:
@@ -1844,7 +1844,7 @@ export type Config = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     pi?:
@@ -1866,7 +1866,7 @@ export type Config = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     cline?:
@@ -1888,7 +1888,7 @@ export type Config = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     droid?:
@@ -1910,7 +1910,7 @@ export type Config = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     qoder?:
@@ -1932,7 +1932,7 @@ export type Config = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     antigravity?:
@@ -1954,7 +1954,7 @@ export type Config = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     devin?:
@@ -1976,7 +1976,7 @@ export type Config = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     kiro?:
@@ -1998,7 +1998,7 @@ export type Config = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     vibe?:
@@ -2020,7 +2020,7 @@ export type Config = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     codebuddy?:
@@ -2042,7 +2042,7 @@ export type Config = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     copilot?:
@@ -2064,7 +2064,7 @@ export type Config = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
   }
@@ -3637,7 +3637,7 @@ export type Config8 = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     claude?:
@@ -3659,7 +3659,7 @@ export type Config8 = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     grok?:
@@ -3681,7 +3681,7 @@ export type Config8 = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     dsh?:
@@ -3703,7 +3703,7 @@ export type Config8 = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     pi?:
@@ -3725,7 +3725,7 @@ export type Config8 = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     cline?:
@@ -3747,7 +3747,7 @@ export type Config8 = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     droid?:
@@ -3769,7 +3769,7 @@ export type Config8 = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     qoder?:
@@ -3791,7 +3791,7 @@ export type Config8 = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     antigravity?:
@@ -3813,7 +3813,7 @@ export type Config8 = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     devin?:
@@ -3835,7 +3835,7 @@ export type Config8 = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     kiro?:
@@ -3857,7 +3857,7 @@ export type Config8 = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     vibe?:
@@ -3879,7 +3879,7 @@ export type Config8 = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     codebuddy?:
@@ -3901,7 +3901,7 @@ export type Config8 = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     copilot?:
@@ -3923,7 +3923,7 @@ export type Config8 = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
   }
@@ -7792,7 +7792,7 @@ export type AgentBackendProbeData = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
     authMethod?: string
@@ -7917,7 +7917,7 @@ export type AgentBackendChannelOptionsData = {
           }
           model?: string
           mode?: string
-          permission?: "deny" | "ask"
+          permission?: "deny" | "opencode" | "ask"
           tools?: Array<string>
         }
   }

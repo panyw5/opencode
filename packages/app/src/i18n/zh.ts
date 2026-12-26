@@ -74,7 +74,7 @@ export const dict = {
   "agentBackend.modeDefault": "使用适配器默认模式",
   "agentBackend.permission": "ACP 权限请求",
   "agentBackend.deny": "默认拒绝",
-  "agentBackend.ask": "使用 OpenCode 权限规则",
+  "agentBackend.opencode": "使用 OpenCode 权限规则",
   "agentTools.title": "暴露 OpenCode 工具",
   "agentTools.description":
     "所选工具会通过 opencode-tools MCP 服务器提供给该智能体。默认不暴露任何工具，调用仍遵循 OpenCode 权限规则。",
