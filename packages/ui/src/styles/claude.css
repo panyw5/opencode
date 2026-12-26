@@ -134,6 +134,12 @@ html[data-theme="claude"] [data-component="user-message"] [data-slot="user-messa
   box-shadow: 0 10px 24px -22px light-dark(rgba(48, 48, 46, 0.26), rgba(0, 0, 0, 0.48));
 }
 
+/* Injected prompt card shares the user bubble surface */
+html[data-theme="claude"] [data-component="injected-prompt"] {
+  border-color: light-dark(#e8e6dc, #30302e);
+  background: light-dark(#f0eee6, #1f1e1d);
+}
+
 html[data-theme="claude"] [data-timeline-row] [data-component="text-part"] [data-component="markdown"],
 html[data-theme="claude"] [data-component="quick-assistant-message"] [data-component="markdown"] {
   font-size: var(--claude-message-font-size);
@@ -232,14 +238,6 @@ html[data-theme="claude"][data-color-scheme="dark"] [data-component="markdown"] 
   color: #e8916f;
 }
 
-/* Claude dark: the injected-prompt card rests on --surface-inset-base (#141413),
-   identical to the session background; --surface-weaker (#262624) as hover is
-   too bright a lift. Use the subtler --surface-base-hover (#1f1e1d) instead. */
-html[data-theme="claude"][data-color-scheme="dark"]
-  [data-component="injected-prompt"]
-  [data-slot="injected-prompt-trigger"]:hover {
-  background: var(--surface-base-hover);
-}
 
 /* Claude dark: the shell (#191918) rests darker than the canvas/float around it,
    so inset-style controls on background-base must deepen on hover. The

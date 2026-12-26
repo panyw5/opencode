@@ -6,9 +6,10 @@
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  border: 1px solid var(--border-weaker-base);
+  /* Match the user message bubble so the injected prompt reads as part of the user turn */
+  border: 1px solid var(--border-weak-base);
   border-radius: var(--radius-lg);
-  background: var(--surface-inset-base);
+  background: light-dark(var(--apple-light-alpha-3), var(--surface-weak));
   overflow: hidden;
 }
 
@@ -25,11 +26,19 @@
   cursor: pointer;
   text-align: left;
   width: 100%;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
 }
 
+/* Subtle tint over whatever surface the card uses, so feedback works on every theme */
 [data-component="injected-prompt"] [data-slot="injected-prompt-trigger"]:hover {
-  background: var(--surface-weaker);
+  background: color-mix(in srgb, var(--text-base) 4%, transparent);
   color: var(--text-base);
+}
+
+[data-component="injected-prompt"] [data-slot="injected-prompt-trigger"]:active {
+  background: color-mix(in srgb, var(--text-base) 7%, transparent);
 }
 
 [data-component="injected-prompt"] [data-slot="injected-prompt-trigger"]::before {
@@ -64,7 +73,7 @@
 [data-component="injected-prompt"] [data-slot="injected-prompt-content"] {
   max-height: 360px;
   overflow-y: auto;
-  border-top: 1px solid var(--border-weaker-base);
+  border-top: 1px solid var(--border-weak-base);
   padding: 8px 12px;
   scrollbar-width: thin;
   font-family: var(--font-family-mono);

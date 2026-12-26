@@ -1103,7 +1103,8 @@
     animation: prompt-placeholder-caret 720ms step-end infinite;
   }
 
-  html[data-platform="desktop"] [data-component="user-message"] [data-slot="user-message-text"] {
+  html[data-platform="desktop"] [data-component="user-message"] [data-slot="user-message-text"],
+  html[data-platform="desktop"]:not([data-theme="claude"]) [data-component="injected-prompt"] {
     background: light-dark(var(--apple-light-alpha-3), color-mix(in oklch, var(--surface-weak) 78%, #d4ee77));
   }
 
