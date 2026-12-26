@@ -339,7 +339,8 @@ export namespace Timeline {
     )
     const hasReasoning = reasoningParts.length > 0
     const awaitingReply = !error && assistantPartRefs.length === 0 && !hasReasoning
-    const serverActive = status === "busy" && progress?.activeUserMessageID === userMessage.id
+    const serverActive =
+      status === "busy" && (progress?.activeUserMessageID === userMessage.id || (isActive && assistantMessages.length > 0))
     const userStatus: UserTurnStatus | undefined = !awaitingReply
       ? undefined
       : serverActive

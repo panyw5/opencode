@@ -374,6 +374,22 @@ describe("constructMessageRows", () => {
     expect((rows[0] as { status?: string }).status).toBeUndefined()
   })
 
+  test("switches user status to waiting once an assistant message exists even without execution owner", () => {
+    const message = userMessage("user-assistant-created")
+    const assistant = assistantMessage("assistant-created", message.id)
+    const rows = construct(
+      message,
+      partsByID([textPart(message.id, "hello")]),
+      [assistant],
+      0,
+      true,
+      true,
+      "busy",
+      true,
+    )
+    expect(rows[0]).toMatchObject({ _tag: "UserMessage", status: "waiting" })
+  })
+
   test("collapses consecutive tool groups into one timeline row", () => {
     const user = userMessage("user-tools")
     const assistant = assistantMessage("assistant-tools", user.id)
