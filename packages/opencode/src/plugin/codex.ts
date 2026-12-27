@@ -380,14 +380,19 @@ export async function CodexAuthPlugin(input: PluginInput, options: CodexAuthPlug
       async models(provider, ctx) {
         if (ctx.auth?.type !== "oauth") return provider.models
 
+        const filtered = Object.entries(provider.models).filter(([, model]) => {
+          if (ALLOWED_MODELS.has(model.api.id)) return true
+          const match = model.api.id.match(/^gpt-(\d+(?:\.\d+)?)(?:-|$)/)
+          return match ? parseFloat(match[1]) > 5.4 : false
+        })
+
+        log.info("filtered codex oauth models", {
+          total: Object.keys(provider.models).length,
+          kept: filtered.length,
+        })
+
         return Object.fromEntries(
-          Object.entries(provider.models)
-            .filter(([, model]) => {
-              if (ALLOWED_MODELS.has(model.api.id)) return true
-              const match = model.api.id.match(/^gpt-(\d+\.\d+)/)
-              return match ? parseFloat(match[1]) > 5.4 : false
-            })
-            .map(([modelID, model]) => [
+          filtered.map(([modelID, model]) => [
               modelID,
               {
                 ...model,

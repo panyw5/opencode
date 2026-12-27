@@ -219,6 +219,59 @@ describe("plugin.codex", () => {
       { authorization: "Bearer access-new", accountId: "acc-123" },
     ])
   })
+
+  test("keeps major-version gpt-6 models alongside minor-version models for Codex OAuth", async () => {
+    const hooks = await CodexAuthPlugin({
+      client: {} as never,
+      project: {} as never,
+      directory: "",
+      worktree: "",
+      experimental_workspace: { register() {} },
+      serverUrl: new URL("https://example.com"),
+      $: {} as never,
+    })
+
+    const makeModel = (id: string) => ({
+      id,
+      api: { id },
+      cost: { input: 2, output: 10, cache: { read: 0.1, write: 2.5 } },
+      limit: { context: 1_050_000, output: 128_000 },
+    })
+
+    const models = Object.fromEntries(
+      [
+        "gpt-4o",
+        "gpt-5",
+        "gpt-5-mini",
+        "gpt-5.4",
+        "gpt-5.4-pro",
+        "gpt-5.6-sol",
+        "gpt-6",
+        "gpt-6-astra",
+        "gpt-6-astra-healthcare",
+        "gpt-6-luna",
+        "gpt-6-sol",
+        "gpt-6.1-sol",
+        "text-embedding-3-large",
+      ].map((id) => [id, makeModel(id)]),
+    )
+
+    const result = await hooks.provider!.models!(
+      { id: "openai", models } as never,
+      { auth: { type: "oauth", refresh: "r", access: "a", expires: Date.now() + 60_000 } } as never,
+    )
+
+    expect(Object.keys(result).sort()).toEqual([
+      "gpt-5.4",
+      "gpt-5.6-sol",
+      "gpt-6",
+      "gpt-6-astra",
+      "gpt-6-astra-healthcare",
+      "gpt-6-luna",
+      "gpt-6-sol",
+      "gpt-6.1-sol",
+    ])
+  })
 })
 
 async function waitFor(predicate: () => boolean) {
