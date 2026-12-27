@@ -79,7 +79,8 @@ await withCdp(async (cdp, target) => {
     await cdp.evaluate(
       `${preview}.querySelector('[data-slot="image-preview-body"]').dispatchEvent(new WheelEvent('wheel',{deltaY:-100,bubbles:true,cancelable:true}))`,
     )
-    assert.equal(await cdp.evaluate(`${preview}.dataset.zoom`), "1.25")
+    const wheelZoom = Number(await cdp.evaluate(`${preview}.dataset.zoom`))
+    assert.ok(wheelZoom > 1.05 && wheelZoom < 1.15, `expected smooth wheel zoom in (1.05, 1.15), got ${wheelZoom}`)
     await click(action("reset"))
     console.log("[image-preview-test] paste, filename click, zoom limits, reset and wheel verified")
 

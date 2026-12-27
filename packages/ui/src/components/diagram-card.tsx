@@ -5,6 +5,7 @@ import { useI18n } from "../context/i18n"
 import { Button } from "./button"
 import { IconButton } from "./icon-button"
 import { ImagePreview } from "./image-preview"
+import { applyAnchoredZoom, wheelImageZoom } from "./image-preview-zoom"
 import { Spinner } from "./spinner"
 import {
   currentDiagramPalette,
@@ -61,32 +62,29 @@ export function readDiagramMetadata(input: DiagramCardProps["input"], metadata: 
 function DiagramLightbox(props: { svg: string; title: string; tall: boolean }): JSX.Element {
   const [zoom, setZoom] = createSignal(1)
   const url = URL.createObjectURL(new Blob([props.svg], { type: "image/svg+xml" }))
+  let body: HTMLDivElement | undefined
   let drag: { pointerID: number; x: number; y: number; left: number; top: number } | undefined
   onCleanup(() => URL.revokeObjectURL(url))
   const scale = (direction: "in" | "out") => {
     const previous = zoom()
     const next = nextDiagramZoom(previous, direction)
-    setZoom(next)
+    if (next === previous) return
+    applyAnchoredZoom(body, setZoom, next)
     console.debug(`[diagram] lightbox scale title=${props.title} direction=${direction} from=${previous} to=${next}`)
   }
   const wheel = (event: WheelEvent & { currentTarget: HTMLDivElement }) => {
+    if (event.ctrlKey) event.preventDefault()
+    if (!event.deltaY) return
     event.preventDefault()
     const previous = zoom()
-    const next = nextDiagramZoom(previous, event.deltaY < 0 ? "in" : "out")
+    const next = wheelImageZoom(previous, event, { min: 0.25, max: 3 })
     if (next === previous) return
-    const viewport = event.currentTarget
-    const bounds = viewport.getBoundingClientRect()
-    const style = getComputedStyle(viewport)
-    const anchorX = event.clientX - bounds.left - viewport.clientLeft - Number.parseFloat(style.paddingLeft)
-    const anchorY = event.clientY - bounds.top - viewport.clientTop - Number.parseFloat(style.paddingTop)
-    const scroll = diagramZoomScrollPosition(viewport, anchorX, anchorY, previous, next)
-    setZoom(next)
-    requestAnimationFrame(() => {
-      viewport.scrollLeft = scroll.left
-      viewport.scrollTop = scroll.top
+    const offset = applyAnchoredZoom(event.currentTarget, setZoom, next, {
+      clientX: event.clientX,
+      clientY: event.clientY,
     })
     console.debug(
-      `[diagram] lightbox wheel title=${props.title} delta=${event.deltaY} from=${previous} to=${next} anchor=${anchorX},${anchorY}`,
+      `[diagram] lightbox wheel title=${props.title} mode=${event.ctrlKey ? "pinch" : "scroll"} delta=${event.deltaY} from=${previous.toFixed(4)} to=${next.toFixed(4)} anchor=${Math.round(event.clientX)},${Math.round(event.clientY)} scroll=${offset ? `${Math.round(offset.left)},${Math.round(offset.top)}` : "none"}`,
     )
   }
   const pointerDown = (event: PointerEvent & { currentTarget: HTMLDivElement }) => {
@@ -124,6 +122,7 @@ function DiagramLightbox(props: { svg: string; title: string; tall: boolean }): 
       alt={props.title}
       fit={props.tall ? "width" : "contain"}
       zoom={zoom()}
+      bodyRef={(element) => (body = element)}
       toolbar={<DiagramZoomControls zoom={zoom()} onZoom={scale} />}
       onWheel={wheel}
       onPointerDown={pointerDown}

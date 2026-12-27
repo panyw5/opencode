@@ -15,6 +15,15 @@ import { useI18n } from "../context/i18n"
 import { Button } from "./button"
 import { IconButton } from "./icon-button"
 import { ImagePreview } from "./image-preview"
+import {
+  applyAnchoredZoom,
+  clampImageZoom,
+  IMAGE_PREVIEW_BUTTON_STEP,
+  IMAGE_PREVIEW_MAX_ZOOM,
+  IMAGE_PREVIEW_MIN_ZOOM,
+  wheelImageZoom,
+  type ZoomAnchor,
+} from "./image-preview-zoom"
 import { createImageEditor } from "./image-annotation-editor"
 import { Spinner } from "./spinner"
 
@@ -105,10 +114,14 @@ export function AttachmentImagePreview(props: {
     console.debug(`[image-preview] switched filename=${next.filename} index=${index() + 1} count=${images().length}`)
   }
 
-  const zoom = (value: number) => {
-    const next = Math.min(4, Math.max(0.25, value))
-    console.debug(`[image-preview] zoom filename=${current().filename} from=${state.zoom} to=${next}`)
-    setState("zoom", next)
+  const zoom = (value: number, anchor?: ZoomAnchor) => {
+    const next = clampImageZoom(value)
+    if (next === state.zoom) return
+    const from = state.zoom
+    const offset = applyAnchoredZoom(body, (scale) => setState("zoom", scale), next, anchor)
+    console.debug(
+      `[image-preview] zoom filename=${current().filename} from=${from.toFixed(4)} to=${next.toFixed(4)} anchor=${anchor ? `${Math.round(anchor.clientX)},${Math.round(anchor.clientY)}` : "center"} scroll=${offset ? `${Math.round(offset.left)},${Math.round(offset.top)}` : "none"}`,
+    )
   }
   const pngName = () =>
     current()
@@ -219,8 +232,8 @@ export function AttachmentImagePreview(props: {
               data-action="image-preview-zoom-out"
               aria-label={i18n.t("ui.imagePreview.zoomOut")}
               title={i18n.t("ui.imagePreview.zoomOut")}
-              disabled={!src() || state.zoom <= 0.25}
-              onClick={() => zoom(state.zoom - 0.25)}
+              disabled={!src() || state.zoom <= IMAGE_PREVIEW_MIN_ZOOM}
+              onClick={() => zoom(state.zoom - IMAGE_PREVIEW_BUTTON_STEP)}
             />
             <Button
               variant="ghost"
@@ -230,7 +243,10 @@ export function AttachmentImagePreview(props: {
               aria-label={i18n.t("ui.imagePreview.reset")}
               title={i18n.t("ui.imagePreview.reset")}
               disabled={!src()}
-              onClick={() => zoom(1)}
+              onClick={() => {
+                zoom(1)
+                body?.scrollTo(0, 0)
+              }}
             >
               {Math.round(state.zoom * 100)}%
             </Button>
@@ -240,8 +256,8 @@ export function AttachmentImagePreview(props: {
               data-action="image-preview-zoom-in"
               aria-label={i18n.t("ui.imagePreview.zoomIn")}
               title={i18n.t("ui.imagePreview.zoomIn")}
-              disabled={!src() || state.zoom >= 4}
-              onClick={() => zoom(state.zoom + 0.25)}
+              disabled={!src() || state.zoom >= IMAGE_PREVIEW_MAX_ZOOM}
+              onClick={() => zoom(state.zoom + IMAGE_PREVIEW_BUTTON_STEP)}
             />
           </div>
           {editor.toolbar()}
@@ -276,9 +292,15 @@ export function AttachmentImagePreview(props: {
         </>
       }
       onWheel={(event) => {
-        if (!src() || !event.deltaY) return
+        if (!src()) return
+        if (event.ctrlKey) event.preventDefault()
+        if (!event.deltaY) return
         event.preventDefault()
-        zoom(state.zoom + (event.deltaY < 0 ? 0.25 : -0.25))
+        const next = wheelImageZoom(state.zoom, event)
+        console.debug(
+          `[image-preview] wheel filename=${current().filename} mode=${event.ctrlKey ? "pinch" : "scroll"} deltaY=${event.deltaY} deltaMode=${event.deltaMode}`,
+        )
+        zoom(next, { clientX: event.clientX, clientY: event.clientY })
       }}
       onPointerDown={(event) => {
         if (!src() || event.button !== 0) return
