@@ -259,12 +259,19 @@ export function SessionContextUsage(props: SessionContextUsageProps) {
               }`}
             >
               <div
-                class="truncate text-11-regular text-text-weak"
+                class={compact ? "truncate text-[13px] leading-4 text-text-weak" : "truncate text-11-regular text-text-weak"}
                 title={stat.labelText ?? language.t(stat.label as Parameters<typeof language.t>[0])}
               >
                 {stat.labelText ?? language.t(stat.label as Parameters<typeof language.t>[0])}
               </div>
-              <div class="truncate text-12-medium text-text-strong tabular-nums" title={stat.title ?? stat.value}>
+              <div
+                class={
+                  compact
+                    ? "truncate text-[14px] font-medium leading-5 text-text-strong tabular-nums"
+                    : "truncate text-12-medium text-text-strong tabular-nums"
+                }
+                title={stat.title ?? stat.value}
+              >
                 {stat.value}
               </div>
             </div>
@@ -274,7 +281,9 @@ export function SessionContextUsage(props: SessionContextUsageProps) {
 
       <Show when={breakdown().length > 0}>
         <div class="flex flex-col gap-2 pt-2.5 border-t border-border-weaker-base">
-          <div class="text-12-regular text-text-weak">{language.t("context.breakdown.title")}</div>
+          <div class={compact ? "text-[14px] leading-5 text-text-weak" : "text-12-regular text-text-weak"}>
+            {language.t("context.breakdown.title")}
+          </div>
           <div class="h-2 w-full rounded-full bg-surface-base/60 overflow-hidden flex">
             <For each={breakdown()}>
               {(segment) => (
@@ -291,7 +300,13 @@ export function SessionContextUsage(props: SessionContextUsageProps) {
           <div class="flex flex-wrap gap-x-3 gap-y-1">
             <For each={breakdown()}>
               {(segment) => (
-                <div class="flex items-center gap-1.5 text-11-regular text-text-weak">
+                <div
+                  class={
+                    compact
+                      ? "flex items-center gap-1.5 text-[13px] leading-4 text-text-weak"
+                      : "flex items-center gap-1.5 text-11-regular text-text-weak"
+                  }
+                >
                   <div class="size-2 rounded-sm" style={{ "background-color": BREAKDOWN_COLOR[segment.key] }} />
                   <div>{breakdownLabel(segment.key)}</div>
                   <div class="text-text-weaker">{segment.percent.toLocaleString(language.intl())}%</div>
@@ -341,13 +356,13 @@ export function SessionContextUsage(props: SessionContextUsageProps) {
                 <div class="flex w-full items-center justify-between gap-2.5">
                   <div class="flex shrink-0 items-center gap-2.5">
                     <div class="shrink-0">{circle()}</div>
-                    <span class="shrink-0 text-13-medium text-text-strong">
+                    <span class="shrink-0 text-[15px] font-medium leading-5 text-text-strong">
                       {language.t("session.status.contextUsage")}
                     </span>
                   </div>
                   <span
                     data-slot="session-context-token-summary"
-                    class="min-w-0 truncate text-right text-12-regular text-text-weak tabular-nums"
+                    class="min-w-0 truncate text-right text-[14px] leading-5 text-text-weak tabular-nums"
                   >
                     {contextUsageLabel()} · {formatter().compact(context()?.total)} / {formatter().compact(context()?.limit)}
                   </span>

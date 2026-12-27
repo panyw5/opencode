@@ -409,10 +409,10 @@ export function SessionStatusFloat(props: {
         <div
           ref={bindPanelRef}
           data-slot="session-status-float-panel"
-          class="flex w-[336px] max-w-[calc(100vw-24px)] max-h-[min(680px,calc(100dvh-24px))] flex-col overflow-hidden rounded-2xl border border-border-weak-base bg-surface-raised-stronger shadow-[var(--shadow-lg)] origin-top-right"
+          class="flex w-[360px] max-w-[calc(100vw-24px)] max-h-[min(680px,calc(100dvh-24px))] flex-col overflow-hidden rounded-2xl border border-border-weak-base bg-surface-raised-stronger shadow-[var(--shadow-lg)] origin-top-right"
         >
           <div class="flex items-center justify-between px-3.5 pt-3 pb-1.5">
-            <span class="text-12-medium text-text-weak">{language.t("session.status.title")}</span>
+            <span class="text-[14px] font-medium leading-5 text-text-weak">{language.t("session.status.title")}</span>
             <IconButton
               data-action="session-status-float-close"
               icon="close-small"
@@ -450,22 +450,24 @@ export function SessionStatusFloat(props: {
                   <div class="flex w-full items-center justify-between gap-2.5">
                     <div class="flex shrink-0 items-center gap-2.5">
                       <Icon name="review" size="small" class="shrink-0 text-icon-weak" />
-                      <span class="shrink-0 text-13-medium text-text-strong">{language.t("session.tab.review")}</span>
+                      <span class="shrink-0 text-[15px] font-medium leading-5 text-text-strong">
+                        {language.t("session.tab.review")}
+                      </span>
                     </div>
                     <Show
                       when={hasDiffLines()}
                       fallback={
                         <Show
                           when={hasFileChanges()}
-                          fallback={<span class="text-right text-12-regular text-text-weaker">0</span>}
+                          fallback={<span class="text-right text-[14px] leading-5 text-text-weaker">0</span>}
                         >
-                          <span class="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-surface-raised-base-hover px-1.5 text-11-medium text-text-weak tabular-nums">
+                          <span class="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-surface-raised-base-hover px-1.5 text-[13px] font-medium leading-4 text-text-weak tabular-nums">
                             {totalChangedFiles()}
                           </span>
                         </Show>
                       }
                     >
-                      <div class="flex shrink-0 items-center gap-1.5 font-mono text-13-regular tabular-nums">
+                      <div class="flex shrink-0 items-center gap-1.5 font-mono text-[15px] leading-5 tabular-nums">
                         <span data-slot="session-status-diff-additions" class="text-text-diff-add-base">
                           +{diffStats().additions}
                         </span>
@@ -488,7 +490,7 @@ export function SessionStatusFloat(props: {
                           <button
                             type="button"
                             data-action="session-status-view-all-changes"
-                            class="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-12-medium text-text-weak transition-colors hover:bg-surface-raised-base-hover hover:text-text-strong"
+                            class="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-[14px] font-medium leading-5 text-text-weak transition-colors hover:bg-surface-raised-base-hover hover:text-text-strong"
                             onClick={() => {
                               console.info("[session-status] opening session changes review", {
                                 sessionID: props.sessionID,
@@ -543,19 +545,21 @@ export function SessionStatusFloat(props: {
 
             <div class="border-t border-border-weaker-base px-3.5 py-3">
               <div class="flex items-center gap-2">
-                <span class="text-12-medium text-text-weak">{language.t("session.status.skills")}</span>
-                <span class="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-surface-raised-base-hover px-1.5 text-11-medium text-text-weak tabular-nums">
+                <span class="text-[14px] font-medium leading-5 text-text-weak">{language.t("session.status.skills")}</span>
+                <span class="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-surface-raised-base-hover px-1.5 text-[13px] font-medium leading-4 text-text-weak tabular-nums">
                   {props.skills.length}
                 </span>
               </div>
               <Show
                 when={props.skills.length > 0}
-                fallback={<p class="mt-2 text-12-regular text-text-weaker">{language.t("session.status.empty")}</p>}
+                fallback={
+                  <p class="mt-2 text-[14px] leading-5 text-text-weaker">{language.t("session.status.empty")}</p>
+                }
               >
                 <ul class="mt-2 flex flex-wrap gap-1.5">
                   <For each={props.skills}>
                     {(skill) => (
-                      <li class="inline-flex items-center rounded-md border border-border-weaker-base bg-surface-base/70 px-2 py-0.5 text-12-regular text-text-strong">
+                      <li class="inline-flex items-center rounded-md border border-border-weaker-base bg-surface-base/70 px-2 py-0.5 text-[14px] leading-5 text-text-strong">
                         <code class="font-mono">{skill}</code>
                       </li>
                     )}
@@ -607,7 +611,7 @@ function FileChangeList(props: {
   return (
     <Show when={props.files.length > 0}>
       <div data-slot="session-status-file-change-list" class="flex flex-col gap-0.5">
-        <div class="flex items-center gap-1.5 px-2 py-0.5 text-11-medium text-text-weak">
+        <div class="flex items-center gap-1.5 px-2 py-0.5 text-[13px] font-medium leading-4 text-text-weak">
           <span>{props.title}</span>
           <span class="text-text-weaker tabular-nums">
             {truncated() ? `${visible().length} / ${props.files.length}` : props.files.length}
@@ -619,10 +623,12 @@ function FileChangeList(props: {
               const stat = () => props.stats[file]
               const rowContent = () => (
                 <div class="flex w-full min-w-0 items-center gap-2">
-                  <span class={`w-3 shrink-0 text-center font-mono text-11-medium ${badgeClass()}`}>{badge()}</span>
-                  <code class="min-w-0 flex-1 truncate font-mono text-12-regular">{baseName(file)}</code>
+                  <span class={`w-3.5 shrink-0 text-center font-mono text-[13px] font-medium leading-4 ${badgeClass()}`}>
+                    {badge()}
+                  </span>
+                  <code class="min-w-0 flex-1 truncate font-mono text-[14px] leading-5">{baseName(file)}</code>
                   <Show when={stat() && (stat()!.additions > 0 || stat()!.deletions > 0)}>
-                    <span class="shrink-0 flex items-center gap-1 font-mono text-11-regular tabular-nums">
+                    <span class="shrink-0 flex items-center gap-1 font-mono text-[13px] leading-4 tabular-nums">
                       <Show when={stat()!.additions > 0}>
                         <span class="text-text-diff-add-base">+{stat()!.additions}</span>
                       </Show>
