@@ -1,5 +1,7 @@
 # @opencode-ai/extension-kit
 
+设计提案：[回答操作与会话面板](./answer-actions.md)（尚未实现，与下方现行 SDK 区分）。
+
 OpenCode 扩展开发工具包（SDK）。提供四个入口：
 
 | 导入路径                            | 用途                                                              |
