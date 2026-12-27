@@ -28,9 +28,8 @@ import {
   type SendRoute,
 } from "./composer-attachments"
 import { useComposerAttachments } from "./use-composer-attachments"
+import { submissionComposer } from "./submission-composer"
 import { promptText } from "./prompt-text"
-import { setCursorPosition } from "./editor-dom"
-import { mayFocusComposer } from "./composer-boundary"
 import { formatServerError } from "@/utils/server-errors"
 import { sessionHookControlCommand, sessionHookControlInput } from "@/pages/session/session-hook-controls"
 import { pendingProjectTaskMount, setPendingProjectTaskMount, takePendingProjectTaskMount } from "@/components/session/pending-project-task-mount"
@@ -39,10 +38,7 @@ import { pendingSessionKey, pendingSessionSubmissions } from "./pending-session"
 import { handoffCreatedSession } from "@/context/session-draft-handoff"
 import { LocalBackendUnavailableError } from "@/services/transport"
 
-type PendingPrompt = {
-  abort: AbortController
-  cleanup: VoidFunction
-}
+import type { createSessionTransport, StopAttempt } from "@/context/session-transport"
 
 const ABORT_COALESCE_WINDOW_MS = 1_000
 const ABORT_REQUEST_TIMEOUT_MS = 15_000
@@ -51,18 +47,6 @@ export type AbortMode = "full" | "pause"
 export type AbortOptions = {
   mode?: AbortMode
 }
-
-type StoppingAttempt = {
-  mode: AbortMode
-  startedAt: number
-  controller: AbortController
-  promise: Promise<void>
-  superseded: boolean
-}
-
-const pending = new Map<string, PendingPrompt>()
-const dispatching = new Map<string, Promise<boolean>>()
-const stopping = new Map<string, StoppingAttempt>()
 
 export type FollowupDraft = {
   sessionID: string
@@ -85,6 +69,7 @@ type FollowupSendInput = {
   messageID?: string
   optimisticBusy?: boolean
   before?: () => Promise<boolean> | boolean
+  connected?: () => boolean
   prepared?: ReturnType<typeof buildRequestParts> & { message: Message }
 }
 
@@ -200,6 +185,8 @@ const submitMeasureSummary = () =>
     .join(" ")
 
 export async function sendFollowupDraft(input: FollowupSendInput) {
+  const connected = input.connected ?? (() => true)
+  if (!connected()) return false
   const pendingToken = input.messageID ?? Identifier.ascending("message")
   const text = draftText(input.draft.prompt)
   const images = imagesOf(input.draft.prompt)
@@ -258,7 +245,9 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
       })
     })
     try {
-      if (!(await wait())) {
+      const ready = await wait()
+      if (!connected()) return false
+      if (!ready) {
         setIdle()
         removeOptimisticCommandMessage({
           sync: input.sync,
@@ -281,6 +270,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
           parts: imageRequestParts(images),
         }),
       )
+      if (!connected()) return true
       completeOptimisticCommandMessage({
         sync: input.sync,
         directory: input.draft.sessionDirectory,
@@ -290,7 +280,10 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
       setAccepted()
       return true
     } catch (err) {
-      if (await delivered(input.globalSync, input.draft.sessionDirectory, input.draft.sessionID, messageID)) {
+      if (!connected()) throw err
+      const accepted = await delivered(input.globalSync, input.draft.sessionDirectory, input.draft.sessionID, messageID)
+      if (!connected()) throw err
+      if (accepted) {
         completeOptimisticCommandMessage({
           sync: input.sync,
           directory: input.draft.sessionDirectory,
@@ -360,7 +353,9 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
   performance.measure("submit:optimistic-add", "submit:optimistic-add:start", "submit:optimistic-add:end")
 
   try {
-    if (!(await wait())) {
+    const ready = await wait()
+    if (!connected()) return false
+    if (!ready) {
       setIdle()
       remove()
       return false
@@ -383,6 +378,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
         variant: input.draft.variant,
       }),
     )
+    if (!connected()) return true
     setAccepted()
     console.debug("[prompt-submit]", {
       stage: "request-complete",
@@ -395,7 +391,10 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
     console.debug(`[perf:submit] breakdown ${submitMeasureSummary()}`)
     return true
   } catch (err) {
-    if (await delivered(input.globalSync, input.draft.sessionDirectory, input.draft.sessionID, messageID)) {
+    if (!connected()) throw err
+    const accepted = await delivered(input.globalSync, input.draft.sessionDirectory, input.draft.sessionID, messageID)
+    if (!connected()) throw err
+    if (accepted) {
       setAccepted(err)
       return true
     }
@@ -472,10 +471,13 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     sessionID: string,
     options: AbortOptions | undefined,
     attempt: { controller: AbortController; superseded: boolean },
+    state: ReturnType<typeof createSessionTransport>,
   ) => {
     const mode: AbortMode = options?.mode ?? "full"
     const t0 = performance.now()
-    const dispatch = dispatching.get(sessionID)
+    const client = sdk.client
+    const source = prompt.capture()
+    const dispatch = state.drain()
     console.debug(`[abort] start sessionID=${sessionID} directory=${sdk.directory} mode=${mode} t=${t0}`)
 
     // Run pre-abort hooks FIRST (e.g. pause client followup queue, stop external
@@ -489,27 +491,27 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       )
     }
 
-    const queued = pending.get(sessionID)
-    if (queued) {
+    const waiting = state.waiting.size
+    for (const queued of state.waiting) {
       console.debug(`[abort] cancel local pending sessionID=${sessionID} directory=${sdk.directory}`)
       queued.abort.abort()
       queued.cleanup()
-      pending.delete(sessionID)
+      state.waiting.delete(queued)
     }
     // Order stop after the send acknowledgement, not against a second HTTP request.
-    await dispatch?.catch(() => false)
-    if (attempt.superseded) {
+    await dispatch
+    if (attempt.superseded || !source.connected()) {
       console.debug(`[abort] skipped superseded attempt before POST sessionID=${sessionID} mode=${mode}`)
       return
     }
     console.debug(
-      `[abort] POST /session/:id/abort sessionID=${sessionID} directory=${sdk.directory} mode=${mode} queued=${!!queued}`,
+      `[abort] POST /session/:id/abort sessionID=${sessionID} mode=${mode} waiting=${waiting}`,
     )
     const timeout = setTimeout(() => {
       attempt.controller.abort(new Error("Abort request timed out"))
     }, ABORT_REQUEST_TIMEOUT_MS)
     try {
-      await sdk.client.session.abort(
+      await client.session.abort(
         {
           sessionID,
           ...(options?.mode ? { mode: options.mode } : {}),
@@ -534,12 +536,16 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     if (!sessionID) return Promise.resolve()
     const mode: AbortMode = options?.mode ?? "full"
     const now = Date.now()
-    const existing = stopping.get(sessionID)
+    const source = prompt.capture()
+    const lease = source.destination({ dir: params.dir!, id: sessionID })
+    const state = lease.value.transport()
+    const existing = state.stop
     if (existing) {
       const escalates = existing.mode === "pause" && mode === "full"
       const elapsed = now - existing.startedAt
       if (!escalates && existing.mode === mode && elapsed < ABORT_COALESCE_WINDOW_MS) {
         console.debug(`[abort] coalesced sessionID=${sessionID} mode=${mode} elapsedMs=${elapsed}`)
+        lease.release()
         return existing.promise
       }
       console.debug(
@@ -549,18 +555,19 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       existing.controller.abort()
     }
     const controller = new AbortController()
-    const attempt: StoppingAttempt = {
+    const attempt: StopAttempt = {
       mode,
       startedAt: now,
       controller,
       superseded: false,
       promise: Promise.resolve(),
     }
-    const operation = abortOnce(sessionID, options, attempt).finally(() => {
-      if (stopping.get(sessionID) === attempt) stopping.delete(sessionID)
+    const operation = abortOnce(sessionID, options, attempt, state).finally(() => {
+      if (state.stop === attempt) state.stop = undefined
+      lease.release()
     })
     attempt.promise = operation
-    stopping.set(sessionID, attempt)
+    state.stop = attempt
     return operation
   }
 
@@ -570,8 +577,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       console.debug(`[session-history] sid=${params.id} stage=submit-blocked`)
       return
     }
-    const submissionServer = sdk.url
-    const submissionKey = pendingSessionKey(submissionServer, sdk.directory, params.draftID)
+    const submissionKey = pendingSessionKey(sdk.url, sdk.directory, params.draftID)
     const intervene = options?.intervene === true
 
     const attempt = crypto.randomUUID()
@@ -600,13 +606,9 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     const submittedDraft = params.id
       ? undefined
       : layout.sessionBar.drafts().find((draft) => draft.id === params.draftID)
-    const submittedScope = { dir: params.dir!, id: params.id ?? submittedDraft?.id }
-    // When the active draft promotes into a session, the draft route stays
-    // mounted (showing the typed prompt) until the router commits the session
-    // route. Defer resetting the consumed prompt scope until that commit —
-    // sessionTabs.promoteDraft fires it via onCommit.
-    let deferScopeReset = false
-    let pendingScopeReset: (() => void) | undefined
+    const submittedScope = { dir: params.dir!, id: params.id ?? params.draftID }
+    const source = prompt.capture()
+    if (!source.connected()) return
     const mode = input.mode()
     const editorText = promptText(currentPrompt)
     const text = mode === "normal" ? (input.transformPromptText?.(editorText) ?? editorText) : editorText
@@ -623,6 +625,12 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     }
     const images = input.imageAttachments().slice()
     const captured = captureAttachments({ prompt: currentPrompt, context: currentContext, images })
+    const composer = submissionComposer(source, submittedScope, captured)
+    const recover = (target: typeof submittedScope) =>
+      composer.recover(target, attempt).catch(() => {
+        console.warn("[session-submit] draft recovery storage failed")
+        showToast({ title: language.t("common.requestFailed"), variant: "error" })
+      })
 
     diagnose("start", {
       sessionID: params.id,
@@ -700,7 +708,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
 
       input.addToHistory(currentPrompt, mode)
       input.resetHistoryNavigation()
-      prompt.reset()
+      composer.consume("command", "sync")
       input.resetInputUndo()
       input.setPopover(null)
 
@@ -725,8 +733,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             title: language.t("toast.session.hooks.failed.title"),
             description: language.t("toast.session.hooks.failed.description"),
           })
-          prompt.set(currentPrompt, input.promptLength(currentPrompt))
-          input.resetInputUndo(currentPrompt, input.promptLength(currentPrompt))
+          void recover(submittedScope)
         })
       return
     }
@@ -789,16 +796,10 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     let client = sdk.client
     let createdSession = input.info()
     let prepared: FollowupSendInput["prepared"]
-    let navigatedEarly = false
-    // Resolves once the optimistic first message is in the timeline (false: abandoned).
-    let seed: Promise<boolean> | undefined
+    let warm: Promise<boolean> | undefined
     const firstMessageID = isNewSession && mode === "normal" ? Identifier.ascending("message") : undefined
-    // Mint the session id up-front so the optimistic first message can render
-    // directly in the real session timeline — no draft-route preview overlay.
+    // A proposed ID is a correlation key, not an openable session.
     const firstSessionID = firstMessageID ? Identifier.descending("session") : undefined
-    // "create" is the only worktree choice whose directory is unknown until the
-    // async worktree.create resolves; everything else can enter the session
-    // route immediately.
     const creation = {
       channel: createChannel,
       projectTask: pendingMount?.taskID ? { taskID: pendingMount.taskID, inject: pendingMount.inject } : undefined,
@@ -833,31 +834,34 @@ export function createPromptSubmit(input: PromptSubmitInput) {
         })
       : undefined
     const early = !!preview && !!firstMessageID && !!firstSessionID
-    const ownsDraft = () => !params.id && params.draftID === submittedDraftID && sdk.directory === currentDirectory
+    // Promotion follows the draft, including a return to it after visiting another tab.
+    // Editor effects still belong to the original visit.
+    const ownsDraft = () => source.connected() && sdk.directory === currentDirectory && !params.id && params.draftID === submittedDraftID
     const promoteDraft = (sessionID: string) => {
       const active = ownsDraft()
-      if (active && submittedDraft && !early) deferScopeReset = true
+      if (submittedDraft && !layout.sessionBar.drafts().some((draft) => draft.id === submittedDraft.id)) {
+        diagnose("handoff-skipped", { reason: "draft-closed" })
+        return
+      }
+      if (localSelection) local.session.promote(sessionDirectory, sessionID, localSelection, active)
       handoffCreatedSession({
         tab: { directory: sessionDirectory, id: sessionID },
         draft: submittedDraft,
         active,
         tabs: sessionTabs,
         navigate,
-        onCommit: () => {
-          pendingScopeReset?.()
-          diagnose("draft-scope-reset", { sessionID, draftID: submittedDraftID })
-        },
       })
     }
     const resetEarly = () => {
       diagnose("attachments-consumed", { phase: "early", route })
-      attachments.consume(captured, route, submittedScope, "early")
+      composer.consume(route, "early")
       input.resetInputUndo()
       input.setMode("normal")
       input.setPopover(null)
     }
     if (early) {
       pendingSessionSubmissions.begin({
+        release: source.retain(),
         key: submissionKey,
         directory: currentDirectory,
         draftID: submittedDraft?.id ?? params.draftID,
@@ -874,36 +878,20 @@ export function createPromptSubmit(input: PromptSubmitInput) {
         sessionID: earlyDirectory ? firstSessionID : undefined,
         sessionDirectory: earlyDirectory ? sessionDirectory : undefined,
         phase: earlyDirectory ? "creating" : "creating-worktree",
+        interrupted: () => {
+          diagnose("interrupted", { confirmed: !!createdSession })
+          const target = createdSession
+            ? { dir: base64Encode(sessionDirectory), id: createdSession.id }
+            : submittedScope
+          void recover(target)
+        },
         retry: () => {
-          void run(true)
+          if (source.connected() && pendingSessionSubmissions.entries[submissionKey]?.message.id === firstMessageID)
+            void run(true).finally(source.retain())
         },
         edit: () => {
           const entry = pendingSessionSubmissions.entries[submissionKey]
-          if (entry?.phase !== "failed" || sdk.url !== submissionServer) return
-          if (entry.sessionID && !entry.created) {
-            // The session never reached the server: drop the optimistic
-            // message (and its tab, if it was entered) and reopen the prompt
-            // on a fresh draft.
-            const dir = entry.sessionDirectory ?? currentDirectory
-            const tab = { directory: dir, id: entry.sessionID }
-            console.debug(`[new-session-submit] edit uncreated key=${submissionKey} session=${tab.id} seeded=${String(navigatedEarly)}`)
-            batch(() => {
-              pendingSessionSubmissions.finish(submissionKey)
-              sync.session.optimistic.remove({ directory: dir, sessionID: tab.id, messageID: entry.message.id })
-              if (navigatedEarly) void sessionTabs.remove(tab, "deleted", { navigate: false })
-            })
-            const draft = sessionTabs.createDraft(dir, "menu")
-            if (localSelection) local.session.recoverDraft(dir, draft.id, localSelection, tab)
-            if (entry.creation.projectTask && !pendingProjectTaskMount(dir).taskID) {
-              setPendingProjectTaskMount(dir, entry.creation.projectTask)
-            }
-            const scope = { dir: base64Encode(dir), id: draft.id }
-            attachments.restore(captured, { scope, cursor: input.promptLength(currentPrompt), reason: "pending-edit" })
-            input.resetInputUndo(currentPrompt, input.promptLength(currentPrompt))
-            input.setMode(mode)
-            navigate(`/${base64Encode(dir)}/session/new/${draft.id}`)
-            return
-          }
+          if (entry?.phase !== "failed" || entry.message.id !== firstMessageID || !source.connected()) return
           const createdDir = entry.resolvedTarget?.directory
           const worktreeRoot =
             "newWorktreeAt" in entry.creation.target ? entry.creation.target.newWorktreeAt : undefined
@@ -919,78 +907,36 @@ export function createPromptSubmit(input: PromptSubmitInput) {
                 console.warn(`[new-session-submit] orphan worktree remove failed directory=${createdDir}`, err),
               )
           }
-          const scope = entry.sessionID
+          const scope = entry.created && entry.sessionID
             ? { dir: base64Encode(entry.sessionDirectory!), id: entry.sessionID }
             : submittedScope
           if (!entry.created && entry.creation.projectTask && !pendingProjectTaskMount(currentDirectory).taskID) {
             setPendingProjectTaskMount(currentDirectory, entry.creation.projectTask)
           }
+          void recover(scope)
           pendingSessionSubmissions.finish(submissionKey)
-          attachments.restore(captured, { scope, cursor: input.promptLength(currentPrompt), reason: "pending-edit" })
-          input.resetInputUndo(currentPrompt, input.promptLength(currentPrompt))
-          input.setMode(mode)
+          if (source.visible()) input.setMode(mode)
         },
       })
       resetEarly()
-      const owned = pendingSessionSubmissions.entries[submissionKey]
       if (earlyDirectory) {
-        // Warm the markdown cache so the timeline's first paint is the final
-        // render, not the raw-text fallback. Session creation runs in
-        // parallel (see `run` below); the optimistic message is the only data
-        // written before the server answers, and no provisional session
-        // record is invented. Entering the session route keeps the same
-        // SessionRoute instance (draft and session share one <Route>).
+        // Warming is speculative. Only an acknowledged create may promote a draft.
         const md = userMessageMarkdownInput({ parts: preview.optimisticParts, expanded: false })
-        const warmStarted = performance.now()
-        const warm = md
+        warm = md
           ? prewarmMarkdown({
               marked,
               text: md.text,
               cacheKey: md.cacheKey,
               highlight: "defer",
               timeoutMs: 600,
-            })
-          : Promise.resolve(false)
-        seed = (async () => {
-          await warm
-          const live = pendingSessionSubmissions.entries[submissionKey]
-          diagnose("preview-warm", {
-            ms: Math.round(performance.now() - warmStarted),
-            phase: live?.phase ?? "gone",
-            created: !!live?.created,
-          })
-          if (!live || live !== owned) {
-            console.warn(`[new-session-submit] entry gone during warm key=${submissionKey}; restoring input`)
-            attachments.restore(captured, {
-              scope: submittedScope,
-              cursor: input.promptLength(currentPrompt),
-              reason: "pending-edit",
-            })
-            input.resetInputUndo(currentPrompt, input.promptLength(currentPrompt))
-            input.setMode(mode)
-            return false
-          }
-          prepared = { ...preview, message: live.message }
-          batch(() => {
-            sync.session.optimistic.add({
-              directory: sessionDirectory,
-              sessionID: firstSessionID!,
-              message: prepared!.message,
-              parts: prepared!.optimisticParts,
-            })
-            navigatedEarly = true
-            if (localSelection) local.session.promote(sessionDirectory, firstSessionID!, localSelection, ownsDraft())
-            promoteDraft(firstSessionID!)
-          })
-          diagnose("preview-seeded", { sessionID: firstSessionID, messageID: firstMessageID, phase: live.phase })
-          return true
-        })()
+            }).catch(() => false)
+          : undefined
       }
       diagnose("preview-ready", { messageID: firstMessageID })
     }
 
     const run = async (retry = false) => {
-      if (sdk.url !== submissionServer || (retry && !pendingSessionSubmissions.retry(submissionKey))) return
+      if (!source.connected() || (retry && !pendingSessionSubmissions.retry(submissionKey))) return
       const attempt = early ? pendingSessionSubmissions.entries[submissionKey] : undefined
       if (early && !attempt) return
       const request = attempt?.creation ?? creation
@@ -1015,6 +961,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
                 return undefined
               })
 
+            if (!source.connected()) return
             if (!createdWorktree?.directory) {
               diagnose("skip", { reason: "worktree-create-failed" })
               if (early) throw new Error(language.t("prompt.toast.worktreeCreateFailed.title"))
@@ -1078,6 +1025,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
               })
               return undefined
             })
+          if (!source.connected()) return
           performance.mark("submit:session-create:end")
           performance.measure("submit:session-create", "submit:session-create:start", "submit:session-create:end")
           diagnose("session-create-end", {
@@ -1086,73 +1034,29 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             advisor: created?.channel?.advisor,
           })
           if (created) {
-            // The optimistic message must be in place before binding.
-            if (seed && !(await seed)) {
-              diagnose("skip", { reason: "seed-abandoned", sessionID: created.id })
-              return
-            }
-            // Older servers (e.g. official builds on an SSH host) ignore the
-            // client-minted id. Move the optimistic message to the server's id
-            // and retarget the tab; only these servers rebuild the timeline.
-            if (navigatedEarly && firstSessionID && created.id !== firstSessionID) {
-              console.warn(
-                `[submit] server ignored client session id requested=${firstSessionID} created=${created.id} directory=${sessionDirectory}`,
-              )
-              const active = params.id === firstSessionID && sdk.directory === sessionDirectory
-              const message = { ...prepared!.message, sessionID: created.id }
-              prepared = {
-                ...buildRequestParts({
-                  prompt: submittedPrompt,
-                  context: currentContext,
-                  images,
-                  text,
-                  sessionID: created.id,
-                  messageID: firstMessageID!,
-                  sessionDirectory,
-                  gptProBackground,
-                }),
-                message,
-              }
-              batch(() => {
-                sync.session.optimistic.remove({ directory: sessionDirectory, sessionID: firstSessionID, messageID: firstMessageID! })
-                sync.session.optimistic.add({
-                  directory: sessionDirectory,
-                  sessionID: created.id,
-                  message,
-                  parts: prepared!.optimisticParts,
-                })
-                void sessionTabs.remove({ directory: sessionDirectory, id: firstSessionID }, "deleted", { navigate: false })
-                if (localSelection) local.session.promote(sessionDirectory, created.id, localSelection, active)
-                handoffCreatedSession({
-                  tab: { directory: sessionDirectory, id: created.id },
-                  active,
-                  tabs: sessionTabs,
-                  navigate,
-                })
-              })
-            }
-            batch(() => {
-              if (attempt) pendingSessionSubmissions.promote(submissionKey, sessionDirectory, created.id)
-              sync.session.created({ directory: sessionDirectory, info: created })
-            })
+            if (warm) await warm
+            if (!source.connected() || (attempt && pendingSessionSubmissions.entries[submissionKey] !== attempt)) return
             session = created
             createdSession = created
             if (shouldAutoAccept) permission.enableAutoAccept(session.id, sessionDirectory)
             const sessionID = session.id
-            if (early && !prepared && route === "prompt") {
-              const entry = pendingSessionSubmissions.entries[submissionKey]!
+            if (attempt && route === "prompt") {
+              // Older servers may assign another ID. Bind exactly once, using their response.
+              const parts = earlyDirectory && preview && created.id === firstSessionID
+                ? preview
+                : buildRequestParts({
+                    prompt: submittedPrompt,
+                    context: currentContext,
+                    images,
+                    text,
+                    sessionID,
+                    messageID: firstMessageID!,
+                    sessionDirectory,
+                    gptProBackground,
+                  })
               prepared = {
-                ...buildRequestParts({
-                  prompt: submittedPrompt,
-                  context: currentContext,
-                  images,
-                  text,
-                  sessionID,
-                  messageID: firstMessageID!,
-                  sessionDirectory,
-                  gptProBackground,
-                }),
-                message: { ...entry.message, sessionID },
+                ...parts,
+                message: { ...attempt.message, sessionID },
               }
               sync.session.optimistic.add({
                 directory: sessionDirectory,
@@ -1163,6 +1067,10 @@ export function createPromptSubmit(input: PromptSubmitInput) {
               seeded = true
               diagnose("preview-seeded", { sessionID, messageID: firstMessageID })
             }
+            batch(() => {
+              if (attempt) pendingSessionSubmissions.promote(submissionKey, sessionDirectory, created.id)
+              sync.session.created({ directory: sessionDirectory, info: created })
+            })
 
             if (request.projectTask) {
               const { taskID, inject } = request.projectTask
@@ -1187,6 +1095,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
                   })
                 })
               // mount enables inject by default; honor explicit opt-out from the new-session UI
+              if (!source.connected()) return
               if (!inject) {
                 await client.session
                   .update({
@@ -1200,17 +1109,12 @@ export function createPromptSubmit(input: PromptSubmitInput) {
               }
             }
 
-            console.debug(
-              `[session-bar] draft transition start directory=${currentDirectory} sessionDirectory=${sessionDirectory} sessionID=${sessionID} earlyNav=${String(navigatedEarly)}`,
-            )
+            diagnose("confirmed-handoff", { seeded })
             performance.mark("submit:navigate:start")
             // Hand the model/agent selection over together with the draft promotion,
             // so the draft composer never shows a gap between the two.
-            if (!navigatedEarly)
-              batch(() => {
-                if (localSelection) local.session.promote(sessionDirectory, sessionID, localSelection, ownsDraft())
-                promoteDraft(sessionID)
-              })
+            if (!source.connected()) return
+            batch(() => promoteDraft(sessionID))
             performance.mark("submit:navigate:end")
             performance.measure("submit:navigate", "submit:navigate:start", "submit:navigate:end")
             console.debug(
@@ -1229,9 +1133,9 @@ export function createPromptSubmit(input: PromptSubmitInput) {
         }
 
         const send = (session: { id: string }) => {
-          const isCurrentSubmission = () =>
-            (params.id === session.id && sdk.directory === sessionDirectory) ||
-            (!params.id && params.draftID === submittedDraft?.id && sdk.directory === currentDirectory)
+          const target = isNewSession ? { dir: base64Encode(sessionDirectory), id: session.id } : submittedScope
+          const isCurrentSubmission = () => source.visible() ||
+            (isNewSession && source.connected() && params.id === session.id && sdk.directory === sessionDirectory)
           const model = {
             modelID: currentModel.id,
             providerID: currentModel.provider.id,
@@ -1251,51 +1155,29 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             ...(activeChannel ? { channel: { advisor: activeChannel.advisor } } : {}),
           }
 
-          const scopeResetAction = () => {
-            diagnose("attachments-consumed", { phase: "deferred", route })
-            attachments.consume(captured, route, submittedScope, "deferred")
-          }
-
           const clearInput = (phase: ConsumePhase = "sync") => {
             if (early) return
-            if (deferScopeReset) pendingScopeReset = scopeResetAction
-            else {
-              diagnose("attachments-consumed", { phase, route })
-              attachments.consume(captured, route, submittedScope, phase)
-            }
+            // Sending, not a later tab commit, owns consumption of this snapshot.
+            composer.consume(route, phase)
+            if (!source.visible()) return
             input.resetInputUndo()
             input.setMode("normal")
             input.setPopover(null)
           }
 
           const restoreInput = (error?: unknown) => {
-            if (early && pendingSessionSubmissions.entries[submissionKey]) {
+            if (early && source.connected() && pendingSessionSubmissions.entries[submissionKey]) {
               pendingSessionSubmissions.fail(submissionKey, error ? errorMessage(error) : language.t("prompt.toast.promptSendFailed.description"))
               return
             }
-            const scope = early ? { dir: base64Encode(sessionDirectory), id: session.id } : submittedScope
-            if (route !== "shell" && input.onQueue && prompt.dirty(scope)) {
+            if (!isNewSession && route !== "shell" && input.onQueue && source.connected() && source.composer.dirty()) {
               // A newer draft owns this composer. Keep the interrupted send
               // separately so both texts can be recovered without replaying.
-              input.onQueue(draft, { paused: true })
+              source.outbox.add(draft, true)
               console.info(`[prompt-submit] interrupted draft preserved in paused queue session=${session.id}`)
               return
             }
-            attachments.restore(captured, { scope, cursor: input.promptLength(currentPrompt), reason: "send-failed" })
-            input.resetInputUndo(currentPrompt, input.promptLength(currentPrompt))
-            input.setMode(mode)
-            input.setPopover(null)
-            requestAnimationFrame(() => {
-              const editor = input.editor()
-              if (!mayFocusComposer(editor)) {
-                console.debug("[prompt-isolation] failed-send focus skipped foreign composer")
-                return
-              }
-              if (!editor) return
-              editor.focus()
-              setCursorPosition(editor, input.promptLength(currentPrompt))
-              input.queueScroll()
-            })
+            void recover(target)
           }
 
           if (!isNewSession && mode === "normal" && !intervene && input.shouldQueue?.()) {
@@ -1305,7 +1187,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             return
           }
 
-          if (!early || isCurrentSubmission()) input.onSubmit?.(session.id, options)
+          if (isCurrentSubmission()) input.onSubmit?.(session.id, options)
 
           if (route === "shell") {
             clearInput()
@@ -1317,13 +1199,15 @@ export function createPromptSubmit(input: PromptSubmitInput) {
                 command: text,
               })
               .catch((err) => {
-                input.onSubmitFailed?.(session.id)
+                if (!source.connected()) return recover(target)
+                if (isCurrentSubmission()) input.onSubmitFailed?.(session.id)
                 showToast({
                   title: language.t("prompt.toast.shellSendFailed.title"),
                   description: errorMessage(err),
                 })
                 restoreInput(err)
               })
+              .finally(source.retain())
             // session.shell resolves only when the turn ends; release the
             // pending entry once the request is dispatched so the composer
             // stays usable for the whole run.
@@ -1334,7 +1218,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
           if (route === "command" && customCommand) {
             const [, ...args] = text.split(" ")
             const messageID = firstMessageID ?? Identifier.ascending("message")
-            if (!early) input.onUserMessageCreated?.(messageID)
+            if (!early && isCurrentSubmission()) input.onUserMessageCreated?.(messageID)
             addOptimisticCommandMessage({
               sync,
               directory: sessionDirectory,
@@ -1362,6 +1246,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
                 }),
               )
               .then(() => {
+                if (!source.connected()) return
                 completeOptimisticCommandMessage({
                   sync,
                   directory: sessionDirectory,
@@ -1370,7 +1255,10 @@ export function createPromptSubmit(input: PromptSubmitInput) {
                 })
               })
               .catch(async (err) => {
-                if (await delivered(globalSync, sessionDirectory, session.id, messageID)) {
+                if (!source.connected()) return recover(target)
+                const acknowledged = await delivered(globalSync, sessionDirectory, session.id, messageID)
+                if (!source.connected()) return recover(target)
+                if (acknowledged) {
                   completeOptimisticCommandMessage({
                     sync,
                     directory: sessionDirectory,
@@ -1379,7 +1267,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
                   })
                   return
                 }
-                input.onSubmitFailed?.(session.id)
+                if (isCurrentSubmission()) input.onSubmitFailed?.(session.id)
                 removeOptimisticCommandMessage({
                   sync,
                   directory: sessionDirectory,
@@ -1392,6 +1280,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
                 })
                 restoreInput(err)
               })
+              .finally(source.retain())
             // session.command resolves only when the turn ends; release the
             // pending entry once the request is dispatched so the composer
             // stays usable for the whole run.
@@ -1400,7 +1289,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
           }
 
           const messageID = firstMessageID ?? Identifier.ascending("message")
-          if (!early) input.onUserMessageCreated?.(messageID)
+          if (!early && isCurrentSubmission()) input.onUserMessageCreated?.(messageID)
 
           const removeOptimisticMessage = () => {
             sync.session.optimistic.remove({
@@ -1410,8 +1299,6 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             })
           }
 
-          // For a deferred draft-promotion reset, chips stay visible on the draft
-          // composer until the route commits (scopeResetAction consumes them).
           performance.mark("submit:clear-input:start")
           clearInput()
           performance.mark("submit:clear-input:end")
@@ -1422,12 +1309,15 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             performance.mark("submit:first-raf")
             performance.measure("submit:to-first-raf", "submit:start", "submit:first-raf")
             console.debug(`[perf:submit] first-raf breakdown ${submitMeasureSummary()}`)
-            if (!early || isCurrentSubmission()) input.onSubmitted?.(options)
+            if (isCurrentSubmission()) input.onSubmitted?.(options)
           })
 
+          const lease = source.destination(target)
+          const state = lease.value.transport()
           const waitForWorktree = async () => {
-            const stop = stopping.get(session.id)
+            const stop = state.stop
             if (stop) await stop.promise
+            if (!source.connected()) return false
             const worktree = WorktreeState.get(sessionDirectory)
             if (!worktree || worktree.status !== "pending") {
               diagnose("worktree-ready", { directory: sessionDirectory, status: worktree?.status ?? "untracked" })
@@ -1451,7 +1341,8 @@ export function createPromptSubmit(input: PromptSubmitInput) {
               restoreInput()
             }
 
-            pending.set(session.id, { abort: controller, cleanup })
+            const waiting = { abort: controller, cleanup }
+            state.waiting.add(waiting)
 
             const abortWait = new Promise<Awaited<ReturnType<typeof WorktreeState.wait>>>((resolve) => {
               if (controller.signal.aborted) {
@@ -1484,13 +1375,13 @@ export function createPromptSubmit(input: PromptSubmitInput) {
                 clearTimeout(timer.id)
               },
             )
-            pending.delete(session.id)
+            state.waiting.delete(waiting)
             diagnose("worktree-wait-finished", {
               directory: sessionDirectory,
               status: result.status,
               aborted: controller.signal.aborted,
             })
-            if (controller.signal.aborted) return false
+            if (controller.signal.aborted || !source.connected()) return false
             if (result.status === "failed") throw new Error(result.message)
             return true
           }
@@ -1512,25 +1403,23 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             messageID,
             optimisticBusy: sessionDirectory === currentDirectory,
             before: waitForWorktree,
+            connected: source.connected,
             prepared,
           })
-          dispatching.set(session.id, dispatch)
-          void dispatch
-            .finally(() => {
-              if (dispatching.get(session.id) === dispatch) dispatching.delete(session.id)
-            })
+          void state.track(dispatch)
             .then((sent) => {
+              if (!source.connected()) return !sent && !early ? recover(target) : undefined
               if (!sent) {
-                input.onSubmitFailed?.(session.id)
+                if (isCurrentSubmission()) input.onSubmitFailed?.(session.id)
                 return
               }
               if (early) pendingSessionSubmissions.finish(submissionKey)
-              if (intervene && !stopping.has(session.id)) {
+              if (intervene && !state.stop) {
                 // Ask the server to gracefully restart the in-flight step and
                 // serve the posted prompt immediately; backend Runner keeps the
                 // session busy throughout without emitting a spurious idle.
                 console.debug(`[intervene] flushing session=${session.id}`)
-                void sdk.client.session
+                void client.session
                   .flush({ sessionID: session.id })
                   .then(() => {
                     console.debug(`[intervene] flush done session=${session.id}`)
@@ -1543,9 +1432,9 @@ export function createPromptSubmit(input: PromptSubmitInput) {
               }
             })
             .catch((err) => {
-              input.onSubmitFailed?.(session.id)
+              if (!source.connected()) return !early ? recover(target) : undefined
+              if (isCurrentSubmission()) input.onSubmitFailed?.(session.id)
               if (aborted(err)) return
-              pending.delete(session.id)
               if (sessionDirectory === currentDirectory) {
                 setSessionStatusPending(sessionDirectory, session.id, false, messageID)
                 globalSync.session.status.set(sessionDirectory, session.id, { type: "idle" })
@@ -1557,26 +1446,26 @@ export function createPromptSubmit(input: PromptSubmitInput) {
               removeOptimisticMessage()
               restoreInput(err)
             })
+            .finally(lease.release)
         }
         return send(session)
       } catch (err) {
+        if (!source.connected()) return
         if (!early) throw err
-        console.warn(
-          `[new-session-submit] create failed key=${submissionKey} session=${firstSessionID ?? "none"} seeded=${String(navigatedEarly)} error=${errorMessage(err)}`,
-        )
+        console.warn("[new-session-submit] creation failed; retaining submitted draft")
         pendingSessionSubmissions.fail(submissionKey, errorMessage(err))
       }
     }
-    // `run` creates the session while `seed` warms markdown and inserts the
-    // optimistic message; `run` waits for `seed` before binding and sending.
-    return run()
+    const release = source.retain()
+    return run().finally(release)
   }
 
   const handleSubmit = async (event: Event, options?: SubmitOptions) => {
     if (params.id) return submit(event, options)
     event.preventDefault()
     const key = pendingSessionKey(sdk.url, sdk.directory, params.draftID)
-    const claim = pendingSessionSubmissions.claim(key)
+    const { connected } = prompt.capture()
+    const claim = pendingSessionSubmissions.claim(key, connected)
     if (!claim.ok) {
       const existing = claim.entry
       console.debug(`[new-session-submit] resubmit blocked key=${key} phase=${existing?.phase ?? "in-flight"}`)
@@ -1592,7 +1481,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     try {
       return await submit(event, options)
     } finally {
-      pendingSessionSubmissions.release(key)
+      pendingSessionSubmissions.release(key, connected)
       console.debug(`[new-session-submit] claim released key=${key}`)
     }
   }

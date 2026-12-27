@@ -28,6 +28,20 @@ afterEach(() => {
 })
 
 describe("pendingSessionSubmissions.claim", () => {
+  test("same URL replacement detaches the old submit and its finally cannot release a new claim", () => {
+    const old = () => false
+    const next = () => true
+    let interrupted = 0
+    pendingSessionSubmissions.claim(key, old)
+    pendingSessionSubmissions.begin({ ...entry("creating"), interrupted: () => interrupted++ })
+    pendingSessionSubmissions.invalidate("http://other")
+    expect(interrupted).toBe(0)
+    pendingSessionSubmissions.invalidate("http://server")
+    expect(interrupted).toBe(1)
+    expect(pendingSessionSubmissions.claim(key, next).ok).toBe(true)
+    pendingSessionSubmissions.release(key, old)
+    expect(pendingSessionSubmissions.claim(key).ok).toBe(false)
+  })
   test("blocks a second submit while the first is in flight, then frees the key", () => {
     expect(pendingSessionSubmissions.claim(key)).toEqual({ ok: true })
     expect(pendingSessionSubmissions.claim(key)).toEqual({ ok: false })

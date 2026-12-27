@@ -18,6 +18,7 @@ import { permissionPerf } from "@/utils/permission-perf"
 import { domainFromIntegration, mainDomain, type DomainId } from "@/pages/layout/extra-agents"
 import { useLanguage } from "./language"
 import { usePlatform } from "./platform"
+import { pendingSessionSubmissions } from "@/components/prompt-input/pending-session"
 import { useServer } from "./server"
 
 const abortError = z.object({
@@ -186,6 +187,7 @@ export function GlobalSDKProvider(props: ParentProps) {
       if (!previous || previous.url !== url) {
         const next = (previous?.version ?? 0) + 1
         setState((prev) => ({ ...prev, [domain]: createRuntime(conn, next, domain) }))
+        if (previous) pendingSessionSubmissions.invalidate(previous.url)
       } else if (localSidecar && !existing) {
         console.info(`[global-sdk] opening local sidecar event stream domain=${domain}`)
       }
@@ -423,6 +425,7 @@ export function GlobalSDKProvider(props: ParentProps) {
     const nextVersion = (state()[domain]?.version ?? 0) + 1
     console.info(`[global-sdk] backend reload received domain=${domain} version=${nextVersion}`)
     setState((prev) => ({ ...prev, [domain]: createRuntime(conn, nextVersion, domain) }))
+    pendingSessionSubmissions.invalidate(conn.http.url)
   }
 
   window.addEventListener("opencode:backend-reloaded", onBackendReloaded)

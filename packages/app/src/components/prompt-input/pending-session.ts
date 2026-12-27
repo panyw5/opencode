@@ -34,12 +34,14 @@ export type PendingSessionSubmission = {
   error?: string
   retry: () => void
   edit: () => void
+  interrupted?: () => void
+  release?: VoidFunction
 }
 
 const [entries, setEntries] = createStore<Record<string, PendingSessionSubmission | undefined>>({})
 // Shell submits on a draft never create an entry, yet still await session
 // creation before clearing the input; this set covers that window.
-const inFlight = new Set<string>()
+const inFlight = new Map<string, () => boolean>()
 
 export const pendingSessionKey = (server: string, directory: string, draftID?: string) =>
   JSON.stringify([server, directory, draftID])
@@ -47,15 +49,26 @@ export const pendingSessionKey = (server: string, directory: string, draftID?: s
 export const pendingSessionSubmissions = {
   entries,
   /** Single new-session submit guard: an existing entry or an in-flight submit blocks the key. */
-  claim(key: string): { ok: true } | { ok: false; entry?: PendingSessionSubmission } {
+  claim(key: string, connected = () => true): { ok: true } | { ok: false; entry?: PendingSessionSubmission } {
     const entry = entries[key]
     if (entry) return { ok: false, entry }
     if (inFlight.has(key)) return { ok: false }
-    inFlight.add(key)
+    inFlight.set(key, connected)
     return { ok: true }
   },
-  release(key: string) {
-    inFlight.delete(key)
+  release(key: string, connected?: () => boolean) {
+    if (!connected || inFlight.get(key) === connected) inFlight.delete(key)
+  },
+  invalidate(server: string) {
+    // Backend replacement invalidates requests even if the endpoint stayed the same.
+    const prefix = `[${JSON.stringify(server)},`
+    for (const key of inFlight.keys()) if (key.startsWith(prefix)) inFlight.delete(key)
+    for (const [key, entry] of Object.entries(entries)) {
+      if (!entry || !key.startsWith(prefix)) continue
+      setEntries(key, undefined)
+      entry.interrupted?.()
+      entry.release?.()
+    }
   },
   /** True while a client-minted session is not yet created on the server; callers skip server requests for it. */
   creating(server: string, directory: string, sessionID: string) {
@@ -127,6 +140,7 @@ export const pendingSessionSubmissions = {
   },
   finish(key: string) {
     if (!entries[key]) return
+    entries[key].release?.()
     console.debug(`[new-session-submit] finish key=${key}`)
     setEntries(key, undefined)
   },

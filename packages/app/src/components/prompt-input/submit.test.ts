@@ -4,6 +4,7 @@ import { pendingProjectTaskMount, setPendingProjectTaskMount } from "@/component
 import type { ContextItem, Prompt } from "@/context/prompt"
 import { pendingSessionKey, pendingSessionSubmissions } from "./pending-session"
 import { working } from "@opencode-ai/ui/session-activity"
+import { createSessionTransport } from "@/context/session-transport"
 import { LocalBackendUnavailableError } from "@/services/transport"
 
 let createPromptSubmit: typeof import("./submit").createPromptSubmit
@@ -83,6 +84,13 @@ let onPrompt: (() => void) | undefined
 let onAbort: (() => void) | undefined
 let onNavigate: (() => void) | undefined
 let promptDirty = false
+let shellFailure: Error | undefined
+let queuedFailure: ((value: unknown) => void) | undefined
+let connected = true
+let draftOpen = true
+let assignedID: string | undefined
+const recoveries: string[] = []
+const transportOwner = createSessionTransport()
 let statusRefreshed: ((directory: string, reason: string) => void) | undefined
 
 const promptValue: Prompt = [{ type: "text", content: "ls", start: 0, end: 2 }]
@@ -104,15 +112,14 @@ const clientFor = (directory: string, track = true) => {
         createdSessions.push(directory)
         return {
           data: {
-            // The server honors a client-provided session id (the early-seed
-            // flow navigates to firstSessionID before create resolves).
-            id: options?.body?.id ?? `session-${createdSessions.length}`,
+            id: assignedID ?? options?.body?.id ?? `session-${createdSessions.length}`,
             title: `New session ${createdSessions.length}`,
           },
         }
       },
       shell: async () => {
         sentShell.push(directory)
+        if (shellFailure) throw shellFailure
         return { data: undefined }
       },
       messages: async () => ({ data: messagePages[directory] ?? [] }),
@@ -216,6 +223,50 @@ beforeAll(async () => {
 
   mock.module("@/context/prompt", () => ({
     usePrompt: () => ({
+      capture: () => {
+        const route = { ...params }
+        const composer = {
+          revision: () => 0,
+          dirty: () => promptDirty,
+          current: () => promptValue,
+          reset: (scope: { dir: string; id?: string }) => promptResetScopes.push(scope),
+          set: (prompt: Prompt, cursor: number, scope: { dir: string; id?: string }) => promptSets.push({ prompt, cursor, scope }),
+          context: {
+            items: () => contextItems,
+            remove: (key: string) => {
+              const i = contextItems.findIndex((item) => item.key === key)
+              if (i !== -1) contextItems.splice(i, 1)
+            },
+          },
+          ready: { checkpoint: async () => {} },
+        }
+        return {
+          connected: () => connected,
+          visible: () => connected && route.dir === params.dir && route.id === params.id && route.draftID === params.draftID,
+          retain: () => () => {},
+          comments: { all: () => [] },
+          outbox: { add: (draft: unknown, paused: boolean) => queuedFailure?.({ draft, options: { paused } }) },
+          composer,
+          destination: (scope: { dir: string; id?: string }) => ({
+            release: () => {},
+            value: {
+              transport: () => transportOwner,
+              queue: { empty: () => !promptDirty, save: async () => { recoveries.push(scope.id!) } },
+              composer: {
+                ...composer,
+                restoreQueued(item: { parts: Prompt; items: typeof contextItems }) {
+                  promptSets.push({ prompt: item.parts, scope })
+                  for (const entry of item.items) {
+                    if (contextItems.some((value) => value.key === entry.key)) continue
+                    contextItems.push(entry)
+                    restoredContextScopes.push(scope)
+                  }
+                },
+              },
+            },
+          }),
+        }
+      },
       current: () => promptValue,
       dirty: () => promptDirty,
       reset: (scope?: { dir: string; id?: string }) => promptResetScopes.push(scope),
@@ -240,7 +291,7 @@ beforeAll(async () => {
   mock.module("@/context/layout", () => ({
     useLayout: () => ({
       sessionBar: {
-        drafts: () => [{ id: "draft-1", directory: current }],
+        drafts: () => draftOpen ? [{ id: "draft-1", directory: current }] : [],
       },
     }),
   }))
@@ -429,6 +480,12 @@ beforeEach(() => {
   taskMounts.length = 0
   onNavigate = undefined
   promptDirty = false
+  shellFailure = undefined
+  queuedFailure = undefined
+  connected = true
+  draftOpen = true
+  assignedID = undefined
+  recoveries.length = 0
   statusRefreshed = undefined
   localModel = { id: "model", provider: { id: "provider" } }
   localAgent = { name: "agent" }
@@ -464,7 +521,7 @@ describe("prompt submit worktree selection", () => {
       newSessionWorktree: () => selected,
     })
 
-  test("shows the first message and clears only its draft before session creation; duplicate submit is ignored", async () => {
+  test("keeps the first message pending on its draft until creation; duplicate submit is ignored", async () => {
     let resolve!: () => void
     sessionCreateGate = {
       promise: new Promise<void>((done) => {
@@ -486,6 +543,8 @@ describe("prompt submit worktree selection", () => {
     await submit.handleSubmit(event)
     await Bun.sleep(0)
     expect(sessionCreateCalls).toBe(1)
+    expect(sessionTabEvents).toEqual([])
+    expect(optimistic).toEqual([])
     sessionCreateGate.resolve()
     await operation
     await Bun.sleep(0)
@@ -529,7 +588,7 @@ describe("prompt submit worktree selection", () => {
     expect(sentPrompts).toEqual([{ directory: current, sessionID: sessionCreateOptions[0]!.body!.id! }])
   })
 
-  test("keeps the CLI transport and omits the default restricted mode on early navigation", async () => {
+  test("keeps the CLI transport and omits the default restricted mode on handoff", async () => {
     channel = { kind: "cli", advisor: "claude", mode: "restricted" }
     await newPromptSubmit().handleSubmit({ preventDefault() {} } as Event)
     await Bun.sleep(0)
@@ -573,7 +632,7 @@ describe("prompt submit worktree selection", () => {
     expect(sentPrompts).toEqual([{ directory: current, sessionID: sessionCreateOptions[0]!.body!.id! }])
   })
 
-  test("keeps the selected ACP channel when early navigation clears the draft scope", async () => {
+  test("keeps the selected ACP channel when navigation clears the draft scope", async () => {
     channel = { advisor: "antigravity", model: "gemini-4-neon", mode: "plan" }
     onNavigate = () => {
       channel = undefined
@@ -662,11 +721,12 @@ describe("prompt submit worktree selection", () => {
     expect(pendingSessionSubmissions.creating("http://localhost:4096", current, entry.message.sessionID)).toBe(true)
     expect(pendingSessionSubmissions.creating("http://localhost:4097", current, entry.message.sessionID)).toBe(false)
     entry.edit()
-    expect(sessionTabEvents).toContain(`remove:${current}:${entry.message.sessionID}:deleted:false`)
+    await Bun.sleep(0)
+    expect(sessionTabEvents).toEqual([])
     expect(pendingSessionSubmissions.creating("http://localhost:4096", current, entry.message.sessionID)).toBe(false)
     expect(contextItems).toEqual([file])
-    expect(restoredContextScopes).toEqual([{ dir: current, id: "draft-restored" }])
-    expect(promptSets.at(-1)).toMatchObject({ prompt: promptValue, scope: { dir: current, id: "draft-restored" } })
+    expect(restoredContextScopes).toEqual([{ dir: current, id: "draft-1" }])
+    expect(promptSets.at(-1)).toMatchObject({ prompt: promptValue, scope: { dir: current, id: "draft-1" } })
   })
 
   test("background first-message creation does not navigate away from a different draft", async () => {
@@ -715,6 +775,7 @@ describe("prompt submit worktree selection", () => {
   })
 
   test("promotes a submitted draft in the background after the user opens another draft", async () => {
+    const writes: string[] = []
     let resolve!: () => void
     sessionCreateGate = {
       promise: new Promise<void>((done) => {
@@ -734,11 +795,11 @@ describe("prompt submit worktree selection", () => {
       promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
       addToHistory: () => undefined,
       resetHistoryNavigation: () => undefined,
-      setMode: () => undefined,
-      setPopover: () => undefined,
-      resetInputUndo: () => undefined,
+      setMode: () => writes.push("mode"),
+      setPopover: () => writes.push("popover"),
+      resetInputUndo: () => writes.push("undo"),
       onNewSessionWorktreeReset: () => undefined,
-      onSubmit: () => undefined,
+      onSubmit: () => writes.push("submit"),
     })
 
     const submitted = submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
@@ -747,6 +808,7 @@ describe("prompt submit worktree selection", () => {
     await submitted
 
     expect(sessionTabEvents).toEqual(["promote:/repo/main:session-1:draft-1:/repo/worktree-a"])
+    expect(writes).toEqual([])
     expect(promptResetScopes).toEqual([{ dir: "/repo/worktree-a", id: "draft-1" }])
   })
 
@@ -988,8 +1050,7 @@ describe("prompt submit worktree selection", () => {
 
     await submit.handleSubmit(event)
 
-    // Only the server's record is stored, and the message is added before it
-    // arrives: creation runs in parallel with the markdown warm-up.
+    // Insert the message immediately before publishing the confirmed session record.
     expect(storedSessions["/repo/worktree-a"]).toEqual([
       { id: sessionCreateOptions[0]!.body!.id!, title: "New session 1" },
     ])
@@ -1130,6 +1191,59 @@ describe("prompt submit worktree selection", () => {
     expect(sentShell).toHaveLength(1)
   })
 
+  test("same endpoint replacement during creation cannot dispatch an old first message", async () => {
+    const gate = Promise.withResolvers<void>()
+    sessionCreateGate = gate
+    const sent = newPromptSubmit().handleSubmit({ preventDefault() {} } as Event)
+    await Bun.sleep(0)
+    expect(sessionTabEvents).toEqual([])
+    connected = false
+    pendingSessionSubmissions.invalidate("http://localhost:4096")
+    gate.resolve()
+    await sent
+    expect(recoveries).toEqual(["draft-1"])
+    expect(sessionTabEvents).toEqual([])
+    expect(sentPrompts).toHaveLength(0)
+    expect(pendingSessionSubmissions.get("http://localhost:4096", current, params)).toBeUndefined()
+  })
+
+  test("older servers assigning another ID only open the acknowledged session", async () => {
+    assignedID = "server-assigned"
+    await newPromptSubmit().handleSubmit({ preventDefault() {} } as Event)
+    await Bun.sleep(0)
+    expect(sessionTabEvents).toEqual([
+      `promote:${current}:server-assigned:draft-1:${current}`,
+      `navigate:/${current}/session/server-assigned`,
+    ])
+    expect(optimistic.map((item) => item.sessionID)).toEqual([assignedID])
+    expect(sentPrompts).toEqual([{ directory: current, sessionID: assignedID }])
+  })
+
+  test("closing a draft during creation allows its send without reopening a tab", async () => {
+    const gate = Promise.withResolvers<void>()
+    sessionCreateGate = gate
+    const sent = newPromptSubmit().handleSubmit({ preventDefault() {} } as Event)
+    draftOpen = false
+    params = { dir: current, draftID: "draft-2" }
+    gate.resolve()
+    await sent
+    await Bun.sleep(0)
+    expect(sessionTabEvents).toEqual([])
+    expect(sentPrompts).toHaveLength(1)
+  })
+
+  test("a shell failure after promotion targets the created session, never another open draft", async () => {
+    shellFailure = new Error("shell failed")
+    const gate = Promise.withResolvers<void>()
+    sessionCreateGate = gate
+    const sent = shellSubmit().handleSubmit({ preventDefault() {} } as Event)
+    params.draftID = "draft-2"
+    gate.resolve()
+    await sent
+    expect(promptSets.at(-1)?.scope?.id).toBe("session-1")
+    expect(promptSets.at(-1)?.prompt).toEqual(promptValue)
+  })
+
   test("shell mode: the lock is released after completion", async () => {
     const submit = shellSubmit()
     const event = { preventDefault() {} } as Event
@@ -1238,6 +1352,7 @@ describe("prompt submit intervene", () => {
     const request = Promise.withResolvers<void>()
     const sent = Promise.withResolvers<void>()
     const queued = Promise.withResolvers<unknown>()
+    queuedFailure = queued.resolve
     promptGate = request.promise
     onPrompt = sent.resolve
     const submit = createPromptSubmit(baseInput({

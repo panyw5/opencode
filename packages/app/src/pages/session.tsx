@@ -69,7 +69,7 @@ import { useLanguage } from "@/context/language"
 import { workspaceKey as directoryKey } from "@/pages/layout/helpers"
 import { useLayout } from "@/context/layout"
 import { usePlatform } from "@/context/platform"
-import { usePrompt } from "@/context/prompt"
+import { DEFAULT_PROMPT, isPromptEqual, usePrompt } from "@/context/prompt"
 import { useComposerAttachments } from "@/components/prompt-input/use-composer-attachments"
 import { useSDK } from "@/context/sdk"
 import { useSessionHistory } from "@/context/session-history"
@@ -118,7 +118,12 @@ import { useSessionHashScroll } from "@/pages/session/use-session-hash-scroll"
 import { createHistoryEdgeController, type HistoryInput } from "@/pages/session/history-edge"
 import type { FindNavigationTarget, MessageNavigationTarget } from "@/pages/session/message-navigation"
 import { historyPageResult } from "@/pages/session/session-history-pagination"
-import { SESSION_SCROLL_BOTTOM_THRESHOLD, atPhysicalBottom } from "@/pages/session/use-session-scroll-utils"
+import {
+  INITIAL_SESSION_SCROLL_STATE,
+  SESSION_SCROLL_BOTTOM_THRESHOLD,
+  atPhysicalBottom,
+  shouldShowJumpToLatest,
+} from "@/pages/session/use-session-scroll-utils"
 import { useServer } from "@/context/server"
 import { domainFromDirectory } from "@/pages/layout/extra-agents"
 import { setBackgroundShell } from "@/pages/session/background-shell-api"
@@ -142,7 +147,6 @@ import {
   type MathWorkerStatus,
 } from "@/pages/session/math-worker-api"
 import { SessionMathTaskDialog } from "@/pages/session/session-math-task-dialog"
-import { Identifier } from "@/utils/id"
 import { compareMessages, resolveMessage, sortMessages } from "@/utils/message-order"
 import { commandInvocationFromParts, extractPromptFromParts, injectionPreviewFromParts } from "@/utils/prompt"
 import { same } from "@/utils/same"
@@ -168,7 +172,6 @@ const sessionReviewDelayMs = typeof navigator === "undefined" ? 750 : sessionBac
 // loaded; within this window the store copy is trusted (session.diff events
 // also refresh it live while a turn runs).
 const reviewDiffFreshMs = 15_000
-const emptyFollowups: (FollowupDraft & { id: string })[] = []
 
 type ChangeMode = "git" | "branch" | "session" | "turn"
 type VcsMode = "git" | "branch"
@@ -264,8 +267,7 @@ export default function Page() {
 
   const [ui, setUi] = createStore({
     scroll: {
-      overflow: false,
-      bottom: true,
+      ...INITIAL_SESSION_SCROLL_STATE,
     },
   })
 
@@ -1031,15 +1033,7 @@ export default function Page() {
   })
   onCleanup(() => reviewData.dispose())
 
-  const [followup, setFollowup] = createStore({
-    items: {} as Record<string, (FollowupDraft & { id: string })[] | undefined>,
-    failed: {} as Record<string, string | undefined>,
-    paused: {} as Record<string, boolean | undefined>,
-    edit: {} as Record<
-      string,
-      { id: string; prompt: FollowupDraft["prompt"]; context: FollowupDraft["context"] } | undefined
-    >,
-  })
+  const outbox = () => prompt.session().outbox
 
   let refreshFrame: number | undefined
   let refreshTimer: number | undefined
@@ -2688,12 +2682,34 @@ export default function Page() {
     },
   )
 
+  const resetScrollState = (reason: string) => {
+    if (scrollStateFrame !== undefined) cancelAnimationFrame(scrollStateFrame)
+    scrollStateFrame = undefined
+    scrollStateTarget = undefined
+    scrollStateGeometry = undefined
+    if (
+      ui.scroll.sessionKey === INITIAL_SESSION_SCROLL_STATE.sessionKey &&
+      ui.scroll.overflow === INITIAL_SESSION_SCROLL_STATE.overflow &&
+      ui.scroll.bottom === INITIAL_SESSION_SCROLL_STATE.bottom
+    ) {
+      return
+    }
+    const previousKey = ui.scroll.sessionKey ?? "none"
+    const previousOverflow = ui.scroll.overflow
+    const previousBottom = ui.scroll.bottom
+    setUi("scroll", { ...INITIAL_SESSION_SCROLL_STATE })
+    console.debug(
+      `[session] scroll-state reset reason=${reason} sid=${params.id ?? "none"} key=${sessionKey()} prevKey=${previousKey} prevOverflow=${String(previousOverflow)} prevBottom=${String(previousBottom)}`,
+    )
+  }
+
   const updateScrollState = (
     el: HTMLDivElement,
     geometry?: { scrollTop: number; scrollHeight: number; clientHeight: number },
     _userDelta?: number,
   ) => {
-    if (el !== scroller() || viewportState.ownerKey !== sessionKey() || !el.isConnected) return
+    const key = sessionKey()
+    if (el !== scroller() || viewportState.ownerKey !== key || !el.isConnected) return
     const clientHeight = geometry?.clientHeight ?? el.clientHeight
     const scrollHeight = geometry?.scrollHeight ?? el.scrollHeight
     if (clientHeight <= 0 || scrollHeight <= 0) return
@@ -2701,20 +2717,20 @@ export default function Page() {
     const max = scrollHeight - clientHeight
     const top = geometry?.scrollTop ?? el.scrollTop
     const id = params.id
-    if (id && navigationState.sessionKey === sessionKey()) {
+    if (id && navigationState.sessionKey === key) {
       views.remember(id, live() ? undefined : { top, anchor: viewportState.viewport?.capture(top) })
     }
     const overflow = max > 1
     const gap = max - top
     const bottom = !overflow || gap <= scrollBottomThreshold
 
-    if (ui.scroll.overflow === overflow && ui.scroll.bottom === bottom) {
+    if (ui.scroll.sessionKey === key && ui.scroll.overflow === overflow && ui.scroll.bottom === bottom) {
       debug("state:same", el, { nextOverflow: overflow, nextBottom: bottom })
       return
     }
-    setUi("scroll", { overflow, bottom })
+    setUi("scroll", { sessionKey: key, overflow, bottom })
     console.debug(
-      `[session] scroll-state update sid=${params.id ?? "none"} overflow=${String(overflow)} bottom=${String(bottom)} gap=${String(Math.round(gap))} following=${String(viewportIntent()?.kind === "live")}`,
+      `[session] scroll-state update sid=${params.id ?? "none"} key=${key} overflow=${String(overflow)} bottom=${String(bottom)} gap=${String(Math.round(gap))} following=${String(viewportIntent()?.kind === "live")}`,
     )
     debug("state:update", el, { nextOverflow: overflow, nextBottom: bottom })
   }
@@ -2740,6 +2756,17 @@ export default function Page() {
       updateScrollState(target, geometry)
     })
   }
+
+  createEffect(
+    on(
+      sessionKey,
+      (key, previous) => {
+        if (previous === undefined || previous === key) return
+        if (ui.scroll.sessionKey !== key) resetScrollState("session-change")
+      },
+      { defer: true },
+    ),
+  )
 
   const fill = () => {
     if (fillFrame !== undefined) return
@@ -2844,6 +2871,7 @@ export default function Page() {
       `[session] scroll-root-bind sid=${params.id ?? "none"} previousConnected=${String(prevScroller?.isConnected ?? false)} nextConnected=${String(el.isConnected)} same=${String(prevScroller === el)}`,
     )
     if (!el.isConnected) return () => {}
+    if (ui.scroll.sessionKey !== key) resetScrollState("viewport-bind")
     if (id && !resumed)
       dispatchSessionRender(
         { type: "viewport-bound", sessionID: id, optimistic: optimisticSessionEntry() },
@@ -2886,10 +2914,7 @@ export default function Page() {
       const current = scroller() === el
       console.debug(`[session] scroll-root-release sid=${params.id ?? "none"} current=${String(current)}`)
       if (!current) return
-      if (scrollStateFrame !== undefined) cancelAnimationFrame(scrollStateFrame)
-      scrollStateFrame = undefined
-      scrollStateTarget = undefined
-      scrollStateGeometry = undefined
+      resetScrollState("viewport-release")
       if (contentResizeFrame !== undefined) cancelAnimationFrame(contentResizeFrame)
       contentResizeFrame = undefined
       contentResizeTarget = undefined
@@ -3291,54 +3316,7 @@ export default function Page() {
     }
   }
 
-  const queuedFollowups = createMemo(() => {
-    const id = params.id
-    if (!id) return emptyFollowups
-    return followup.items[id] ?? emptyFollowups
-  })
-
-  const editingFollowup = createMemo(() => {
-    const id = params.id
-    if (!id) return
-    return followup.edit[id]
-  })
-
-  const followupMutation = useMutation(() => ({
-    mutationFn: async (input: { sessionID: string; id: string; manual?: boolean }) => {
-      const item = (followup.items[input.sessionID] ?? []).find((entry) => entry.id === input.id)
-      if (!item) return
-
-      if (input.manual) setFollowup("paused", input.sessionID, undefined)
-      setFollowup("failed", input.sessionID, undefined)
-
-      const ok = await sendFollowupDraft({
-        client: sdk.client,
-        sync,
-        globalSync,
-        draft: item,
-        optimisticBusy: item.sessionDirectory === sdk.directory,
-      }).catch((err) => {
-        setFollowup("failed", input.sessionID, input.id)
-        fail(err)
-        return false
-      })
-      if (!ok) return
-
-      setFollowup("items", input.sessionID, (items) => (items ?? []).filter((entry) => entry.id !== input.id))
-      if (input.manual) resumeScrollIfFollowing("followup")
-    },
-  }))
-
-  const followupBusy = (sessionID: string) =>
-    sync.session.revert.pending(sessionID) ||
-    (followupMutation.isPending && followupMutation.variables?.sessionID === sessionID)
-
-  const sendingFollowup = createMemo(() => {
-    const id = params.id
-    if (!id) return
-    if (!followupBusy(id)) return
-    return followupMutation.variables?.id
-  })
+  const followupBusy = (sessionID: string) => sync.session.revert.pending(sessionID) || !!outbox().state.sending
 
   const queueEnabled = createMemo(() => settings.general.followup() === "queue" && composer.busy() && !composer.blocked())
 
@@ -3359,85 +3337,52 @@ export default function Page() {
     return `[${language.t("common.attachment")}]`
   }
 
-  const queueFollowup = (draft: FollowupDraft, options?: { paused?: boolean }) => {
-    setFollowup("items", draft.sessionID, (items) => [
-      ...(items ?? []),
-      { id: Identifier.ascending("message"), ...draft },
-    ])
-    setFollowup("failed", draft.sessionID, undefined)
-    setFollowup("paused", draft.sessionID, options?.paused)
-  }
-
-  const followupDock = createMemo(() => queuedFollowups().map((item) => ({ id: item.id, text: followupText(item) })))
-
-  const sendFollowup = (sessionID: string, id: string, opts?: { manual?: boolean }) => {
-    const item = (followup.items[sessionID] ?? []).find((entry) => entry.id === id)
-    if (!item) return Promise.resolve()
-    if (followupBusy(sessionID)) return Promise.resolve()
-
-    return followupMutation.mutateAsync({ sessionID, id, manual: opts?.manual })
-  }
-
-  const editFollowup = (id: string) => {
-    const sessionID = params.id
-    if (!sessionID) return
-    if (followupBusy(sessionID)) return
-
-    const item = queuedFollowups().find((entry) => entry.id === id)
-    if (!item) return
-
-    setFollowup("items", sessionID, (items) => (items ?? []).filter((entry) => entry.id !== id))
-    setFollowup("failed", sessionID, (value) => (value === id ? undefined : value))
-    setFollowup("edit", sessionID, {
-      id: item.id,
-      prompt: item.prompt,
-      context: item.context,
-    })
-  }
-
-  const clearFollowupEdit = () => {
-    const id = params.id
-    if (!id) return
-    setFollowup("edit", id, undefined)
+  const followupDock = createMemo(() => outbox().state.items.map((item) => ({ id: item.id, text: followupText(item) })))
+  const sendFollowup = async (id: string, manual = false) => {
+    if (!params.id || followupBusy(params.id)) return
+    const session = prompt.capture()
+    try {
+      const transport = session.transport()
+      const sent = await session.outbox.send(id, manual, (draft) =>
+        transport.track(sendFollowupDraft({
+          client: sdk.client, sync, globalSync, draft, optimisticBusy: true, connected: session.connected,
+        })),
+      )
+      if (sent && manual && session.visible()) resumeScrollIfFollowing("followup")
+    } catch (error) {
+      if (session.visible()) fail(error)
+    }
   }
 
   // Queued timeline messages are server-side prompts not yet started. Editing
   // removes them and restores the draft into the composer; cancelling removes
   // them and forgets the local optimistic copy.
-  const queuedMessageRemove = async (messageID: string) => {
-    const sessionID = params.id
-    if (!sessionID) return false
-    console.debug(`[queue-edit] remove message sid=${sessionID} message=${messageID}`)
-    try {
-      await sdk.client.session.deleteMessage({ sessionID, messageID })
-    } catch (err) {
-      console.warn(
-        `[queue-edit] remove failed sid=${sessionID} message=${messageID} err=${err instanceof Error ? err.message : String(err)}`,
-      )
-      fail(err)
-      return false
+  const changeQueuedMessage = async (messageID: string, edit: boolean) => {
+    const session = prompt.capture()
+    const sessionID = session.owner.id
+    if (!sessionID || session.owner.kind !== "session" || composer.blocked()) return
+    const parts = edit ? draft(messageID) : undefined
+    if (edit && (!parts || isPromptEqual(parts, DEFAULT_PROMPT))) {
+      console.warn(`[queue-edit] remove skipped sid=${sessionID} message=${messageID} reason=no-draft-parts`)
+      fail(new Error(language.t("session.queuedPromptRecovery.unavailable")))
+      return
     }
-    globalSync.session.messages.optimistic.remove(sdk.directory, { sessionID, messageID })
-    return true
+    const client = sdk.client
+    const directory = sdk.directory
+    try {
+      await session.queue.remove(messageID, async () => {
+        await client.session.deleteMessage({ sessionID, messageID })
+        if (session.connected()) globalSync.session.messages.optimistic.remove(directory, { sessionID, messageID })
+      }, parts ? { parts, connected: session.connected } : undefined)
+    } catch (error) {
+      console.warn("[session-queue] removal incomplete")
+      if (session.visible()) fail(error)
+    }
   }
 
-  const editQueuedMessage = async (messageID: string) => {
-    const sessionID = params.id
-    if (!sessionID || composer.blocked()) return
-    const parts = draft(messageID)
-    if (!(await queuedMessageRemove(messageID))) return
-    prompt.set(parts)
-    console.debug(`[queue-edit] restored draft sid=${sessionID} message=${messageID} parts=${parts.length}`)
-  }
-
-  const cancelQueuedMessage = (messageID: string) => {
-    if (composer.blocked()) return
-    if (!params.id) return
-    void queuedMessageRemove(messageID).then((ok) => {
-      if (!ok) return
-      console.debug(`[queue-edit] cancelled sid=${params.id} message=${messageID}`)
-    })
-  }
+  const editQueuedMessage = (id: string) => changeQueuedMessage(id, true)
+  const cancelQueuedMessage = (id: string) => void changeQueuedMessage(id, false)
+  const queue = () => prompt.session().queue
 
   // Queue jump: interrupt the in-flight step and make the server consume the
   // queued prompts immediately (POST /session/:id/flush) instead of waiting for
@@ -3564,26 +3509,25 @@ export default function Page() {
     const sessionID = params.id
     if (!sessionID) return
 
-    const item = queuedFollowups()[0]
+    const item = outbox().state.items[0]
     if (!item) return
     const connection = server.current
     if (connection?.type === "sidecar" && connection.variant === "base") {
       const backend = platform.localBackendState?.()
       if (backend && backend !== "ready") {
-        if (!followup.paused[sessionID]) {
+        if (!outbox().state.paused) {
           console.info(`[local-backend] paused queued follow-ups session=${sessionID} backend=${backend}`)
-          setFollowup("paused", sessionID, true)
+          outbox().pause()
         }
         return
       }
     }
     if (followupBusy(sessionID)) return
-    if (followup.failed[sessionID] === item.id) return
-    if (followup.paused[sessionID]) return
+    if (outbox().state.paused) return
     if (composer.blocked()) return
     if (composer.busy()) return
 
-    void sendFollowup(sessionID, item.id)
+    void sendFollowup(item.id)
   })
 
   createResizeObserver(
@@ -3669,6 +3613,24 @@ export default function Page() {
     return visibleUserMessages().length === 0
   })
 
+  const showJumpToLatest = createMemo(() =>
+    shouldShowJumpToLatest({
+      sessionID: params.id,
+      sessionKey: sessionKey(),
+      timelineKey: timelineKey(),
+      hasScroller: !!scroller(),
+      emptySession: emptySession(),
+      loadingOverlay: sessionRenderOverlayStatus() === "showing",
+      mobileChanges: mobileChanges(),
+      scroll: ui.scroll,
+      navigation: {
+        sessionKey: navigationState.sessionKey,
+        following: navigationState.following,
+        hasTarget: !!navigationState.target,
+      },
+    }),
+  )
+
   return (
     <SessionFrame
       mobileTab={store.mobileTab}
@@ -3716,7 +3678,7 @@ export default function Page() {
               <TimelineOutlet
                 component={MessageTimeline}
                 target={timelineTarget()}
-                suspended={mobileChanges()}
+              suspended={mobileChanges() || sessionTabs.pendingTarget()?.type === "draft"}
                 actions={actions()}
                 onSendQueued={composer.blocked() ? undefined : flushQueued}
                 onEditQueued={composer.blocked() ? undefined : (id) => void editQueuedMessage(id)}
@@ -3931,6 +3893,24 @@ export default function Page() {
       }
       composer={
         <>
+          <Show when={queue().next()}>
+            {(item) => (
+              <div
+                data-component="queued-prompt-recovery"
+                class="flex flex-wrap items-center justify-center gap-2 px-4 pb-2 text-12-regular text-text-weak"
+              >
+                <span>{language.t(item().uncertain ? "session.queuedPromptRecovery.uncertain" : "session.queuedPromptRecovery.hint")}</span>
+                <Button
+                  size="small"
+                  variant="secondary"
+                  disabled={!queue().empty()}
+                  onClick={() => queue().restore()}
+                >
+                  {language.t("session.queuedPromptRecovery.restore")}
+                </Button>
+              </div>
+            )}
+          </Show>
           <SessionComposerRegion
             backgroundShellHost={views.panel}
             state={composer}
@@ -3949,7 +3929,6 @@ export default function Page() {
                 console.debug(`[math-initialize] submit dispatched session=${sessionID}`)
                 setMathMode("initializingSessionID", sessionID)
               }
-              comments.clear()
               resumeScrollIfFollowing("submit")
             }}
             onSubmitFailed={(sessionID) => {
@@ -3969,25 +3948,21 @@ export default function Page() {
             }}
             onResponseSubmit={() => resumeScrollIfFollowing("response")}
             onScrollToBottom={resumeScroll}
-            showJumpToLatest={ui.scroll.overflow && !navigationState.following}
+            showJumpToLatest={showJumpToLatest()}
             followup={
               params.id
                 ? {
                     queue: queueEnabled,
                     items: followupDock(),
-                    sending: sendingFollowup(),
-                    edit: editingFollowup(),
-                    onQueue: queueFollowup,
-                    onAbort: () => {
-                      const id = params.id
-                      if (!id) return
-                      setFollowup("paused", id, true)
+                    sending: outbox().state.sending,
+                    edit: outbox().state.editing,
+                    onQueue: (draft, opts) => outbox().add(draft, opts?.paused),
+                    onAbort: outbox().pause,
+                    onSend: (id) => void sendFollowup(id, true),
+                    onEdit: (id) => {
+                      if (params.id && !followupBusy(params.id)) outbox().edit(id)
                     },
-                    onSend: (id) => {
-                      void sendFollowup(params.id!, id, { manual: true })
-                    },
-                    onEdit: editFollowup,
-                    onEditLoaded: clearFollowupEdit,
+                    onEditLoaded: outbox().edited,
                   }
                 : undefined
             }
