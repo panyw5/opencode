@@ -91,7 +91,9 @@ export const SessionContentSearchQuery = Schema.Struct({
   ...WorkspaceRoutingQueryFields,
   q: Schema.String,
   cursor: Schema.optional(Schema.NumberFromString),
+  offset: Schema.optional(Schema.NumberFromString),
   limit: Schema.optional(Schema.NumberFromString),
+  sort: Schema.optional(Schema.Literals(["relevance", "recent"])),
   archived: Schema.optional(QueryBoolean),
 })
 const SessionContentSearchResult = Schema.Struct({
@@ -110,6 +112,8 @@ const SessionContentSearchResult = Schema.Struct({
 const SessionContentSearchResponse = Schema.Struct({
   results: Schema.Array(SessionContentSearchResult),
   nextCursor: Schema.optionalKey(Schema.Number),
+  nextOffset: Schema.optionalKey(Schema.Number),
+  total: Schema.optionalKey(Schema.Number),
   index: Schema.Struct({
     enabled: Schema.Boolean,
     state: Schema.Literals(["disabled", "running", "paused", "complete"]),

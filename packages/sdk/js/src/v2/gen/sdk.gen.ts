@@ -2532,7 +2532,9 @@ export class Session extends HeyApiClient {
       workspace?: string
       q: string
       cursor?: string
+      offset?: string
       limit?: string
+      sort?: "relevance" | "recent"
       archived?: "true" | "false"
     },
     options?: Options<never, ThrowOnError>,
@@ -2546,7 +2548,9 @@ export class Session extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "query", key: "q" },
             { in: "query", key: "cursor" },
+            { in: "query", key: "offset" },
             { in: "query", key: "limit" },
+            { in: "query", key: "sort" },
             { in: "query", key: "archived" },
           ],
         },

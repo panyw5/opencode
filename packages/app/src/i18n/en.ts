@@ -746,6 +746,11 @@ export const dict = {
   "dialog.contentSearch.hint": "Type keywords to search message text across sessions",
   "dialog.contentSearch.hint.detail": "Multiple words must all match. Select a result to open that session.",
   "dialog.contentSearch.disabled": "Enable the global index in Settings to search session content.",
+  "dialog.contentSearch.sort.relevance": "Relevance",
+  "dialog.contentSearch.sort.recent": "Newest",
+  "dialog.contentSearch.currentProject": "Current project",
+  "dialog.contentSearch.loadMore": "Load more",
+  "dialog.contentSearch.total": "{{count}} results",
 
   "dialog.provider.search.placeholder": "Search providers",
   "dialog.provider.empty": "No providers found",

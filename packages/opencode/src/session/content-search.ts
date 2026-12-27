@@ -25,14 +25,18 @@ const CJK_CANDIDATE_LIMIT = 8_000
 const SCAN_CANDIDATE_LIMIT = 10_000
 const TITLE_CANDIDATE_LIMIT = 2_000
 const MAX_CANDIDATE_ROWS = 2_000
-const USER_ROLE_BOOST = 1.35
+const USER_ROLE_BOOST = 1.18
+const CHILD_SESSION_PENALTY = 0.72
 const TITLE_MATCH_BONUS = 0.55
 const TITLE_ONLY_WEIGHT = 1.65
-const RECENCY_HALF_LIFE_DAYS = 14
-const RECENCY_MAX_BONUS = 0.25
+const RECENCY_HALF_LIFE_DAYS = 7
+const RECENCY_MAX_BONUS = 1.8
 const MS_PER_DAY = 86_400_000
 
 const log = Log.create({ service: "session.content-search" })
+
+export const SearchSort = ["relevance", "recent"] as const
+export type SearchSort = (typeof SearchSort)[number]
 
 export type SearchMatchSource = "title" | "content"
 
@@ -53,6 +57,8 @@ export type SearchResult = {
 export type SearchResponse = {
   results: SearchResult[]
   nextCursor?: number
+  nextOffset?: number
+  total?: number
   index: IndexStatus
 }
 
@@ -86,6 +92,7 @@ type CandidateRow = {
   partID: string
   messageID: string
   sessionID: string
+  parentID: string | null
   projectID: string
   directory: string
   sessionTitle: string
@@ -97,6 +104,7 @@ type CandidateRow = {
 
 type TitleCandidateRow = {
   sessionID: string
+  parentID: string | null
   projectID: string
   directory: string
   sessionTitle: string
@@ -611,6 +619,7 @@ function fetchCandidates(
         d.part_id AS partID,
         d.message_id AS messageID,
         d.session_id AS sessionID,
+        s.parent_id AS parentID,
         s.project_id AS projectID,
         s.directory AS directory,
         s.title AS sessionTitle,
@@ -645,6 +654,7 @@ function fetchCandidates(
         d.part_id AS partID,
         d.message_id AS messageID,
         d.session_id AS sessionID,
+        s.parent_id AS parentID,
         s.project_id AS projectID,
         s.directory AS directory,
         s.title AS sessionTitle,
@@ -679,6 +689,7 @@ function fetchCandidates(
       d.part_id AS partID,
       d.message_id AS messageID,
       d.session_id AS sessionID,
+      s.parent_id AS parentID,
       s.project_id AS projectID,
       s.directory AS directory,
       s.title AS sessionTitle,
@@ -707,6 +718,7 @@ function fetchTitleCandidates(
   return db.all(sql<TitleCandidateRow>`
     SELECT
       s.id AS sessionID,
+      s.parent_id AS parentID,
       s.project_id AS projectID,
       s.directory AS directory,
       s.title AS sessionTitle,
@@ -727,15 +739,19 @@ export function search(input: {
   archived?: boolean
   limit?: number
   cursor?: number
+  offset?: number
+  sort?: SearchSort
 }): SearchResponse {
   const started = Date.now()
   const plan = buildQueryPlan(input.query)
   const limit = Math.min(Math.max(input.limit ?? defaultLimit, 1), maxLimit)
+  const offset = Math.max(0, Math.floor(input.offset ?? 0))
+  const sort: SearchSort = input.sort === "recent" ? "recent" : "relevance"
   try {
     // Single-row progress read only — never recompute totals on the hot path.
     const status = Database.use(progress)
     if (!plan || !status.enabled) {
-      return { results: [], index: status }
+      return { results: [], total: 0, index: status }
     }
 
     const filters = {
@@ -804,10 +820,11 @@ export function search(input: {
           : false
         const hitsWeight = 1 + Math.log2(1 + entry.hits)
         const roleBoost = entry.row.role === "user" ? USER_ROLE_BOOST : 1.0
+        const childPenalty = entry.row.parentID ? CHILD_SESSION_PENALTY : 1.0
         const ageDays = Math.max(0, (now - entry.row.time) / MS_PER_DAY)
         const recencyBonus = RECENCY_MAX_BONUS / (1 + ageDays / RECENCY_HALF_LIFE_DAYS)
         const score =
-          entry.quality * hitsWeight * roleBoost + (titleMatched ? TITLE_MATCH_BONUS : 0) + recencyBonus
+          entry.quality * hitsWeight * roleBoost * childPenalty + (titleMatched ? TITLE_MATCH_BONUS : 0) + recencyBonus
         return {
           score,
           time: entry.row.time,
@@ -834,10 +851,11 @@ export function search(input: {
       const readableTitle = normalizeReadableText(row.sessionTitle)
       const titleMatch = matcher(readableTitle)
       if (!titleMatch) continue
+      const childPenalty = row.parentID ? CHILD_SESSION_PENALTY : 1.0
       const ageDays = Math.max(0, (now - row.time) / MS_PER_DAY)
       const recencyBonus = RECENCY_MAX_BONUS / (1 + ageDays / RECENCY_HALF_LIFE_DAYS)
       titleOnlyRanked.push({
-        score: titleMatch.quality * TITLE_ONLY_WEIGHT + recencyBonus,
+        score: titleMatch.quality * TITLE_ONLY_WEIGHT * childPenalty + recencyBonus,
         time: row.time,
         result: {
           sessionID: row.sessionID,
@@ -854,29 +872,43 @@ export function search(input: {
     }
     titleOnlyRanked.sort((a, b) => b.score - a.score || b.time - a.time)
 
-    // Merge ranked title-only and content hits while reserving at least 1/3 of slots
-    // for content matches so broad titles cannot crowd out strong message hits.
-    const reservedContentSlots = Math.min(contentRanked.length, Math.max(1, Math.floor(limit / 3)))
-    const maxTitleOnlySlots = Math.max(0, limit - reservedContentSlots)
-    const combined = [...contentRanked, ...titleOnlyRanked.slice(0, maxTitleOnlySlots)].sort(
-      (a, b) => b.score - a.score || b.time - a.time,
-    )
-    const totalMatched = contentRanked.length + titleOnlyRanked.length
-    const page = combined.slice(0, limit).map((item) => item.result)
+    let combined: RankedResult[]
+    if (sort === "recent") {
+      combined = [...contentRanked, ...titleOnlyRanked].sort((a, b) => b.time - a.time || b.score - a.score)
+    } else {
+      // Merge ranked title-only and content hits while reserving at least 1/3 of slots
+      // on the first page for content matches so broad titles cannot crowd out strong message hits.
+      const windowSize = Math.max(limit + offset, limit)
+      const reservedContentSlots = Math.min(contentRanked.length, Math.max(1, Math.floor(windowSize / 3)))
+      const maxTitleOnlySlots = Math.max(0, windowSize - reservedContentSlots)
+      combined = [...contentRanked, ...titleOnlyRanked.slice(0, maxTitleOnlySlots)].sort(
+        (a, b) => b.score - a.score || b.time - a.time,
+      )
+    }
+    const totalMatched = combined.length
+    const page = combined.slice(offset, offset + limit).map((item) => item.result)
+    const nextOffset = offset + page.length < totalMatched ? offset + page.length : undefined
 
     log.info("session-content-search:complete", {
       route: plan.route,
+      sort,
+      offset,
+      limit,
       ftsDurationMs,
       totalDurationMs: Date.now() - started,
       candidateCount: candidates.length,
       sessionCount: bestBySession.size,
       titleOnlyCount: titleOnlyRanked.length,
+      totalMatched,
       resultCount: page.length,
+      nextOffset,
     })
 
     return {
       results: page,
-      ...(totalMatched > limit && page.length > 0 ? { nextCursor: page.at(-1)!.time } : {}),
+      total: totalMatched,
+      ...(nextOffset !== undefined ? { nextOffset } : {}),
+      ...(nextOffset !== undefined && page.length > 0 ? { nextCursor: page.at(-1)!.time } : {}),
       index: status,
     }
   } catch (error) {

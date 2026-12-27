@@ -754,6 +754,11 @@ export const dict = {
   "dialog.contentSearch.hint": "输入关键词，搜索全部会话中的消息内容",
   "dialog.contentSearch.hint.detail": "多个词需同时匹配；选择结果可跳转到对应会话",
   "dialog.contentSearch.disabled": "请先在设置中启用全局索引，才能搜索会话内容。",
+  "dialog.contentSearch.sort.relevance": "相关性",
+  "dialog.contentSearch.sort.recent": "最新",
+  "dialog.contentSearch.currentProject": "仅当前项目",
+  "dialog.contentSearch.loadMore": "加载更多",
+  "dialog.contentSearch.total": "共 {{count}} 条",
 
   "dialog.theme.search.placeholder": "搜索主题",
   "dialog.theme.empty": "未找到主题",

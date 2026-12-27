@@ -541,4 +541,105 @@ describe("session content search index management", () => {
       }),
     { git: true },
   )
+
+  it.instance(
+    "supports recent sort, recency boost, child session penalty, and offset pagination",
+    () =>
+      Effect.gen(function* () {
+        yield* TestInstance
+        Database.transaction((db) => SessionContentSearch.clear(db))
+
+        const now = Date.now()
+        const day = 86_400_000
+
+        const sOld = yield* Session.use.create({ title: "Old discussion" })
+        const sRecent = yield* Session.use.create({ title: "Recent ACP-like discussion" })
+        const sChild = yield* Session.use.create({ title: "Subagent task", parentID: sOld.id })
+
+        insertTextPart({
+          sessionID: sOld.id,
+          messageID: "msg_old_1",
+          partID: "part_old_1",
+          role: "user",
+          text: "Springer fiber appears here in an old session.",
+        })
+        insertTextPart({
+          sessionID: sOld.id,
+          messageID: "msg_old_2",
+          partID: "part_old_2",
+          role: "user",
+          text: "Second Springer mention in the old session.",
+        })
+        insertTextPart({
+          sessionID: sRecent.id,
+          messageID: "msg_recent_1",
+          partID: "part_recent_1",
+          role: "assistant",
+          text: "Assistant explains Springer theory in a recent session.",
+        })
+        insertTextPart({
+          sessionID: sRecent.id,
+          messageID: "msg_recent_2",
+          partID: "part_recent_2",
+          role: "assistant",
+          text: "Another Springer explanation in the recent session.",
+        })
+        insertTextPart({
+          sessionID: sChild.id,
+          messageID: "msg_child_1",
+          partID: "part_child_1",
+          role: "user",
+          text: "Subagent mentions Springer fiber.",
+        })
+        insertTextPart({
+          sessionID: sChild.id,
+          messageID: "msg_child_2",
+          partID: "part_child_2",
+          role: "user",
+          text: "Subagent mentions Springer again.",
+        })
+
+        // Set explicit timestamps: sOld = 180d ago, sChild = 10d ago, sRecent = 1d ago.
+        Database.use((db) => {
+          db.run(sql`UPDATE session SET time_updated = ${now - 180 * day} WHERE id = ${sOld.id}`)
+          db.run(sql`UPDATE session SET time_updated = ${now - 10 * day} WHERE id = ${sChild.id}`)
+          db.run(sql`UPDATE session SET time_updated = ${now - 1 * day} WHERE id = ${sRecent.id}`)
+        })
+
+        Database.transaction((db) => SessionContentSearch.rebuild(db))
+        yield* SessionContentSearch.backfill()
+
+        // Relevance sort: recent top-level session beats 180-day-old session and child subagent session.
+        const rel = SessionContentSearch.search({ query: "Springer", sort: "relevance", limit: 10 })
+        expect(rel.total).toBe(3)
+        expect(rel.results.map((r) => r.sessionID)).toEqual([sRecent.id, sOld.id, sChild.id])
+
+        // Recent sort: strictly ordered by time_updated DESC.
+        const rec = SessionContentSearch.search({ query: "Springer", sort: "recent", limit: 10 })
+        expect(rec.total).toBe(3)
+        expect(rec.results.map((r) => r.sessionID)).toEqual([sRecent.id, sChild.id, sOld.id])
+
+        // Offset pagination: page through all 3 results without drops or duplicates.
+        const page1 = SessionContentSearch.search({ query: "Springer", sort: "relevance", limit: 2, offset: 0 })
+        expect(page1.results.map((r) => r.sessionID)).toEqual([sRecent.id, sOld.id])
+        expect(page1.total).toBe(3)
+        expect(page1.nextOffset).toBe(2)
+
+        const page2 = SessionContentSearch.search({
+          query: "Springer",
+          sort: "relevance",
+          limit: 2,
+          offset: page1.nextOffset,
+        })
+        expect(page2.results.map((r) => r.sessionID)).toEqual([sChild.id])
+        expect(page2.total).toBe(3)
+        expect(page2.nextOffset).toBeUndefined()
+
+        yield* Session.use.remove(sChild.id)
+        yield* Session.use.remove(sRecent.id)
+        yield* Session.use.remove(sOld.id)
+        Database.transaction((db) => SessionContentSearch.clear(db))
+      }),
+    { git: true },
+  )
 })

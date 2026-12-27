@@ -331,13 +331,22 @@ function createSessionEntries(props: {
   return { sessions }
 }
 
+type ContentSearchSort = "relevance" | "recent"
+
 function createContentSearchEntries(props: {
   globalSDK: ReturnType<typeof useGlobalSDK>
   language: ReturnType<typeof useLanguage>
+  pageSize?: number
 }) {
+  const pageSize = props.pageSize ?? 20
   const [results, setResults] = createSignal<Entry[]>([])
   const [loading, setLoading] = createSignal(false)
+  const [loadingMore, setLoadingMore] = createSignal(false)
   const [error, setError] = createSignal<string>()
+  const [sort, setSort] = createSignal<ContentSearchSort>("relevance")
+  const [directory, setDirectory] = createSignal<string | undefined>()
+  const [total, setTotal] = createSignal<number>()
+  const [nextOffset, setNextOffset] = createSignal<number>()
   const [index, setIndex] = createSignal<{
     enabled: boolean
     state: "disabled" | "running" | "paused" | "complete"
@@ -350,6 +359,7 @@ function createContentSearchEntries(props: {
   let pollTimer: ReturnType<typeof setTimeout> | undefined
   let disposed = false
   let token = 0
+  let lastQuery = ""
 
   const setStatus = (value: typeof index extends () => infer Value ? Value : never) => setIndex(value)
 
@@ -376,61 +386,120 @@ function createContentSearchEntries(props: {
       })
   }
 
-  const search = (text: string) => {
+  const mapItems = (
+    query: string,
+    data:
+      | {
+          results?: Array<{
+            sessionID: string
+            messageID: string
+            partID: string
+            projectID: string
+            directory: string
+            sessionTitle: string
+            snippet: string
+            time: number | string
+            role?: string
+            hits?: number
+            matchSource?: "title" | "content"
+          }>
+          index?: { complete?: boolean }
+        }
+      | undefined,
+  ): Entry[] =>
+    (data?.results ?? []).map((item) => {
+      const directory = item.directory
+      const project = directory ? getFilename(directory) || directory : ""
+      return {
+        id: `content:${item.directory}:${item.sessionID}:${item.partID || "title"}`,
+        type: "content" as const,
+        title: item.sessionTitle || props.language.t("command.session.new"),
+        project,
+        snippet: item.snippet,
+        description: item.snippet,
+        category: data?.index?.complete ? "Content matches" : "Content matches (indexing)",
+        directory: item.directory,
+        sessionID: item.sessionID,
+        messageID: item.messageID || undefined,
+        partID: item.partID || undefined,
+        searchQuery: query,
+        updated: typeof item.time === "number" ? item.time : undefined,
+        role: item.role,
+        hits: typeof item.hits === "number" ? item.hits : undefined,
+        matchSource: item.matchSource,
+      }
+    })
+
+  const updateIndexStatus = (
+    data:
+      | {
+          index?: {
+            indexed: number | string
+            total: number | string
+            enabled: boolean
+            state: "disabled" | "running" | "paused" | "complete"
+            complete: boolean
+            known: boolean
+          }
+        }
+      | undefined,
+  ) => {
+    setStatus(
+      data?.index
+        ? {
+            indexed: Number.isFinite(Number(data.index.indexed)) ? Number(data.index.indexed) : 0,
+            total: Number.isFinite(Number(data.index.total)) ? Number(data.index.total) : 0,
+            enabled: data.index.enabled,
+            state: data.index.state,
+            complete: data.index.complete,
+            known: data.index.known,
+          }
+        : undefined,
+    )
+  }
+
+  const search = (
+    text: string,
+    options?: { sort?: ContentSearchSort; directory?: string | undefined; immediate?: boolean },
+  ) => {
     const query = text.trim()
+    const currentSort = options?.sort ?? sort()
+    const currentDir = options && "directory" in options ? options.directory : directory()
+    lastQuery = query
     token += 1
     const current = token
     if (timer) clearTimeout(timer)
     if (!query) {
       setResults([])
+      setTotal(undefined)
+      setNextOffset(undefined)
       setLoading(false)
+      setLoadingMore(false)
       setError()
       return Promise.resolve([] as Entry[])
     }
     setLoading(true)
+    setLoadingMore(false)
     setError()
+    const delay = options?.immediate ? 0 : 180
     return new Promise<Entry[]>((resolve) => {
       timer = setTimeout(() => {
         void props.globalSDK.client.experimental.session
-          .contentSearch({ q: query, limit: "20" })
+          .contentSearch({
+            q: query,
+            ...(currentDir ? { directory: currentDir } : {}),
+            limit: String(pageSize),
+            offset: "0",
+            sort: currentSort,
+          })
           .then((response) => {
             if (current !== token) return resolve([])
             const data = response.data
-            setStatus(
-              data?.index
-                ? {
-                    indexed: Number.isFinite(Number(data.index.indexed)) ? Number(data.index.indexed) : 0,
-                    total: Number.isFinite(Number(data.index.total)) ? Number(data.index.total) : 0,
-                    enabled: data.index.enabled,
-                    state: data.index.state,
-                    complete: data.index.complete,
-                    known: data.index.known,
-                  }
-                : undefined,
-            )
-            const next = (data?.results ?? []).map((item) => {
-              const directory = item.directory
-              const project = directory ? getFilename(directory) || directory : ""
-              return {
-                id: `content:${item.directory}:${item.sessionID}:${item.partID || "title"}`,
-                type: "content" as const,
-                title: item.sessionTitle || props.language.t("command.session.new"),
-                project,
-                snippet: item.snippet,
-                description: item.snippet,
-                category: data?.index.complete ? "Content matches" : "Content matches (indexing)",
-                directory: item.directory,
-                sessionID: item.sessionID,
-                messageID: item.messageID || undefined,
-                partID: item.partID || undefined,
-                searchQuery: query,
-                updated: typeof item.time === "number" ? item.time : undefined,
-                role: item.role,
-                hits: typeof item.hits === "number" ? item.hits : undefined,
-                matchSource: item.matchSource,
-              }
-            })
+            updateIndexStatus(data)
+            const next = mapItems(query, data)
             setResults(next)
+            setTotal(typeof data?.total === "number" ? data.total : next.length)
+            setNextOffset(typeof data?.nextOffset === "number" ? data.nextOffset : undefined)
             resolve(next)
           })
           .catch(() => {
@@ -440,16 +509,65 @@ function createContentSearchEntries(props: {
           .finally(() => {
             if (current === token) setLoading(false)
           })
-      }, 180)
+      }, delay)
     })
   }
+
+  const loadMore = () => {
+    const offset = nextOffset()
+    if (!lastQuery || offset === undefined || loading() || loadingMore()) return Promise.resolve([] as Entry[])
+    const current = token
+    const currentSort = sort()
+    const currentDir = directory()
+    const query = lastQuery
+    setLoadingMore(true)
+    return props.globalSDK.client.experimental.session
+      .contentSearch({
+        q: query,
+        ...(currentDir ? { directory: currentDir } : {}),
+        limit: String(pageSize),
+        offset: String(offset),
+        sort: currentSort,
+      })
+      .then((response) => {
+        if (current !== token) return [] as Entry[]
+        const data = response.data
+        updateIndexStatus(data)
+        const more = mapItems(query, data)
+        const seen = new Set(results().map((item) => item.id))
+        const deduped = more.filter((item) => !seen.has(item.id))
+        if (deduped.length > 0) setResults((prev) => [...prev, ...deduped])
+        if (typeof data?.total === "number") setTotal(data.total)
+        setNextOffset(typeof data?.nextOffset === "number" ? data.nextOffset : undefined)
+        return deduped
+      })
+      .catch(() => [] as Entry[])
+      .finally(() => {
+        if (current === token) setLoadingMore(false)
+      })
+  }
+
   pollIndex()
   onCleanup(() => {
     disposed = true
     if (timer) clearTimeout(timer)
     if (pollTimer) clearTimeout(pollTimer)
   })
-  return { results, loading, error, index, search }
+  return {
+    results,
+    loading,
+    loadingMore,
+    error,
+    index,
+    total,
+    hasMore: () => nextOffset() !== undefined,
+    sort,
+    setSort,
+    directory,
+    setDirectory,
+    search,
+    loadMore,
+  }
 }
 
 export function DialogSelectFile(props: {
@@ -770,14 +888,21 @@ function DialogSelectFileWithSessionContext(props: {
   )
 }
 
-export function DialogSessionContentSearch() {
+export function DialogSessionContentSearch(props?: { directory?: string }) {
   const dialog = useDialog()
   const navigate = useNavigate()
   const globalSDK = useGlobalSDK()
+  const layout = useLayout()
   const language = useLanguage()
-  const contentSearch = createContentSearchEntries({ globalSDK, language })
+  const contentSearch = createContentSearchEntries({ globalSDK, language, pageSize: 50 })
   const [query, setQuery] = createSignal("")
   const [active, setActive] = createSignal(0)
+  const [currentProjectOnly, setCurrentProjectOnly] = createSignal(false)
+  const currentDirectory = createMemo(() => props?.directory || layout.sidebar.project() || "")
+  const currentProjectName = createMemo(() => {
+    const dir = currentDirectory()
+    return dir ? getFilename(dir) || dir : ""
+  })
   let viewport: HTMLDivElement | undefined
   const indexProgress = (): JSX.Element | undefined => {
     const index = contentSearch.index()
@@ -803,6 +928,34 @@ export function DialogSessionContentSearch() {
     )
   }
   const indexDisabled = () => contentSearch.index()?.enabled === false
+
+  const handleSortChange = (nextSort: ContentSearchSort) => {
+    if (contentSearch.sort() === nextSort) return
+    contentSearch.setSort(nextSort)
+    setActive(0)
+    if (viewport) viewport.scrollTop = 0
+    void contentSearch.search(query(), { sort: nextSort, immediate: true })
+  }
+
+  const handleToggleCurrentProject = () => {
+    const dir = currentDirectory()
+    if (!dir) return
+    const next = !currentProjectOnly()
+    const nextDir = next ? dir : undefined
+    setCurrentProjectOnly(next)
+    contentSearch.setDirectory(nextDir)
+    setActive(0)
+    if (viewport) viewport.scrollTop = 0
+    void contentSearch.search(query(), { directory: nextDir, immediate: true })
+  }
+
+  const handleScroll = (event: Event) => {
+    const el = event.currentTarget as HTMLDivElement
+    if (!contentSearch.hasMore() || contentSearch.loading() || contentSearch.loadingMore()) return
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 120) {
+      void contentSearch.loadMore()
+    }
+  }
 
   createEffect(() => {
     const text = query()
@@ -846,8 +999,8 @@ export function DialogSessionContentSearch() {
     <Dialog size="large" class="pt-4" transition>
       <div data-component="list" class="w-full h-full min-h-0 flex flex-col">
         <div data-slot="list-search-wrapper">
-          <div data-slot="list-search">
-            <div data-slot="list-search-container">
+          <div data-slot="list-search" class="flex items-center gap-2">
+            <div data-slot="list-search-container" class="flex-1 min-w-0">
               <TextField
                 autofocus
                 variant="ghost"
@@ -863,9 +1016,69 @@ export function DialogSessionContentSearch() {
                 autocapitalize="off"
               />
             </div>
+            <div class="flex items-center gap-1.5 shrink-0 pr-1">
+              <Show when={query().trim() && typeof contentSearch.total() === "number" && !contentSearch.loading()}>
+                <span
+                  data-testid="content-search-total"
+                  class="text-11-regular text-text-weak whitespace-nowrap mr-1"
+                >
+                  {language.t("dialog.contentSearch.total", { count: String(contentSearch.total() ?? 0) })}
+                </span>
+              </Show>
+              <Show when={currentDirectory()}>
+                <button
+                  type="button"
+                  data-testid="content-search-current-project"
+                  aria-pressed={currentProjectOnly()}
+                  title={currentProjectName()}
+                  class="px-2 py-0.5 text-11-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap"
+                  classList={{
+                    "bg-surface-raised-stronger-non-alpha border-border-base text-text-strong": currentProjectOnly(),
+                    "bg-surface-raised-base border-border-weak-base text-text-weak hover:text-text-base":
+                      !currentProjectOnly(),
+                  }}
+                  onClick={handleToggleCurrentProject}
+                >
+                  {language.t("dialog.contentSearch.currentProject")}
+                </button>
+              </Show>
+              <div class="inline-flex items-center rounded-md bg-surface-raised-base border border-border-weak-base p-0.5">
+                <button
+                  type="button"
+                  data-testid="content-search-sort-relevance"
+                  aria-pressed={contentSearch.sort() === "relevance"}
+                  class="px-2 py-0.5 text-11-medium rounded transition-colors cursor-pointer"
+                  classList={{
+                    "bg-surface-raised-stronger-non-alpha text-text-strong": contentSearch.sort() === "relevance",
+                    "text-text-weak hover:text-text-base": contentSearch.sort() !== "relevance",
+                  }}
+                  onClick={() => handleSortChange("relevance")}
+                >
+                  {language.t("dialog.contentSearch.sort.relevance")}
+                </button>
+                <button
+                  type="button"
+                  data-testid="content-search-sort-recent"
+                  aria-pressed={contentSearch.sort() === "recent"}
+                  class="px-2 py-0.5 text-11-medium rounded transition-colors cursor-pointer"
+                  classList={{
+                    "bg-surface-raised-stronger-non-alpha text-text-strong": contentSearch.sort() === "recent",
+                    "text-text-weak hover:text-text-base": contentSearch.sort() !== "recent",
+                  }}
+                  onClick={() => handleSortChange("recent")}
+                >
+                  {language.t("dialog.contentSearch.sort.recent")}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
-        <div ref={viewport} data-slot="list-viewport" class="min-h-0 flex-1 overflow-y-auto">
+        <div
+          ref={viewport}
+          data-slot="list-viewport"
+          class="min-h-0 flex-1 overflow-y-auto"
+          onScroll={handleScroll}
+        >
           <Show when={indexProgress()}>{indexProgress()}</Show>
           <Show when={indexDisabled()}>
             <div data-slot="list-empty-state">
@@ -959,6 +1172,21 @@ export function DialogSessionContentSearch() {
                 </button>
               )}
             </For>
+            <Show when={contentSearch.hasMore()}>
+              <div class="flex justify-center py-2">
+                <button
+                  type="button"
+                  data-testid="content-search-load-more"
+                  disabled={contentSearch.loadingMore()}
+                  class="px-3 py-1 text-12-medium text-text-weak hover:text-text-strong bg-surface-raised-base border border-border-weak-base rounded-md transition-colors cursor-pointer disabled:opacity-50"
+                  onClick={() => void contentSearch.loadMore()}
+                >
+                  {contentSearch.loadingMore()
+                    ? language.t("common.loading")
+                    : language.t("dialog.contentSearch.loadMore")}
+                </button>
+              </div>
+            </Show>
           </Show>
         </div>
       </div>

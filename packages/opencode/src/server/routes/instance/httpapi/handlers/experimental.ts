@@ -207,6 +207,8 @@ export const experimentalHandlers = HttpApiBuilder.group(InstanceHttpApi, "exper
         hasDirectory: ctx.query.directory !== undefined,
         archived: ctx.query.archived ?? false,
         limit: ctx.query.limit,
+        offset: ctx.query.offset,
+        sort: ctx.query.sort ?? "relevance",
         hasCursor: ctx.query.cursor !== undefined,
       })
       return yield* Effect.sync(() => {
@@ -215,11 +217,15 @@ export const experimentalHandlers = HttpApiBuilder.group(InstanceHttpApi, "exper
             query: ctx.query.q,
             directory: ctx.query.directory,
             cursor: ctx.query.cursor,
+            offset: ctx.query.offset,
             limit: ctx.query.limit,
+            sort: ctx.query.sort,
             archived: ctx.query.archived,
           })
           log.info("session-content-search:return", {
             resultCount: result.results.length,
+            total: result.total,
+            nextOffset: result.nextOffset,
             durationMs: Date.now() - started,
           })
           return result

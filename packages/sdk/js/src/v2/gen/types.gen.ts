@@ -8924,7 +8924,9 @@ export type ExperimentalSessionContentSearchData = {
     workspace?: string
     q: string
     cursor?: string
+    offset?: string
     limit?: string
+    sort?: "relevance" | "recent"
     archived?: "true" | "false"
   }
   url: "/experimental/session/search"
@@ -8959,6 +8961,8 @@ export type ExperimentalSessionContentSearchResponses = {
       matchSource?: "title" | "content"
     }>
     nextCursor?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    nextOffset?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    total?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
     index: {
       enabled: boolean
       state: "disabled" | "running" | "paused" | "complete"

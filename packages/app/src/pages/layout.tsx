@@ -1743,7 +1743,8 @@ export default function Layout(props: ParentProps) {
         category: language.t("command.category.session"),
         keybind: "mod+shift+f",
         onSelect: () => {
-          dialog.show(() => <DialogSessionContentSearch />, undefined, {
+          const directory = (params.dir ? decode64(params.dir) : undefined) || layout.sidebar.project() || undefined
+          dialog.show(() => <DialogSessionContentSearch directory={directory} />, undefined, {
             modal: false,
             preventScroll: false,
           })
