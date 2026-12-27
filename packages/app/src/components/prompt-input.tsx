@@ -5,6 +5,7 @@ import { useSpring } from "@opencode-ai/ui/motion-spring"
 import { PromptFileHoverPreview } from "./prompt-input/file-hover-preview"
 import {
   createEffect,
+  createComputed,
   on,
   Component,
   Show,
@@ -107,10 +108,8 @@ import { createPromptAttachments } from "./prompt-input/attachments"
 import { ACCEPTED_FILE_TYPES } from "./prompt-input/files"
 import {
   canNavigateHistoryAtCursor,
-  navigatePromptHistory,
   type PromptHistoryComment,
   type PromptHistoryEntry,
-  type PromptHistoryStoredEntry,
   promptLength,
 } from "./prompt-input/history"
 import { createPromptHistoryStorage, type PromptHistoryKind } from "./prompt-input/history-storage"
@@ -137,10 +136,11 @@ import { promptPlaceholder, promptPlaceholderSuggestions } from "./prompt-input/
 import { usePromptSurface } from "./prompt-input/surface"
 import { PromptImagePreview } from "./prompt-input/image-preview"
 import { createPromptPair } from "./prompt-input/autocomplete-pair"
-import { createModelAutocomplete } from "./prompt-input/autocomplete-model"
+import { createModelAutocomplete, type CompletionErrorCode } from "./prompt-input/autocomplete-model"
 import { GhostText } from "./prompt-input/ghost-text"
 import { createEditorSync, shouldRender } from "./prompt-input/sync"
 import { DialogPromptEditor } from "@/components/dialog-prompt-editor"
+import { DialogSettings } from "@/components/dialog-settings"
 import { Popover } from "@opencode-ai/ui/popover"
 import { showToast } from "@opencode-ai/ui/toast"
 import { getFilename } from "@opencode-ai/core/util/path"
@@ -152,7 +152,13 @@ import { sessionReferencePart } from "./prompt-input/session-reference-clipboard
 import { type SessionHistoryEntry } from "@/context/session-history"
 import { working as sessionWorking } from "@opencode-ai/ui/session-activity"
 import type { ChannelOptions } from "@opencode-ai/sdk/v2/client"
-import { createInputUndoEntry, createInputUndoState, recordInputUndo, stepInputUndo } from "./prompt-input/input-undo"
+import {
+  composerHistoryKey,
+  createComposerHistory,
+  interceptNativeHistory,
+  nativeHistoryDirection,
+  navigateComposerHistory,
+} from "./prompt-input/composer-history"
 import { workspaceKey } from "@/pages/layout/helpers"
 import { uiPerfTriggerDown, uiPerfOpen } from "@/utils/ui-perf"
 import { mayFocusComposer } from "./prompt-input/composer-boundary"
@@ -557,8 +563,22 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   let fileInputRef: HTMLInputElement | undefined
   let scrollRef!: HTMLDivElement
   let popoverRef: HTMLDivElement | undefined
-  let inputUndo = createInputUndoState(createInputUndoEntry(createEmptyPrompt(), 0))
-  let inputUndoLast = 0
+  let historyLogBudget = 12
+  const logHistoryBoundary = (
+    stage: "scope-reset" | "stale-page" | "native-history-recovered" | "append-queued" | "append-failed" | "page-failed",
+  ) => {
+    if (historyLogBudget <= 0) return
+    historyLogBudget--
+    console.debug("[prompt-history] isolation", { stage })
+  }
+  const composerHistory = createComposerHistory(
+    () => composerHistoryKey(sdk.url, params.dir, params),
+    () => logHistoryBoundary("scope-reset"),
+  )
+  // Observe every route transition, even if nothing reads history while on the intervening route.
+  createComputed(() => composerHistory())
+  let mounted = true
+  onCleanup(() => (mounted = false))
 
   const mirror = { input: false }
   const formID = `prompt-shell-${createUniqueId()}`
@@ -815,22 +835,16 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     editor: HTMLDivElement | undefined
     hoveredFile?: HTMLElement
     popover: "at" | "slash" | null
-    historyIndex: number
-    savedPrompt: PromptHistoryEntry | null
     placeholder: number
     draggingType: "image" | "@mention" | null
     mode: "normal" | "shell"
-    applyingHistory: boolean
     submitting: boolean
   }>({
     editor: undefined,
     popover: null,
-    historyIndex: -1,
-    savedPrompt: null as PromptHistoryEntry | null,
     placeholder: (surface.suggestion ??= Math.floor(Math.random() * placeholderSuggestions().length)),
     draggingType: null,
     mode: "normal",
-    applyingHistory: false,
     submitting: false,
   })
 
@@ -873,32 +887,16 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const [submit, setSubmit] = createSignal(false)
 
   const historyStorage = createPromptHistoryStorage(platform)
-  const createHistoryState = () =>
-    createStore<{
-      entries: PromptHistoryStoredEntry[]
-      nextOffset: number
-      hasMore: boolean
-      loading: boolean
-    }>({ entries: [], nextOffset: 0, hasMore: true, loading: false })
-  const [history, setHistory] = createHistoryState()
-  const [shellHistory, setShellHistory] = createHistoryState()
   const historyWrites: Record<PromptHistoryKind, Promise<unknown>> = {
     normal: Promise.resolve(),
     shell: Promise.resolve(),
   }
-  let historyGeneration = 0
   createEffect(
     on(
       () => params.id,
       () => {
-        historyGeneration += 1
-        setHistory({ entries: [], nextOffset: 0, hasMore: true, loading: false })
-        setShellHistory({ entries: [], nextOffset: 0, hasMore: true, loading: false })
-        setStore("historyIndex", -1)
-        setStore("savedPrompt", null)
         setStore("submitting", false)
         setPendingStopAfterStep(undefined)
-        console.debug("[prompt-history] resident pages released", { sessionID: params.id })
       },
       { defer: true },
     ),
@@ -1032,17 +1030,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const applyHistoryPrompt = (entry: PromptHistoryEntry, position: "start" | "end") => {
     const p = entry.prompt
     const length = position === "start" ? 0 : promptLength(p)
-    setStore("applyingHistory", true)
     applyHistoryComments(entry.comments)
-    resetInputUndo(p, length)
+    resetInputUndo()
     prompt.set(p, length)
-    requestAnimationFrame(() => {
-      setStore("applyingHistory", false)
-      if (!mayFocusComposer(editorRef)) return
-      editorRef.focus()
-      setCursorPosition(editorRef, length)
-      queueScroll()
-    })
+    focusHistoryCursor(length)
   }
 
   const getCaretState = () => {
@@ -1088,8 +1079,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
             return
           }
 
+          const session = prompt.capture()
           void createTempMarkdownAttachment(info()?.directory || sdk.directory, text, extension)
             .then((path) => {
+              if (!mounted || !session.visible()) {
+                console.debug("[session-editor] detached markdown attachment")
+                return
+              }
               editorRef.focus()
               addPart({ type: "file", path, content: "@" + path, start: 0, end: 0 })
             })
@@ -1107,7 +1103,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const setMode = (mode: "normal" | "shell") => {
     if (platform.remoteMode && mode === "shell") return
-    setStore("mode", mode)
+    updateMode(mode)
     setStore("popover", null)
     requestAnimationFrame(() => {
       if (!mayFocusComposer(editorRef)) {
@@ -1165,38 +1161,54 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const closePopover = () => setStore("popover", null)
 
   const resetHistoryNavigation = (force = false) => {
-    if (!force && (store.historyIndex < 0 || store.applyingHistory)) return
-    setStore("historyIndex", -1)
-    setStore("savedPrompt", null)
+    const current = composerHistory()
+    if (!force && current.navigation.historyIndex < 0 && !current.pages[store.mode].loading) return
+    current.resetNavigation()
   }
 
-  const resetInputUndo = (entry: Prompt = prompt.current(), cursor = prompt.cursor() ?? promptLength(entry)) => {
-    inputUndo = createInputUndoState(createInputUndoEntry(entry, cursor))
-    inputUndoLast = 0
+  const updateMode = (mode: "normal" | "shell") => {
+    if (store.mode !== mode) resetHistoryNavigation(true)
+    setStore("mode", mode)
   }
+
+  const resetInputUndo = () => composerHistory().resetUndo()
+  createComputed(
+    on(prompt.queueRecoveryRevision, () => {
+      resetInputUndo()
+      resetHistoryNavigation(true)
+    }, { defer: true }),
+  )
 
   const syncInputUndo = (next: Prompt, cursor: number, prev = prompt.current()) => {
-    const now = Date.now()
-    inputUndo = recordInputUndo({
-      state: inputUndo,
-      prev: createInputUndoEntry(prev, prompt.cursor() ?? promptLength(prev)),
-      next: createInputUndoEntry(next, cursor),
-      time: now,
-      last: inputUndoLast,
+    composerHistory().record(prev, prompt.cursor() ?? promptLength(prev), next, cursor, Date.now())
+  }
+
+  const focusHistoryCursor = (cursor: number) => {
+    const token = composerHistory().token
+    const editor = editorRef
+    requestAnimationFrame(() => {
+      if (!mounted || token !== composerHistory().token || editor !== editorRef || !mayFocusComposer(editor)) return
+      editor.focus()
+      setCursorPosition(editor, cursor)
+      queueScroll()
     })
-    inputUndoLast = now
   }
 
   const applyInputUndoEntry = (entry: { prompt: Prompt; cursor: number }) => {
     closePopover()
     resetHistoryNavigation(true)
     prompt.set(entry.prompt, entry.cursor)
-    requestAnimationFrame(() => {
-      if (!mayFocusComposer(editorRef)) return
-      editorRef.focus()
-      setCursorPosition(editorRef, entry.cursor)
-      queueScroll()
-    })
+    focusHistoryCursor(entry.cursor)
+  }
+
+  const stepComposerUndo = (dir: "undo" | "redo") => {
+    const entry = composerHistory().step(dir)
+    if (entry) applyInputUndoEntry(entry)
+  }
+
+  const handleBeforeInput = (event: InputEvent) => {
+    if (event.defaultPrevented || !composerElement?.contains(editorRef)) return
+    interceptNativeHistory(event, stepComposerUndo)
   }
 
   const clearEditor = () => {
@@ -1242,14 +1254,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     onCleanup(() => clearInterval(interval))
   })
 
-  createEffect(
-    on(
-      () => [params.dir, params.id] as const,
-      () => resetInputUndo(),
-      { defer: true },
-    ),
-  )
-
   const [composing, setComposing] = createSignal(false)
   const isImeComposing = (event: KeyboardEvent) => event.isComposing || composing() || event.keyCode === 229
 
@@ -1264,8 +1268,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const handleCompositionEnd = () => {
     setComposing(false)
+    const token = composerHistory().token
     requestAnimationFrame(() => {
-      if (composing()) return
+      if (!mounted || token !== composerHistory().token || composing()) return
       reconcile(prompt.current().filter((part) => part.type !== "image"))
     })
   }
@@ -1740,14 +1745,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     if (cmd.type === "custom" || cmd.type === "extra-agent" || cmd.type === "channel") {
       const text = `/${cmd.trigger} `
       setEditorText(text)
-      resetInputUndo([{ type: "text", content: text, start: 0, end: text.length }], text.length)
+      resetInputUndo()
       prompt.set([{ type: "text", content: text, start: 0, end: text.length }], text.length)
       focusEditorEnd()
       return
     }
 
     clearEditor()
-    resetInputUndo(createEmptyPrompt(), 0)
+    resetInputUndo()
     prompt.set([{ type: "text", content: "", start: 0, end: 0 }], 0)
     command.trigger(cmd.id, "slash")
   }
@@ -1918,12 +1923,23 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     renderEditorWithCursor(input)
   }
 
+  const editorState = createMemo(() => ({ token: composerHistory().token, parts: prompt.current() }))
+  let renderedVisit: symbol | undefined
   createEditorSync({
     editor: () => (read() ? undefined : store.editor),
-    current: () => prompt.current(),
+    current: editorState,
     ready: () => prompt.ready(),
-    sync: (currentParts) => {
-      const inputParts = currentParts.filter((part) => part.type !== "image")
+    sync: ({ token, parts }) => {
+      const inputParts = parts.filter((part) => part.type !== "image")
+      if (renderedVisit !== token) {
+        renderedVisit = token
+        mirror.input = false
+        setComposing(false)
+        closePopover()
+        renderEditor(inputParts)
+        if (document.activeElement === editorRef) setCursorPosition(editorRef, prompt.cursor() ?? promptLength(parts))
+        return
+      }
       const mirrorMode = mirror.input
       if (mirrorMode) mirror.input = false
       const normalized = isNormalizedEditor()
@@ -2073,7 +2089,18 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     return parts
   }
 
-  const handleInput = () => {
+  const handleInput = (event?: InputEvent) => {
+    const direction = event && nativeHistoryDirection(event)
+    if (direction) {
+      // Some platform undo commands cannot be canceled. Never import their DOM payload.
+      const parts = prompt.current()
+      mirror.input = false
+      renderEditor(parts.filter((part) => part.type !== "image"))
+      setCursorPosition(editorRef, prompt.cursor() ?? promptLength(parts))
+      stepComposerUndo(direction)
+      logHistoryBoundary("native-history-recovered")
+      return
+    }
     if (!store.hoveredFile?.isConnected) setStore("hoveredFile", undefined)
     const prev = prompt.current()
     const rawParts = parseFromDOM()
@@ -2235,23 +2262,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const addToHistory = (prompt: Prompt, mode: "normal" | "shell") => {
     const comments = mode === "shell" ? [] : historyComments()
-    const setCurrentHistory = mode === "shell" ? setShellHistory : setHistory
-    console.debug("[prompt-history] append queued", {
-      mode,
-      parts: prompt.length,
-      images: prompt.filter((part) => part.type === "image").length,
-      comments: comments.length,
-    })
+    const visit = composerHistory()
+    visit.invalidatePage(mode)
+    visit.resetNavigation()
+    logHistoryBoundary("append-queued")
     historyWrites[mode] = historyWrites[mode]
       .then(() => historyStorage.append(mode, prompt, comments))
-      .then((result) => {
-        console.debug("[prompt-history] append acknowledged", { mode, added: result.added })
-        if (!result.added) return
-        setCurrentHistory({ entries: [], nextOffset: 0, hasMore: true, loading: false })
-      })
-      .catch((error) => {
-        console.error("[prompt-history] append failed", { mode, error })
-      })
+      .catch(() => logHistoryBoundary("append-failed"))
   }
 
   createEffect(
@@ -2261,81 +2278,33 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         const edit = props.edit
         if (!id || !edit) return
 
-        setStore("mode", "normal")
+        updateMode("normal")
         setStore("popover", null)
-        setStore("historyIndex", -1)
-        setStore("savedPrompt", null)
+        resetHistoryNavigation(true)
         attachments.replace({ prompt: edit.prompt, context: edit.context }, { cursor: promptLength(edit.prompt) })
-        resetInputUndo(edit.prompt, promptLength(edit.prompt))
-        requestAnimationFrame(() => {
-          if (!mayFocusComposer(editorRef)) return
-          editorRef.focus()
-          setCursorPosition(editorRef, promptLength(edit.prompt))
-          queueScroll()
-        })
+        resetInputUndo()
+        focusHistoryCursor(promptLength(edit.prompt))
         props.onEditLoaded?.()
       },
       { defer: true },
     ),
   )
 
-  const loadHistoryPage = async (mode: PromptHistoryKind) => {
-    const current = mode === "shell" ? shellHistory : history
-    const setCurrent = mode === "shell" ? setShellHistory : setHistory
-    if (current.loading || !current.hasMore) return false
-    setCurrent("loading", true)
-    const generation = historyGeneration
-    console.debug("[prompt-history] page requested", { mode, offset: current.nextOffset })
-    try {
-      await historyWrites[mode]
-      const page = await historyStorage.page(mode, current.nextOffset, 10)
-      if (generation !== historyGeneration) {
-        console.debug("[prompt-history] stale page discarded", { mode, offset: current.nextOffset })
-        return false
-      }
-      setCurrent("entries", [...current.entries, ...page.entries])
-      setCurrent("nextOffset", page.nextOffset)
-      setCurrent("hasMore", page.hasMore)
-      console.debug("[prompt-history] page applied", {
-        mode,
-        returned: page.entries.length,
-        nextOffset: page.nextOffset,
-        hasMore: page.hasMore,
-      })
-      return page.entries.length > 0
-    } catch (error) {
-      console.error("[prompt-history] page failed", { mode, offset: current.nextOffset, error })
-      return false
-    } finally {
-      setCurrent("loading", false)
-    }
-  }
-
-  const navigateHistory = async (direction: "up" | "down") => {
-    const mode = store.mode
-    let current = mode === "shell" ? shellHistory : history
-    if (
-      direction === "up" &&
-      current.hasMore &&
-      (current.entries.length === 0 || store.historyIndex === current.entries.length - 1)
-    ) {
-      await loadHistoryPage(mode)
-      current = mode === "shell" ? shellHistory : history
-    }
-    const result = navigatePromptHistory({
+  const navigateHistory = (direction: "up" | "down") =>
+    navigateComposerHistory({
       direction,
-      entries: current.entries,
-      historyIndex: store.historyIndex,
-      currentPrompt: prompt.current(),
-      currentComments: historyComments(),
-      savedPrompt: store.savedPrompt,
+      mode: store.mode,
+      visit: () => (mounted ? composerHistory() : undefined),
+      async load(mode, offset) {
+        await historyWrites[mode]
+        return historyStorage.page(mode, offset, 10)
+      },
+      prompt: prompt.current,
+      comments: historyComments,
+      apply: applyHistoryPrompt,
+      stale: () => logHistoryBoundary("stale-page"),
+      failed: () => logHistoryBoundary("page-failed"),
     })
-    if (!result.handled) return false
-    setStore("historyIndex", result.historyIndex)
-    setStore("savedPrompt", result.savedPrompt)
-    applyHistoryPrompt(result.entry, result.cursor)
-    return true
-  }
 
   const { addAttachments, removeAttachment, handlePaste } = createPromptAttachments({
     prompt,
@@ -2362,6 +2331,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const autocompleteActive = createMemo(
     () =>
       settings.autocomplete.enabled() &&
+      // IME commits can finish without another input event. Reschedule on compositionend.
+      !composing() &&
       store.mode === "normal" &&
       !store.popover &&
       !props.edit &&
@@ -2382,7 +2353,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     contextKey: autocompleteContextKey,
     draft: autocompleteDraft,
     eligible: () => {
-      if (!autocompleteActive() || composing()) return false
+      if (!autocompleteActive()) return false
       // Kept-alive background composers must not spend model calls.
       if (!editorRef?.isConnected || !editorRef.checkVisibility()) return false
       const length = promptLength(prompt.current())
@@ -2396,6 +2367,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       queueScroll()
     },
   })
+  const autocompleteWarningTitle = (code: CompletionErrorCode) => {
+    if (code === "unavailable") return language.t("prompt.autocomplete.error.unavailable")
+    if (code === "timeout") return language.t("prompt.autocomplete.error.timeout")
+    return language.t("prompt.autocomplete.error.failed")
+  }
   createEffect(
     on([autocompleteDraft, autocompleteActive, autocompleteContextKey, () => settings.autocomplete.model()], () =>
       autocomplete.schedule("prompt-change"),
@@ -2492,9 +2468,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     resetHistoryNavigation: () => {
       resetHistoryNavigation(true)
     },
-    setMode: (mode) => setStore("mode", mode),
+    setMode: updateMode,
     setPopover: (popover) => setStore("popover", popover),
-    resetInputUndo,
+    resetInputUndo: (entry) => {
+      // Submit recovery can restore a different persisted scope before navigating to it.
+      if (entry && !isPromptEqual(entry, prompt.current())) return
+      resetInputUndo()
+    },
     newSessionWorktree: () => props.newSessionWorktree,
     onNewSessionWorktreeReset: props.onNewSessionWorktreeReset,
     shouldQueue: props.shouldQueue,
@@ -2640,13 +2620,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     if (!store.popover && autocomplete.handleKeyDown(event)) return
     const mod = event.metaKey || event.ctrlKey
 
-    if (mod && !event.altKey && event.key.toLowerCase() === "z") {
-      const dir = event.shiftKey ? "redo" : "undo"
-      const next = stepInputUndo(inputUndo, dir)
-      if (!next) return
+    const key = event.key.toLowerCase()
+    const ctrlRedo = key === "y" && platform.os !== "macos" && event.ctrlKey && !event.metaKey
+    if (mod && !event.altKey && (key === "z" || ctrlRedo)) {
       event.preventDefault()
-      inputUndo = next.state
-      applyInputUndoEntry(next.entry)
+      stepComposerUndo(key === "y" || event.shiftKey ? "redo" : "undo")
       return
     }
 
@@ -2737,7 +2715,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     if (!platform.remoteMode && event.key === "!" && store.mode === "normal") {
       const cursorPosition = getCursorPosition(editorRef)
       if (cursorPosition === 0) {
-        setStore("mode", "shell")
+        updateMode("shell")
         setStore("popover", null)
         event.preventDefault()
         return
@@ -2753,7 +2731,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       }
 
       if (store.mode === "shell") {
-        setStore("mode", "normal")
+        updateMode("normal")
         event.preventDefault()
         event.stopPropagation()
         return
@@ -2777,7 +2755,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     if (store.mode === "shell") {
       const { collapsed, cursorPosition, textLength } = getCaretState()
       if (event.key === "Backspace" && collapsed && cursorPosition === 0 && textLength === 0) {
-        setStore("mode", "normal")
+        updateMode("normal")
         event.preventDefault()
         return
       }
@@ -2850,7 +2828,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         .map((part) => ("content" in part ? part.content : ""))
         .join("")
       const direction = event.key === "ArrowUp" ? "up" : "down"
-      if (!canNavigateHistoryAtCursor(direction, textContent, cursorPosition, store.historyIndex >= 0)) return
+      const inHistory = composerHistory().navigation.historyIndex >= 0
+      if (!canNavigateHistoryAtCursor(direction, textContent, cursorPosition, inHistory)) return
       event.preventDefault()
       void navigateHistory(direction)
       return
@@ -3129,7 +3108,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 if (!(target instanceof HTMLElement)) return
                 if (
                   target.closest(
-                    '[data-action="prompt-attach"], [data-action="prompt-markdown-attachment"], [data-action="prompt-expand"], [data-action="prompt-submit"]',
+                    '[data-action="prompt-attach"], [data-action="prompt-markdown-attachment"], [data-action="prompt-expand"], [data-action="prompt-submit"], [data-action="prompt-autocomplete-error"]',
                   )
                 ) {
                   return
@@ -3146,10 +3125,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 <surface.Editor
                   bind={(el) => {
                     editorRef = el
+                    renderedVisit = undefined
                     mirror.input = false
+                    el.addEventListener("beforeinput", handleBeforeInput)
                     setStore("editor", el)
                     console.debug("[prompt-editor-sync] editor mounted")
                     onCleanup(() => {
+                      el.removeEventListener("beforeinput", handleBeforeInput)
                       if (store.editor !== el) return
                       setStore("editor", undefined)
                       // Late async work owned by the old route must never target
@@ -3228,6 +3210,50 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   )}
                 </Show>
               </div>
+              <Show
+                when={
+                  settings.autocomplete.enabled() && store.mode === "normal" && !props.edit
+                    ? autocomplete.warning()
+                    : undefined
+                }
+              >
+                {(warning) => (
+                  <div class="absolute right-2 bottom-2 z-10">
+                    <Tooltip
+                      {...hover}
+                      placement="top"
+                      value={
+                        <div class="flex flex-col gap-0.5 max-w-[260px]">
+                          <span class="font-medium">{autocompleteWarningTitle(warning().code)}</span>
+                          <span class="text-11-regular opacity-85 break-words">
+                            {language.t("prompt.autocomplete.error.detail", {
+                              count: autocomplete.state.failures,
+                              message: warning().message,
+                            })}
+                          </span>
+                          <span class="text-11-regular opacity-70">{language.t("prompt.autocomplete.error.hint")}</span>
+                        </div>
+                      }
+                    >
+                      <button
+                        type="button"
+                        data-action="prompt-autocomplete-error"
+                        data-error-code={warning().code}
+                        data-error-count={autocomplete.state.failures}
+                        aria-label={autocompleteWarningTitle(warning().code)}
+                        class="flex size-5 items-center justify-center rounded-full text-icon-warning-base/80 hover:text-icon-warning-base hover:bg-surface-warning-base/15 transition-colors cursor-pointer"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          dialog.showForOwner(() => <DialogSettings defaultTab="assistant" />)
+                        }}
+                      >
+                        <Icon name="circle-exclamation" size="small" />
+                      </button>
+                    </Tooltip>
+                  </div>
+                )}
+              </Show>
             </div>
           </DockShellForm>
         </div>
