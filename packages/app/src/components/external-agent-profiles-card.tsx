@@ -9,6 +9,7 @@ import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
 import { AgentSettingsCard, AgentSettingsField, AgentSettingsGrid } from "./agent-settings-layout"
 import { getRawOpencodeClient, type AntigravityAuthStatus } from "./antigravity-auth-card"
+import { invalidateAgentProfilesSummary } from "@/context/channel-options-cache"
 
 export type ManagedProfileAdvisor = "codex" | "claude"
 export type MultiAccountAdvisor = "antigravity" | ManagedProfileAdvisor
@@ -229,6 +230,7 @@ export function ExternalAgentProfilesCard(props: {
     }
 
     if (prevPhase !== "succeeded" && next.phase === "succeeded") {
+      invalidateAgentProfilesSummary(undefined, props.advisor)
       props.onChanged?.()
     }
     schedulePoll(next.phase)
@@ -309,6 +311,7 @@ export function ExternalAgentProfilesCard(props: {
       if (res.data) {
         const created = res.data.profiles[res.data.profiles.length - 1]
         setState({ adding: false, newProfileName: "" })
+        invalidateAgentProfilesSummary(undefined, props.advisor)
         applyStatus(res.data, created?.id)
         props.onChanged?.()
       }
@@ -351,6 +354,7 @@ export function ExternalAgentProfilesCard(props: {
       if (res.data) {
         setState({ apiKeyInput: "", oauthTokenInput: "" })
         setDirty(false)
+        invalidateAgentProfilesSummary(undefined, props.advisor)
         applyStatus(res.data, profile.id)
         props.onChanged?.()
         return res.data
@@ -427,6 +431,7 @@ export function ExternalAgentProfilesCard(props: {
       })
       if (res.error) throw res.error
       if (res.data) {
+        invalidateAgentProfilesSummary(undefined, props.advisor)
         applyStatus(res.data, profile.id)
         props.onChanged?.()
       }
@@ -453,6 +458,7 @@ export function ExternalAgentProfilesCard(props: {
       })
       if (res.error) throw res.error
       if (res.data) {
+        invalidateAgentProfilesSummary(undefined, props.advisor)
         applyStatus(res.data, res.data.defaultProfileID)
         props.onChanged?.()
       }

@@ -8,6 +8,7 @@ import type { OpencodeClient } from "@opencode-ai/sdk/v2/client"
 import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
 import { AgentSettingsCard, AgentSettingsField, AgentSettingsGrid } from "./agent-settings-layout"
+import { invalidateAgentProfilesSummary } from "@/context/channel-options-cache"
 
 export type AntigravityAuthMethod = "oauth-personal" | "oauth-business" | "gemini-api-key" | "agent-platform"
 
@@ -150,6 +151,7 @@ export function AntigravityAuthCard(props: {
     }
     if (prevPhase && prevPhase !== "succeeded" && next.phase === "succeeded") {
       setState("responseInput", "")
+      invalidateAgentProfilesSummary(undefined, "antigravity")
       props.onAuthenticated?.()
     }
   }
@@ -228,6 +230,7 @@ export function AntigravityAuthCard(props: {
       if (res.error) throw new Error(extractError(res.error))
       if (res.data) {
         const created = res.data.profiles.find((p) => !prevIDs.has(p.id))
+        invalidateAgentProfilesSummary(undefined, "antigravity")
         applyStatus(res.data, created?.id)
       }
       setState({ adding: false, newProfileName: "" })
@@ -262,7 +265,10 @@ export function AntigravityAuthCard(props: {
       })
       if (!alive || seq !== requestSeq) return false
       if (res.error) throw new Error(extractError(res.error))
-      if (res.data) applyStatus(res.data, profile.id)
+      if (res.data) {
+        invalidateAgentProfilesSummary(undefined, "antigravity")
+        applyStatus(res.data, profile.id)
+      }
       return true
     } catch (err) {
       if (alive && seq === requestSeq) setState("error", extractError(err))
@@ -286,7 +292,10 @@ export function AntigravityAuthCard(props: {
       })
       if (!alive || seq !== requestSeq) return
       if (res.error) throw new Error(extractError(res.error))
-      if (res.data) applyStatus(res.data, res.data.defaultProfileID)
+      if (res.data) {
+        invalidateAgentProfilesSummary(undefined, "antigravity")
+        applyStatus(res.data, res.data.defaultProfileID)
+      }
     } catch (err) {
       if (alive && seq === requestSeq) setState("error", extractError(err))
     } finally {
@@ -388,7 +397,10 @@ export function AntigravityAuthCard(props: {
       })
       if (!alive || seq !== requestSeq) return
       if (res.error) throw new Error(extractError(res.error))
-      if (res.data) applyStatus(res.data, profile.id)
+      if (res.data) {
+        invalidateAgentProfilesSummary(undefined, "antigravity")
+        applyStatus(res.data, profile.id)
+      }
     } catch (err) {
       if (alive && seq === requestSeq) setState("error", extractError(err))
     } finally {

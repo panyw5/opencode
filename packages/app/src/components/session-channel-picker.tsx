@@ -1,4 +1,15 @@
-import { For, Show, createComputed, createEffect, createMemo, createSignal, onCleanup, onMount, untrack } from "solid-js"
+import {
+  For,
+  Show,
+  batch,
+  createComputed,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  onMount,
+  untrack,
+} from "solid-js"
 import { createStore } from "solid-js/store"
 import type { JSX } from "solid-js"
 import { Popover as Kobalte } from "@kobalte/core/popover"
@@ -14,7 +25,22 @@ import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { showToast } from "@opencode-ai/ui/toast"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { handoffCreatedSession } from "@/context/session-draft-handoff"
-import { loadChannelOptions, loadSessionChannel } from "@/context/channel-options-cache"
+import {
+  loadAgentProfilesSummary,
+  loadChannelOptions,
+  loadSessionChannel,
+  peekAgentProfilesSummary,
+  peekChannelOptions,
+  peekSessionChannel,
+  seedSessionChannel,
+} from "@/context/channel-options-cache"
+import {
+  channelTargetKey,
+  isTargetResponseCurrent,
+  reconcileChannelOptions,
+  resolveChannelTargetPlan,
+  updateReadyChannelTarget,
+} from "@/components/prompt-input/channel-toolbar-state"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { Identifier } from "@/utils/id"
 import { useNavigate } from "@solidjs/router"
@@ -24,6 +50,7 @@ import {
   fetchAgentProfilesSummary,
   isMultiAccountAdvisor,
   type ProfileSummaryItem,
+  type ProfileSummaryList,
 } from "@/components/external-agent-profiles-card"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
@@ -355,6 +382,7 @@ export function ChannelBadge(props: { id: string; cli?: boolean; working?: boole
 export function ChannelModelSelect(props: {
   sessionID?: string
   advisor?: string
+  promoted?: boolean
   draftModel?: string
   onSelectModel?: (model: string) => void
   draftMode?: string
@@ -364,6 +392,7 @@ export function ChannelModelSelect(props: {
   modeClass?: string
   compact?: boolean
   onImportSupport?: (supported: boolean | undefined) => void
+  onReadyChange?: (targetKey: string, ready: boolean) => void
   settings?: {
     label: string
     disabled: boolean
@@ -373,7 +402,6 @@ export function ChannelModelSelect(props: {
   const sdk = props.settings ? undefined : useSDK()
   const language = useLanguage()
   const abort = new AbortController()
-  onCleanup(() => abort.abort())
   const [state, setState] = createStore<{
     loading: boolean
     loaded: boolean
@@ -385,32 +413,47 @@ export function ChannelModelSelect(props: {
     modes: Array<{ id: string; name: string }>
   }>({ loading: false, loaded: false, options: [], modes: [] })
   const [revision, setRevision] = createSignal(0)
+  const [open, setOpen] = createSignal(false)
 
-  const load = async () => {
-    if (state.loaded || state.loading) return
-    if (!props.sessionID && !props.advisor) return
+  let activeTargetKey = ""
+  let activeSessionID: string | undefined
+  let requestSeq = 0
+
+  const currentTargetKey = () =>
+    sdk && props.advisor
+      ? channelTargetKey({
+          url: sdk.url,
+          directory: sdk.directory,
+          advisor: props.advisor,
+          sessionID: props.sessionID,
+        })
+      : ""
+
+  onCleanup(() => {
+    abort.abort()
+    if (activeTargetKey) props.onReadyChange?.(activeTargetKey, false)
+  })
+
+  const loadSettings = async () => {
+    if (!props.settings || state.loaded || state.loading) return
     setState({ loading: true, failed: false })
-    const target = props.sessionID ? `session=${props.sessionID}` : `advisor=${props.advisor}`
-    console.debug(`[channel] loading options ${target}`)
+    console.debug(`[channel] loading settings options advisor=${props.advisor ?? "unknown"}`)
     try {
-      const data = props.settings ? await props.settings.load(abort.signal) : await loadSessionOptions()
+      const data = await props.settings.load(abort.signal)
       if (abort.signal.aborted) return
       if (data) {
         props.onImportSupport?.(data.sessionImport)
         setState({
           options: data.models ?? [],
-          current: props.sessionID ? data.model : (props.draftModel ?? data.model),
+          current: props.draftModel ?? data.model,
           modes: data.modes ?? [],
-          currentMode: props.sessionID ? data.mode : (props.draftMode ?? data.mode),
+          currentMode: props.draftMode ?? data.mode,
           loaded: true,
         })
-        console.debug(
-          `[channel] loaded options ${target} models=${data.models?.length ?? 0} modes=${data.modes?.length ?? 0} mode=${data.mode ?? "none"} sessionImport=${data.sessionImport ?? "unknown"}`,
-        )
       }
     } catch (error) {
       if (abort.signal.aborted) return
-      console.warn(`[channel] options failed ${target} error=${String(error)}`)
+      console.warn(`[channel] settings options failed advisor=${props.advisor ?? "unknown"} error=${String(error)}`)
       setState({ loaded: true, failed: true })
     } finally {
       if (!abort.signal.aborted) {
@@ -420,16 +463,258 @@ export function ChannelModelSelect(props: {
     }
   }
 
-  const loadSessionOptions = async () => {
+  const fetchTargetOptions = (
+    targetKey: string,
+    requestID: number,
+    input: {
+      advisor: string
+      sessionID?: string
+      url: string
+      directory: string
+      mode: "load" | "reconcile"
+      fallback?: { model?: string; mode?: string }
+    },
+  ) => {
     if (!sdk) return
-    const sessionID = props.sessionID
-    const result = sessionID
-      ? await loadSessionChannel({ url: sdk.url, sessionID }, () => sdk.client.session.channel({ sessionID }))
-      : await loadChannelOptions({ url: sdk.url, directory: sdk.directory, advisor: props.advisor! }, () =>
-          sdk.client.agentBackend.channelOptions({ advisor: props.advisor as ChannelID }),
+    const target = input.sessionID ? `session=${input.sessionID}` : `advisor=${input.advisor}`
+    console.debug(`[channel] ${input.mode} options start ${target}`)
+    const request = input.sessionID
+      ? loadSessionChannel({ url: input.url, sessionID: input.sessionID }, () =>
+          sdk.client.session.channel({ sessionID: input.sessionID! }),
         )
-    return result.data
+      : loadChannelOptions({ url: input.url, directory: input.directory, advisor: input.advisor }, () =>
+          sdk.client.agentBackend.channelOptions({ advisor: input.advisor as ChannelID }),
+        )
+
+    void request
+      .then((result) => {
+        if (
+          !isTargetResponseCurrent({
+            requestID,
+            activeRequestID: requestSeq,
+            targetKey,
+            activeTargetKey,
+            aborted: abort.signal.aborted,
+          })
+        ) {
+          console.debug(`[channel] ignoring stale options response ${target}`)
+          return
+        }
+        const data = result.data
+        if (input.mode === "reconcile") {
+          if (!data) return
+          const diff = reconcileChannelOptions(
+            {
+              options: state.options,
+              modes: state.modes,
+              current: state.current,
+              currentMode: state.currentMode,
+            },
+            data,
+            input.fallback,
+          )
+          console.debug(
+            `[channel] session reconcile ${target} changed=${Object.keys(diff).join(",") || "none"} models=${data.models?.length ?? 0} modes=${data.modes?.length ?? 0}`,
+          )
+          if (!Object.keys(diff).length) return
+          batch(() => {
+            setState(diff)
+            setRevision((value) => value + 1)
+          })
+          return
+        }
+
+        batch(() => {
+          if (data) {
+            props.onImportSupport?.(data.sessionImport)
+            setState({
+              options: data.models ?? [],
+              current: input.sessionID ? data.model : (props.draftModel ?? data.model),
+              modes: data.modes ?? [],
+              currentMode: input.sessionID ? data.mode : (props.draftMode ?? data.mode),
+              loaded: true,
+              loading: false,
+              failed: false,
+            })
+            console.debug(
+              `[channel] loaded options ${target} models=${data.models?.length ?? 0} modes=${data.modes?.length ?? 0} mode=${data.mode ?? "none"} sessionImport=${data.sessionImport ?? "unknown"}`,
+            )
+          } else {
+            setState({ loaded: true, loading: false, failed: true })
+          }
+          setRevision((value) => value + 1)
+          props.onReadyChange?.(targetKey, true)
+        })
+      })
+      .catch((error) => {
+        if (
+          !isTargetResponseCurrent({
+            requestID,
+            activeRequestID: requestSeq,
+            targetKey,
+            activeTargetKey,
+            aborted: abort.signal.aborted,
+          })
+        ) {
+          return
+        }
+        console.warn(`[channel] ${input.mode} options failed ${target} error=${String(error)}`)
+        if (input.mode === "reconcile") return
+        batch(() => {
+          setState({ loaded: true, loading: false, failed: true })
+          setRevision((value) => value + 1)
+          props.onReadyChange?.(targetKey, true)
+        })
+      })
   }
+
+  // Synchronously resolve each (url, directory, advisor, sessionID) transition before paint:
+  // - Promoted draft → session keeps draft options synchronously (first-message flow).
+  // - Previously visited session hydrates from its own snapshot and reconciles in background.
+  // - Cold existing session clears stale state and waits atomically so sessions never bleed.
+  createComputed(() => {
+    if (props.settings || !sdk) return
+    const advisor = props.advisor
+    const sessionID = props.sessionID
+    const url = sdk.url
+    const directory = sdk.directory
+    const nextKey = currentTargetKey()
+    if (nextKey === activeTargetKey) return
+
+    const prevKey = activeTargetKey
+    const prevSessionID = activeSessionID
+    activeTargetKey = nextKey
+    activeSessionID = sessionID
+    const requestID = ++requestSeq
+
+    untrack(() => {
+      if (prevKey) props.onReadyChange?.(prevKey, false)
+      if (!advisor || !nextKey) {
+        setState({
+          loading: false,
+          loaded: false,
+          failed: false,
+          options: [],
+          current: undefined,
+          modes: [],
+          currentMode: undefined,
+        })
+        setRevision((value) => value + 1)
+        return
+      }
+
+      const plan = resolveChannelTargetPlan({
+        previousSessionID: prevSessionID,
+        sessionID,
+        promoted: props.promoted,
+        previousLoaded: state.loaded,
+        previousCurrent: state.current,
+        previousCurrentMode: state.currentMode,
+        draftModel: props.draftModel,
+        draftMode: props.draftMode,
+        cachedSession: sessionID ? peekSessionChannel({ url, sessionID }) : undefined,
+        cachedDraft: !sessionID ? peekChannelOptions({ url, directory, advisor }) : undefined,
+      })
+
+      console.debug(
+        `[channel] target transition advisor=${advisor} from=${prevSessionID ?? "none"} to=${sessionID ?? "draft"} promoted=${Boolean(props.promoted)} plan=${plan.kind}`,
+      )
+
+      if (plan.kind === "carry-promoted") {
+        batch(() => {
+          setState({ current: plan.current, currentMode: plan.currentMode, failed: false })
+          setRevision((value) => value + 1)
+          props.onReadyChange?.(nextKey, true)
+        })
+        seedSessionChannel(
+          { url, sessionID: sessionID! },
+          {
+            advisor: advisor as ChannelID,
+            model: plan.current,
+            mode: plan.currentMode,
+            models: state.options,
+            modes: state.modes,
+            commands: [],
+          },
+        )
+        fetchTargetOptions(nextKey, requestID, {
+          advisor,
+          sessionID,
+          url,
+          directory,
+          mode: "reconcile",
+          fallback: { model: plan.current, mode: plan.currentMode },
+        })
+        return
+      }
+
+      if (prevKey) setOpen(false)
+
+      if (plan.kind === "warm-session") {
+        batch(() => {
+          props.onImportSupport?.(plan.snapshot.sessionImport)
+          setState({
+            loading: false,
+            loaded: true,
+            failed: false,
+            options: plan.snapshot.models ?? [],
+            current: plan.snapshot.model,
+            modes: plan.snapshot.modes ?? [],
+            currentMode: plan.snapshot.mode,
+          })
+          setRevision((value) => value + 1)
+          props.onReadyChange?.(nextKey, true)
+        })
+        fetchTargetOptions(nextKey, requestID, {
+          advisor,
+          sessionID,
+          url,
+          directory,
+          mode: "reconcile",
+        })
+        return
+      }
+
+      if (plan.kind === "warm-draft") {
+        batch(() => {
+          props.onImportSupport?.(plan.snapshot.sessionImport)
+          setState({
+            loading: false,
+            loaded: true,
+            failed: false,
+            options: plan.snapshot.models ?? [],
+            current: props.draftModel ?? plan.snapshot.model,
+            modes: plan.snapshot.modes ?? [],
+            currentMode: props.draftMode ?? plan.snapshot.mode,
+          })
+          setRevision((value) => value + 1)
+          props.onReadyChange?.(nextKey, true)
+        })
+        return
+      }
+
+      batch(() => {
+        setState({
+          loading: true,
+          loaded: false,
+          failed: false,
+          options: [],
+          current: undefined,
+          modes: [],
+          currentMode: undefined,
+        })
+        setRevision((value) => value + 1)
+        props.onReadyChange?.(nextKey, false)
+      })
+      fetchTargetOptions(nextKey, requestID, {
+        advisor,
+        sessionID,
+        url,
+        directory,
+        mode: "load",
+      })
+    })
+  })
 
   const select = async (model: string | undefined) => {
     if (!model) return
@@ -437,17 +722,37 @@ export function ChannelModelSelect(props: {
       props.onSelectModel?.(model)
       return
     }
+    const sessionID = props.sessionID
+    const advisor = props.advisor
     const previous = state.current
+    const fallbackModels = state.options
+    const fallbackModes = state.modes
+    const fallbackMode = state.currentMode
     setState("current", model)
     try {
       await sdk.client.session.channelUpdate({
-        sessionID: props.sessionID,
+        sessionID,
         channelUpdateInput: { model },
       })
-      console.debug(`[channel] model updated session=${props.sessionID} model=${model}`)
+      if (advisor) {
+        const cached = peekSessionChannel({ url: sdk.url, sessionID })
+        seedSessionChannel(
+          { url: sdk.url, sessionID },
+          {
+            advisor: advisor as ChannelID,
+            models: cached?.models ?? fallbackModels,
+            modes: cached?.modes ?? fallbackModes,
+            commands: cached?.commands ?? [],
+            model,
+            mode: cached?.mode ?? fallbackMode,
+            ...(cached?.sessionImport !== undefined ? { sessionImport: cached.sessionImport } : {}),
+          },
+        )
+      }
+      console.debug(`[channel] model updated session=${sessionID} model=${model}`)
     } catch (error) {
-      console.warn(`[channel] model update failed session=${props.sessionID} model=${model} error=${String(error)}`)
-      setState("current", previous)
+      console.warn(`[channel] model update failed session=${sessionID} model=${model} error=${String(error)}`)
+      if (props.sessionID === sessionID) setState("current", previous)
     }
   }
 
@@ -458,6 +763,10 @@ export function ChannelModelSelect(props: {
       return
     }
     const sessionID = props.sessionID
+    const advisor = props.advisor
+    const fallbackModels = state.options
+    const fallbackModes = state.modes
+    const fallbackModel = state.current
     setState("savingMode", true)
     try {
       const result = await sdk.client.session.channelUpdate({
@@ -466,9 +775,24 @@ export function ChannelModelSelect(props: {
       })
       if (!result.data) throw result.error ?? new Error("ACP mode update rejected")
       if (props.sessionID === sessionID) setState("currentMode", mode)
-      console.debug(`[channel] mode updated session=${props.sessionID} mode=${mode}`)
+      if (advisor) {
+        const cached = peekSessionChannel({ url: sdk.url, sessionID })
+        seedSessionChannel(
+          { url: sdk.url, sessionID },
+          {
+            advisor: advisor as ChannelID,
+            models: cached?.models ?? fallbackModels,
+            modes: cached?.modes ?? fallbackModes,
+            commands: cached?.commands ?? [],
+            model: cached?.model ?? fallbackModel,
+            mode,
+            ...(cached?.sessionImport !== undefined ? { sessionImport: cached.sessionImport } : {}),
+          },
+        )
+      }
+      console.debug(`[channel] mode updated session=${sessionID} mode=${mode}`)
     } catch (error) {
-      console.warn(`[channel] mode update failed session=${props.sessionID} mode=${mode} error=${String(error)}`)
+      console.warn(`[channel] mode update failed session=${sessionID} mode=${mode} error=${String(error)}`)
       if (props.sessionID === sessionID) showToast({ title: language.t("prompt.channel.mode"), description: String(error) })
     } finally {
       setState("savingMode", false)
@@ -482,53 +806,6 @@ export function ChannelModelSelect(props: {
   const modes = createMemo(() => {
     revision()
     return state.modes
-  })
-  // Load before the menu opens so the list is ready when the popover shows.
-  createEffect(() => {
-    if (!props.settings && (props.sessionID || props.advisor)) void load()
-  })
-  // A draft that becomes a session keeps this instance: carry the draft's
-  // selection over synchronously (no placeholder frame), then reconcile with
-  // the session's live options in the background.
-  let boundSession = untrack(() => props.sessionID)
-  createComputed(() => {
-    const id = props.sessionID
-    const from = boundSession
-    boundSession = id
-    if (!id || id === from || from || !untrack(() => state.loaded)) return
-    untrack(() => {
-      const model = props.draftModel ?? state.current
-      const mode = props.draftMode ?? state.currentMode
-      console.debug(
-        `[channel] bound draft to session=${id} keep model=${model ?? "none"} mode=${mode ?? "none"} options=${state.options.length}`,
-      )
-      setState({ current: model, currentMode: mode })
-      const target = sdk
-      if (!target) return
-      void loadSessionChannel({ url: target.url, sessionID: id }, () => target.client.session.channel({ sessionID: id }))
-        .then((result) => {
-          const data = result.data
-          if (props.sessionID !== id || abort.signal.aborted || !data) return
-          console.debug(
-            `[channel] bound session refreshed session=${id} model=${data.model ?? "none"} mode=${data.mode ?? "none"} models=${data.models?.length ?? 0}`,
-          )
-          // Replace only what changed: a new options array makes the mode Select
-          // re-emit its value, which would PATCH the mode of a busy session.
-          const same = (a: Array<{ id: string; name: string }>, b: Array<{ id: string; name: string }>) =>
-            a.length === b.length && a.every((item, index) => item.id === b[index]?.id && item.name === b[index]?.name)
-          const next = {
-            ...(data.models?.length && !same(state.options, data.models) ? { options: data.models } : {}),
-            ...(data.modes?.length && !same(state.modes, data.modes) ? { modes: data.modes } : {}),
-            ...((data.model ?? model) !== state.current ? { current: data.model ?? model } : {}),
-            ...((data.mode ?? mode) !== state.currentMode ? { currentMode: data.mode ?? mode } : {}),
-          }
-          console.debug(`[channel] bound session reconcile session=${id} changed=${Object.keys(next).join(",") || "none"}`)
-          if (!Object.keys(next).length) return
-          setState(next)
-          setRevision((value) => value + 1)
-        })
-        .catch((error) => console.warn(`[channel] bound session refresh failed session=${id} error=${String(error)}`))
-    })
   })
   const selected = () => (props.sessionID ? state.current : (props.draftModel ?? state.current))
   const current = createMemo(() => {
@@ -550,12 +827,24 @@ export function ChannelModelSelect(props: {
     const value = selectedMode()
     return list.find((item) => item.id === value)
   })
-  const [open, setOpen] = createSignal(false)
   // Retry a failed or empty load when the menu is opened again.
   const retry = () => {
+    if (props.settings) {
+      if (state.loading || (state.loaded && state.options.length)) return
+      setState("loaded", false)
+      void loadSettings()
+      return
+    }
+    if (!sdk || !props.advisor || !activeTargetKey) return
     if (state.loading || (state.loaded && state.options.length)) return
-    setState("loaded", false)
-    void load()
+    setState({ loading: true, failed: false })
+    fetchTargetOptions(activeTargetKey, ++requestSeq, {
+      advisor: props.advisor,
+      sessionID: props.sessionID,
+      url: sdk.url,
+      directory: sdk.directory,
+      mode: "load",
+    })
   }
   const label = () => CHANNEL_LABELS[props.advisor!] ?? props.advisor
   const modelLabel = () =>
@@ -750,33 +1039,54 @@ export function ExternalAgentAccountPicker(props: {
   advisor: string
   sessionID?: string
   profileID?: string
+  /** When provided (including `null` for empty/failed), parent owns profile loading so we do not double-fetch. */
+  profilesData?: ProfileSummaryList | null
   onSelectProfile?: (profileID: string) => void
   compact?: boolean
   triggerStyle?: JSX.CSSProperties
 }) {
   const sdk = useSDK()
-  const [profiles, setProfiles] = createSignal<ProfileSummaryItem[]>([])
-  const [defaultID, setDefaultID] = createSignal<string>("")
+  const [fetchedProfiles, setFetchedProfiles] = createSignal<ProfileSummaryItem[]>([])
+  const [fetchedDefaultID, setFetchedDefaultID] = createSignal<string>("")
+  let requestSeq = 0
 
-  createEffect(() => {
+  createComputed(() => {
+    if (props.profilesData !== undefined) return
     const advisor = props.advisor
+    const url = sdk.url
+    const req = ++requestSeq
     if (!isMultiAccountAdvisor(advisor)) {
-      setProfiles([])
-      setDefaultID("")
+      setFetchedProfiles([])
+      setFetchedDefaultID("")
       return
     }
+    const cached = peekAgentProfilesSummary({ url, advisor })
+    if (cached) {
+      setFetchedProfiles(cached.profiles)
+      setFetchedDefaultID(cached.defaultProfileID)
+      return
+    }
+    setFetchedProfiles([])
+    setFetchedDefaultID("")
     let alive = true
-    void fetchAgentProfilesSummary(sdk.client, advisor)
+    void loadAgentProfilesSummary({ url, advisor }, () => fetchAgentProfilesSummary(sdk.client, advisor))
       .then((res) => {
-        if (!alive || !res) return
-        setProfiles(res.profiles)
-        setDefaultID(res.defaultProfileID)
+        if (!alive || req !== requestSeq || props.advisor !== advisor) return
+        setFetchedProfiles(res?.profiles ?? [])
+        setFetchedDefaultID(res?.defaultProfileID ?? "")
       })
-      .catch(() => {})
+      .catch((error) => {
+        if (!alive || req !== requestSeq) return
+        console.warn(`[channel] account picker profiles failed advisor=${advisor} error=${String(error)}`)
+      })
     onCleanup(() => {
       alive = false
     })
   })
+
+  const profiles = () => (props.profilesData !== undefined ? (props.profilesData?.profiles ?? []) : fetchedProfiles())
+  const defaultID = () =>
+    props.profilesData !== undefined ? (props.profilesData?.defaultProfileID ?? "") : fetchedDefaultID()
 
   const currentProfile = createMemo(() => {
     const list = profiles()
@@ -842,24 +1152,102 @@ export function ExternalAgentAccountPicker(props: {
 export function ChannelControls(props: {
   advisor: string
   sessionID?: string
+  promoted?: boolean
   profileID?: string
   onSelectProfile?: (profileID: string) => void
   model?: string
   mode?: string
   onSelectModel: (model: string) => void
   onSelectMode: (mode: string) => void
+  onReadyTarget?: (targetKey: string, ready: boolean) => void
   compact: boolean
   importSessions: boolean
   triggerStyle?: JSX.CSSProperties
 }) {
+  const sdk = useSDK()
+  const abort = new AbortController()
   const [state, setState] = createStore<{ sessionImport?: boolean }>({})
+  const [optionsReadyTarget, setOptionsReadyTarget] = createSignal("")
+  const [profilesState, setProfilesState] = createStore<{
+    advisor: string
+    ready: boolean
+    data?: ProfileSummaryList
+  }>({ advisor: "", ready: true, data: undefined })
+  let profileRequestSeq = 0
+  let reportedTarget = ""
+
+  const targetKey = createMemo(() =>
+    channelTargetKey({
+      url: sdk.url,
+      directory: sdk.directory,
+      advisor: props.advisor,
+      sessionID: props.sessionID,
+    }),
+  )
+
+  createComputed(() => {
+    const advisor = props.advisor
+    const url = sdk.url
+    const req = ++profileRequestSeq
+    if (!isMultiAccountAdvisor(advisor)) {
+      setProfilesState({ advisor, ready: true, data: undefined })
+      return
+    }
+    const cached = peekAgentProfilesSummary({ url, advisor })
+    if (cached) {
+      console.debug(`[channel-toolbar] profiles warm advisor=${advisor} count=${cached.profiles.length}`)
+      setProfilesState({ advisor, ready: true, data: cached })
+      return
+    }
+    console.debug(`[channel-toolbar] profiles cold-load advisor=${advisor}`)
+    setProfilesState({ advisor, ready: false, data: undefined })
+    void loadAgentProfilesSummary({ url, advisor }, () => fetchAgentProfilesSummary(sdk.client, advisor))
+      .then((res) => {
+        if (abort.signal.aborted || req !== profileRequestSeq || props.advisor !== advisor) return
+        console.debug(`[channel-toolbar] profiles settled advisor=${advisor} count=${res?.profiles.length ?? 0}`)
+        setProfilesState({ advisor, ready: true, data: res })
+      })
+      .catch((error) => {
+        if (abort.signal.aborted || req !== profileRequestSeq || props.advisor !== advisor) return
+        console.warn(`[channel-toolbar] profiles failed advisor=${advisor} error=${String(error)}`)
+        setProfilesState({ advisor, ready: true, data: undefined })
+      })
+  })
+
+  const profilesReady = () =>
+    !isMultiAccountAdvisor(props.advisor) || (profilesState.advisor === props.advisor && profilesState.ready)
+  const optionsReady = () => Boolean(targetKey()) && optionsReadyTarget() === targetKey()
+  const toolbarReady = createMemo(() => optionsReady() && profilesReady())
+
+  createComputed(() => {
+    const key = targetKey()
+    const ready = toolbarReady()
+    if (reportedTarget && reportedTarget !== key) props.onReadyTarget?.(reportedTarget, false)
+    reportedTarget = key
+    if (!key) return
+    console.debug(
+      `[channel-toolbar] state advisor=${props.advisor} session=${props.sessionID ?? "draft"} ready=${ready} optionsReady=${optionsReady()} profilesReady=${profilesReady()} profiles=${profilesState.data?.profiles.length ?? 0}`,
+    )
+    props.onReadyTarget?.(key, ready)
+  })
+
+  onCleanup(() => {
+    abort.abort()
+    if (reportedTarget) props.onReadyTarget?.(reportedTarget, false)
+  })
+
   return (
-    <>
+    <div
+      data-slot="channel-controls-group"
+      data-ready={toolbarReady() ? "true" : "false"}
+      style={{ display: toolbarReady() ? "contents" : "none" }}
+    >
       <Show when={isMultiAccountAdvisor(props.advisor)}>
         <ExternalAgentAccountPicker
           advisor={props.advisor}
           sessionID={props.sessionID}
           profileID={props.profileID}
+          profilesData={profilesState.data ?? null}
           onSelectProfile={props.onSelectProfile}
           compact={props.compact}
           triggerStyle={props.triggerStyle}
@@ -868,10 +1256,14 @@ export function ChannelControls(props: {
       <ChannelModelSelect
         advisor={props.advisor}
         sessionID={props.sessionID}
+        promoted={props.promoted}
         draftModel={props.model}
         draftMode={props.mode}
         onSelectModel={props.onSelectModel}
         onSelectMode={props.onSelectMode}
+        onReadyChange={(key, ready) => {
+          setOptionsReadyTarget((current) => updateReadyChannelTarget(current, key, ready))
+        }}
         compact={props.compact}
         class={props.compact ? "prompt-model-trigger min-w-0 flex-1 h-11 justify-start gap-1 px-2" : undefined}
         triggerStyle={props.compact ? undefined : props.triggerStyle}
@@ -890,7 +1282,7 @@ export function ChannelControls(props: {
           triggerStyle={props.compact ? undefined : props.triggerStyle}
         />
       </Show>
-    </>
+    </div>
   )
 }
 
@@ -1052,9 +1444,9 @@ function AgentSessionDialog(props: { advisor: string; model?: string; mode?: str
       sync.session.created({ directory, info: session })
       pickIDs.delete(item.id)
       // Warm the channel process so `session/load` replays the agent history into messages.
-      void client.session
-        .channel({ sessionID: session.id })
-        .catch((error) => console.warn(`[channel] warm failed session=${session.id} error=${String(error)}`))
+      void loadSessionChannel({ url: sdk.url, sessionID: session.id }, () =>
+        client.session.channel({ sessionID: session.id }),
+      ).catch((error) => console.warn(`[channel] warm failed session=${session.id} error=${String(error)}`))
       try {
         handoffCreatedSession({
           tab: { directory, id: session.id },

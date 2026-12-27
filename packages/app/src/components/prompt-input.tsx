@@ -20,7 +20,12 @@ import {
 } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useLocal } from "@/context/local"
-import { loadChannelOptions, loadSessionChannel } from "@/context/channel-options-cache"
+import { loadAgentProfilesSummary, loadChannelOptions, loadSessionChannel } from "@/context/channel-options-cache"
+import {
+  channelTargetKey,
+  isChannelToolbarReady,
+  updateReadyChannelTarget,
+} from "./prompt-input/channel-toolbar-state"
 import { selectionFromLines, type SelectedLineRange, useFile } from "@/context/file"
 import {
   ContentPart,
@@ -718,6 +723,33 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const currentChannel = createMemo(() => (params.id ? sessionChannel() : draftChannel()))
   const channelKind = () =>
     params.id ? (info()?.channel?.kind ?? pendingChannel()?.kind) : local.channel.current()?.kind
+  const channelProfileID = createMemo(() =>
+    params.id ? (info()?.channel?.profileID ?? pendingChannel()?.profileID) : local.channel.current()?.profileID,
+  )
+  const acpAdvisor = createMemo(() => (channelKind() !== "cli" ? currentChannel() : undefined))
+  const acpTargetKey = createMemo(() =>
+    channelTargetKey({
+      url: sdk.url,
+      directory: sdk.directory,
+      advisor: acpAdvisor(),
+      sessionID: boundSessionID(),
+    }),
+  )
+  const promotedChannelSession = createMemo(() => {
+    const id = boundSessionID()
+    if (!id) return false
+    return Boolean(pendingSessionSubmissions.get(sdk.url, sdk.directory, { id }))
+  })
+  const [readyChannelTarget, setReadyChannelTarget] = createSignal("")
+  const handleChannelReadyTarget = (target: string, ready: boolean) => {
+    setReadyChannelTarget((current) => updateReadyChannelTarget(current, target, ready))
+  }
+  const channelToolbarReady = createMemo(() =>
+    isChannelToolbarReady({
+      targetKey: acpTargetKey(),
+      readyTargetKey: readyChannelTarget(),
+    }),
+  )
   const controls = createMemo(() =>
     composerControls({
       width: composerSize.width,
@@ -1286,7 +1318,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         if (!cancelled && id === request) setChannelState("local", local)
       })
       void loadReadyConsultMentions(api, platform.gptPro, config, (advisor) =>
-        fetchAgentProfilesSummary(client, advisor),
+        loadAgentProfilesSummary(
+          { url: sdk.url, advisor },
+          () => fetchAgentProfilesSummary(client, advisor),
+          { force: event?.type === "focus" },
+        ),
       ).then((items) => {
         if (!cancelled && id === request) setReadyConsults(items)
       })
@@ -3517,7 +3553,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                               <ExternalAgentAccountPicker
                                 advisor={advisor}
                                 sessionID={boundSessionID()}
-                                profileID={params.id ? info()?.channel?.profileID : local.channel.current()?.profileID}
+                                profileID={channelProfileID()}
                                 onSelectProfile={setChannelProfile}
                                 compact={compactComposer()}
                                 triggerStyle={control()}
@@ -3539,13 +3575,15 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                         {(advisor) => (
                           <ChannelControls
                             sessionID={boundSessionID()}
+                            promoted={promotedChannelSession()}
                             advisor={advisor}
-                            profileID={params.id ? info()?.channel?.profileID : local.channel.current()?.profileID}
+                            profileID={channelProfileID()}
                             onSelectProfile={setChannelProfile}
                             model={draftChannelModel()}
                             onSelectModel={setChannelModel}
                             mode={draftChannelMode()}
                             onSelectMode={setChannelMode}
+                            onReadyTarget={handleChannelReadyTarget}
                             compact={compactComposer()}
                             importSessions={controls().channelImport}
                             triggerStyle={control()}
@@ -3579,32 +3617,38 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   </div>
                 </Show>
                 <Show when={!compactComposer()}>
-                  <GitContext />
-                  <TooltipKeybind
-                    {...hover}
-                    placement="top"
-                    gutter={8}
-                    title={language.t("session.permission.mode.label")}
-                    keybind={command.keybind("permissions.autoaccept")}
+                  <div
+                    data-slot="prompt-session-meta-controls"
+                    data-channel-toolbar-ready={channelToolbarReady() ? "true" : "false"}
+                    style={{ display: channelToolbarReady() ? "contents" : "none" }}
                   >
-                    <div
-                      class="flex items-stretch shrink-0"
-                      classList={{
-                        "rounded-md border border-border-success-base bg-surface-success-base": approval() === "auto-internal",
-                        "rounded-md border border-border-critical-base bg-surface-critical-base": approval() === "auto-all",
-                      }}
-                      style={control()}
+                    <GitContext />
+                    <TooltipKeybind
+                      {...hover}
+                      placement="top"
+                      gutter={8}
+                      title={language.t("session.permission.mode.label")}
+                      keybind={command.keybind("permissions.autoaccept")}
                     >
-                      <ApprovalModeSelect
-                        current={approval()}
-                        onSelect={chooseApproval}
-                        action="prompt-permissions"
-                        triggerVariant="inline"
-                        triggerStyle={approval() === "user" ? { height: "28px" } : undefined}
-                        triggerClass={approval() === "user" ? undefined : "!h-full"}
-                      />
-                    </div>
-                  </TooltipKeybind>
+                      <div
+                        class="flex items-stretch shrink-0"
+                        classList={{
+                          "rounded-md border border-border-success-base bg-surface-success-base": approval() === "auto-internal",
+                          "rounded-md border border-border-critical-base bg-surface-critical-base": approval() === "auto-all",
+                        }}
+                        style={control()}
+                      >
+                        <ApprovalModeSelect
+                          current={approval()}
+                          onSelect={chooseApproval}
+                          action="prompt-permissions"
+                          triggerVariant="inline"
+                          triggerStyle={approval() === "user" ? { height: "28px" } : undefined}
+                          triggerClass={approval() === "user" ? undefined : "!h-full"}
+                        />
+                      </div>
+                    </TooltipKeybind>
+                  </div>
                 </Show>
                 <Show when={compactComposer()}>
                   <IconButton
@@ -3626,7 +3670,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     id={channel()}
                     cli={channelKind() === "cli"}
                     working={working()}
-                    profileID={params.id ? info()?.channel?.profileID : local.channel.current()?.profileID}
+                    profileID={channelProfileID()}
                   />
                 )}
               </Show>
