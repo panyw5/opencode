@@ -441,12 +441,6 @@ export type SubmitOptions = {
    * callers blocked on it (e.g. a parent task tool) keep waiting.
    */
   intervene?: boolean
-  /**
-   * Keep the current viewport: submit without scrolling to the bottom or
-   * following the streaming reply. The session page uses this to let the
-   * user keep reading where they are while the prompt runs.
-   */
-  keepViewport?: boolean
 }
 
 export function createPromptSubmit(input: PromptSubmitInput) {

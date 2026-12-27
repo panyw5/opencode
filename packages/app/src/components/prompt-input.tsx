@@ -2503,7 +2503,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     transformPromptText: props.transformPromptText,
     onUserMessageCreated: props.onUserMessageCreated,
     onSubmit: (sessionID, options) => {
-      console.debug("[prompt-submit]", { stage: "submitting-set", keepViewport: options?.keepViewport === true })
+      console.debug("[prompt-submit]", { stage: "submitting-set" })
       setStore("submitting", true)
       props.onSubmit?.(sessionID, options)
     },
@@ -2583,39 +2583,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   })
   const pauseButtonMotion = createMemo(() => {
     const v = pauseRevealSpring()
-    return {
-      transform: `translateX(${(1 - v) * 20}px) scale(${0.5 + 0.5 * v})`,
-    }
-  })
-
-  // "Send and keep view" secondary button — the idle-state mirror of the
-  // stop-after-tool reveal: same 32px circle + 10px gap, revealed on hover to
-  // the left of the send button.
-  const canSendKeepView = createMemo(
-    () =>
-      store.mode === "normal" &&
-      !store.submitting &&
-      (prompt.dirty() || commentCount() > 0 || sessionReferenceCount() > 0),
-  )
-  const sendKeepViewRevealed = createMemo(() => !working() && canSendKeepView() && actionsHovered())
-  const SEND_KEEP_VIEW_REVEAL_WIDTH = 42
-  const sendKeepViewSpring = useSpring(() => (sendKeepViewRevealed() ? 1 : 0), {
-    visualDuration: 0.35,
-    bounce: 0.5,
-  })
-  const sendKeepViewRevealMotion = createMemo(() => {
-    const v = sendKeepViewSpring()
-    return {
-      width: `${Math.max(0, SEND_KEEP_VIEW_REVEAL_WIDTH * v)}px`,
-      opacity: `${Math.min(1, Math.max(0, v))}`,
-      // Clip only mid-flight (the reveal wipe); at rest the circle must render
-      // unclipped — anti-aliasing and the overshoot scale bleed past the box.
-      overflow: v > 0.01 && v < 0.99 ? ("hidden" as const) : ("visible" as const),
-      "pointer-events": v > 0.5 ? ("auto" as const) : ("none" as const),
-    }
-  })
-  const sendKeepViewMotion = createMemo(() => {
-    const v = sendKeepViewSpring()
     return {
       transform: `translateX(${(1 - v) * 20}px) scale(${0.5 + 0.5 * v})`,
     }
@@ -3750,30 +3717,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                             onClick={pauseSession}
                             class="size-8 shrink-0 rounded-full"
                             aria-label={language.t("prompt.action.pause")}
-                          />
-                        </div>
-                      </Tooltip>
-                    </div>
-                  </div>
-                </Show>
-                <Show when={!working()}>
-                  <div class="flex justify-end overflow-hidden py-[3px] -my-[3px]" style={sendKeepViewRevealMotion()}>
-                    <div class="flex w-[42px] shrink-0 items-center pr-2.5">
-                      <Tooltip {...hover} placement="top" value={language.t("prompt.action.sendKeepView")}>
-                        <div class="relative size-8 shrink-0" style={sendKeepViewMotion()}>
-                          <IconButton
-                            data-action="prompt-send-keep-view"
-                            icon="uturn"
-                            variant="secondary"
-                            iconSize="normal"
-                            tabIndex={sendKeepViewRevealed() ? undefined : -1}
-                            disabled={store.mode !== "normal" || store.submitting || !canSendKeepView()}
-                            onClick={(event) => {
-                              event.preventDefault()
-                              void handleSubmit(event, { keepViewport: true })
-                            }}
-                            class="size-8 shrink-0 rounded-full"
-                            aria-label={language.t("prompt.action.sendKeepView")}
                           />
                         </div>
                       </Tooltip>

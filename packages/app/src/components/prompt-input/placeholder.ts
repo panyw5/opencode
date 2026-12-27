@@ -1,5 +1,4 @@
 const BASE_PLACEHOLDER_SUGGESTIONS = [
-  "prompt.suggestion.hint.sendKeepView",
   "prompt.suggestion.hint.expandEditor",
   "prompt.suggestion.hint.sessionTabMenu",
   "prompt.suggestion.hint.sessionListMenu",

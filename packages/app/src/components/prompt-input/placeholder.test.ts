@@ -5,14 +5,14 @@ import { promptPlaceholder, promptPlaceholderSuggestions } from "./placeholder"
 
 describe("promptPlaceholderSuggestions", () => {
   test.each([
-    { desktop: true, remoteMode: false, tempAttachment: true, count: 33 },
-    { desktop: true, remoteMode: false, tempAttachment: false, count: 32 },
-    { desktop: true, remoteMode: true, tempAttachment: true, count: 30 },
-    { desktop: true, remoteMode: true, tempAttachment: false, count: 29 },
-    { desktop: false, remoteMode: false, tempAttachment: true, count: 30 },
-    { desktop: false, remoteMode: false, tempAttachment: false, count: 29 },
-    { desktop: false, remoteMode: true, tempAttachment: true, count: 29 },
-    { desktop: false, remoteMode: true, tempAttachment: false, count: 28 },
+    { desktop: true, remoteMode: false, tempAttachment: true, count: 32 },
+    { desktop: true, remoteMode: false, tempAttachment: false, count: 31 },
+    { desktop: true, remoteMode: true, tempAttachment: true, count: 29 },
+    { desktop: true, remoteMode: true, tempAttachment: false, count: 28 },
+    { desktop: false, remoteMode: false, tempAttachment: true, count: 29 },
+    { desktop: false, remoteMode: false, tempAttachment: false, count: 28 },
+    { desktop: false, remoteMode: true, tempAttachment: true, count: 28 },
+    { desktop: false, remoteMode: true, tempAttachment: false, count: 27 },
   ])("filters unsupported tips for %j", (input) => {
     const suggestions = promptPlaceholderSuggestions({ ...input, remoteAccess: true })
     expect(suggestions).toHaveLength(input.count)
@@ -47,7 +47,7 @@ describe("promptPlaceholderSuggestions", () => {
   test("preserves tip order and prepends temporary attachment only when available", () => {
     const input = { desktop: true, tempAttachment: false, remoteAccess: true }
     const base = promptPlaceholderSuggestions(input)
-    expect(base[0]).toBe("prompt.suggestion.hint.sendKeepView")
+    expect(base[0]).toBe("prompt.suggestion.hint.expandEditor")
     expect(promptPlaceholderSuggestions({ ...input, tempAttachment: true })).toEqual([
       "prompt.suggestion.hint.tempAttachment",
       ...base,

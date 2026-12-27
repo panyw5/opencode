@@ -2779,12 +2779,6 @@ export default function Page() {
     resumeScroll()
   }
 
-  // "Send and keep view" is an explicit reading intent, independent of overflow.
-  const holdViewportForSend = (source: string) => {
-    console.debug(`[session] hold-viewport source=${source} following=${String(viewportIntent()?.kind === "live")}`)
-    keepView()
-  }
-
   // When the user returns to the bottom, treat the active message as "latest".
   createEffect(
     on(
@@ -3616,7 +3610,6 @@ export default function Page() {
     viewportIntent: readViewportIntent,
     userInput: navigateUserInput,
     observeUserMotion,
-    keepView,
     takeoverReading,
     scrollToFind,
     resumeLive,
@@ -3951,16 +3944,12 @@ export default function Page() {
               setStore("newSessionWorktree", "main")
               setStore("newSessionPicked", false)
             }}
-            onSubmit={(sessionID, options) => {
+            onSubmit={(sessionID) => {
               if (mathMode.prepared) {
                 console.debug(`[math-initialize] submit dispatched session=${sessionID}`)
                 setMathMode("initializingSessionID", sessionID)
               }
               comments.clear()
-              if (options?.keepViewport) {
-                holdViewportForSend("submit")
-                return
-              }
               resumeScrollIfFollowing("submit")
             }}
             onSubmitFailed={(sessionID) => {
@@ -3969,8 +3958,7 @@ export default function Page() {
               setMathMode({ prepared: false, initializingSessionID: undefined })
             }}
             onUserMessageCreated={markUserMessageForAnimation}
-            onSubmitted={(options) => {
-              if (options?.keepViewport) return
+            onSubmitted={() => {
               resumeScrollIfFollowing("submitted")
             }}
             onAbort={stopCurrentMathWorkerOnAbort}
