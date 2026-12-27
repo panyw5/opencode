@@ -599,11 +599,12 @@ describe("session content search index management", () => {
           text: "Subagent mentions Springer again.",
         })
 
-        // Set explicit timestamps: sOld = 180d ago, sChild = 10d ago, sRecent = 1d ago.
+        // Set explicit timestamps: sOld = 180d ago, sChild = 10d ago, sRecent = 1d ago (with ACP metadata).
+        const acpMeta = JSON.stringify({ channel: { kind: "acp", advisor: "kiro", acpSessionID: "sess_test" } })
         Database.use((db) => {
           db.run(sql`UPDATE session SET time_updated = ${now - 180 * day} WHERE id = ${sOld.id}`)
           db.run(sql`UPDATE session SET time_updated = ${now - 10 * day} WHERE id = ${sChild.id}`)
-          db.run(sql`UPDATE session SET time_updated = ${now - 1 * day} WHERE id = ${sRecent.id}`)
+          db.run(sql`UPDATE session SET time_updated = ${now - 1 * day}, metadata = ${acpMeta} WHERE id = ${sRecent.id}`)
         })
 
         Database.transaction((db) => SessionContentSearch.rebuild(db))
@@ -613,6 +614,14 @@ describe("session content search index management", () => {
         const rel = SessionContentSearch.search({ query: "Springer", sort: "relevance", limit: 10 })
         expect(rel.total).toBe(3)
         expect(rel.results.map((r) => r.sessionID)).toEqual([sRecent.id, sOld.id, sChild.id])
+        expect(rel.results[0]).toMatchObject({
+          sessionID: sRecent.id,
+          channelKind: "acp",
+          channelAdvisor: "kiro",
+          hits: 2,
+        })
+        expect(rel.results[0]?.matches).toHaveLength(2)
+        expect(rel.results[1]?.channelAdvisor).toBeUndefined()
 
         // Recent sort: strictly ordered by time_updated DESC.
         const rec = SessionContentSearch.search({ query: "Springer", sort: "recent", limit: 10 })

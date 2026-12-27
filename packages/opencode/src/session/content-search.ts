@@ -25,6 +25,7 @@ const CJK_CANDIDATE_LIMIT = 8_000
 const SCAN_CANDIDATE_LIMIT = 10_000
 const TITLE_CANDIDATE_LIMIT = 2_000
 const MAX_CANDIDATE_ROWS = 2_000
+const MAX_MATCHES_PER_SESSION = 20
 const USER_ROLE_BOOST = 1.18
 const CHILD_SESSION_PENALTY = 0.72
 const TITLE_MATCH_BONUS = 0.55
@@ -40,6 +41,14 @@ export type SearchSort = (typeof SearchSort)[number]
 
 export type SearchMatchSource = "title" | "content"
 
+export type SearchResultMatch = {
+  messageID: string
+  partID: string
+  snippet: string
+  time: number
+  role?: string
+}
+
 export type SearchResult = {
   sessionID: string
   messageID: string
@@ -52,6 +61,9 @@ export type SearchResult = {
   role?: string
   hits?: number
   matchSource?: SearchMatchSource
+  channelKind?: string
+  channelAdvisor?: string
+  matches?: SearchResultMatch[]
 }
 
 export type SearchResponse = {
@@ -100,6 +112,8 @@ type CandidateRow = {
   time: number
   partTime: number
   role: string | null
+  channelKind: string | null
+  channelAdvisor: string | null
 }
 
 type TitleCandidateRow = {
@@ -109,6 +123,8 @@ type TitleCandidateRow = {
   directory: string
   sessionTitle: string
   time: number
+  channelKind: string | null
+  channelAdvisor: string | null
 }
 
 function searchableText(part: MessageV2.Part | (typeof PartTable.$inferSelect)["data"]) {
@@ -626,7 +642,9 @@ function fetchCandidates(
         COALESCE(json_extract(p.data, '$.text'), '') AS text,
         s.time_updated AS time,
         p.time_created AS partTime,
-        json_extract(m.data, '$.role') AS role
+        json_extract(m.data, '$.role') AS role,
+        json_extract(s.metadata, '$.channel.kind') AS channelKind,
+        json_extract(s.metadata, '$.channel.advisor') AS channelAdvisor
       FROM fts_hits
       JOIN session_content_search_doc d ON d.row_id = fts_hits.rowid
       JOIN part p ON p.id = d.part_id
@@ -661,7 +679,9 @@ function fetchCandidates(
         COALESCE(json_extract(p.data, '$.text'), '') AS text,
         s.time_updated AS time,
         p.time_created AS partTime,
-        json_extract(m.data, '$.role') AS role
+        json_extract(m.data, '$.role') AS role,
+        json_extract(s.metadata, '$.channel.kind') AS channelKind,
+        json_extract(s.metadata, '$.channel.advisor') AS channelAdvisor
       FROM fts_hits
       JOIN session_content_search_doc d ON d.row_id = fts_hits.rowid
       JOIN part p ON p.id = d.part_id
@@ -696,7 +716,9 @@ function fetchCandidates(
       COALESCE(json_extract(p.data, '$.text'), '') AS text,
       s.time_updated AS time,
       p.time_created AS partTime,
-      json_extract(m.data, '$.role') AS role
+      json_extract(m.data, '$.role') AS role,
+      json_extract(s.metadata, '$.channel.kind') AS channelKind,
+      json_extract(s.metadata, '$.channel.advisor') AS channelAdvisor
     FROM recent_docs d
     JOIN part p ON p.id = d.part_id
     JOIN message m ON m.id = d.message_id
@@ -722,7 +744,9 @@ function fetchTitleCandidates(
       s.project_id AS projectID,
       s.directory AS directory,
       s.title AS sessionTitle,
-      s.time_updated AS time
+      s.time_updated AS time,
+      json_extract(s.metadata, '$.channel.kind') AS channelKind,
+      json_extract(s.metadata, '$.channel.advisor') AS channelAdvisor
     FROM session s
     WHERE trim(COALESCE(s.title, '')) != ''
       AND (${directory} IS NULL OR s.directory = ${directory})
@@ -767,6 +791,15 @@ export function search(input: {
     const ftsDurationMs = Date.now() - ftsStarted
 
     const matcher = createMessageMatcher(plan)
+    type SessionMatchEntry = {
+      messageID: string
+      partID: string
+      readable: string
+      offset: number
+      ranges: MatchRange[]
+      time: number
+      role: string | null
+    }
     type SessionBest = {
       row: CandidateRow
       readable: string
@@ -774,6 +807,7 @@ export function search(input: {
       offset: number
       ranges: MatchRange[]
       hits: number
+      matches: SessionMatchEntry[]
     }
     const bestBySession = new Map<string, SessionBest>()
 
@@ -783,8 +817,17 @@ export function search(input: {
       const match = matcher(readable)
       if (!match) continue
 
+      const matchEntry: SessionMatchEntry = {
+        messageID: row.messageID,
+        partID: row.partID,
+        readable,
+        offset: match.offset,
+        ranges: match.ranges,
+        time: row.partTime,
+        role: row.role,
+      }
       const existing = bestBySession.get(row.sessionID)
-      if (!existing || match.quality > existing.quality) {
+      if (!existing) {
         bestBySession.set(row.sessionID, {
           row,
           readable,
@@ -792,16 +835,28 @@ export function search(input: {
           offset: match.offset,
           ranges: match.ranges,
           hits: 1,
+          matches: [matchEntry],
         })
-      } else if (match.quality === existing.quality) {
+      } else {
         existing.hits += 1
-        const hitIsUser = row.role === "user"
-        const currentIsUser = existing.row.role === "user"
-        if ((hitIsUser && !currentIsUser) || (hitIsUser === currentIsUser && row.partTime > existing.row.partTime)) {
+        if (existing.matches.length < MAX_MATCHES_PER_SESSION) {
+          existing.matches.push(matchEntry)
+        }
+        if (match.quality > existing.quality) {
           existing.row = row
           existing.readable = readable
+          existing.quality = match.quality
           existing.offset = match.offset
           existing.ranges = match.ranges
+        } else if (match.quality === existing.quality) {
+          const hitIsUser = row.role === "user"
+          const currentIsUser = existing.row.role === "user"
+          if ((hitIsUser && !currentIsUser) || (hitIsUser === currentIsUser && row.partTime > existing.row.partTime)) {
+            existing.row = row
+            existing.readable = readable
+            existing.offset = match.offset
+            existing.ranges = match.ranges
+          }
         }
       }
     }
@@ -840,6 +895,22 @@ export function search(input: {
             ...(entry.row.role ? { role: entry.row.role } : {}),
             hits: entry.hits,
             matchSource: "content" as const,
+            ...(entry.row.channelKind ? { channelKind: entry.row.channelKind } : {}),
+            ...(entry.row.channelAdvisor ? { channelAdvisor: entry.row.channelAdvisor } : {}),
+            ...(entry.matches.length > 1
+              ? {
+                  matches: entry.matches
+                    .slice()
+                    .sort((a, b) => b.time - a.time)
+                    .map((item) => ({
+                      messageID: item.messageID,
+                      partID: item.partID,
+                      snippet: buildHighlightedSnippet(item.readable, item.offset, item.ranges),
+                      time: item.time,
+                      ...(item.role ? { role: item.role } : {}),
+                    })),
+                }
+              : {}),
           },
         }
       })
@@ -867,6 +938,8 @@ export function search(input: {
           snippet: buildHighlightedSnippet(readableTitle, titleMatch.offset, titleMatch.ranges),
           time: row.time,
           matchSource: "title",
+          ...(row.channelKind ? { channelKind: row.channelKind } : {}),
+          ...(row.channelAdvisor ? { channelAdvisor: row.channelAdvisor } : {}),
         },
       })
     }

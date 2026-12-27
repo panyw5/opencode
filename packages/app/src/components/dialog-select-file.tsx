@@ -11,6 +11,7 @@ import { getDirectory, getFilename } from "@opencode-ai/core/util/path"
 import { useNavigate } from "@solidjs/router"
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, type JSX } from "solid-js"
 import { formatKeybind, useCommand, type CommandOption } from "@/context/command"
+import { CHANNEL_LABELS, ChannelIcon } from "@/components/session-channel-picker"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
 import { useLayout } from "@/context/layout"
@@ -29,6 +30,14 @@ import { getRelativeTime } from "@/utils/time"
 import { COMMON_COMMAND_IDS, ENTRY_LIMIT, pickCommandOptions } from "./dialog-select-file-utils"
 
 type EntryType = "command" | "file" | "session" | "content"
+
+type EntryMatch = {
+  messageID: string
+  partID: string
+  snippet: string
+  time: number
+  role?: string
+}
 
 type Entry = {
   id: string
@@ -52,6 +61,9 @@ type Entry = {
   role?: string
   hits?: number
   matchSource?: "title" | "content"
+  channelKind?: string
+  channelAdvisor?: string
+  matches?: EntryMatch[]
 }
 
 type DialogSelectFileMode = "all" | "files" | "commands"
@@ -153,6 +165,8 @@ const createSessionEntry = (
     description: string
     archived?: number
     updated?: number
+    channelKind?: string
+    channelAdvisor?: string
   },
   category: string,
 ): Entry => ({
@@ -165,6 +179,8 @@ const createSessionEntry = (
   sessionID: input.id,
   archived: input.archived,
   updated: input.updated,
+  channelKind: input.channelKind,
+  channelAdvisor: input.channelAdvisor,
 })
 
 function createCommandEntries(props: {
@@ -289,6 +305,8 @@ function createSessionEntries(props: {
                 directory,
                 archived: s.time?.archived,
                 updated: s.time?.updated,
+                channelKind: s.channel?.kind,
+                channelAdvisor: s.channel?.advisor,
               })),
           )
           .catch(
@@ -300,6 +318,8 @@ function createSessionEntries(props: {
                 directory: string
                 archived?: number
                 updated?: number
+                channelKind?: string
+                channelAdvisor?: string
               }[],
           )
       }),
@@ -402,6 +422,15 @@ function createContentSearchEntries(props: {
             role?: string
             hits?: number
             matchSource?: "title" | "content"
+            channelKind?: string
+            channelAdvisor?: string
+            matches?: Array<{
+              messageID: string
+              partID: string
+              snippet: string
+              time: number | string
+              role?: string
+            }>
           }>
           index?: { complete?: boolean }
         }
@@ -427,6 +456,15 @@ function createContentSearchEntries(props: {
         role: item.role,
         hits: typeof item.hits === "number" ? item.hits : undefined,
         matchSource: item.matchSource,
+        channelKind: item.channelKind,
+        channelAdvisor: item.channelAdvisor,
+        matches: item.matches?.map((match) => ({
+          messageID: match.messageID,
+          partID: match.partID,
+          snippet: match.snippet,
+          time: typeof match.time === "number" ? match.time : 0,
+          role: match.role,
+        })),
       }
     })
 
@@ -856,7 +894,21 @@ function DialogSelectFileWithSessionContext(props: {
             <Match when={item.type === "session" || item.type === "content"}>
               <div class="w-full flex items-center justify-between rounded-md pl-1">
                 <div class="flex items-center gap-x-3 grow min-w-0">
-                  <Icon name="bubble-5" size="small" class="shrink-0 text-icon-weak" />
+                  <Show
+                    when={item.channelAdvisor}
+                    fallback={<Icon name="bubble-5" size="small" class="shrink-0 text-icon-weak" />}
+                  >
+                    {(advisor) => (
+                      <span
+                        data-slot="session-channel"
+                        data-channel={advisor()}
+                        title={CHANNEL_LABELS[advisor()] ?? advisor()}
+                        class="shrink-0 flex items-center text-icon-weak"
+                      >
+                        <ChannelIcon id={advisor()} class="size-4" />
+                      </span>
+                    )}
+                  </Show>
                   <div class="flex items-center gap-2 min-w-0">
                     <span
                       class="text-14-regular text-text-strong truncate"
@@ -898,6 +950,7 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
   const [query, setQuery] = createSignal("")
   const [active, setActive] = createSignal(0)
   const [currentProjectOnly, setCurrentProjectOnly] = createSignal(false)
+  const [expanded, setExpanded] = createSignal<Record<string, boolean>>({})
   const currentDirectory = createMemo(() => props?.directory || layout.sidebar.project() || "")
   const currentProjectName = createMemo(() => {
     const dir = currentDirectory()
@@ -933,6 +986,7 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
     if (contentSearch.sort() === nextSort) return
     contentSearch.setSort(nextSort)
     setActive(0)
+    setExpanded({})
     if (viewport) viewport.scrollTop = 0
     void contentSearch.search(query(), { sort: nextSort, immediate: true })
   }
@@ -945,8 +999,22 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
     setCurrentProjectOnly(next)
     contentSearch.setDirectory(nextDir)
     setActive(0)
+    setExpanded({})
     if (viewport) viewport.scrollTop = 0
     void contentSearch.search(query(), { directory: nextDir, immediate: true })
+  }
+
+  const toggleGroup = (sessionID: string, event: MouseEvent) => {
+    event.stopPropagation()
+    event.preventDefault()
+    setExpanded((prev) => ({ ...prev, [sessionID]: !prev[sessionID] }))
+  }
+
+  const handleSelectMatch = (item: Entry, match: EntryMatch, event: MouseEvent) => {
+    event.stopPropagation()
+    if (!item.directory || !item.sessionID) return
+    dialog.close()
+    openSessionTarget(navigate, item.directory, item.sessionID, match.messageID, match.partID, item.searchQuery)
   }
 
   const handleScroll = (event: Event) => {
@@ -961,6 +1029,7 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
     const text = query()
     void contentSearch.search(text)
     setActive(0)
+    setExpanded({})
   })
 
   createEffect(() => {
@@ -1112,23 +1181,51 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
             }
           >
             <For each={contentSearch.results()}>
-              {(item, index) => (
-                <button
-                  data-slot="list-item"
-                  data-key={item.id}
-                  data-active={index() === active()}
-                  type="button"
-                  class="!items-start !py-2.5"
-                  onClick={() => handleSelect(item)}
-                  onMouseMove={(event) => {
-                    if (event.movementX || event.movementY) setActive(index())
-                  }}
-                  onKeyDown={handleKeyDown}
-                >
-                  <div class="w-full flex items-start gap-x-3 rounded-md pl-1 min-w-0">
-                    <Icon name="bubble-5" size="small" class="shrink-0 text-icon-weak mt-0.5" />
-                    <div class="flex flex-col gap-0.5 grow min-w-0">
-                      <div class="flex items-center gap-2 min-w-0">
+              {(item, index) => {
+                const groupMatches = () => item.matches ?? []
+                const hasGroup = () => groupMatches().length > 1
+                const isExpanded = () => !!(item.sessionID && expanded()[item.sessionID])
+                const roleLabel = (role?: string) =>
+                  role === "user"
+                    ? language.locale().startsWith("zh")
+                      ? "你"
+                      : "You"
+                    : language.locale().startsWith("zh")
+                      ? "助手"
+                      : "Assistant"
+                return (
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    data-slot="list-item"
+                    data-key={item.id}
+                    data-active={index() === active()}
+                    class="!items-start !py-2.5 cursor-pointer"
+                    onClick={() => handleSelect(item)}
+                    onMouseMove={(event) => {
+                      if (event.movementX || event.movementY) setActive(index())
+                    }}
+                    onKeyDown={handleKeyDown}
+                  >
+                    <div class="w-full grid grid-cols-[16px_minmax(0,1fr)] gap-x-3 gap-y-0.5 items-center rounded-md pl-1 min-w-0">
+                      <div class="size-4 flex items-center justify-center shrink-0" data-slot="content-search-icon">
+                        <Show
+                          when={item.channelAdvisor}
+                          fallback={<Icon name="bubble-5" size="small" class="shrink-0 text-icon-weak" />}
+                        >
+                          {(advisor) => (
+                            <span
+                              data-slot="session-channel"
+                              data-channel={advisor()}
+                              title={CHANNEL_LABELS[advisor()] ?? advisor()}
+                              class="shrink-0 flex items-center justify-center text-icon-weak"
+                            >
+                              <ChannelIcon id={advisor()} class="size-4" />
+                            </span>
+                          )}
+                        </Show>
+                      </div>
+                      <div class="flex items-center gap-2 min-w-0" data-slot="content-search-header">
                         <Show when={item.project}>
                           <span class="text-12-regular text-text-weak shrink-0 max-w-[28%] truncate">
                             {item.project}
@@ -1142,19 +1239,35 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
                               ? language.locale().startsWith("zh")
                                 ? "标题"
                                 : "Title"
-                              : item.role === "user"
-                                ? language.locale().startsWith("zh")
-                                  ? "你"
-                                  : "You"
-                                : language.locale().startsWith("zh")
-                                  ? "助手"
-                                  : "Assistant"}
+                              : roleLabel(item.role)}
                           </span>
                         </Show>
                         <Show when={(item.hits ?? 0) > 1}>
-                          <span class="text-11-regular text-text-weak shrink-0 whitespace-nowrap">
-                            {language.locale().startsWith("zh") ? `${item.hits} 处` : `${item.hits} hits`}
-                          </span>
+                          <Show
+                            when={hasGroup()}
+                            fallback={
+                              <span class="text-11-regular text-text-weak shrink-0 whitespace-nowrap">
+                                {language.locale().startsWith("zh") ? `${item.hits} 处` : `${item.hits} hits`}
+                              </span>
+                            }
+                          >
+                            <button
+                              type="button"
+                              data-testid="content-search-group-toggle"
+                              aria-expanded={isExpanded()}
+                              class="inline-flex items-center gap-0.5 text-11-regular text-text-weak hover:text-text-strong bg-surface-raised-base border border-border-weak-base rounded px-1.5 py-0.25 shrink-0 whitespace-nowrap transition-colors cursor-pointer"
+                              onClick={(event) => item.sessionID && toggleGroup(item.sessionID, event)}
+                            >
+                              <Icon
+                                name={isExpanded() ? "chevron-down" : "chevron-right"}
+                                size="small"
+                                class="size-3 shrink-0"
+                              />
+                              <span>
+                                {language.locale().startsWith("zh") ? `${item.hits} 处` : `${item.hits} hits`}
+                              </span>
+                            </button>
+                          </Show>
                         </Show>
                         <Show when={item.updated}>
                           <span class="text-12-regular text-text-weak whitespace-nowrap ml-auto shrink-0">
@@ -1162,15 +1275,50 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
                           </span>
                         </Show>
                       </div>
-                      <Show when={item.snippet}>
-                        <span class="text-13-regular text-text-weak truncate text-left">
-                          {renderSnippet(item.snippet!)}
-                        </span>
+                      <Show
+                        when={isExpanded() && hasGroup()}
+                        fallback={
+                          <Show when={item.snippet}>
+                            <span class="col-start-2 text-13-regular text-text-weak truncate text-left">
+                              {renderSnippet(item.snippet!)}
+                            </span>
+                          </Show>
+                        }
+                      >
+                        <div
+                          data-testid="content-search-group-matches"
+                          class="col-start-2 mt-1 flex flex-col gap-1 border-l border-border-weak-base pl-2.5 min-w-0"
+                        >
+                          <For each={groupMatches()}>
+                            {(match) => (
+                              <button
+                                type="button"
+                                data-testid="content-search-group-match"
+                                class="w-full flex items-center gap-2 rounded px-1.5 py-1 text-left hover:bg-surface-raised-base transition-colors cursor-pointer min-w-0"
+                                onClick={(event) => handleSelectMatch(item, match, event)}
+                              >
+                                <Show when={match.role === "user" || match.role === "assistant"}>
+                                  <span class="text-11-regular text-text-weak bg-surface-raised-base border border-border-weak-base rounded px-1 py-0 shrink-0 whitespace-nowrap">
+                                    {roleLabel(match.role)}
+                                  </span>
+                                </Show>
+                                <span class="text-13-regular text-text-weak truncate min-w-0 flex-1">
+                                  {renderSnippet(match.snippet)}
+                                </span>
+                                <Show when={match.time > 0}>
+                                  <span class="text-11-regular text-text-weak whitespace-nowrap shrink-0">
+                                    {getRelativeTime(new Date(match.time).toISOString(), language.t)}
+                                  </span>
+                                </Show>
+                              </button>
+                            )}
+                          </For>
+                        </div>
                       </Show>
                     </div>
                   </div>
-                </button>
-              )}
+                )
+              }}
             </For>
             <Show when={contentSearch.hasMore()}>
               <div class="flex justify-center py-2">

@@ -96,6 +96,13 @@ export const SessionContentSearchQuery = Schema.Struct({
   sort: Schema.optional(Schema.Literals(["relevance", "recent"])),
   archived: Schema.optional(QueryBoolean),
 })
+const SessionContentSearchMatch = Schema.Struct({
+  messageID: Schema.String,
+  partID: Schema.String,
+  snippet: Schema.String,
+  time: Schema.Number,
+  role: Schema.optionalKey(Schema.String),
+})
 const SessionContentSearchResult = Schema.Struct({
   sessionID: Schema.String,
   messageID: Schema.String,
@@ -108,6 +115,9 @@ const SessionContentSearchResult = Schema.Struct({
   role: Schema.optionalKey(Schema.String),
   hits: Schema.optionalKey(Schema.Number),
   matchSource: Schema.optionalKey(Schema.Literals(["title", "content"])),
+  channelKind: Schema.optionalKey(Schema.String),
+  channelAdvisor: Schema.optionalKey(Schema.String),
+  matches: Schema.optionalKey(Schema.Array(SessionContentSearchMatch)),
 })
 const SessionContentSearchResponse = Schema.Struct({
   results: Schema.Array(SessionContentSearchResult),

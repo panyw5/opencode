@@ -8959,6 +8959,15 @@ export type ExperimentalSessionContentSearchResponses = {
       role?: string
       hits?: number
       matchSource?: "title" | "content"
+      channelKind?: string
+      channelAdvisor?: string
+      matches?: Array<{
+        messageID: string
+        partID: string
+        snippet: string
+        time: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        role?: string
+      }>
     }>
     nextCursor?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
     nextOffset?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
