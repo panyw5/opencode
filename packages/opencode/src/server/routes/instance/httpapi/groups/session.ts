@@ -254,10 +254,17 @@ export const CompletePayload = Schema.Struct({
   sessionModel: Schema.optional(CompleteModelRef),
   avoid: Schema.optional(Schema.Array(Schema.String.check(Schema.isMaxLength(1000))).check(Schema.isMaxLength(10))),
 })
+export const CompleteErrorCode = Schema.Literals(["unavailable", "timeout", "failed"])
 export const CompleteResult = Schema.Struct({
   text: Schema.String,
   providerID: Schema.optional(Schema.String),
   modelID: Schema.optional(Schema.String),
+  error: Schema.optional(
+    Schema.Struct({
+      code: CompleteErrorCode,
+      message: Schema.String,
+    }),
+  ),
 }).annotate({ identifier: "SessionCompleteResult" })
 export const PromptPayload = Schema.Struct(Struct.omit(SessionPrompt.PromptInput.fields, ["sessionID"]))
 export const CommandPayload = Schema.Struct(Struct.omit(SessionPrompt.CommandInput.fields, ["sessionID"]))

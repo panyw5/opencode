@@ -3,6 +3,18 @@ import { createStore } from "solid-js/store"
 
 export type CompletionModelRef = { providerID: string; modelID: string }
 
+export type CompletionErrorCode = "unavailable" | "timeout" | "failed"
+
+export type CompletionError = {
+  code: CompletionErrorCode
+  message: string
+}
+
+export type CompletionResponse = {
+  text: string
+  error?: CompletionError
+}
+
 export type CompletionRequest = {
   text: string
   sessionID?: string
@@ -22,8 +34,10 @@ type ModelAutocompleteInput = {
   draft: () => string
   /** Composer state allows a suggestion (normal mode, no popover, caret at end, ...). */
   eligible: () => boolean
-  request: (input: CompletionRequest, signal: AbortSignal) => Promise<{ text: string } | undefined>
+  request: (input: CompletionRequest, signal: AbortSignal) => Promise<CompletionResponse | undefined>
   insert: (text: string) => void
+  /** Consecutive failures before surfacing the subtle corner warning icon. */
+  errorThreshold?: number
 }
 
 const DEBOUNCE_EMPTY_MS = 400
@@ -31,6 +45,7 @@ const DEBOUNCE_TYPING_MS = 700
 const MIN_DRAFT_CHARS = 2
 const MAX_DRAFT_CHARS = 4000
 const CACHE_LIMIT = 30
+export const DEFAULT_ERROR_THRESHOLD = 2
 
 const log = (message: string, extra?: Record<string, unknown>) =>
   console.debug(`[autocomplete] ${message}${extra ? ` ${JSON.stringify(extra)}` : ""}`)
@@ -55,13 +70,47 @@ export function draftEligible(draft: string) {
   return draft.trim().length >= MIN_DRAFT_CHARS
 }
 
+export type CompletionErrorState = {
+  failures: number
+  error: CompletionError | undefined
+  errorModelKey: string
+}
+
+export function recordCompletionError(
+  prev: CompletionErrorState,
+  error: CompletionError,
+  modelKey: string,
+): CompletionErrorState {
+  const failures = prev.errorModelKey === modelKey ? prev.failures + 1 : 1
+  return {
+    failures,
+    error,
+    errorModelKey: modelKey,
+  }
+}
+
+export function activeCompletionWarning(
+  state: CompletionErrorState,
+  modelKey: string,
+  threshold = DEFAULT_ERROR_THRESHOLD,
+): CompletionError | undefined {
+  if (!state.error || state.failures < Math.max(1, threshold)) return undefined
+  if (state.errorModelKey && state.errorModelKey !== modelKey) return undefined
+  return state.error
+}
+
 export function createModelAutocomplete(input: ModelAutocompleteInput) {
+  const errorThreshold = Math.max(1, input.errorThreshold ?? DEFAULT_ERROR_THRESHOLD)
   const [state, setState] = createStore({
     text: "",
     draft: "",
     loading: false,
     /** Suggestions rejected via refresh for the current draft. */
     avoid: [] as string[],
+    /** Consecutive error count for the active model selection. */
+    failures: 0,
+    error: undefined as CompletionError | undefined,
+    errorModelKey: "",
   })
   const cache = new Map<string, string>()
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -75,6 +124,32 @@ export function createModelAutocomplete(input: ModelAutocompleteInput) {
     return session ? `auto:${session.providerID}/${session.modelID}` : "auto"
   }
   const cacheKey = (draft: string) => `${input.sessionID() ?? "draft"}|${input.contextKey()}|${modelKey()}|${draft}`
+
+  const clearError = () => {
+    if (state.failures === 0 && !state.error) return
+    log("clear error", { prevFailures: state.failures, prevCode: state.error?.code })
+    setState({ failures: 0, error: undefined, errorModelKey: "" })
+  }
+
+  const recordError = (error: CompletionError, currentModelKey: string) => {
+    const next = recordCompletionError(state, error, currentModelKey)
+    log("record error", {
+      code: error.code,
+      message: error.message,
+      failures: next.failures,
+      threshold: errorThreshold,
+      model: currentModelKey,
+    })
+    setState({
+      text: "",
+      draft: "",
+      failures: next.failures,
+      error: next.error,
+      errorModelKey: next.errorModelKey,
+    })
+  }
+
+  const warning = () => activeCompletionWarning(state, modelKey(), errorThreshold)
 
   const cancelPending = () => {
     if (timer !== undefined) {
@@ -120,7 +195,8 @@ export function createModelAutocomplete(input: ModelAutocompleteInput) {
     const model = input.model()
     const sessionModel = input.sessionModel()
     const sessionID = input.sessionID()
-    log("request", { id, draftLength: draft.length, sessionID, model: modelKey(), avoid: avoid.length })
+    const activeModelKey = modelKey()
+    log("request", { id, draftLength: draft.length, sessionID, model: activeModelKey, avoid: avoid.length })
     setState("loading", true)
     const started = performance.now()
     try {
@@ -138,8 +214,13 @@ export function createModelAutocomplete(input: ModelAutocompleteInput) {
         log("stale response dropped", { id })
         return
       }
-      const text = result?.text ?? ""
       const elapsed = Math.round(performance.now() - started)
+      if (result?.error) {
+        recordError(result.error, activeModelKey)
+        return
+      }
+      clearError()
+      const text = result?.text ?? ""
       if (input.draft() !== draft || !input.eligible()) {
         log("response dropped: draft changed", { id, elapsed })
         return
@@ -154,7 +235,9 @@ export function createModelAutocomplete(input: ModelAutocompleteInput) {
       setState({ text, draft, avoid: force ? avoid : [] })
     } catch (error) {
       if (ctrl.signal.aborted) return
-      log("request failed", { id, error: error instanceof Error ? error.message : String(error) })
+      const message = error instanceof Error ? error.message : String(error)
+      log("request failed", { id, error: message })
+      recordError({ code: "failed", message: message.slice(0, 200) || "Autocomplete request failed" }, activeModelKey)
     } finally {
       if (id === seq) {
         controller = undefined
@@ -170,8 +253,12 @@ export function createModelAutocomplete(input: ModelAutocompleteInput) {
       timer = undefined
     }
     if (!input.enabled()) {
+      clearError()
       dismiss("disabled")
       return
+    }
+    if (state.errorModelKey && state.errorModelKey !== modelKey()) {
+      clearError()
     }
     const draft = input.draft()
     const rest = remainingGhost(state, draft)
@@ -181,8 +268,13 @@ export function createModelAutocomplete(input: ModelAutocompleteInput) {
     }
     if (state.text && state.draft === draft && input.eligible()) return
     dismiss(reason)
-    if (!input.eligible() || !draftEligible(draft)) return
-    timer = setTimeout(() => void run(false), draft === "" ? DEBOUNCE_EMPTY_MS : DEBOUNCE_TYPING_MS)
+    if (!input.eligible() || !draftEligible(draft)) {
+      log("skip schedule", { reason, draftLength: draft.length })
+      return
+    }
+    const delay = draft === "" ? DEBOUNCE_EMPTY_MS : DEBOUNCE_TYPING_MS
+    log("schedule", { reason, draftLength: draft.length, delay })
+    timer = setTimeout(() => void run(false), delay)
   }
 
   const refresh = () => {
@@ -226,6 +318,8 @@ export function createModelAutocomplete(input: ModelAutocompleteInput) {
 
   return {
     state,
+    warning,
+    clearError,
     schedule,
     refresh,
     accept,

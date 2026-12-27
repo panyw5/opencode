@@ -152,10 +152,16 @@ export type CompleteInput = {
   /** Suggestions already shown; a refresh asks for something different. */
   avoid?: readonly string[]
 }
+export type CompleteErrorCode = "unavailable" | "timeout" | "failed"
+export type CompleteError = {
+  code: CompleteErrorCode
+  message: string
+}
 export type CompleteResult = {
   text: string
   providerID?: string
   modelID?: string
+  error?: CompleteError
 }
 export interface Interface {
   readonly cancel: (sessionID: SessionID, opts?: { readonly mode?: SessionRunState.StopMode }) => Effect.Effect<void>
@@ -773,7 +779,10 @@ export const layer = Layer.effect(
       const base = yield* agents.get("title")
       if (!base) {
         yield* elog.warn("complete skipped: title agent unavailable", { sessionID: input.sessionID })
-        return { text: "" } satisfies CompleteResult
+        return {
+          text: "",
+          error: { code: "unavailable", message: "Autocomplete agent unavailable" },
+        } satisfies CompleteResult
       }
       const agent: Agent.Info = {
         ...base,
@@ -824,9 +833,19 @@ export const layer = Layer.effect(
       })
       if (candidates.length === 0) {
         yield* elog.warn("complete no model candidates", { sessionID: input.sessionID })
-        return { text: "" } satisfies CompleteResult
+        return {
+          text: "",
+          error: {
+            code: "unavailable",
+            message: input.model
+              ? `${input.model.providerID}/${input.model.modelID} is unavailable`
+              : "No autocomplete model available",
+          },
+        } satisfies CompleteResult
       }
       const sessionID = input.sessionID ?? SessionID.descending()
+      const COMPLETE_TIMEOUT = "10 seconds" as const
+      let lastError: CompleteError | undefined
       // Two attempts at most: completion is latency-sensitive.
       for (const mdl of candidates.slice(0, 2)) {
         const user: MessageV2.User = {
@@ -854,18 +873,52 @@ export const layer = Layer.effect(
             Stream.map((e) => e.text),
             Stream.mkString,
             Effect.map((text) => ({ ok: true as const, text })),
-            Effect.catchCause((cause) =>
-              elog
+            Effect.timeoutOrElse({
+              duration: COMPLETE_TIMEOUT,
+              orElse: () =>
+                elog
+                  .warn("complete attempt timed out", {
+                    sessionID: input.sessionID,
+                    providerID: mdl.providerID,
+                    modelID: mdl.id,
+                    timeout: COMPLETE_TIMEOUT,
+                  })
+                  .pipe(
+                    Effect.as({
+                      ok: false as const,
+                      error: {
+                        code: "timeout" as const,
+                        message: `${mdl.providerID}/${mdl.id} timed out`,
+                      },
+                    }),
+                  ),
+            }),
+            Effect.catchCause((cause) => {
+              if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
+              const err = Cause.squash(cause)
+              const message = (err instanceof Error ? err.message : String(err)).replace(/\s+/g, " ").trim().slice(0, 200)
+              return elog
                 .warn("complete attempt failed", {
                   sessionID: input.sessionID,
                   providerID: mdl.providerID,
                   modelID: mdl.id,
-                  error: Cause.squash(cause),
+                  error: err,
                 })
-                .pipe(Effect.as({ ok: false as const, text: "" })),
-            ),
+                .pipe(
+                  Effect.as({
+                    ok: false as const,
+                    error: {
+                      code: "failed" as const,
+                      message: message || `${mdl.providerID}/${mdl.id} failed`,
+                    },
+                  }),
+                )
+            }),
           )
-        if (!raw.ok) continue
+        if (!raw.ok) {
+          lastError = raw.error
+          continue
+        }
         const cleaned = SessionPromptCompletion.clean(raw.text, draft)
         const text = input.avoid?.includes(cleaned) ? "" : cleaned
         yield* elog.info("complete finished", {
@@ -881,8 +934,12 @@ export const layer = Layer.effect(
       yield* elog.warn("complete all candidates failed", {
         sessionID: input.sessionID,
         elapsedMs: Date.now() - started,
+        error: lastError,
       })
-      return { text: "" } satisfies CompleteResult
+      return {
+        text: "",
+        error: lastError ?? { code: "failed", message: "Autocomplete request failed" },
+      } satisfies CompleteResult
     })
 
     const handleSubtask = Effect.fn("SessionPrompt.handleSubtask")(function* (input: {

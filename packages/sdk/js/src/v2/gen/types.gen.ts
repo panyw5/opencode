@@ -13344,6 +13344,10 @@ export type SessionCompleteResult = {
   text: string
   providerID?: string
   modelID?: string
+  error?: {
+    code: "unavailable" | "timeout" | "failed"
+    message: string
+  }
 }
 
 export type SessionCompleteData = {
