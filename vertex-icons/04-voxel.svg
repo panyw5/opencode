@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="512" height="512">
+  <title>Vertex — Voxel</title>
+  <rect width="16" height="16" rx="3.5" fill="#111e2c"/>
+  <g shape-rendering="crispEdges">
+    <path fill="#c3fff6" d="M6 2h4v1h2v1h2v1h-2v1h-2v1H6V6H4V5H2V4h2V3h2z"/>
+    <path fill="#45dfc5" d="M2 6h2v1h2v1h2v6H6v-1H4v-1H2z"/>
+    <path fill="#2394aa" d="M14 6h-2v1h-2v1H8v6h2v-1h2v-1h2z"/>
+    <path fill="#111e2c" d="M7 8h2v3H7z"/>
+  </g>
+</svg>

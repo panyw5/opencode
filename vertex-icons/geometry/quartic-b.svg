@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="512" height="512">
+  <title>Vertex — Quartic / Aperture</title>
+  <path fill="#192338" stroke="#192338" stroke-width="5" stroke-linejoin="round" fill-rule="evenodd" d="M8 14L50 91 92 14C92 10.1 87.5 10.7 79.7 13.7S61 21.6 50 21.6 28.1 16.8 20.3 13.7 8 10.1 8 14Z M8 14C8 17.9 12.5 26.3 20.3 34.9S39 51.6 50 51.6 71.9 43.5 79.7 34.9 92 17.9 92 14C92 10.1 87.5 10.7 79.7 13.7S61 21.6 50 21.6 28.1 16.8 20.3 13.7 8 10.1 8 14Z"/>
+  <path fill="none" stroke="#ff5933" stroke-width="5" d="M8 14C8 17.9 12.5 26.3 20.3 34.9S39 51.6 50 51.6 71.9 43.5 79.7 34.9 92 17.9 92 14"/>
+</svg>

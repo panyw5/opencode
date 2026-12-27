@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 100 100">
+  <title>Vertex — Relay</title>
+  <path d="M14 31 43 81 84 13 M14 31 66 42 83 72" fill="none" stroke="#18202e" stroke-width="7" stroke-linejoin="round"/>
+  <g fill="#18202e"><circle cx="14" cy="31" r="10"/><circle cx="43" cy="81" r="10"/><circle cx="84" cy="13" r="10"/><circle cx="83" cy="72" r="8"/></g>
+  <circle cx="66" cy="42" r="12" fill="#ff542e"/>
+</svg>

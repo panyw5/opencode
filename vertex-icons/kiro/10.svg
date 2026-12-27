@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 100" width="1024" height="1024">
+  <title>Vertex — 10 茄紫粉晶</title>
+  <!-- x=50+42 cos(t), y=25+14 sin(t)(1-0.68 cos(t)) -->
+  <defs>
+    <filter id="cone-shadow" filterUnits="userSpaceOnUse" x="0" y="0" width="100" height="100" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="1.85"/>
+    </filter>
+    <path id="rim" d="M92 25C92 25.752 90.188 26.528 86.785 27.733C83.382 28.937 78.396 30.595 72.435 32.536C66.474 34.478 59.552 36.679 52.514 38.406C45.476 40.134 38.336 41.335 31.968 41.335C27.218 41.335 22.899 40.668 19.308 39.306C15.718 37.944 12.859 35.888 10.929 33.386C8.999 30.884 8 27.945 8 25"/>
+  </defs>
+  <path fill="#111b38" opacity=".28" filter="url(#cone-shadow)" transform="translate(1.25 2.6)" d="M50 91 10.634 33 90.822 27Z"/>
+  <path fill="#22152a" d="M50 91 10.634 33 90.822 27Z"/>
+  <path fill="#6a4a6e" d="M50 91 10.634 33 31.968 41.335Z"/>
+  <path fill="#efe1f0" d="M9 24H91V26H9Z"/>
+  <g fill="#efe1f0" stroke-width="3.2">
+    <use xlink:href="#rim" transform="translate(0 50) scale(1 -1)" stroke="#3a2541"/>
+    <use xlink:href="#rim" stroke="#ff7eb6"/>
+  </g>
+  <g fill="#ff7eb6" stroke-width="3.2">
+    <path d="M31.968 41.335 50 91" stroke="#ff7eb6"/>
+    <circle cx="8" cy="25" r="4.5"/>
+    <circle cx="92" cy="25" r="4.5"/>
+    <circle cx="31.968" cy="41.335" r="5.6"/>
+    <circle cx="50" cy="91" r="6.3"/>
+  </g>
+</svg>

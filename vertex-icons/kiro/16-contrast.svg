@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 100" width="1024" height="1024">
+  <title>Vertex — 16 Graphite</title>
+  <defs>
+    <filter id="shadow" filterUnits="userSpaceOnUse" x="0" y="0" width="100" height="100" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="1.85"/>
+    </filter>
+    <linearGradient id="graphite" x2="1" y2="0.35">
+      <stop stop-color="#34353b"/><stop offset="1" stop-color="#08080a"/>
+    </linearGradient>
+    <linearGradient id="silver" x2="0.8" y2="0.5">
+      <stop stop-color="#93959d"/><stop offset="1" stop-color="#45464f"/>
+    </linearGradient>
+    <linearGradient id="inside" x2="0.9" y2="0.2">
+      <stop stop-color="#babcc4"/><stop offset="0.7" stop-color="#f5f5f7"/>
+    </linearGradient>
+    <path id="rim" d="M92 25C92 25.752 90.188 26.528 86.785 27.733C83.382 28.937 78.396 30.595 72.435 32.536C66.474 34.478 59.552 36.679 52.514 38.406C45.476 40.134 38.336 41.335 31.968 41.335C27.218 41.335 22.899 40.668 19.308 39.306C15.718 37.944 12.859 35.888 10.929 33.386C8.999 30.884 8 27.945 8 25"/>
+  </defs>
+  <path fill="#101014" opacity=".25" filter="url(#shadow)" transform="translate(1.25 2.6)" d="M50 91 10.634 33 90.822 27Z"/>
+  <path fill="url(#graphite)" d="M50 91 10.634 33 90.822 27Z"/>
+  <path fill="url(#silver)" d="M50 91 10.634 33 31.968 41.335Z"/>
+  <g fill="url(#inside)" stroke="#17181c" stroke-width="5" stroke-linejoin="round">
+    <path d="M92 25C92 25.752 90.188 26.528 86.785 27.733C83.382 28.937 78.396 30.595 72.435 32.536C66.474 34.478 59.552 36.679 52.514 38.406C45.476 40.134 38.336 41.335 31.968 41.335C27.218 41.335 22.899 40.668 19.308 39.306C15.718 37.944 12.859 35.888 10.929 33.386C8.999 30.884 8 27.945 8 25C8 22.055 8.999 19.116 10.929 16.614C12.859 14.112 15.718 12.056 19.308 10.694C22.899 9.332 27.218 8.665 31.968 8.665C38.336 8.665 45.476 9.866 52.514 11.594C59.552 13.321 66.474 15.522 72.435 17.464C78.396 19.405 83.382 21.063 86.785 22.267C90.188 23.472 92 24.248 92 25Z"/>
+  </g>
+  <use xlink:href="#rim" fill="none" stroke="#17181c" stroke-width="7.4"/>
+  <g fill="none" stroke="#ebecf1" stroke-width="4.6">
+    <use xlink:href="#rim"/>
+    <path d="M31.968 41.335 50 91"/>
+  </g>
+  <g fill="#f7f7f9" stroke="#141519" stroke-width="2.5">
+    <circle cx="8" cy="25" r="5.4"/>
+    <circle cx="92" cy="25" r="5.4"/>
+    <circle cx="31.968" cy="41.335" r="6.4"/>
+    <circle cx="50" cy="91" r="7"/>
+  </g>
+</svg>

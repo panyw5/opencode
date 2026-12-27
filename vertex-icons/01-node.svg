@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="512" height="512">
+  <title>Vertex — Node</title>
+  <rect width="16" height="16" rx="3.5" fill="#171718"/>
+  <g shape-rendering="crispEdges">
+    <path fill="#fff9eb" d="M2 3h3v2h1v2h1v2H4V7H3V5H2zM14 3h-3v2h-1v2H9v2h3V7h1V5h1z"/>
+    <path fill="#ff6335" d="M6 10h4v3H6z"/>
+  </g>
+</svg>

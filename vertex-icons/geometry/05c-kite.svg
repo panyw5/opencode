@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 100 100">
+  <title>Vertex — Kite</title>
+  <path d="M10 15 50 37 90 15 50 81Z" fill="#dce1ee"/>
+  <path d="M10 15 50 81 90 15 M50 81V37" fill="none" stroke="#18202e" stroke-width="6"/>
+  <g fill="#18202e">
+    <circle cx="10" cy="15" r="6"/><circle cx="90" cy="15" r="6"/>
+    <circle cx="50" cy="37" r="7"/>
+  </g>
+  <circle cx="50" cy="81" r="12" fill="#ff542e"/>
+</svg>

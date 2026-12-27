@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 100 100">
+  <title>Vertex — Triad</title>
+  <path d="M14 17 50 80 86 17 M50 80V36" stroke="#18202e" stroke-width="7" fill="none"/>
+  <g fill="#18202e">
+    <circle cx="14" cy="17" r="10"/><circle cx="86" cy="17" r="10"/>
+    <circle cx="50" cy="36" r="8"/>
+  </g>
+  <circle cx="50" cy="80" r="13" fill="#ff542e"/>
+</svg>

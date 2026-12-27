@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 100 100">
+  <title>Vertex — Lens</title>
+  <g transform="rotate(-30 50 50)">
+    <circle cx="33" cy="50" r="28" fill="none" stroke="#141d29" stroke-width="9"/>
+    <circle cx="67" cy="50" r="28" fill="none" stroke="#00b49c" stroke-width="9"/>
+    <circle cx="50" cy="27.75" r="8" fill="#141d29"/>
+    <circle cx="50" cy="72.25" r="8" fill="#141d29"/>
+  </g>
+</svg>

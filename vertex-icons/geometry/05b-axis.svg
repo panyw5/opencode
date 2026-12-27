@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 100 100">
+  <title>Vertex — Axis</title>
+  <path d="M13 18 50 80 87 18" stroke="#18202e" stroke-width="15" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <path d="M50 80V36" stroke="#ff542e" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="50" cy="80" r="13" fill="#ff542e"/>
+</svg>

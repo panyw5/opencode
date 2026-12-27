@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 100 100">
+  <title>Vertex — Simplex</title>
+  <path fill="#bbc2ff" d="M12 27 80 14 50 50Z"/>
+  <path fill="#6664ff" d="M80 14 57 87 50 50Z"/>
+  <path fill="#302ca0" d="M12 27 57 87 50 50Z"/>
+  <path fill="none" stroke="#161831" stroke-width="4" d="M12 27 80 14 57 87Z M12 27 50 50 80 14 M50 50 57 87"/>
+  <g fill="#161831"><circle cx="12" cy="27" r="7"/><circle cx="80" cy="14" r="7"/><circle cx="57" cy="87" r="7"/></g>
+  <circle cx="50" cy="50" r="8" fill="white" stroke="#161831" stroke-width="4"/>
+</svg>

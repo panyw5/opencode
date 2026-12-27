@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="512" height="512">
+  <title>Vertex — Scatter</title>
+  <rect width="16" height="16" rx="3.5" fill="#d3ff53"/>
+  <g fill="#172317" shape-rendering="crispEdges">
+    <path d="M2 2h3v2h1v1h1v1H6v1H5V6H4V5H2z"/>
+    <path d="M14 2h-3v2h-1v1H9v1h1v1h1V6h1V5h2zM6 7h4v3H9v4H7v-4H6z"/>
+  </g>
+</svg>

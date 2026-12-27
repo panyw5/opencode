@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 100 100">
+  <title>Vertex — Petal</title>
+  <path d="M50 50Q4 53 14 17Q50 8 50 50Z" fill="#252446"/>
+  <path d="M50 50Q50 8 86 17Q96 53 50 50Z" fill="#6552fa"/>
+  <path d="M50 50Q82 72 50 94Q18 72 50 50Z" fill="#9187ff"/>
+  <circle cx="50" cy="50" r="10" fill="#252446" stroke="white" stroke-width="4"/>
+</svg>

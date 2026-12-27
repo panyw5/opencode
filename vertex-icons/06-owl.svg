@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="512" height="512">
+  <title>Vertex — Owl</title>
+  <rect width="16" height="16" rx="3.5" fill="#262036"/>
+  <g shape-rendering="crispEdges">
+    <path fill="#e1cdff" d="M2 3h2v1h2v1h1v1h2V5h1V4h2V3h2v7h-1v1h-2v1H9v1H7v-1H5v-1H3v-1H2z"/>
+    <path fill="#262036" d="M4 7h2v3H4zM10 7h2v3h-2zM7 10h2v1H7z"/>
+    <path fill="#ffb646" d="M7 8h2v2H7z"/>
+  </g>
+</svg>

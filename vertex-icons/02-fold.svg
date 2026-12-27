@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="512" height="512">
+  <title>Vertex — Fold</title>
+  <rect width="16" height="16" rx="3.5" fill="#4835ee"/>
+  <g shape-rendering="crispEdges">
+    <path fill="#b4afff" d="M2 4h4v1h1v1h1v1h1v1h1v4H7v-1H6v-1H5V9H4V8H3V7H2z"/>
+    <path fill="#fff" d="M11 3h3v4h-1v1h-1v1h-1v1h-1v1H9v1H8v1H7V7h1V6h1V5h1V4h1z"/>
+  </g>
+</svg>
