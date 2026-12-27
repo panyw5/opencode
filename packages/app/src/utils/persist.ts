@@ -10,7 +10,7 @@ type PersistedWithReady<T> = [
   Store<T>,
   SetStoreFunction<T>,
   InitType,
-  Accessor<boolean> & { promise: undefined | Promise<any> },
+  Accessor<boolean> & { promise: undefined | Promise<any>; checkpoint(): Promise<void> },
 ]
 
 type PersistTarget = {
@@ -796,6 +796,13 @@ export function persisted<T>(
     init,
     Object.assign(() => ready(), {
       promise: isDesktop ? (init as Promise<string | null>) : undefined,
+      // Destructive operations must not proceed on a failed or memory-only write.
+      async checkpoint() {
+        await init
+        while (pendingWrite) await pendingWrite
+        const scope = resolvedStorage ? `prefix:${resolvedStorage}` : "direct"
+        if (phase !== "ready" || (!isDesktop && fallbackDisabled(scope))) throw new Error("Draft storage unavailable")
+      },
     }),
   ]
 }

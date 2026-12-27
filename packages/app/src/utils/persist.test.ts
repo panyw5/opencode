@@ -432,12 +432,13 @@ describe("persisted() write gate", () => {
     }
 
     await createRoot(async (dispose) => {
-      const [state, setState, init] = persisted(Persist.global("gate.write-fail"), createStore({ count: 0 }))
+      const [state, setState, init, ready] = persisted(Persist.global("gate.write-fail"), createStore({ count: 0 }))
       await init
       setState("count", 1)
       await started.promise
       setState("count", 2)
       write.reject(new Error("write failed"))
+      await expect(ready.checkpoint()).rejects.toThrow("Draft storage unavailable")
       await Bun.sleep(0)
       setState("count", 3)
       await Bun.sleep(0)

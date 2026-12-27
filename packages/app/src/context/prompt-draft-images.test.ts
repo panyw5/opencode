@@ -26,6 +26,12 @@ function setup() {
 }
 
 describe("prompt draft images", () => {
+  test("a checked-out message survives a restart with attachment bytes outside the journal", async () => {
+    const state = { prompt: [], recovery: [{ id: "m", parts: [image], uncertain: true, items: [{ type: "file" }] }] }
+    const raw = JSON.stringify(await setup().codec.encode(state))
+    expect(raw).not.toContain("dataUrl")
+    expect(await setup().codec.decode(JSON.parse(raw))).toEqual(state)
+  })
   test("keeps bytes out of every text update and restores the complete draft", async () => {
     const { writes, codec } = setup()
     const draft = { prompt: [image] as Prompt, context: { items: [] }, cursor: 2 }

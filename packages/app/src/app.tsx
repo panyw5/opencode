@@ -32,7 +32,6 @@ import {
 import { createStore } from "solid-js/store"
 import { Dynamic } from "solid-js/web"
 import { CommandProvider } from "@/context/command"
-import { CommentsProvider } from "@/context/comments"
 import { FileProvider } from "@/context/file"
 import { GlobalSDKProvider } from "@/context/global-sdk"
 import { SessionGraphProvider } from "@/context/session-graph"
@@ -340,9 +339,7 @@ function AppShellProviders(props: ParentProps) {
 function SessionProviders(props: ParentProps) {
   return (
     <TerminalProvider>
-      <FileProvider>
-        <CommentsProvider>{props.children}</CommentsProvider>
-      </FileProvider>
+      <FileProvider>{props.children}</FileProvider>
     </TerminalProvider>
   )
 }

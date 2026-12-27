@@ -1,7 +1,7 @@
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import { checksum } from "@opencode-ai/core/util/encode"
 import { useParams } from "@solidjs/router"
-import { createEffect, createMemo, createRoot, getOwner, onCleanup, untrack } from "solid-js"
+import { batch, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { useSessionGraph } from "./session-graph"
 import { createStore, type SetStoreFunction } from "solid-js/store"
 import type { FileSelection } from "@/context/file"
@@ -9,10 +9,18 @@ import { draftImageCodec } from "./prompt-draft-images"
 import { Persist, persisted } from "@/utils/persist"
 import { decode64 } from "@/utils/base64"
 import { Path } from "@opencode-ai/core/util/path"
-import { useServer } from "@/context/server"
+import { ServerConnection, useServer } from "@/context/server"
+import { useGlobalSDK } from "./global-sdk"
+import { domainFromDirectory } from "@/pages/layout/extra-agents"
+import { createCommentSession } from "./comment-session"
+import { createSessionRegistry, type SessionAddress } from "./session-runtime"
 import { usePlatform } from "@/context/platform"
 import { workspacePathContext } from "@/pages/layout/helpers"
 import { createEmptyPrompt, DEFAULT_PROMPT } from "./prompt-default"
+import { createSessionQueue, type RecoveredPrompt } from "./session-queue"
+import { createSessionOutbox } from "./session-outbox"
+import { createSessionTransport } from "./session-transport"
+import { promptLength } from "@/components/prompt-input/history"
 export { createEmptyPrompt, DEFAULT_PROMPT } from "./prompt-default"
 
 interface PartBase {
@@ -182,33 +190,34 @@ const MAX_PROMPT_SESSIONS = 20
 
 const decodeRouteDirectory = (value: string | undefined) => decode64(value) ?? value ?? ""
 
-type PromptSession = ReturnType<typeof createPromptSession>
-
 type Scope = {
   dir: string
   id?: string
+  kind?: SessionAddress["kind"]
 }
 
-type PromptCacheEntry = {
-  value: PromptSession
-  dispose: VoidFunction
-}
-
-function createPromptSession(dir: string, id: string | undefined, context: ReturnType<typeof workspacePathContext>) {
+export function createPromptSession(
+  dir: string,
+  id: string | undefined,
+  context: ReturnType<typeof workspacePathContext>,
+  comments: ReturnType<typeof createCommentSession>,
+) {
   const legacy = `${dir}/prompt${id ? "/" + id : ""}.v2`
 
   const target = Persist.scoped(dir, id, "prompt", [legacy], context)
   const images = usePlatform().draftImages
-  const [store, setStore, _, ready] = persisted(
+  const [store, write, _, ready] = persisted(
     target,
     createStore<{
       prompt: Prompt
+      recovery: RecoveredPrompt[]
       cursor?: number
       context: {
         items: (ContextItem & { key: string })[]
       }
     }>({
       prompt: createEmptyPrompt(),
+      recovery: [],
       cursor: undefined,
       context: {
         items: [],
@@ -216,13 +225,39 @@ function createPromptSession(dir: string, id: string | undefined, context: Retur
     }),
     images && draftImageCodec(images, JSON.stringify([target.storage, target.key])),
   )
+  const [queueRecoveryRevision, setQueueRecoveryRevision] = createSignal(0)
+  let revision = 0
+  const setStore = ((...args: unknown[]) => {
+    revision++
+    ;(write as (...args: unknown[]) => void)(...args)
+  }) as typeof write
   return {
     ready,
-    current: createMemo(() => store.prompt),
-    cursor: createMemo(() => store.cursor),
-    dirty: createMemo(() => !isPromptEqual(store.prompt, DEFAULT_PROMPT)),
+    checkpoint: ready.checkpoint,
+    revision: () => revision,
+    recovery: () => store.recovery,
+    saveRecovery(items: RecoveredPrompt[]) {
+      write("recovery", items)
+      return ready.checkpoint()
+    },
+    queueRecoveryRevision,
+    restoreQueued({ parts, items, id, comments: saved }: RecoveredPrompt) {
+      batch(() => {
+        if (saved?.length) comments.restore(saved)
+        setStore({
+          prompt: clonePrompt(parts),
+          cursor: promptLength(parts),
+          context: { items: items.map((item) => ({ ...item, key: contextItemKey(item) })) },
+          recovery: store.recovery.filter((item) => item.id !== id),
+        })
+        setQueueRecoveryRevision((revision) => revision + 1)
+      })
+    },
+    current: () => store.prompt,
+    cursor: () => store.cursor,
+    dirty: () => !isPromptEqual(store.prompt, DEFAULT_PROMPT),
     context: {
-      items: createMemo(() => store.context.items),
+      items: () => store.context.items,
       add(item: ContextItem) {
         const key = contextItemKey(item)
         if (store.context.items.find((x) => x.key === key)) return
@@ -268,66 +303,55 @@ export const { use: usePrompt, provider: PromptProvider } = createSimpleContext(
   gate: false,
   init: () => {
     const params = useParams()
+    const sdk = useGlobalSDK()
     const server = useServer()
     const platform = usePlatform()
-    const pathContext = (directory: string) =>
-      workspacePathContext({ os: platform.os, isLocal: !!server.isLocal(), directory })
-    const cache = new Map<string, PromptCacheEntry>()
-
-    const disposeAll = () => {
-      for (const entry of cache.values()) {
-        entry.dispose()
-      }
-      cache.clear()
-    }
-
-    onCleanup(disposeAll)
-
-    const prune = () => {
-      while (cache.size > MAX_PROMPT_SESSIONS) {
-        const first = cache.keys().next().value
-        if (!first) return
-        const entry = cache.get(first)
-        entry?.dispose()
-        cache.delete(first)
+    const pathContext = (directory: string, local: boolean) =>
+      workspacePathContext({ os: platform.os, isLocal: local, directory })
+    const address = (dir: string, id?: string, kind?: Scope["kind"], origin?: SessionAddress): SessionAddress => {
+      const connection = origin ? undefined : server.currentFor(domainFromDirectory(dir))
+      const local = origin?.local ?? !!server.isLocal()
+      return {
+        server: origin?.server ?? (connection ? ServerConnection.key(connection) : "offline"),
+        local,
+        workspace: Path.identity(dir, pathContext(dir, local)),
+        kind: kind ?? (id?.startsWith("draft_") ? "draft" : id ? "session" : "workspace"),
+        id,
       }
     }
-
-    const owner = getOwner()
-    const load = (dir: string, id: string | undefined) => {
-      const context = pathContext(dir)
-      const key = JSON.stringify([Path.identity(dir, context), id])
-      const existing = cache.get(key)
-      if (existing) {
-        cache.delete(key)
-        cache.set(key, existing)
-        if (import.meta.env.DEV) console.debug(`[prompt-draft] cache hit ready=${untrack(existing.value.ready)}`)
-        return existing.value
-      }
-
-      if (import.meta.env.DEV) console.debug("[prompt-draft] cache miss; loading persisted prompt")
-      const entry = createRoot(
-        (dispose) => ({
-          value: createPromptSession(dir, id, context),
-          dispose,
-        }),
-        owner,
-      )
-
-      cache.set(key, entry)
-      prune()
-      return entry.value
-    }
-
-    // Pages can remount while desktop writes are still queued. Keep one live
-    // prompt per scope across navigation instead of re-reading an older value.
-    const active = createMemo(() => {
-      const dir = params.dir
-      const id = params.id ?? params.draftID
-      if (!dir || !id) return
-      return load(decodeRouteDirectory(dir), id)
+    const acquire = createSessionRegistry(MAX_PROMPT_SESSIONS, (owner, retain) => {
+      const context = pathContext(owner.workspace, !!owner.local)
+      // Preserve the installed local desktop's original storage keys.
+      const id = owner.server === "sidecar" ? owner.id : `${checksum(owner.server)}:${owner.kind}:${owner.id ?? ""}`
+      const comments = createCommentSession(owner.workspace, id, context)
+      const composer = createPromptSession(owner.workspace, id, context, comments)
+      const queue = createSessionQueue(composer, retain)
+      const outbox = createSessionOutbox(retain)
+      const runtime = createMemo(() => {
+        const domain = domainFromDirectory(owner.workspace)
+        return server.currentFor(domain) && sdk.forDomain(domain)
+      })
+      const transport = createMemo(() => {
+        runtime()
+        return createSessionTransport()
+      })
+      return { owner, composer, comments, queue, outbox, retain, runtime, transport }
+    }, async ({ composer, comments }) => {
+      await Promise.all([composer.checkpoint(), comments.ready.checkpoint()])
     })
-    const session = () => active() ?? load(decodeRouteDirectory(params.dir), undefined)
+    const active = createMemo(() => {
+      const entry = acquire(address(decodeRouteDirectory(params.dir), params.id ?? params.draftID,
+        params.id ? "session" : params.draftID ? "draft" : "workspace"))
+      onCleanup(entry.release)
+      return entry.value
+    })
+    const session = () => active().composer
+    const visit = createMemo(() => {
+      const instance = active()
+      return { instance, runtime: instance.runtime(), domain: domainFromDirectory(instance.owner.workspace) }
+    })
+    let alive = true
+    onCleanup(() => (alive = false))
     const graph = useSessionGraph()
     createEffect(() => {
       const directory = decodeRouteDirectory(params.dir)
@@ -339,9 +363,31 @@ export const { use: usePrompt, provider: PromptProvider } = createSimpleContext(
       session().set(draft)
       void graph.draft(directory, id)
     })
-    const pick = (scope?: Scope) => (scope ? load(decodeRouteDirectory(scope.dir), scope.id) : session())
+    const pick = (scope?: Scope) => {
+      if (!scope) return session()
+      const entry = acquire(address(decodeRouteDirectory(scope.dir), scope.id, scope.kind))
+      queueMicrotask(entry.release)
+      return entry.value.composer
+    }
 
     return {
+      session: active,
+      capture() {
+        const origin = visit()
+        return {
+          ...origin.instance,
+          destination(scope: Scope) {
+            return acquire(address(decodeRouteDirectory(scope.dir), scope.id, scope.kind, origin.instance.owner))
+          },
+          visible: () => alive && visit() === origin,
+          connected: () => {
+            const connection = server.currentFor(origin.domain)
+            return alive && !!connection && ServerConnection.key(connection) === origin.instance.owner.server &&
+              connection.http.url === origin.runtime?.url && sdk.forDomain(origin.domain) === origin.runtime
+          },
+        }
+      },
+      queueRecoveryRevision: () => session().queueRecoveryRevision(),
       ready: () => session().ready(),
       current: () => session().current(),
       cursor: () => session().cursor(),
