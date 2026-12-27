@@ -660,30 +660,53 @@ export function SessionTabsBar() {
   })
 
   const compactSessionItem = (tab: SessionBarTab) => {
-    const active = isActive(tab)
+    const active = () => isActive(tab)
     const title = () => cleanTitle(tab.title ?? language.t("session.tab.session"))
     return (
-      <DropdownMenu.Item
-        class="min-w-0"
-        classList={{ "bg-surface-interactive-weak-hover": active }}
-        onSelect={() => void open(tab)}
-        aria-current={active ? "page" : undefined}
+      <div
+        data-slot="compact-session-row"
+        data-session-id={tab.id}
+        data-active={active() ? "true" : undefined}
+        class="flex min-w-0 items-center gap-1 rounded-[var(--radius-md)] pr-1"
+        classList={{ "bg-surface-interactive-weak-hover": active() }}
       >
-        <span class="flex size-5 shrink-0 items-center justify-center text-icon-weak" aria-hidden="true">
-          <SessionTabBrand directory={tab.directory} advisor={tabAdvisor(tab)} />
-        </span>
-        <div class="flex min-w-0 flex-1 items-center gap-3">
-          <DropdownMenu.ItemLabel class="min-w-0 flex-1 truncate text-13-medium text-text-strong">
-            {title()}
-          </DropdownMenu.ItemLabel>
-          <DropdownMenu.ItemDescription class="max-w-[42%] shrink-0 truncate text-right text-11-regular text-text-weak">
-            {projectName(tab.directory)}
-          </DropdownMenu.ItemDescription>
-        </div>
-        <Show when={active}>
-          <Icon name="check-small" size="small" class="shrink-0 text-icon-weak" />
-        </Show>
-      </DropdownMenu.Item>
+        <DropdownMenu.Item
+          class="min-w-0 flex-1"
+          onSelect={() => void open(tab)}
+          aria-current={active() ? "page" : undefined}
+        >
+          <span class="flex size-5 shrink-0 items-center justify-center text-icon-weak" aria-hidden="true">
+            <SessionTabBrand directory={tab.directory} advisor={tabAdvisor(tab)} />
+          </span>
+          <div class="flex min-w-0 flex-1 items-center gap-3">
+            <DropdownMenu.ItemLabel class="min-w-0 flex-1 truncate text-13-medium text-text-strong">
+              {title()}
+            </DropdownMenu.ItemLabel>
+            <DropdownMenu.ItemDescription class="max-w-[42%] shrink-0 truncate text-right text-11-regular text-text-weak">
+              {projectName(tab.directory)}
+            </DropdownMenu.ItemDescription>
+          </div>
+          <Show when={active()}>
+            <Icon name="check-small" size="small" class="shrink-0 text-icon-weak" />
+          </Show>
+        </DropdownMenu.Item>
+        <button
+          type="button"
+          data-action="compact-session-close"
+          data-session-id={tab.id}
+          class="flex size-8 shrink-0 items-center justify-center rounded-md text-icon-weak transition-colors hover:bg-surface-base-hover hover:text-text-strong active:bg-surface-base-active"
+          aria-label={language.t("common.closeTab")}
+          title={language.t("common.closeTab")}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation()
+            console.debug(`[session-tabs] compact close clicked id=${tab.id} directory=${tab.directory}`)
+            close(tab)
+          }}
+        >
+          <Icon name="close-small" size="small" />
+        </button>
+      </div>
     )
   }
 
@@ -783,24 +806,61 @@ export function SessionTabsBar() {
                   </DropdownMenu.GroupLabel>
                   <For each={orderedTabs()}>{(tab) => compactSessionItem(tab)}</For>
                   <For each={visibleDrafts()}>
-                    {(draft) => (
-                      <DropdownMenu.Item class="min-w-0" onSelect={() => void openDraft(draft)}>
-                        <span
-                          class="flex size-5 shrink-0 items-center justify-center text-icon-weak"
-                          aria-hidden="true"
+                    {(draft) => {
+                      const active = () => isDraftActive(draft)
+                      return (
+                        <div
+                          data-slot="compact-session-row"
+                          data-draft="true"
+                          data-draft-id={draft.id}
+                          data-active={active() ? "true" : undefined}
+                          class="flex min-w-0 items-center gap-1 rounded-[var(--radius-md)] pr-1"
+                          classList={{ "bg-surface-interactive-weak-hover": active() }}
                         >
-                          <SessionTabBrand directory={draft.directory} />
-                        </span>
-                        <div class="flex min-w-0 flex-1 items-center gap-3">
-                          <DropdownMenu.ItemLabel class="min-w-0 flex-1 truncate text-13-medium text-text-strong">
-                            {language.t("session.tab.session")}
-                          </DropdownMenu.ItemLabel>
-                          <DropdownMenu.ItemDescription class="max-w-[42%] shrink-0 truncate text-right text-11-regular text-text-weak">
-                            {projectName(draft.directory)}
-                          </DropdownMenu.ItemDescription>
+                          <DropdownMenu.Item
+                            class="min-w-0 flex-1"
+                            onSelect={() => void openDraft(draft)}
+                            aria-current={active() ? "page" : undefined}
+                          >
+                            <span
+                              class="flex size-5 shrink-0 items-center justify-center text-icon-weak"
+                              aria-hidden="true"
+                            >
+                              <SessionTabBrand directory={draft.directory} />
+                            </span>
+                            <div class="flex min-w-0 flex-1 items-center gap-3">
+                              <DropdownMenu.ItemLabel class="min-w-0 flex-1 truncate text-13-medium text-text-strong">
+                                {language.t("session.tab.session")}
+                              </DropdownMenu.ItemLabel>
+                              <DropdownMenu.ItemDescription class="max-w-[42%] shrink-0 truncate text-right text-11-regular text-text-weak">
+                                {projectName(draft.directory)}
+                              </DropdownMenu.ItemDescription>
+                            </div>
+                            <Show when={active()}>
+                              <Icon name="check-small" size="small" class="shrink-0 text-icon-weak" />
+                            </Show>
+                          </DropdownMenu.Item>
+                          <button
+                            type="button"
+                            data-action="compact-session-close"
+                            data-draft-id={draft.id}
+                            class="flex size-8 shrink-0 items-center justify-center rounded-md text-icon-weak transition-colors hover:bg-surface-base-hover hover:text-text-strong active:bg-surface-base-active"
+                            aria-label={language.t("common.closeTab")}
+                            title={language.t("common.closeTab")}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              console.debug(
+                                `[session-tabs] compact draft close clicked id=${draft.id} directory=${draft.directory}`,
+                              )
+                              closeDraft(draft)
+                            }}
+                          >
+                            <Icon name="close-small" size="small" />
+                          </button>
                         </div>
-                      </DropdownMenu.Item>
-                    )}
+                      )
+                    }}
                   </For>
                 </DropdownMenu.Group>
               </DropdownMenu.Content>

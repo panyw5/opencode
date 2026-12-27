@@ -35,6 +35,24 @@ describe("session tab busy indicator", () => {
   })
 })
 
+describe("compact session switcher close button", () => {
+  test("renders close buttons for both session and draft compact rows", () => {
+    const matches = source.match(/data-action="compact-session-close"/g) ?? []
+    expect(matches.length).toBe(2)
+    expect(source).toContain("close(tab)")
+    expect(source).toContain("closeDraft(draft)")
+  })
+
+  test("places close buttons outside DropdownMenu.Item so closing does not trigger tab selection", () => {
+    const firstRow = source.indexOf('data-slot="compact-session-row"')
+    const firstItemEnd = source.indexOf("</DropdownMenu.Item>", firstRow)
+    const firstClose = source.indexOf('data-action="compact-session-close"', firstRow)
+    expect(firstRow).toBeGreaterThan(-1)
+    expect(firstItemEnd).toBeGreaterThan(firstRow)
+    expect(firstClose).toBeGreaterThan(firstItemEnd)
+  })
+})
+
 describe("session tab permission capsule isolation from hover info card", () => {
   test("renders SessionTabPermissionCapsule outside Popover so portal events cannot bubble into the info card trigger", () => {
     const groupStart = source.indexOf("function SessionTabGroup(")
