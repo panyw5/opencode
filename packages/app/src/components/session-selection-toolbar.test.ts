@@ -64,6 +64,33 @@ test("outside and interactive selections never extract text", () => {
   expect(selected(root, range)).toBeUndefined()
 })
 
+test("selections inside tool calls never trigger the toolbar", () => {
+  const root = document.createElement("div")
+  root.innerHTML = `
+    <div data-component="tool-part-wrapper" data-tool="bash">
+      <div class="tool-collapsible">
+        <div data-component="bash-output"><pre><code>"Gunveer-Vertex/coding-agent"</code></pre></div>
+      </div>
+    </div>
+    <div data-component="tool-part-wrapper" data-tool="grep">
+      <div data-component="tool-output"><div data-component="markdown"><p>match line</p></div></div>
+    </div>
+    <div class="tool-collapsible">
+      <div data-component="markdown"><p>generic tool markdown</p></div>
+    </div>
+  `
+  const range = document.createRange()
+  range.toString = () => {
+    throw new Error("unexpected text extraction")
+  }
+  range.selectNodeContents(root.querySelector('[data-component="bash-output"] code')!)
+  expect(selected(root, range)).toBeUndefined()
+  range.selectNodeContents(root.querySelector('[data-component="tool-output"] p')!)
+  expect(selected(root, range)).toBeUndefined()
+  range.selectNodeContents(root.querySelector(".tool-collapsible > [data-component='markdown'] p")!)
+  expect(selected(root, range)).toBeUndefined()
+})
+
 test("whitespace-only content is rejected", () => {
   const root = document.createElement("div")
   root.innerHTML = '<div data-component="markdown">   </div>'

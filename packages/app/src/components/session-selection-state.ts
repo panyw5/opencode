@@ -7,7 +7,9 @@ export function selectionClickPoint(start: SelectionPoint, end: SelectionPoint, 
   if (Math.hypot(end.clientX - start.clientX, end.clientY - start.clientY) <= 2) return end
 }
 
-const contentSelector = '[data-component="markdown"], [data-component="bash-output"], [data-component="tool-output"]'
+const contentSelector = '[data-component="markdown"]'
+const excludedSelector =
+  'button, input, textarea, [contenteditable="true"], [data-component="tool-part-wrapper"], [data-component="bash-output"], [data-component="tool-output"], [data-component="tool-input"], [data-component="tool-error"], [data-component="tool-error-card"], [data-component="basic-tool-v2"], .tool-collapsible'
 
 export function readSessionSelection(
   selection: Pick<Selection, "rangeCount" | "isCollapsed" | "getRangeAt"> | null,
@@ -18,7 +20,15 @@ export function readSessionSelection(
   if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return
   const allowed = (node: Node) => {
     const element = node instanceof Element ? node : node.parentElement
-    return !!element?.closest(contentSelector) && !element.closest('button, input, textarea, [contenteditable="true"]')
+    if (!element) return false
+    const excluded = element.closest(excludedSelector)
+    if (excluded) {
+      console.debug(
+        `[session-selection] ignored selection inside excluded element component=${excluded.getAttribute("data-component") ?? excluded.tagName.toLowerCase()}`,
+      )
+      return false
+    }
+    return !!element.closest(contentSelector)
   }
   if (!allowed(range.startContainer) || !allowed(range.endContainer)) return
   const length = range.toString().trim().length
