@@ -30,7 +30,13 @@ const merge = (...lists: Git.Item[][]) => {
   return [...out.values()]
 }
 
-const emptyBatch = () => ({ patches: new Map<string, string>(), capped: false })
+type BatchResult = {
+  patches: Map<string, string>
+  capped: boolean
+  diffable?: ReadonlySet<string>
+}
+
+const emptyBatch = (): BatchResult => ({ patches: new Map<string, string>(), capped: false })
 
 const parseQuotedPath = (value: string) => {
   let out = ""
@@ -101,13 +107,14 @@ const batchPatches = Effect.fnUntraced(function* (
   cwd: string,
   ref: string,
   list: Git.Item[],
-  options?: DiffOptions,
-) {
-  if (list.length === 0) return { patches: new Map<string, string>(), capped: false }
+  options?: DiffOptions & { readonly files?: readonly string[]; readonly diffable?: ReadonlySet<string> },
+): Effect.fn.Return<BatchResult> {
+  if (list.length === 0) return { patches: new Map<string, string>(), capped: false, diffable: options?.diffable }
 
   const result = yield* git.patchAll(cwd, ref, {
     context: options?.context ?? PATCH_CONTEXT_LINES,
     maxOutputBytes: MAX_TOTAL_PATCH_BYTES,
+    files: options?.files,
   })
   if (result.truncated) log.warn("batched patch exceeded byte limit", { max: MAX_TOTAL_PATCH_BYTES })
 
@@ -119,6 +126,7 @@ const batchPatches = Effect.fnUntraced(function* (
       return acc
     }, new Map<string, string>()),
     capped: result.truncated || result.failed === true,
+    diffable: options?.diffable,
   }
 })
 
@@ -150,7 +158,7 @@ const patchForItem = Effect.fnUntraced(function* (
   cwd: string,
   ref: string | undefined,
   item: Git.Item,
-  batch: { patches: Map<string, string>; capped: boolean },
+  batch: BatchResult,
   capped: boolean,
   options?: DiffOptions,
 ) {
@@ -158,6 +166,7 @@ const patchForItem = Effect.fnUntraced(function* (
 
   const batched = batch.patches.get(item.file)
   if (batched !== undefined) return batched
+  if (item.code !== "??" && batch.diffable && !batch.diffable.has(item.file)) return emptyPatch(item.file)
   if (item.code !== "??" && batch.capped) return emptyPatch(item.file)
   return yield* nativePatch(git, cwd, ref, item, options)
 })
@@ -168,7 +177,7 @@ const files = Effect.fnUntraced(function* (
   ref: string | undefined,
   list: Git.Item[],
   map: Map<string, { additions: number; deletions: number }>,
-  batch: { patches: Map<string, string>; capped: boolean },
+  batch: BatchResult,
   options?: DiffOptions,
 ) {
   const next = options?.progress ?? []
@@ -184,11 +193,27 @@ const files = Effect.fnUntraced(function* (
       status: item.status,
     })),
   )
+
+  // Compute untracked file stats concurrently instead of sequentially.
+  const untrackedItems = sorted.filter((item) => !map.has(item.file) && item.status === "added")
+  const untrackedStats = new Map<string, { additions: number; deletions: number }>()
+  if (untrackedItems.length > 0) {
+    const resolved = yield* Effect.forEach(
+      untrackedItems,
+      (item) =>
+        git.statUntracked(cwd, item.file).pipe(Effect.map((stat) => [item.file, stat] as const)),
+      { concurrency: 8 },
+    )
+    for (const [file, stat] of resolved) {
+      if (stat) untrackedStats.set(file, { additions: stat.additions, deletions: stat.deletions })
+    }
+  }
+
   let total = 0
   let capped = false
 
   for (const [index, item] of sorted.entries()) {
-    const stat = map.get(item.file) ?? (item.status === "added" ? yield* git.statUntracked(cwd, item.file) : undefined)
+    const stat = map.get(item.file) ?? untrackedStats.get(item.file)
     let patch = yield* patchForItem(git, cwd, ref, item, batch, capped, options)
     if (patch !== undefined) {
       const bytes = Buffer.byteLength(patch)
@@ -219,21 +244,28 @@ const diffAgainstRef = Effect.fnUntraced(function* (
   ref: string,
   options?: DiffOptions,
 ) {
-  const [list, stats, extra] = yield* Effect.all([git.diff(cwd, ref), git.stats(cwd, ref), git.status(cwd)], {
-    concurrency: 3,
-  })
-  return yield* files(
-    git,
+  const startedAt = Date.now()
+  const [list, extra] = yield* Effect.all([git.diff(cwd, ref), git.status(cwd)], { concurrency: 2 })
+  const probed = yield* git.diffFiles(cwd, ref, list)
+  const probedAt = Date.now()
+  const [stats, batch] = yield* Effect.all(
+    [
+      git.stats(cwd, ref, { files: probed.files }),
+      batchPatches(git, cwd, ref, list, { ...options, files: probed.files, diffable: probed.diffable }),
+    ],
+    { concurrency: 2 },
+  )
+  const untracked = extra.filter((item) => item.code === "??")
+  log.info("diffAgainstRef prepared", {
     cwd,
     ref,
-    merge(
-      list,
-      extra.filter((item) => item.code === "??"),
-    ),
-    nums(stats),
-    yield* batchPatches(git, cwd, ref, list, options),
-    options,
-  )
+    tracked: list.length,
+    diffable: probed.files.length,
+    untracked: untracked.length,
+    probeMs: probedAt - startedAt,
+    batchMs: Date.now() - probedAt,
+  })
+  return yield* files(git, cwd, ref, merge(list, untracked), nums(stats), batch, options)
 })
 
 const track = Effect.fnUntraced(function* (
@@ -523,6 +555,7 @@ export const layer: Layer.Layer<Service, never, Git.Service | Bus.Service> = Lay
                 status: item.status,
               } satisfies FileStatus
             }),
+          { concurrency: 8 },
         )
       }),
       diff: Effect.fn("Vcs.diff")(function* (mode: Mode, options?: DiffOptions) {

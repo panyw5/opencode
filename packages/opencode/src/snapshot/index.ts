@@ -138,7 +138,7 @@ export interface Interface {
   readonly init: () => Effect.Effect<void>
   readonly cleanup: () => Effect.Effect<void>
   readonly track: () => Effect.Effect<string | undefined>
-  readonly patch: (hash: string) => Effect.Effect<Patch>
+  readonly patch: (hash: string, to?: string) => Effect.Effect<Patch>
   readonly restore: (snapshot: string) => Effect.Effect<void>
   readonly revert: (patches: Patch[], options?: RevertOptions) => Effect.Effect<void>
   readonly diff: (hash: string, files?: ReadonlyArray<string>) => Effect.Effect<string>
@@ -432,14 +432,18 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
             return true
           })
 
+          let cachedExcludePath: string | null | undefined
+
           const excludes = Effect.fnUntraced(function* () {
-            const result = yield* git(["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"], {
-              cwd: state.worktree,
-            })
-            const file = result.text.trim()
-            if (!file) return
-            if (!(yield* exists(file))) return
-            return file
+            if (cachedExcludePath === undefined) {
+              const result = yield* git(["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"], {
+                cwd: state.worktree,
+              })
+              cachedExcludePath = result.text.trim() || null
+            }
+            if (!cachedExcludePath) return
+            if (!(yield* exists(cachedExcludePath))) return
+            return cachedExcludePath
           })
 
           const sync = Effect.fnUntraced(function* (list: string[] = []) {
@@ -590,7 +594,33 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
             )
           })
 
-          const patch = Effect.fnUntraced(function* (hash: string) {
+          const patch = Effect.fnUntraced(function* (hash: string, to?: string) {
+            // Fast path: when the caller already captured the post-step tree
+            // hash, skip copying the temporary index and re-scanning the
+            // workspace. Identical hashes mean zero file changes (0ms).
+            if (to !== undefined) {
+              if (to === hash) {
+                log.info("snapshot patch skipped reason=unchanged-tree", { hash, cwd: state.directory })
+                return { hash, files: [] }
+              }
+              const result = yield* git(
+                [...quote, ...args(["diff", "--no-ext-diff", "--name-only", "-z", hash, to, "--", "."])],
+                { cwd: state.directory },
+              )
+              if (result.code !== 0) {
+                log.warn("failed to diff snapshot trees", { hash, to, exitCode: result.code })
+                return { hash, files: [] }
+              }
+              const files = result.text.split("\0").filter(Boolean)
+              const ignored = yield* ignore(files)
+              return {
+                hash,
+                files: files
+                  .filter((item) => !ignored.has(item))
+                  .map((x) => path.join(state.worktree, x).replaceAll("\\", "/")),
+              }
+            }
+
             return yield* locked(
               Effect.gen(function* () {
                 yield* add()
@@ -1136,8 +1166,8 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
         track: Effect.fn("Snapshot.track")(function* () {
           return yield* InstanceState.useEffect(state, (s) => s.track())
         }),
-        patch: Effect.fn("Snapshot.patch")(function* (hash: string) {
-          return yield* InstanceState.useEffect(state, (s) => s.patch(hash))
+        patch: Effect.fn("Snapshot.patch")(function* (hash: string, to?: string) {
+          return yield* InstanceState.useEffect(state, (s) => s.patch(hash, to))
         }),
         restore: Effect.fn("Snapshot.restore")(function* (snapshot: string) {
           return yield* InstanceState.useEffect(state, (s) => s.restore(snapshot))

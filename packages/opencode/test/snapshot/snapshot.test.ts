@@ -1474,3 +1474,27 @@ it.instance(
   }),
   { git: true },
 )
+
+it.instance(
+  "patch(from, to) short-circuits identical trees and diffs distinct trees without rescanning",
+  Effect.gen(function* () {
+    const tmp = yield* bootstrap()
+    const snapshot = yield* Snapshot.Service
+    const target = fwd(tmp.path, "fast-patch.txt")
+    const before = yield* snapshot.track()
+    expect(before).toBeTruthy()
+
+    const unchanged = yield* snapshot.patch(before!, before!)
+    expect(unchanged).toEqual({ hash: before!, files: [] })
+
+    yield* write(target, "hello\n")
+    const after = yield* snapshot.track()
+    expect(after).toBeTruthy()
+    expect(after).not.toBe(before)
+
+    const changed = yield* snapshot.patch(before!, after!)
+    expect(changed.hash).toBe(before!)
+    expect(changed.files).toEqual([target])
+  }),
+  { git: true },
+)

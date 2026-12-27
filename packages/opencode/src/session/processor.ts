@@ -119,6 +119,7 @@ interface ProcessorContext extends Input {
   toolcalls: Record<string, ToolCall>
   shouldBreak: boolean
   snapshot: string | undefined
+  lastCompletedSnapshot: string | undefined
   blocked: boolean
   needsCompaction: boolean
   stopAfterStepHit: boolean
@@ -167,6 +168,7 @@ export const layer = Layer.effect(
         toolcalls: {},
         shouldBreak: false,
         snapshot: initialSnapshot,
+        lastCompletedSnapshot: undefined,
         blocked: false,
         needsCompaction: false,
         stopAfterStepHit: false,
@@ -722,7 +724,8 @@ export const layer = Layer.effect(
             throw new Error(value.message)
 
           case "step-start":
-            if (!ctx.snapshot) ctx.snapshot = yield* snapshot.track()
+            if (!ctx.snapshot) ctx.snapshot = ctx.lastCompletedSnapshot ?? (yield* snapshot.track())
+            ctx.lastCompletedSnapshot = undefined
             if (!ctx.assistantMessage.summary) {
               // TODO(v2): Temporary dual-write while migrating session messages to v2 events.
               if (flags.experimentalEventSystem) {
@@ -784,7 +787,7 @@ export const layer = Layer.effect(
             })
             yield* session.updateMessage(ctx.assistantMessage)
             if (ctx.snapshot) {
-              const patch = yield* snapshot.patch(ctx.snapshot)
+              const patch = yield* snapshot.patch(ctx.snapshot, completedSnapshot)
               if (patch.files.length) {
                 yield* session.updatePart({
                   id: PartID.ascending(),
@@ -797,6 +800,7 @@ export const layer = Layer.effect(
               }
               ctx.snapshot = undefined
             }
+            ctx.lastCompletedSnapshot = completedSnapshot
             yield* summary
               .summarize({
                 sessionID: ctx.sessionID,

@@ -53,10 +53,29 @@ export function SessionContextUsage(props: SessionContextUsageProps) {
   const variant = createMemo(() => props.variant ?? "button")
   const [shown, setShown] = createSignal(false)
   const [panel, setPanel] = createStore({ expanded: false })
+  let detailsEl: HTMLDivElement | undefined
   createEffect(
     on(
       () => params.id,
       () => setPanel("expanded", false),
+    ),
+  )
+  createEffect(
+    on(
+      () => panel.expanded,
+      (open) => {
+        if (!open) return
+        requestAnimationFrame(() => {
+          if (!panel.expanded || !detailsEl?.isConnected || typeof detailsEl.animate !== "function") return
+          detailsEl.animate(
+            [
+              { opacity: 0, transform: "translateY(-4px)" },
+              { opacity: 1, transform: "translateY(0)" },
+            ],
+            { duration: 150, easing: "cubic-bezier(0.16, 1, 0.3, 1)", fill: "none" },
+          )
+        })
+      },
     ),
   )
 
@@ -223,14 +242,20 @@ export function SessionContextUsage(props: SessionContextUsageProps) {
     { label: "context.stats.totalCost", value: cost() },
   ])
 
-  const details = () => (
-    <div class="flex flex-col gap-4">
-      <div class="grid grid-cols-3 gap-1.5">
+  const details = (compact = false) => (
+    <div class={compact ? "flex flex-col gap-3" : "flex flex-col gap-4"}>
+      <div class={compact ? "grid grid-cols-2 gap-1.5" : "grid grid-cols-3 gap-1.5"}>
         <For each={stats()}>
           {(stat) => (
             <div
-              class={`flex min-w-0 flex-col gap-0.5 rounded-lg border border-border-weaker-base bg-surface-base/60 px-2.5 py-2${
-                stat.span === 2 ? " col-span-2" : ""
+              class={`flex min-w-0 flex-col gap-0.5 rounded-lg border border-border-weaker-base bg-surface-base/60 px-2.5 py-1.5${
+                compact
+                  ? stat.label === "context.stats.totalCost"
+                    ? " col-span-2"
+                    : ""
+                  : stat.span === 2
+                    ? " col-span-2"
+                    : ""
               }`}
             >
               <div
@@ -239,7 +264,7 @@ export function SessionContextUsage(props: SessionContextUsageProps) {
               >
                 {stat.labelText ?? language.t(stat.label as Parameters<typeof language.t>[0])}
               </div>
-              <div class="truncate text-13-medium text-text-strong tabular-nums" title={stat.title ?? stat.value}>
+              <div class="truncate text-12-medium text-text-strong tabular-nums" title={stat.title ?? stat.value}>
                 {stat.value}
               </div>
             </div>
@@ -248,9 +273,9 @@ export function SessionContextUsage(props: SessionContextUsageProps) {
       </div>
 
       <Show when={breakdown().length > 0}>
-        <div class="flex flex-col gap-2 pt-3 border-t border-border-weak-base">
-          <div class="text-13-regular text-text-weak">{language.t("context.breakdown.title")}</div>
-          <div class="h-2.5 w-full rounded-full bg-surface-base/60 overflow-hidden flex">
+        <div class="flex flex-col gap-2 pt-2.5 border-t border-border-weaker-base">
+          <div class="text-12-regular text-text-weak">{language.t("context.breakdown.title")}</div>
+          <div class="h-2 w-full rounded-full bg-surface-base/60 overflow-hidden flex">
             <For each={breakdown()}>
               {(segment) => (
                 <div
@@ -266,7 +291,7 @@ export function SessionContextUsage(props: SessionContextUsageProps) {
           <div class="flex flex-wrap gap-x-3 gap-y-1">
             <For each={breakdown()}>
               {(segment) => (
-                <div class="flex items-center gap-1.5 text-12-regular text-text-weak">
+                <div class="flex items-center gap-1.5 text-11-regular text-text-weak">
                   <div class="size-2 rounded-sm" style={{ "background-color": BREAKDOWN_COLOR[segment.key] }} />
                   <div>{breakdownLabel(segment.key)}</div>
                   <div class="text-text-weaker">{segment.percent.toLocaleString(language.intl())}%</div>
@@ -300,7 +325,7 @@ export function SessionContextUsage(props: SessionContextUsageProps) {
     <Show when={params.id}>
       <Switch>
         <Match when={variant() === "panel"}>
-          <div data-component="session-context-usage-panel" class="px-3 py-3">
+          <div data-component="session-context-usage-panel">
             <Collapsible
               variant="ghost"
               open={panel.expanded}
@@ -309,21 +334,28 @@ export function SessionContextUsage(props: SessionContextUsageProps) {
                 setPanel("expanded", expanded)
               }}
             >
-              <Collapsible.Trigger data-action="session-context-details-toggle">
-                <div class="flex w-full items-center gap-2">
-                  <span class="text-13-medium text-text-strong">{language.t("session.status.contextUsage")}</span>
-                  <div class="flex min-w-0 items-center gap-1.5">
-                    {circle()}
-                    <span data-slot="session-context-token-summary" class="text-12-medium text-text-weak tabular-nums">
-                      ({formatter().number(context()?.total)} / {formatter().number(context()?.limit)})
+              <Collapsible.Trigger
+                data-action="session-context-details-toggle"
+                class="w-full rounded-lg px-2 py-2 transition-colors hover:bg-surface-raised-base-hover"
+              >
+                <div class="flex w-full items-center justify-between gap-2.5">
+                  <div class="flex shrink-0 items-center gap-2.5">
+                    <div class="shrink-0">{circle()}</div>
+                    <span class="shrink-0 text-13-medium text-text-strong">
+                      {language.t("session.status.contextUsage")}
                     </span>
                   </div>
-                  <Collapsible.Arrow class="ml-auto" style={{ opacity: 1 }} />
+                  <span
+                    data-slot="session-context-token-summary"
+                    class="min-w-0 truncate text-right text-12-regular text-text-weak tabular-nums"
+                  >
+                    {contextUsageLabel()} · {formatter().compact(context()?.total)} / {formatter().compact(context()?.limit)}
+                  </span>
                 </div>
               </Collapsible.Trigger>
               <Collapsible.Content>
-                <div data-slot="session-context-details" class="pt-3">
-                  {details()}
+                <div ref={detailsEl} data-slot="session-context-details" class="px-2 pt-2 pb-1">
+                  {details(true)}
                 </div>
               </Collapsible.Content>
             </Collapsible>

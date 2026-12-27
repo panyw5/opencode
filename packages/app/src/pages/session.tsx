@@ -1712,10 +1712,12 @@ export default function Page() {
     if (!sessionID || !key || key !== `${params.dir}/${sessionID}`) return
     return { key, sessionID, directory: sdk.directory }
   })
+  // On desktop, SessionSidePanel forces the review view whenever reviewPanel
+  // is opened (regardless of activeTab), so wantsReview must track
+  // desktopReviewOpen() directly; otherwise opening review while a file tab is
+  // active leaves the review panel stuck on "Loading changes...".
   const wantsReview = createMemo(() =>
-    isDesktop()
-      ? desktopFileTreeOpen() || (desktopReviewOpen() && activeTab() === "review")
-      : store.mobileTab === "changes",
+    isDesktop() ? desktopFileTreeOpen() || desktopReviewOpen() : store.mobileTab === "changes",
   )
 
   createEffect(() => {

@@ -12,6 +12,17 @@ export type SessionFileChange = {
   status: keyof SessionFileChanges
 }
 
+export type SessionFileDiffStat = {
+  additions: number
+  deletions: number
+}
+
+export type SessionDiffStats = {
+  additions: number
+  deletions: number
+  byFile: Record<string, SessionFileDiffStat>
+}
+
 /** Converts editor-style paths to one project-relative display and dedupe key. */
 export function normalizeSessionFilePath(file: string, directory?: string): string | undefined {
   let result = file.trim().replaceAll("\\", "/")
@@ -70,6 +81,26 @@ export function collectSessionFileChanges(
 
   for (const files of Object.values(result)) files.sort((a, b) => a.localeCompare(b))
   return result
+}
+
+/** Aggregates line-level additions and deletions per normalized file path. */
+export function collectSessionDiffStats(diffs: readonly SnapshotFileDiff[], directory?: string): SessionDiffStats {
+  const byFile: Record<string, SessionFileDiffStat> = {}
+  for (const diff of diffs) {
+    const file = diff.file && normalizeSessionFilePath(diff.file, directory)
+    if (!file) continue
+    byFile[file] = {
+      additions: diff.additions ?? 0,
+      deletions: diff.deletions ?? 0,
+    }
+  }
+  let additions = 0
+  let deletions = 0
+  for (const stat of Object.values(byFile)) {
+    additions += stat.additions
+    deletions += stat.deletions
+  }
+  return { additions, deletions, byFile }
 }
 
 const successfulTool = (

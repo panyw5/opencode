@@ -83,6 +83,16 @@ export interface PatchOptions {
   readonly context?: number
   readonly maxOutputBytes?: number
   readonly onOutputLimit?: AppProcess.RunOptions["onOutputLimit"]
+  readonly files?: readonly string[]
+}
+
+export interface StatsOptions {
+  readonly files?: readonly string[]
+}
+
+export interface DiffFilesResult {
+  readonly files: string[]
+  readonly diffable: ReadonlySet<string>
 }
 
 export interface Result {
@@ -113,7 +123,8 @@ export interface Interface {
   readonly show: (cwd: string, ref: string, file: string, prefix?: string) => Effect.Effect<string>
   readonly status: (cwd: string) => Effect.Effect<Item[]>
   readonly diff: (cwd: string, ref: string) => Effect.Effect<Item[]>
-  readonly stats: (cwd: string, ref: string) => Effect.Effect<Stat[]>
+  readonly diffFiles: (cwd: string, ref: string, items?: readonly Item[]) => Effect.Effect<DiffFilesResult>
+  readonly stats: (cwd: string, ref: string, options?: StatsOptions) => Effect.Effect<Stat[]>
   readonly patch: (cwd: string, ref: string, file: string, options?: PatchOptions) => Effect.Effect<Patch>
   readonly patchAll: (cwd: string, ref: string, options?: PatchOptions) => Effect.Effect<Patch>
   readonly patchUntracked: (cwd: string, file: string, options?: PatchOptions) => Effect.Effect<Patch>
@@ -180,11 +191,44 @@ export const layer = Layer.effect(
         ),
     )
 
+    // Batch base-blob size lookup in a single `git ls-tree` call instead of
+    // spawning `rev-parse --show-prefix` + `cat-file -s` per changed file.
+    const baseFileSizes = Effect.fn("Git.baseFileSizes")(function* (
+      root: string,
+      ref: string,
+      files: readonly string[],
+    ) {
+      const sizes = new Map<string, number>()
+      if (!files.length) return sizes
+      const result = yield* run(["ls-tree", "-l", "-z", "--full-tree", ref, "--", ...files], {
+        cwd: root,
+        timeout: DIFF_COMMAND_TIMEOUT,
+        maxOutputBytes: MAX_LIST_BYTES,
+      })
+      if (result.exitCode !== 0 || result.truncated) return sizes
+      for (const entry of result.text().split("\0")) {
+        const header = /^([0-7]+) (blob|commit) ([0-9a-f]+) +(\d+|-)\t/.exec(entry)
+        if (!header) continue
+        if (header[4] === "-") continue
+        const file = entry.slice(header[0].length)
+        const size = Number(header[4])
+        if (file && Number.isFinite(size)) sizes.set(file, size)
+      }
+      return sizes
+    })
+
     // Probe before invoking Git: even a binary diff can read the entire input.
-    const diffable = Effect.fn("Git.diffable")(function* (cwd: string, file: string, ref?: string) {
+    const diffable = Effect.fn("Git.diffable")(function* (
+      cwd: string,
+      file: string,
+      ref?: string,
+      knownBaseSize?: number,
+    ) {
       const reason = yield* Effect.gen(function* () {
         if (BINARY_EXTENSIONS.test(file)) return "binary-extension"
-        if (ref) {
+        if (knownBaseSize !== undefined) {
+          if (knownBaseSize > MAX_DIFF_FILE_BYTES) return "base-file-size"
+        } else if (ref) {
           const base = yield* run(["cat-file", "-s", `${ref}:${yield* prefix(cwd)}${file}`], {
             cwd,
             timeout: DIFF_COMMAND_TIMEOUT,
@@ -210,17 +254,23 @@ export const layer = Layer.effect(
       return !reason
     })
 
-    const diffFiles = Effect.fn("Git.diffFiles")(function* (cwd: string, ref: string) {
-      const list = yield* diff(cwd, ref)
+    const diffFiles = Effect.fn("Git.diffFiles")(function* (cwd: string, ref: string, items?: readonly Item[]) {
+      const list = items ?? (yield* diff(cwd, ref))
+      if (!list.length) return { files: [], diffable: new Set<string>() } satisfies DiffFilesResult
       const root = (yield* text(["rev-parse", "--show-toplevel"], { cwd, timeout: DIFF_COMMAND_TIMEOUT })).trim()
-      if (!root) return []
-      const files = yield* Effect.filter(
+      if (!root) return { files: [], diffable: new Set<string>() } satisfies DiffFilesResult
+      const candidateFiles = list.map((item) => item.file).filter((file) => !BINARY_EXTENSIONS.test(file))
+      const sizes = yield* baseFileSizes(root, ref, candidateFiles)
+      const kept = yield* Effect.filter(
         list.map((item) => item.file),
-        (file) => diffable(root, file, ref),
+        (file) => diffable(root, file, ref, sizes.get(file) ?? 0),
         { concurrency: 8 },
       )
       // name-status paths are repository-relative, even when cwd is a subdirectory.
-      return files.map((file) => path.resolve(root, file))
+      return {
+        files: kept.map((file) => path.resolve(root, file)),
+        diffable: new Set(kept),
+      } satisfies DiffFilesResult
     })
 
     const text = Effect.fn("Git.text")(function* (args: string[], opts: Options) {
@@ -343,8 +393,8 @@ export const layer = Layer.effect(
       })
     })
 
-    const stats = Effect.fn("Git.stats")(function* (cwd: string, ref: string) {
-      const files = yield* diffFiles(cwd, ref)
+    const stats = Effect.fn("Git.stats")(function* (cwd: string, ref: string, options?: StatsOptions) {
+      const files = options?.files ?? (yield* diffFiles(cwd, ref)).files
       if (!files.length) return []
       return nuls(
         yield* text(["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", ref, "--", ...files], {
@@ -399,7 +449,7 @@ export const layer = Layer.effect(
     })
 
     const patchAll = Effect.fn("Git.patchAll")(function* (cwd: string, ref: string, options?: PatchOptions) {
-      const files = yield* diffFiles(cwd, ref)
+      const files = options?.files ?? (yield* diffFiles(cwd, ref)).files
       if (!files.length) return { text: "", truncated: false }
       const result = yield* run(
         [
@@ -459,24 +509,22 @@ export const layer = Layer.effect(
 
     const statUntracked = Effect.fn("Git.statUntracked")(function* (cwd: string, file: string) {
       if (!(yield* diffable(cwd, file))) return
-      const result = yield* run(["diff", "--no-index", "--numstat", "--", "/dev/null", file], {
-        cwd,
-        maxOutputBytes: 4096,
-        timeout: DIFF_COMMAND_TIMEOUT,
-      })
-
-      if (result.truncated) return
-      const text = result.text()
-
-      const parts = text.split("\t")
-      if (parts.length < 2) return
-
-      const additions = parts[0] === "-" ? 0 : Number.parseInt(parts[0] || "0", 10)
-      const deletions = parts[1] === "-" ? 0 : Number.parseInt(parts[1] || "0", 10)
+      const bytes = yield* fs
+        .readFile(path.resolve(cwd, file))
+        .pipe(Effect.catch(() => Effect.succeed(undefined)))
+      if (!bytes) return
+      if (bytes.includes(0)) return
+      let additions = 0
+      if (bytes.length > 0) {
+        for (let i = 0; i < bytes.length; i++) {
+          if (bytes[i] === 0x0a) additions++
+        }
+        if (bytes[bytes.length - 1] !== 0x0a) additions++
+      }
       return {
         file,
-        additions: Number.isFinite(additions) ? additions : 0,
-        deletions: Number.isFinite(deletions) ? deletions : 0,
+        additions,
+        deletions: 0,
       } satisfies Stat
     })
 
@@ -494,6 +542,7 @@ export const layer = Layer.effect(
       show,
       status,
       diff,
+      diffFiles,
       stats,
       patch,
       patchAll,
