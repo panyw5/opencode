@@ -1,9 +1,3 @@
-.session-graph-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
 .session-graph-canvas {
   position: relative;
   min-height: 220px;
@@ -23,54 +17,50 @@
   transform-origin: 0 0;
   pointer-events: none;
 }
-.session-graph-muted {
-  color: var(--text-weak);
-}
-.session-graph-error {
-  color: var(--text-critical-base);
-  padding: 8px 16px;
-  overflow-wrap: anywhere;
-}
-.session-fork-form {
+
+.fork-loading-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
   display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-height: 0;
-  overflow: auto;
-  padding: 0 20px 20px;
-  font-size: 13px;
-  color: var(--text-base);
-}
-.session-fork-form fieldset {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-width: 0;
-}
-.session-fork-form label {
-  display: flex;
-  gap: 6px;
   align-items: center;
+  justify-content: center;
+  background-color: rgb(0 0 0 / 0.35);
+  backdrop-filter: blur(2px);
+  cursor: wait;
+  user-select: none;
+  opacity: 0;
+  transition: opacity 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
-.session-fork-form label:not(.session-graph-check) {
-  align-items: start;
-  flex-direction: column;
+
+.fork-loading-overlay[data-visible="true"] {
+  opacity: 1;
 }
-.session-fork-preview {
-  padding: 12px;
+
+.fork-loading-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: 12px;
   border: 1px solid var(--border-weak-base);
-  border-radius: 8px;
+  background-color: var(--surface-raised-stronger-non-alpha);
+  padding: 10px 16px;
+  box-shadow: var(--shadow-md);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-strong);
+  transform: translateY(4px) scale(0.97);
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
-.session-fork-preview pre {
-  white-space: pre-wrap;
-  max-height: 160px;
-  overflow: auto;
-  font-size: 11px;
-  margin-block: 8px;
-  overflow-wrap: anywhere;
+
+.fork-loading-overlay[data-visible="true"] .fork-loading-card {
+  transform: translateY(0) scale(1);
 }
-.session-fork-preview ul {
-  list-style: disc;
-  padding-inline-start: 20px;
-  overflow-wrap: anywhere;
+
+@media (prefers-reduced-motion: reduce) {
+  .fork-loading-overlay,
+  .fork-loading-card {
+    transition: none;
+    transform: none;
+  }
 }

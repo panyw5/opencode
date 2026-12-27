@@ -8,20 +8,3 @@ export function graphNodeScope(
 ): SessionGraphScope {
   return { directory: node.directory ?? scope.directory, workspace: node.workspaceID ?? scope.workspace }
 }
-
-export function forkJournalKey(server: string, domain: string, sessionID: string, workspace?: string) {
-  // Keep existing local pending requests recoverable; remote scopes must never
-  // borrow a local or another workspace's frozen request.
-  return JSON.stringify(workspace ? [server, domain, sessionID, workspace] : [server, domain, sessionID])
-}
-
-export function unscopedPendingRequest(
-  entries: Record<string, { request: { requestID: string } }>,
-  server: string,
-  domain: string,
-  sessionID: string,
-  workspace?: string,
-) {
-  if (!workspace || entries[forkJournalKey(server, domain, sessionID, workspace)]) return
-  return entries[forkJournalKey(server, domain, sessionID)]?.request?.requestID
-}

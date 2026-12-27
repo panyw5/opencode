@@ -1,17 +1,9 @@
-import type { Session, SessionFork, SessionForkData, SessionForkCapabilities } from "@opencode-ai/sdk/v2/client"
+import type { Session, SessionForkData, SessionForkCapabilities } from "@opencode-ai/sdk/v2/client"
 import { supportsAcpHistory, supportsCliHistory } from "@opencode-ai/util/cli-capabilities"
 
 export type ForkStrategy = NonNullable<NonNullable<SessionForkData["body"]>["strategy"]>
 export type ForkAnchor = NonNullable<NonNullable<SessionForkData["body"]>["anchor"]>
 export type ForkTarget = NonNullable<NonNullable<SessionForkData["body"]>["target"]>
-export type FrozenForkRequest = {
-  requestID: string
-  strategy: ForkStrategy
-  anchor: ForkAnchor
-  target: ForkTarget
-  expectedSnapshot: string
-  seedConsent?: { previewHash: string; acceptOmissions: boolean }
-}
 
 export function supportsNativeHistoryFork(session?: Pick<Session, "channel" | "external">): boolean {
   if (!session || session.external) return false
@@ -37,43 +29,6 @@ export function nativeFork(channel: Session["channel"]): { strategy: ForkStrateg
   }
 }
 
-export function referenceForkAvailable(code?: string) {
-  return [
-    "ANCHOR_UNSUPPORTED",
-    "STRATEGY_UNAVAILABLE",
-    "STRATEGY_REQUIRED",
-    "ADAPTER_UNAVAILABLE",
-    "RESTORE_UNSUPPORTED",
-    "FORK_UNSUPPORTED",
-    "FORK_METHOD_UNAVAILABLE",
-  ].includes(code ?? "")
-}
-
-export function referenceAfterOperation(operation: SessionFork) {
-  return (
-    operation.status === "failed" &&
-    operation.remoteOutcome !== "unknown" &&
-    !operation.remoteSessionID &&
-    referenceForkAvailable(operation.error?.code)
-  )
-}
-
-export function isPreflightFailure(code?: string) {
-  return [
-    "SOURCE_BUSY",
-    "SNAPSHOT_CHANGED",
-    "UNSAFE_ANCHOR",
-    "UNSAFE_HISTORY",
-    "STRATEGY_UNAVAILABLE",
-    "ANCHOR_UNSUPPORTED",
-    "STRATEGY_REQUIRED",
-    "TARGET_CONFIG",
-    "SEED_CONSENT_REQUIRED",
-    "SEED_TOO_LARGE",
-    "ANCHOR_NOT_FOUND",
-  ].includes(code ?? "")
-}
-
 export function supportsAnchor(capability: SessionForkCapabilities["strategies"][number], anchor: ForkAnchor) {
   return (
     capability.availability !== "unavailable" &&
@@ -96,19 +51,4 @@ export function forkFailure(error: unknown, depth = 0): { code?: string; message
     }
   }
   return { message: String(error) }
-}
-
-export function canRetryFork(operation: SessionFork) {
-  return operation.status === "failed" && operation.error?.retryable === true && operation.remoteOutcome !== "unknown"
-}
-
-export function nativeSeedAlternative(operation?: SessionFork) {
-  return (
-    operation?.status === "failed" &&
-    operation.remoteOutcome !== "unknown" &&
-    operation.targetBackend.backend === "acp" &&
-    ["ACP_EMPTY_SESSION_UNRESTORABLE", "ACP_RESTORE_FAILED", "RESTORE_UNSUPPORTED"].includes(
-      operation.error?.code ?? "",
-    )
-  )
 }

@@ -1,25 +1,46 @@
-import { createContext, useContext, type ParentProps } from "solid-js"
+import { Show, createContext, createSignal, onCleanup, useContext, type ParentProps } from "solid-js"
+import { Portal } from "solid-js/web"
 import { createStore } from "solid-js/store"
+import { Spinner } from "@opencode-ai/ui/spinner"
 import { forkDraftKey, legacyForkDraftKey } from "@/components/session-graph/fork-draft"
+import "@/components/session-graph/session-graph.css"
 import { useGlobalSDK } from "./global-sdk"
 import { domainFromDirectory } from "@/pages/layout/extra-agents"
 import { Persist, persisted } from "@/utils/persist"
-import { createForkJournal, type ForkJournalState } from "./fork-journal"
 import type { Prompt } from "./prompt"
 
+const OVERLAY_SHOW_DELAY_MS = 120
+const OVERLAY_HIDE_DURATION_MS = 180
+
+function prefersReducedMotion() {
+  return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+}
+
 type Value = {
-  journal: ReturnType<typeof createForkJournal>
   pendingDraft(directory: string, sessionID: string): Prompt | undefined
   draft(directory: string, sessionID: string, value?: Prompt): Promise<void>
+  setForking(label?: string): void
 }
 const Context = createContext<Value>()
 
 export function SessionGraphProvider(props: ParentProps) {
   const sdk = useGlobalSDK()
-  const [journal, setJournal, , journalReady] = persisted(
-    Persist.global("session.fork.requests.v1"),
-    createStore<ForkJournalState>({ entries: {} }),
-  )
+  const [forkingMounted, setForkingMounted] = createSignal(false)
+  const [forkingVisible, setForkingVisible] = createSignal(false)
+  const [forkingLabel, setForkingLabel] = createSignal("")
+  let showTimer: ReturnType<typeof setTimeout> | undefined
+  let hideTimer: ReturnType<typeof setTimeout> | undefined
+  const clearTimers = () => {
+    if (showTimer !== undefined) {
+      clearTimeout(showTimer)
+      showTimer = undefined
+    }
+    if (hideTimer !== undefined) {
+      clearTimeout(hideTimer)
+      hideTimer = undefined
+    }
+  }
+  onCleanup(clearTimers)
   const [drafts, setDrafts, , draftsReady] = persisted(
     Persist.global("session.fork.drafts.v1"),
     createStore({ entries: {} as Record<string, Prompt> }),
@@ -32,7 +53,6 @@ export function SessionGraphProvider(props: ParentProps) {
     }
   }
   const value: Value = {
-    journal: createForkJournal(journal, setJournal, journalReady),
     pendingDraft(directory, sessionID) {
       const { stable, legacy } = keys(directory, sessionID)
       const hit = drafts.entries[stable] ?? drafts.entries[legacy]
@@ -56,8 +76,59 @@ export function SessionGraphProvider(props: ParentProps) {
       if (drafts.entries[stable]) setDrafts("entries", stable, undefined!)
       if (drafts.entries[legacy]) setDrafts("entries", legacy, undefined!)
     },
+    setForking(label) {
+      clearTimers()
+      if (label) {
+        setForkingLabel(label)
+        setForkingMounted(true)
+        showTimer = setTimeout(() => {
+          showTimer = undefined
+          setForkingVisible(true)
+        }, OVERLAY_SHOW_DELAY_MS)
+        return
+      }
+      if (!forkingVisible() || prefersReducedMotion()) {
+        setForkingVisible(false)
+        setForkingMounted(false)
+        return
+      }
+      setForkingVisible(false)
+      hideTimer = setTimeout(() => {
+        hideTimer = undefined
+        setForkingMounted(false)
+      }, OVERLAY_HIDE_DURATION_MS)
+    },
   }
-  return <Context.Provider value={value}>{props.children}</Context.Provider>
+  return (
+    <Context.Provider value={value}>
+      {props.children}
+      <Show when={forkingMounted()}>
+        <Portal>
+          <div
+            data-component="fork-loading-overlay"
+            data-visible={forkingVisible() ? "true" : "false"}
+            role="status"
+            aria-live="polite"
+            aria-busy="true"
+            class="fork-loading-overlay"
+            onPointerDown={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+            }}
+            onClick={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+            }}
+          >
+            <div class="fork-loading-card">
+              <Spinner class="size-4 shrink-0" />
+              <span>{forkingLabel()}</span>
+            </div>
+          </div>
+        </Portal>
+      </Show>
+    </Context.Provider>
+  )
 }
 
 export function useSessionGraph() {

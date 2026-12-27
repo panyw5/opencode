@@ -21,12 +21,13 @@ import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { useGlobalSDK } from "@/context/global-sdk"
+import { useSessionGraph } from "@/context/session-graph"
 import { useQuickQA } from "@/context/quick-qa"
 import { formatQuickQAPreview, quickQASnippet, quickQATitle, type QuickQAItem } from "@/context/quick-qa-model"
 import { domainFromDirectory } from "@/pages/layout/extra-agents"
 import { Identifier } from "@/utils/id"
 import { cachedForkFamily, useForkData, type Branch, type TimelineBranch } from "./fork-data"
-import { DialogForkBranch } from "./fork-dialog"
+import { forkAndOpenSession } from "./fork-action"
 import {
   forkFailure,
   nativeFork,
@@ -167,6 +168,7 @@ export function ForkMap(props: {
   const dialog = useDialog()
   const layout = useLayout()
   const sdk = useGlobalSDK()
+  const graph = useSessionGraph()
   const quickQA = useQuickQA()
   const navigate = useNavigate()
   const load = useForkData()
@@ -365,22 +367,21 @@ export function ForkMap(props: {
     const { node } = bubble.branch
     if (!node.directory || node.access !== "live") return
     const anchor = bubbleAnchor(bubble)
-    const messages = bubble.branch.messages
-      .filter((m) => m.text)
-      .map((m) => ({ id: m.id, text: m.text, role: m.role, store: "legacy" as const }))
     console.debug(
       `[fork-map] fork session=${node.id} anchor=${anchor.kind === "message" ? `${anchor.side}:${anchor.messageID}` : "end"}`,
     )
-    dialog.showForOwner(() => (
-      <DialogForkBranch
-        directory={node.directory!}
-        workspace={node.workspaceID}
-        sessionID={node.id}
-        anchor={anchor}
-        automatic
-        messages={messages}
-      />
-    ))
+    void forkAndOpenSession({
+      globalSDK: sdk,
+      layout,
+      navigate,
+      language,
+      graph,
+      dialog,
+      sessionID: node.id,
+      directory: node.directory,
+      workspace: node.workspaceID,
+      anchor,
+    })
   }
   let viewport!: HTMLDivElement
   const [menu, setMenu] = createSignal<{ bubble: Bubble; left: number; top: number }>()

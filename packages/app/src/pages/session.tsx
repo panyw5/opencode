@@ -1,6 +1,7 @@
 import type { Part, SnapshotFileDiff as FileDiff, Project, UserMessage } from "@opencode-ai/sdk/v2"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
-import { DialogFork } from "@/components/dialog-fork"
+import { forkAndOpenSession } from "@/components/session-graph/fork-action"
+import { useSessionGraph } from "@/context/session-graph"
 import { useMutation } from "@tanstack/solid-query"
 import {
   batch,
@@ -219,6 +220,7 @@ export default function Page() {
   const navigate = useNavigate()
   const location = useLocation()
   const sdk = useSDK()
+  const graph = useSessionGraph()
   const server = useServer()
   const settings = useSettings()
   const sessionHistory = useSessionHistory()
@@ -3459,9 +3461,16 @@ export default function Page() {
 
   const forkMessage = async (input: { sessionID: string; messageID: string }, side: "before" | "after") => {
     if (dialog.active || params.id !== input.sessionID) return
-    dialog.showForOwner(() => (
-      <DialogFork automatic anchor={{ kind: "message", store: "legacy", messageID: input.messageID, side }} />
-    ))
+    await forkAndOpenSession({
+      globalSDK,
+      layout,
+      navigate,
+      language,
+      graph,
+      sessionID: input.sessionID,
+      directory: sdk.directory,
+      anchor: { kind: "message", store: "legacy", messageID: input.messageID, side },
+    })
   }
 
   const revert = (input: { sessionID: string; messageID: string }) => {
