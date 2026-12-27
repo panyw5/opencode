@@ -66,6 +66,7 @@ export function createSessionService(deps: SessionControllerDeps) {
       overview,
     },
     event(directory: string, mutation: SessionDataMutation) {
+      if (mutation.strategy === "discard") overview.clear(directory, [mutation.sessionID])
       if (mutation.kind === "messages")
         messageEvent(
           directory,

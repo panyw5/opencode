@@ -1107,6 +1107,7 @@ function createGlobalSync() {
       if (event.type === "server.connected") {
         recoverInteractions("server.connected", emittingDomain)
         for (const loadedDirectory of directoriesInDomain(emittingDomain)) {
+          sessionService.api.overview.clearDirectory(loadedDirectory)
           if (!loaded.dir[loadedDirectory]) continue
           reconcileOnStreamConnect(loadedDirectory)
         }
