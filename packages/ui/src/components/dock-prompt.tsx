@@ -1,4 +1,4 @@
-import { Show, createSignal, onCleanup, type JSX } from "solid-js"
+import { Show, createEffect, createSignal, on, onCleanup, type JSX } from "solid-js"
 import { Icon } from "./icon"
 import { DockShell, DockTray } from "./dock-surface"
 
@@ -87,23 +87,40 @@ export function DockPrompt(props: {
   header: JSX.Element
   children: JSX.Element
   footer: JSX.Element
+  collapsed?: boolean
+  onCollapsedChange?: (collapsed: boolean) => void
+  docked?: boolean
   expandLabel?: string
   collapseLabel?: string
   ref?: (el: HTMLDivElement) => void
 }) {
   const slot = (name: string) => `${props.kind}-${name}`
-  const [collapsed, setCollapsed] = createSignal(false)
+  const [localCollapsed, setLocalCollapsed] = createSignal(props.collapsed ?? false)
+  const collapsed = () => (props.collapsed !== undefined ? props.collapsed : localCollapsed())
   const toggleLabel = () => (collapsed() ? props.expandLabel : props.collapseLabel)
   const fallbackLabel = () => (collapsed() ? "Expand" : "Collapse")
 
   let contentRef: HTMLDivElement | undefined
   let footerRef: HTMLDivElement | undefined
 
+  createEffect(
+    on(collapsed, (next, prev) => {
+      if (prev === undefined) {
+        if (next) {
+          if (contentRef) settlePanel(contentRef, false)
+          if (footerRef) settlePanel(footerRef, false)
+        }
+        return
+      }
+      animatePanel(contentRef, !next)
+      animatePanel(footerRef, !next)
+    }),
+  )
+
   const toggle = () => {
     const next = !collapsed()
-    animatePanel(contentRef, !next)
-    animatePanel(footerRef, !next)
-    setCollapsed(next)
+    if (props.collapsed === undefined) setLocalCollapsed(next)
+    props.onCollapsedChange?.(next)
   }
 
   onCleanup(() => {
@@ -112,7 +129,13 @@ export function DockPrompt(props: {
   })
 
   return (
-    <div data-component="dock-prompt" data-kind={props.kind} data-collapsed={collapsed()} ref={props.ref}>
+    <div
+      data-component="dock-prompt"
+      data-kind={props.kind}
+      data-collapsed={collapsed()}
+      data-docked={props.docked ? "true" : undefined}
+      ref={props.ref}
+    >
       <DockShell data-slot={slot("body")}>
         <div data-slot={slot("header")}>
           {props.header}

@@ -37,6 +37,9 @@ function textPart(part: QuestionAnswer[number]): part is string {
 
 export const SessionQuestionDock: Component<{
   request: QuestionRequest
+  collapsed?: boolean
+  onCollapsedChange?: (collapsed: boolean) => void
+  docked?: boolean
   onSubmit: () => void
   onSubmitFailed?: () => void
 }> = (props) => {
@@ -212,7 +215,9 @@ export const SessionQuestionDock: Component<{
         !props.request.fixedDeadline &&
         !document.hidden &&
         document.hasFocus() &&
-        (hovered || !!root?.contains(document.activeElement) || store.focusedOption >= 0)
+        (props.collapsed
+          ? hovered
+          : hovered || !!root?.contains(document.activeElement) || store.focusedOption >= 0)
       if (next === focused) return
       focused = next
       console.debug(
@@ -268,7 +273,7 @@ export const SessionQuestionDock: Component<{
 
     // Keyboard navigation
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (store.sending || e.defaultPrevented) return
+      if (props.collapsed || store.sending || e.defaultPrevented) return
       if (
         e.target instanceof Element &&
         e.target.closest(
@@ -643,9 +648,22 @@ export const SessionQuestionDock: Component<{
     setStore("focusedOption", -1)
   }
 
+  createEffect(() => {
+    if (!props.collapsed) return
+    if (store.focusedOption !== -1) setStore("focusedOption", -1)
+  })
+
   return (
     <DockPrompt
       kind="question"
+      collapsed={props.collapsed}
+      onCollapsedChange={(next) => {
+        console.debug(
+          `[question-dock] collapsed=${next} id=${props.request.id} session=${props.request.sessionID}`,
+        )
+        props.onCollapsedChange?.(next)
+      }}
+      docked={props.docked}
       ref={(el) => {
         root = el
         el.tabIndex = -1

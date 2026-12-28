@@ -95,6 +95,8 @@ function ComposerDockExit(props: {
   children: JSX.Element
   /** When false, snap open/closed without spring (e.g. first paint of prompt). Default true. */
   animate?: boolean
+  /** Vertical alignment of the inner body during height transition. Default "end". */
+  align?: "start" | "end"
   onVisibleChange?: (visible: boolean) => void
 }) {
   // Fade + height motion with bottom-aligned content:
@@ -142,7 +144,7 @@ function ComposerDockExit(props: {
         style={{
           display: "flex",
           "flex-direction": "column",
-          "justify-content": "flex-end",
+          "justify-content": props.align === "start" ? "flex-start" : "flex-end",
           overflow: settledOpen() ? "visible" : "hidden",
           "max-height": maxHeight(),
           opacity: `${value()}`,
@@ -736,8 +738,16 @@ export function SessionComposerRegion(props: {
   const [heldPermission, setHeldPermission] = createSignal<PermissionRequest | undefined>()
   // Keep prompt hidden while dock exit fade is still on screen
   const [exitVisible, setExitVisible] = createStore({ question: false, permission: false })
+  const [questionCollapsed, setQuestionCollapsed] = createSignal(false)
   let timer: number | undefined
   let frame: number | undefined
+
+  createEffect(
+    on(heldQuestionKey, (next, prev) => {
+      if (next === prev) return
+      setQuestionCollapsed(false)
+    }),
+  )
 
   createEffect(() => {
     const scope = questionScope()
@@ -757,7 +767,19 @@ export function SessionComposerRegion(props: {
     if (next) setHeldPermission(() => next)
   })
 
-  const promptCovered = createMemo(() => props.state.blocked() || exitVisible.question || exitVisible.permission)
+  const questionActive = createMemo(() => !!props.state.questionRequest())
+  const questionCovering = createMemo(() => !questionCollapsed() && (questionActive() || exitVisible.question))
+  const questionDocked = createMemo(
+    () => questionCollapsed() && questionActive() && !props.state.permissionRequest() && !exitVisible.permission,
+  )
+  const promptCovered = createMemo(
+    () => !!props.state.permissionRequest() || exitVisible.permission || questionCovering(),
+  )
+  createEffect(() => {
+    console.debug(
+      `[composer-question-dock] active=${questionActive()} collapsed=${questionCollapsed()} docked=${questionDocked()} promptCovered=${promptCovered()}`,
+    )
+  })
   // Only animate prompt enter/exit after it has been covered once (avoid first-paint flash)
   const [promptWasCovered, setPromptWasCovered] = createSignal(false)
   createEffect(() => {
@@ -1051,57 +1073,8 @@ export function SessionComposerRegion(props: {
           "pl-[calc(0.75rem+var(--session-inset-left,0px))] pr-[calc(0.75rem+var(--session-inset-right,0px))]": true,
         }}
       >
-        <ComposerDockExit
-          active={!!props.state.questionRequest()}
-          onVisibleChange={(visible) => setExitVisible("question", visible)}
-        >
-          <Show when={heldQuestionKey()} keyed>
-            {(key) => {
-              const initial = heldQuestion()!.request
-              const request = () => {
-                const held = heldQuestion()
-                return held?.key === key ? held.request : initial
-              }
-              return (
-                <SessionQuestionDock
-                  request={request()}
-                  onSubmit={() => {
-                    props.state.respondQuestion(initial)
-                    props.onResponseSubmit()
-                  }}
-                  onSubmitFailed={() => props.state.restoreQuestion(initial)}
-                />
-              )
-            }}
-          </Show>
-        </ComposerDockExit>
-
-        <ComposerDockExit
-          active={!!props.state.permissionRequest()}
-          onVisibleChange={(visible) => {
-            permissionPerf("dock-exit-visible", `visible=${visible}`)
-            setExitVisible("permission", visible)
-          }}
-        >
-          <Show when={heldPermission()} keyed>
-            {(request) => (
-              <SessionPermissionDock
-                request={request}
-                directory={sdk.directory}
-                sessionID={route.params.id}
-                responding={props.state.permissionResponding()}
-                automaticFailed={props.state.permissionFailed()}
-                onDecide={(response) => {
-                  props.onResponseSubmit()
-                  props.state.decide(response)
-                }}
-              />
-            )}
-          </Show>
-        </ComposerDockExit>
-
-        <ComposerDockExit active={!promptCovered()} animate={promptWasCovered()}>
-          <Show when={showPromptToolbar()}>
+        <div class="relative">
+          <Show when={showPromptToolbar() && !promptCovered()}>
             {/* The full-width toolbar overlaps Jump to latest. Only its controls should capture pointers. */}
             <div
               data-component="session-prompt-toolbar"
@@ -1249,119 +1222,187 @@ export function SessionComposerRegion(props: {
               </Show>
             </div>
           </Show>
-          <Show when={dock() && platform.platform !== "desktop"}>
+          <Show when={props.mathModeActive && !promptCovered()}>
             <div
-              classList={{
-                "overflow-hidden": true,
-                "pointer-events-none": value() < 0.98,
-              }}
-              style={{
-                "max-height": `${full() * value()}px`,
-              }}
+              data-testid="math-mode-badge"
+              class="pointer-events-none absolute bottom-full left-1/2 z-20 mb-2 -translate-x-1/2"
             >
-              <div ref={(el) => setStore("body", el)}>
-                <SessionTodoDock
-                  sessionID={route.params.id}
-                  todos={props.state.todos()}
-                  collapseLabel={language.t("session.todo.collapse")}
-                  expandLabel={language.t("session.todo.expand")}
-                  dockProgress={value()}
+              <span class="inline-flex items-center gap-1.5 rounded-full border border-text-interactive-base/40 bg-surface-base px-4 py-2 text-11-medium font-medium text-text-interactive-base shadow-sm">
+                <Markdown
+                  text="$\sum$"
+                  math="full"
+                  highlight="defer"
+                  class="[&>p]:m-0 [&>p]:flex [&>p]:items-center [&_.katex]:text-[13px] [&_.katex]:leading-none [&_.katex]:text-text-interactive-base"
+                  style={{ display: "contents" }}
+                  aria-hidden="true"
                 />
-              </div>
+                {language.t("session.mathMode.badge")}
+              </span>
             </div>
           </Show>
-          <Show when={historyOperation()} keyed>
-            {(operation) => (
-              <div
-                style={{
-                  "margin-top": `${-36 * value()}px`,
-                }}
-              >
-                <SessionRevertProgress operation={operation} />
-              </div>
-            )}
-          </Show>
-          <Show when={rolled()} keyed>
-            {(revert) => (
-              <div
-                style={{
-                  "margin-top": `${-36 * value()}px`,
-                }}
-              >
-                <SessionRevertDock
-                  items={revert.items}
-                  restoring={revert.restoring}
-                  disabled={revert.disabled}
-                  onRestore={revert.onRestore}
-                />
-              </div>
-            )}
-          </Show>
+
           <div
-            classList={{
-              "relative z-30": true,
-            }}
-            style={{
-              "margin-top": `${-lift()}px`,
+            data-slot="session-question-dock-slot"
+            data-docked={questionDocked() ? "true" : undefined}
+            classList={{ "relative z-10": questionDocked() }}
+            style={
+              questionDocked()
+                ? { "margin-bottom": "calc(-1 * var(--dock-shell-radius, var(--radius-4xl)))" }
+                : undefined
+            }
+          >
+            <ComposerDockExit
+              active={questionActive()}
+              onVisibleChange={(visible) => setExitVisible("question", visible)}
+            >
+              <Show when={heldQuestionKey()} keyed>
+                {(key) => {
+                  const initial = heldQuestion()!.request
+                  const request = () => {
+                    const held = heldQuestion()
+                    return held?.key === key ? held.request : initial
+                  }
+                  return (
+                    <SessionQuestionDock
+                      request={request()}
+                      collapsed={questionCollapsed()}
+                      onCollapsedChange={setQuestionCollapsed}
+                      docked={questionDocked()}
+                      onSubmit={() => {
+                        props.state.respondQuestion(initial)
+                        props.onResponseSubmit()
+                      }}
+                      onSubmitFailed={() => props.state.restoreQuestion(initial)}
+                    />
+                  )
+                }}
+              </Show>
+            </ComposerDockExit>
+          </div>
+
+          <ComposerDockExit
+            active={!!props.state.permissionRequest()}
+            onVisibleChange={(visible) => {
+              permissionPerf("dock-exit-visible", `visible=${visible}`)
+              setExitVisible("permission", visible)
             }}
           >
-            <Show when={props.mathModeActive}>
-              <div
-                data-testid="math-mode-badge"
-                class="pointer-events-none absolute bottom-full left-1/2 z-20 mb-2 -translate-x-1/2"
-              >
-                <span class="inline-flex items-center gap-1.5 rounded-full border border-text-interactive-base/40 bg-surface-base px-4 py-2 text-11-medium font-medium text-text-interactive-base shadow-sm">
-                  <Markdown
-                    text="$\sum$"
-                    math="full"
-                    highlight="defer"
-                    class="[&>p]:m-0 [&>p]:flex [&>p]:items-center [&_.katex]:text-[13px] [&_.katex]:leading-none [&_.katex]:text-text-interactive-base"
-                    style={{ display: "contents" }}
-                    aria-hidden="true"
-                  />
-                  {language.t("session.mathMode.badge")}
-                </span>
-              </div>
-            </Show>
-            <Show when={props.followup?.items.length ? props.followup : undefined}>
-              {(followup) => (
-                <SessionFollowupDock
-                  items={followup().items}
-                  sending={followup().sending}
-                  onSend={followup().onSend}
-                  onEdit={followup().onEdit}
+            <Show when={heldPermission()} keyed>
+              {(request) => (
+                <SessionPermissionDock
+                  request={request}
+                  directory={sdk.directory}
+                  sessionID={route.params.id}
+                  responding={props.state.permissionResponding()}
+                  automaticFailed={props.state.permissionFailed()}
+                  onDecide={(response) => {
+                    props.onResponseSubmit()
+                    props.state.decide(response)
+                  }}
                 />
               )}
             </Show>
-            <Show
-              when={props.externalSession}
-              fallback={
-                <PromptInput
-                  ref={props.inputRef}
-                  newSessionWorktree={props.newSessionWorktree}
-                  onNewSessionWorktreeReset={props.onNewSessionWorktreeReset}
-                  edit={props.followup?.edit}
-                  onEditLoaded={props.followup?.onEditLoaded}
-                  shouldQueue={props.followup?.queue}
-                  onQueue={props.followup?.onQueue}
-                  canIntervene={() => !props.state.blocked()}
-                  onAbort={async () => {
-                    props.followup?.onAbort()
-                    await props.onAbort?.()
-                  }}
-                  transformPromptText={props.transformPromptText}
-                  onSubmit={props.onSubmit}
-                  onSubmitFailed={props.onSubmitFailed}
-                  onUserMessageCreated={props.onUserMessageCreated}
-                  onSubmitted={props.onSubmitted}
-                  onScrollToBottom={props.onScrollToBottom}
-                />
-              }
-            >
-              {(session) => <ExternalSessionComposer session={session()} />}
+          </ComposerDockExit>
+
+          <div class="relative z-20">
+            <ComposerDockExit active={!promptCovered()} animate={promptWasCovered()} align="start">
+            <Show when={dock() && platform.platform !== "desktop"}>
+              <div
+                classList={{
+                  "overflow-hidden": true,
+                  "pointer-events-none": value() < 0.98,
+                }}
+                style={{
+                  "max-height": `${full() * value()}px`,
+                }}
+              >
+                <div ref={(el) => setStore("body", el)}>
+                  <SessionTodoDock
+                    sessionID={route.params.id}
+                    todos={props.state.todos()}
+                    collapseLabel={language.t("session.todo.collapse")}
+                    expandLabel={language.t("session.todo.expand")}
+                    dockProgress={value()}
+                  />
+                </div>
+              </div>
             </Show>
+            <Show when={historyOperation()} keyed>
+              {(operation) => (
+                <div
+                  style={{
+                    "margin-top": `${-36 * value()}px`,
+                  }}
+                >
+                  <SessionRevertProgress operation={operation} />
+                </div>
+              )}
+            </Show>
+            <Show when={rolled()} keyed>
+              {(revert) => (
+                <div
+                  style={{
+                    "margin-top": `${-36 * value()}px`,
+                  }}
+                >
+                  <SessionRevertDock
+                    items={revert.items}
+                    restoring={revert.restoring}
+                    disabled={revert.disabled}
+                    onRestore={revert.onRestore}
+                  />
+                </div>
+              )}
+            </Show>
+            <div
+              classList={{
+                "relative z-30": true,
+              }}
+              style={{
+                "margin-top": `${-lift()}px`,
+              }}
+            >
+              <Show when={props.followup?.items.length ? props.followup : undefined}>
+                {(followup) => (
+                  <SessionFollowupDock
+                    items={followup().items}
+                    sending={followup().sending}
+                    onSend={followup().onSend}
+                    onEdit={followup().onEdit}
+                  />
+                )}
+              </Show>
+              <Show
+                when={props.externalSession}
+                fallback={
+                  <PromptInput
+                    ref={props.inputRef}
+                    newSessionWorktree={props.newSessionWorktree}
+                    onNewSessionWorktreeReset={props.onNewSessionWorktreeReset}
+                    edit={props.followup?.edit}
+                    onEditLoaded={props.followup?.onEditLoaded}
+                    shouldQueue={props.followup?.queue}
+                    onQueue={props.followup?.onQueue}
+                    canIntervene={() => !props.state.blocked()}
+                    onAbort={async () => {
+                      props.followup?.onAbort()
+                      await props.onAbort?.()
+                    }}
+                    transformPromptText={props.transformPromptText}
+                    onSubmit={props.onSubmit}
+                    onSubmitFailed={props.onSubmitFailed}
+                    onUserMessageCreated={props.onUserMessageCreated}
+                    onSubmitted={props.onSubmitted}
+                    onScrollToBottom={props.onScrollToBottom}
+                  />
+                }
+              >
+                {(session) => <ExternalSessionComposer session={session()} />}
+              </Show>
+            </div>
+          </ComposerDockExit>
           </div>
-        </ComposerDockExit>
+        </div>
       </div>
     </div>
   )

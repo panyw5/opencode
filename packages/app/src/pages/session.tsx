@@ -3320,7 +3320,11 @@ export default function Page() {
 
   const followupBusy = (sessionID: string) => sync.session.revert.pending(sessionID) || !!outbox().state.sending
 
-  const queueEnabled = createMemo(() => settings.general.followup() === "queue" && composer.busy() && !composer.blocked())
+  const queueEnabled = createMemo(
+    () =>
+      !!composer.questionRequest() ||
+      (settings.general.followup() === "queue" && composer.busy() && !composer.blocked()),
+  )
 
   const followupText = (item: FollowupDraft) => {
     const text = item.prompt

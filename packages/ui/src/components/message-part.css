@@ -1771,6 +1771,21 @@ html[data-color-scheme="dark"] [data-component="reasoning-part"] [data-component
     padding-bottom: 8px;
   }
 
+  &[data-collapsed="true"][data-docked="true"] {
+    --question-dock-overlap: var(--dock-shell-radius, var(--radius-4xl));
+    border-bottom-left-radius: var(--question-dock-overlap);
+    border-bottom-right-radius: var(--question-dock-overlap);
+    padding: 0;
+    background-color: transparent;
+
+    [data-slot="question-body"] {
+      border-bottom-color: transparent;
+      border-bottom-left-radius: var(--question-dock-overlap);
+      border-bottom-right-radius: var(--question-dock-overlap);
+      padding-bottom: calc(8px + var(--question-dock-overlap));
+    }
+  }
+
   [data-slot="question-header"] {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
