@@ -202,9 +202,23 @@ export const experimentalHandlers = HttpApiBuilder.group(InstanceHttpApi, "exper
         yield* startContentBackfill()
       }
       const started = Date.now()
+      let directories: string[] | undefined
+      if (ctx.query.directories !== undefined) {
+        try {
+          const parsed = JSON.parse(ctx.query.directories)
+          if (Array.isArray(parsed)) {
+            directories = parsed.filter((item): item is string => typeof item === "string" && item.length > 0)
+          }
+        } catch (error) {
+          log.warn("session-content-search:invalid-directories", {
+            error: error instanceof Error ? error.message : String(error),
+          })
+        }
+      }
       log.info("session-content-search:enter", {
         queryLength: ctx.query.q.length,
         hasDirectory: ctx.query.directory !== undefined,
+        directoriesCount: directories?.length,
         archived: ctx.query.archived ?? false,
         limit: ctx.query.limit,
         offset: ctx.query.offset,
@@ -216,6 +230,7 @@ export const experimentalHandlers = HttpApiBuilder.group(InstanceHttpApi, "exper
           const result = SessionContentSearch.search({
             query: ctx.query.q,
             directory: ctx.query.directory,
+            directories,
             cursor: ctx.query.cursor,
             offset: ctx.query.offset,
             limit: ctx.query.limit,

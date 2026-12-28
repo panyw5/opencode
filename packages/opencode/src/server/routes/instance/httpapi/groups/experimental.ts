@@ -90,10 +90,11 @@ export const SessionListQuery = Schema.Struct({
 export const SessionContentSearchQuery = Schema.Struct({
   ...WorkspaceRoutingQueryFields,
   q: Schema.String,
+  directories: Schema.optional(Schema.String),
   cursor: Schema.optional(Schema.NumberFromString),
   offset: Schema.optional(Schema.NumberFromString),
   limit: Schema.optional(Schema.NumberFromString),
-  sort: Schema.optional(Schema.Literals(["relevance", "recent"])),
+  sort: Schema.optional(Schema.Literals(["relevance", "recent", "created"])),
   archived: Schema.optional(QueryBoolean),
 })
 const SessionContentSearchMatch = Schema.Struct({
@@ -101,6 +102,7 @@ const SessionContentSearchMatch = Schema.Struct({
   partID: Schema.String,
   snippet: Schema.String,
   time: Schema.Number,
+  created: Schema.optionalKey(Schema.Number),
   role: Schema.optionalKey(Schema.String),
 })
 const SessionContentSearchResult = Schema.Struct({
@@ -112,6 +114,7 @@ const SessionContentSearchResult = Schema.Struct({
   sessionTitle: Schema.String,
   snippet: Schema.String,
   time: Schema.Number,
+  created: Schema.optionalKey(Schema.Number),
   role: Schema.optionalKey(Schema.String),
   hits: Schema.optionalKey(Schema.Number),
   matchSource: Schema.optionalKey(Schema.Literals(["title", "content"])),

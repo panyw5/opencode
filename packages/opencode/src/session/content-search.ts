@@ -36,7 +36,7 @@ const MS_PER_DAY = 86_400_000
 
 const log = Log.create({ service: "session.content-search" })
 
-export const SearchSort = ["relevance", "recent"] as const
+export const SearchSort = ["relevance", "recent", "created"] as const
 export type SearchSort = (typeof SearchSort)[number]
 
 export type SearchMatchSource = "title" | "content"
@@ -46,6 +46,7 @@ export type SearchResultMatch = {
   partID: string
   snippet: string
   time: number
+  created?: number
   role?: string
 }
 
@@ -58,6 +59,7 @@ export type SearchResult = {
   sessionTitle: string
   snippet: string
   time: number
+  created?: number
   role?: string
   hits?: number
   matchSource?: SearchMatchSource
@@ -110,6 +112,7 @@ type CandidateRow = {
   sessionTitle: string
   text: string
   time: number
+  created: number
   partTime: number
   role: string | null
   channelKind: string | null
@@ -123,6 +126,7 @@ type TitleCandidateRow = {
   directory: string
   sessionTitle: string
   time: number
+  created: number
   channelKind: string | null
   channelAdvisor: string | null
 }
@@ -613,13 +617,27 @@ export const clearSession = (db: TxOrDb, sessionID: string) => {
   `)
 }
 
+function directoryFilterSql(directory: string | null, directories: readonly string[] | null) {
+  if (directories && directories.length > 0) {
+    return sql`s.directory IN (${sql.join(
+      directories.map((dir) => sql`${dir}`),
+      sql`, `,
+    )})`
+  }
+  if (directory !== null) {
+    return sql`s.directory = ${directory}`
+  }
+  return sql`1 = 1`
+}
+
 function fetchCandidates(
   db: TxOrDb,
   plan: QueryPlan,
-  filters: { directory: string | null; archived: number; cursor: number | null },
+  filters: { directory: string | null; directories: readonly string[] | null; archived: number; cursor: number | null },
 ): CandidateRow[] {
   ensureSearchTables(db)
-  const { directory, archived, cursor } = filters
+  const { directory, directories, archived, cursor } = filters
+  const dirFilter = directoryFilterSql(directory, directories)
 
   if (plan.route === "trigram" && plan.trigramMatch) {
     return db.all(sql<CandidateRow>`
@@ -641,6 +659,7 @@ function fetchCandidates(
         s.title AS sessionTitle,
         COALESCE(json_extract(p.data, '$.text'), '') AS text,
         s.time_updated AS time,
+        s.time_created AS created,
         p.time_created AS partTime,
         json_extract(m.data, '$.role') AS role,
         json_extract(s.metadata, '$.channel.kind') AS channelKind,
@@ -650,7 +669,7 @@ function fetchCandidates(
       JOIN part p ON p.id = d.part_id
       JOIN message m ON m.id = d.message_id
       JOIN session s ON s.id = d.session_id
-      WHERE (${directory} IS NULL OR s.directory = ${directory})
+      WHERE ${dirFilter}
         AND (${archived} = 1 OR s.time_archived IS NULL)
         AND (${cursor} IS NULL OR s.time_updated < ${cursor})
       ORDER BY fts_hits.rowid DESC
@@ -678,6 +697,7 @@ function fetchCandidates(
         s.title AS sessionTitle,
         COALESCE(json_extract(p.data, '$.text'), '') AS text,
         s.time_updated AS time,
+        s.time_created AS created,
         p.time_created AS partTime,
         json_extract(m.data, '$.role') AS role,
         json_extract(s.metadata, '$.channel.kind') AS channelKind,
@@ -687,7 +707,7 @@ function fetchCandidates(
       JOIN part p ON p.id = d.part_id
       JOIN message m ON m.id = d.message_id
       JOIN session s ON s.id = d.session_id
-      WHERE (${directory} IS NULL OR s.directory = ${directory})
+      WHERE ${dirFilter}
         AND (${archived} = 1 OR s.time_archived IS NULL)
         AND (${cursor} IS NULL OR s.time_updated < ${cursor})
       ORDER BY fts_hits.rowid DESC
@@ -715,6 +735,7 @@ function fetchCandidates(
       s.title AS sessionTitle,
       COALESCE(json_extract(p.data, '$.text'), '') AS text,
       s.time_updated AS time,
+      s.time_created AS created,
       p.time_created AS partTime,
       json_extract(m.data, '$.role') AS role,
       json_extract(s.metadata, '$.channel.kind') AS channelKind,
@@ -723,7 +744,7 @@ function fetchCandidates(
     JOIN part p ON p.id = d.part_id
     JOIN message m ON m.id = d.message_id
     JOIN session s ON s.id = d.session_id
-    WHERE (${directory} IS NULL OR s.directory = ${directory})
+    WHERE ${dirFilter}
       AND (${archived} = 1 OR s.time_archived IS NULL)
       AND (${cursor} IS NULL OR s.time_updated < ${cursor})
       AND instr(lower(COALESCE(json_extract(p.data, '$.text'), '')), ${firstNeedle}) > 0
@@ -734,9 +755,10 @@ function fetchCandidates(
 
 function fetchTitleCandidates(
   db: TxOrDb,
-  filters: { directory: string | null; archived: number; cursor: number | null },
+  filters: { directory: string | null; directories: readonly string[] | null; archived: number; cursor: number | null },
 ): TitleCandidateRow[] {
-  const { directory, archived, cursor } = filters
+  const { directory, directories, archived, cursor } = filters
+  const dirFilter = directoryFilterSql(directory, directories)
   return db.all(sql<TitleCandidateRow>`
     SELECT
       s.id AS sessionID,
@@ -745,11 +767,12 @@ function fetchTitleCandidates(
       s.directory AS directory,
       s.title AS sessionTitle,
       s.time_updated AS time,
+      s.time_created AS created,
       json_extract(s.metadata, '$.channel.kind') AS channelKind,
       json_extract(s.metadata, '$.channel.advisor') AS channelAdvisor
     FROM session s
     WHERE trim(COALESCE(s.title, '')) != ''
-      AND (${directory} IS NULL OR s.directory = ${directory})
+      AND ${dirFilter}
       AND (${archived} = 1 OR s.time_archived IS NULL)
       AND (${cursor} IS NULL OR s.time_updated < ${cursor})
     ORDER BY s.time_updated DESC
@@ -760,6 +783,7 @@ function fetchTitleCandidates(
 export function search(input: {
   query: string
   directory?: string
+  directories?: readonly string[]
   archived?: boolean
   limit?: number
   cursor?: number
@@ -770,16 +794,20 @@ export function search(input: {
   const plan = buildQueryPlan(input.query)
   const limit = Math.min(Math.max(input.limit ?? defaultLimit, 1), maxLimit)
   const offset = Math.max(0, Math.floor(input.offset ?? 0))
-  const sort: SearchSort = input.sort === "recent" ? "recent" : "relevance"
+  const sort: SearchSort = input.sort === "recent" ? "recent" : input.sort === "created" ? "created" : "relevance"
   try {
     // Single-row progress read only — never recompute totals on the hot path.
     const status = Database.use(progress)
     if (!plan || !status.enabled) {
       return { results: [], total: 0, index: status }
     }
+    if (input.directories && input.directories.length === 0) {
+      return { results: [], total: 0, index: status }
+    }
 
     const filters = {
       directory: input.directory ?? null,
+      directories: input.directories ?? null,
       archived: input.archived ? 1 : 0,
       cursor: input.cursor ?? null,
     }
@@ -865,6 +893,7 @@ export function search(input: {
     type RankedResult = {
       score: number
       time: number
+      created: number
       result: SearchResult
     }
 
@@ -883,6 +912,7 @@ export function search(input: {
         return {
           score,
           time: entry.row.time,
+          created: entry.row.created,
           result: {
             sessionID: entry.row.sessionID,
             messageID: entry.row.messageID,
@@ -892,6 +922,7 @@ export function search(input: {
             sessionTitle: entry.row.sessionTitle,
             snippet: buildHighlightedSnippet(entry.readable, entry.offset, entry.ranges),
             time: entry.row.time,
+            created: entry.row.created,
             ...(entry.row.role ? { role: entry.row.role } : {}),
             hits: entry.hits,
             matchSource: "content" as const,
@@ -934,6 +965,7 @@ export function search(input: {
       titleOnlyRanked.push({
         score: titleMatch.quality * TITLE_ONLY_WEIGHT * childPenalty + recencyBonus,
         time: row.time,
+        created: row.created,
         result: {
           sessionID: row.sessionID,
           messageID: "",
@@ -943,6 +975,7 @@ export function search(input: {
           sessionTitle: row.sessionTitle,
           snippet: buildHighlightedSnippet(readableTitle, titleMatch.offset, titleMatch.ranges),
           time: row.time,
+          created: row.created,
           matchSource: "title",
           ...(row.channelKind ? { channelKind: row.channelKind } : {}),
           ...(row.channelAdvisor ? { channelAdvisor: row.channelAdvisor } : {}),
@@ -954,6 +987,8 @@ export function search(input: {
     let combined: RankedResult[]
     if (sort === "recent") {
       combined = [...contentRanked, ...titleOnlyRanked].sort((a, b) => b.time - a.time || b.score - a.score)
+    } else if (sort === "created") {
+      combined = [...contentRanked, ...titleOnlyRanked].sort((a, b) => b.created - a.created || b.score - a.score)
     } else {
       // Merge ranked title-only and content hits while reserving at least 1/3 of slots
       // on the first page for content matches so broad titles cannot crowd out strong message hits.

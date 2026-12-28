@@ -8921,12 +8921,13 @@ export type ExperimentalSessionContentSearchData = {
   path?: never
   query: {
     directory?: string
+    directories?: string
     workspace?: string
     q: string
     cursor?: string
     offset?: string
     limit?: string
-    sort?: "relevance" | "recent"
+    sort?: "relevance" | "recent" | "created"
     archived?: "true" | "false"
   }
   url: "/experimental/session/search"
@@ -8956,6 +8957,7 @@ export type ExperimentalSessionContentSearchResponses = {
       sessionTitle: string
       snippet: string
       time: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      created?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
       role?: string
       hits?: number
       matchSource?: "title" | "content"

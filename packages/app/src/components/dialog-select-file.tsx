@@ -58,6 +58,7 @@ type Entry = {
   searchQuery?: string
   archived?: number
   updated?: number
+  created?: number
   role?: string
   hits?: number
   matchSource?: "title" | "content"
@@ -351,7 +352,8 @@ function createSessionEntries(props: {
   return { sessions }
 }
 
-type ContentSearchSort = "relevance" | "recent"
+type ContentSearchSort = "relevance" | "recent" | "created"
+type ContentSearchScope = "all" | "opened" | "current"
 
 function createContentSearchEntries(props: {
   globalSDK: ReturnType<typeof useGlobalSDK>
@@ -364,7 +366,7 @@ function createContentSearchEntries(props: {
   const [loadingMore, setLoadingMore] = createSignal(false)
   const [error, setError] = createSignal<string>()
   const [sort, setSort] = createSignal<ContentSearchSort>("relevance")
-  const [directory, setDirectory] = createSignal<string | undefined>()
+  const [directories, setDirectories] = createSignal<readonly string[] | undefined>()
   const [total, setTotal] = createSignal<number>()
   const [nextOffset, setNextOffset] = createSignal<number>()
   const [index, setIndex] = createSignal<{
@@ -419,6 +421,7 @@ function createContentSearchEntries(props: {
             sessionTitle: string
             snippet: string
             time: number | string
+            created?: number | string
             role?: string
             hits?: number
             matchSource?: "title" | "content"
@@ -453,6 +456,7 @@ function createContentSearchEntries(props: {
         partID: item.partID || undefined,
         searchQuery: query,
         updated: typeof item.time === "number" ? item.time : undefined,
+        created: typeof item.created === "number" ? item.created : undefined,
         role: item.role,
         hits: typeof item.hits === "number" ? item.hits : undefined,
         matchSource: item.matchSource,
@@ -496,13 +500,19 @@ function createContentSearchEntries(props: {
     )
   }
 
+  const buildDirectoryParams = (dirs: readonly string[] | undefined) => {
+    if (dirs === undefined) return {}
+    if (dirs.length === 1) return { directory: dirs[0] }
+    return { directories: JSON.stringify(dirs) }
+  }
+
   const search = (
     text: string,
-    options?: { sort?: ContentSearchSort; directory?: string | undefined; immediate?: boolean },
+    options?: { sort?: ContentSearchSort; directories?: readonly string[] | undefined; immediate?: boolean },
   ) => {
     const query = text.trim()
     const currentSort = options?.sort ?? sort()
-    const currentDir = options && "directory" in options ? options.directory : directory()
+    const currentDirs = options && "directories" in options ? options.directories : directories()
     lastQuery = query
     token += 1
     const current = token
@@ -525,7 +535,7 @@ function createContentSearchEntries(props: {
         void props.globalSDK.client.experimental.session
           .contentSearch({
             q: query,
-            ...(currentDir ? { directory: currentDir } : {}),
+            ...buildDirectoryParams(currentDirs),
             limit: String(pageSize),
             offset: "0",
             sort: currentSort,
@@ -556,13 +566,13 @@ function createContentSearchEntries(props: {
     if (!lastQuery || offset === undefined || loading() || loadingMore()) return Promise.resolve([] as Entry[])
     const current = token
     const currentSort = sort()
-    const currentDir = directory()
+    const currentDirs = directories()
     const query = lastQuery
     setLoadingMore(true)
     return props.globalSDK.client.experimental.session
       .contentSearch({
         q: query,
-        ...(currentDir ? { directory: currentDir } : {}),
+        ...buildDirectoryParams(currentDirs),
         limit: String(pageSize),
         offset: String(offset),
         sort: currentSort,
@@ -601,8 +611,8 @@ function createContentSearchEntries(props: {
     hasMore: () => nextOffset() !== undefined,
     sort,
     setSort,
-    directory,
-    setDirectory,
+    directories,
+    setDirectories,
     search,
     loadMore,
   }
@@ -949,9 +959,27 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
   const contentSearch = createContentSearchEntries({ globalSDK, language, pageSize: 50 })
   const [query, setQuery] = createSignal("")
   const [active, setActive] = createSignal(0)
-  const [currentProjectOnly, setCurrentProjectOnly] = createSignal(false)
+  const [scope, setScope] = createSignal<ContentSearchScope>("all")
   const [expanded, setExpanded] = createSignal<Record<string, boolean>>({})
   const currentDirectory = createMemo(() => props?.directory || layout.sidebar.project() || "")
+  const currentProjectDirectories = createMemo(() => {
+    const dir = currentDirectory()
+    if (!dir) return [] as string[]
+    const owner = projectOwner(dir, layout.projects.list())?.project
+    if (!owner) return [dir]
+    const set = new Set<string>([owner.worktree, ...(owner.sandboxes ?? []), dir])
+    return Array.from(set).filter(Boolean)
+  })
+  const openedProjectDirectories = createMemo(() => {
+    const set = new Set<string>()
+    for (const proj of layout.projects.list()) {
+      if (proj.worktree) set.add(proj.worktree)
+      for (const sandbox of proj.sandboxes ?? []) {
+        if (sandbox) set.add(sandbox)
+      }
+    }
+    return Array.from(set)
+  })
   const currentProjectName = createMemo(() => {
     const dir = currentDirectory()
     return dir ? getFilename(dir) || dir : ""
@@ -991,17 +1019,24 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
     void contentSearch.search(query(), { sort: nextSort, immediate: true })
   }
 
-  const handleToggleCurrentProject = () => {
-    const dir = currentDirectory()
-    if (!dir) return
-    const next = !currentProjectOnly()
-    const nextDir = next ? dir : undefined
-    setCurrentProjectOnly(next)
-    contentSearch.setDirectory(nextDir)
+  const handleScopeChange = (nextScope: ContentSearchScope) => {
+    if (scope() === nextScope) return
+    let nextDirs: readonly string[] | undefined
+    if (nextScope === "opened") {
+      const dirs = openedProjectDirectories()
+      if (dirs.length === 0) return
+      nextDirs = dirs
+    } else if (nextScope === "current") {
+      const dirs = currentProjectDirectories()
+      if (dirs.length === 0) return
+      nextDirs = dirs
+    }
+    setScope(nextScope)
+    contentSearch.setDirectories(nextDirs)
     setActive(0)
     setExpanded({})
     if (viewport) viewport.scrollTop = 0
-    void contentSearch.search(query(), { directory: nextDir, immediate: true })
+    void contentSearch.search(query(), { directories: nextDirs, immediate: true })
   }
 
   const toggleGroup = (sessionID: string, event: MouseEvent) => {
@@ -1067,8 +1102,8 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
   return (
     <Dialog size="large" class="pt-4" transition>
       <div data-component="list" class="w-full h-full min-h-0 flex flex-col">
-        <div data-slot="list-search-wrapper">
-          <div data-slot="list-search" class="flex items-center gap-2">
+        <div data-slot="list-search-wrapper" class="w-full flex flex-col !items-stretch gap-2">
+          <div data-slot="list-search" class="w-full flex items-center gap-2">
             <div data-slot="list-search-container" class="flex-1 min-w-0">
               <TextField
                 autofocus
@@ -1085,60 +1120,103 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
                 autocapitalize="off"
               />
             </div>
-            <div class="flex items-center gap-1.5 shrink-0 pr-1">
-              <Show when={query().trim() && typeof contentSearch.total() === "number" && !contentSearch.loading()}>
-                <span
-                  data-testid="content-search-total"
-                  class="text-11-regular text-text-weak whitespace-nowrap mr-1"
-                >
-                  {language.t("dialog.contentSearch.total", { count: String(contentSearch.total() ?? 0) })}
-                </span>
-              </Show>
-              <Show when={currentDirectory()}>
-                <button
-                  type="button"
-                  data-testid="content-search-current-project"
-                  aria-pressed={currentProjectOnly()}
-                  title={currentProjectName()}
-                  class="px-2 py-0.5 text-11-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap"
-                  classList={{
-                    "bg-surface-raised-stronger-non-alpha border-border-base text-text-strong": currentProjectOnly(),
-                    "bg-surface-raised-base border-border-weak-base text-text-weak hover:text-text-base":
-                      !currentProjectOnly(),
-                  }}
-                  onClick={handleToggleCurrentProject}
-                >
-                  {language.t("dialog.contentSearch.currentProject")}
-                </button>
-              </Show>
-              <div class="inline-flex items-center rounded-md bg-surface-raised-base border border-border-weak-base p-0.5">
-                <button
-                  type="button"
-                  data-testid="content-search-sort-relevance"
-                  aria-pressed={contentSearch.sort() === "relevance"}
-                  class="px-2 py-0.5 text-11-medium rounded transition-colors cursor-pointer"
-                  classList={{
-                    "bg-surface-raised-stronger-non-alpha text-text-strong": contentSearch.sort() === "relevance",
-                    "text-text-weak hover:text-text-base": contentSearch.sort() !== "relevance",
-                  }}
-                  onClick={() => handleSortChange("relevance")}
-                >
-                  {language.t("dialog.contentSearch.sort.relevance")}
-                </button>
-                <button
-                  type="button"
-                  data-testid="content-search-sort-recent"
-                  aria-pressed={contentSearch.sort() === "recent"}
-                  class="px-2 py-0.5 text-11-medium rounded transition-colors cursor-pointer"
-                  classList={{
-                    "bg-surface-raised-stronger-non-alpha text-text-strong": contentSearch.sort() === "recent",
-                    "text-text-weak hover:text-text-base": contentSearch.sort() !== "recent",
-                  }}
-                  onClick={() => handleSortChange("recent")}
-                >
-                  {language.t("dialog.contentSearch.sort.recent")}
-                </button>
-              </div>
+            <Show when={query().trim() && typeof contentSearch.total() === "number" && !contentSearch.loading()}>
+              <span
+                data-testid="content-search-total"
+                class="text-11-regular text-text-weak whitespace-nowrap shrink-0 pr-1"
+              >
+                {language.t("dialog.contentSearch.total", { count: String(contentSearch.total() ?? 0) })}
+              </span>
+            </Show>
+          </div>
+          <div
+            data-testid="content-search-toolbar"
+            class="flex items-center justify-between gap-2 flex-wrap px-0.5"
+          >
+            <div class="inline-flex items-center rounded-md bg-surface-raised-base border border-border-weak-base p-0.5">
+              <button
+                type="button"
+                data-testid="content-search-scope-all"
+                aria-pressed={scope() === "all"}
+                class="px-2 py-0.5 text-11-medium rounded transition-colors cursor-pointer whitespace-nowrap"
+                classList={{
+                  "bg-surface-raised-stronger-non-alpha text-text-strong": scope() === "all",
+                  "text-text-weak hover:text-text-base": scope() !== "all",
+                }}
+                onClick={() => handleScopeChange("all")}
+              >
+                {language.t("dialog.contentSearch.scope.all")}
+              </button>
+              <button
+                type="button"
+                data-testid="content-search-scope-opened"
+                aria-pressed={scope() === "opened"}
+                disabled={openedProjectDirectories().length === 0}
+                class="px-2 py-0.5 text-11-medium rounded transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
+                classList={{
+                  "bg-surface-raised-stronger-non-alpha text-text-strong": scope() === "opened",
+                  "text-text-weak hover:text-text-base": scope() !== "opened",
+                }}
+                onClick={() => handleScopeChange("opened")}
+              >
+                {language.t("dialog.contentSearch.scope.opened")}
+              </button>
+              <button
+                type="button"
+                data-testid="content-search-scope-current"
+                aria-pressed={scope() === "current"}
+                disabled={!currentDirectory()}
+                title={currentProjectName()}
+                class="px-2 py-0.5 text-11-medium rounded transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
+                classList={{
+                  "bg-surface-raised-stronger-non-alpha text-text-strong": scope() === "current",
+                  "text-text-weak hover:text-text-base": scope() !== "current",
+                }}
+                onClick={() => handleScopeChange("current")}
+              >
+                {language.t("dialog.contentSearch.scope.current")}
+              </button>
+            </div>
+            <div class="inline-flex items-center rounded-md bg-surface-raised-base border border-border-weak-base p-0.5">
+              <button
+                type="button"
+                data-testid="content-search-sort-relevance"
+                aria-pressed={contentSearch.sort() === "relevance"}
+                class="px-2 py-0.5 text-11-medium rounded transition-colors cursor-pointer whitespace-nowrap"
+                classList={{
+                  "bg-surface-raised-stronger-non-alpha text-text-strong": contentSearch.sort() === "relevance",
+                  "text-text-weak hover:text-text-base": contentSearch.sort() !== "relevance",
+                }}
+                onClick={() => handleSortChange("relevance")}
+              >
+                {language.t("dialog.contentSearch.sort.relevance")}
+              </button>
+              <button
+                type="button"
+                data-testid="content-search-sort-recent"
+                aria-pressed={contentSearch.sort() === "recent"}
+                class="px-2 py-0.5 text-11-medium rounded transition-colors cursor-pointer whitespace-nowrap"
+                classList={{
+                  "bg-surface-raised-stronger-non-alpha text-text-strong": contentSearch.sort() === "recent",
+                  "text-text-weak hover:text-text-base": contentSearch.sort() !== "recent",
+                }}
+                onClick={() => handleSortChange("recent")}
+              >
+                {language.t("dialog.contentSearch.sort.recent")}
+              </button>
+              <button
+                type="button"
+                data-testid="content-search-sort-created"
+                aria-pressed={contentSearch.sort() === "created"}
+                class="px-2 py-0.5 text-11-medium rounded transition-colors cursor-pointer whitespace-nowrap"
+                classList={{
+                  "bg-surface-raised-stronger-non-alpha text-text-strong": contentSearch.sort() === "created",
+                  "text-text-weak hover:text-text-base": contentSearch.sort() !== "created",
+                }}
+                onClick={() => handleSortChange("created")}
+              >
+                {language.t("dialog.contentSearch.sort.created")}
+              </button>
             </div>
           </div>
         </div>
@@ -1269,10 +1347,12 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
                             </button>
                           </Show>
                         </Show>
-                        <Show when={item.updated}>
-                          <span class="text-12-regular text-text-weak whitespace-nowrap ml-auto shrink-0">
-                            {getRelativeTime(new Date(item.updated!).toISOString(), language.t)}
-                          </span>
+                        <Show when={contentSearch.sort() === "created" ? (item.created ?? item.updated) : item.updated}>
+                          {(ts) => (
+                            <span class="text-12-regular text-text-weak whitespace-nowrap ml-auto shrink-0">
+                              {getRelativeTime(new Date(ts()).toISOString(), language.t)}
+                            </span>
+                          )}
                         </Show>
                       </div>
                       <Show

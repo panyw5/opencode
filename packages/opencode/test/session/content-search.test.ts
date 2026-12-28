@@ -600,11 +600,18 @@ describe("session content search index management", () => {
         })
 
         // Set explicit timestamps: sOld = 180d ago, sChild = 10d ago, sRecent = 1d ago (with ACP metadata).
+        // Set time_created in a different order (sChild newest created, then sOld, then sRecent) to test sort="created".
         const acpMeta = JSON.stringify({ channel: { kind: "acp", advisor: "kiro", acpSessionID: "sess_test" } })
         Database.use((db) => {
-          db.run(sql`UPDATE session SET time_updated = ${now - 180 * day} WHERE id = ${sOld.id}`)
-          db.run(sql`UPDATE session SET time_updated = ${now - 10 * day} WHERE id = ${sChild.id}`)
-          db.run(sql`UPDATE session SET time_updated = ${now - 1 * day}, metadata = ${acpMeta} WHERE id = ${sRecent.id}`)
+          db.run(
+            sql`UPDATE session SET time_updated = ${now - 180 * day}, time_created = ${now - 20 * day}, directory = '/tmp/proj-a' WHERE id = ${sOld.id}`,
+          )
+          db.run(
+            sql`UPDATE session SET time_updated = ${now - 10 * day}, time_created = ${now - 5 * day}, directory = '/tmp/proj-b' WHERE id = ${sChild.id}`,
+          )
+          db.run(
+            sql`UPDATE session SET time_updated = ${now - 1 * day}, time_created = ${now - 30 * day}, directory = '/tmp/proj-c', metadata = ${acpMeta} WHERE id = ${sRecent.id}`,
+          )
         })
 
         Database.transaction((db) => SessionContentSearch.rebuild(db))
@@ -627,6 +634,25 @@ describe("session content search index management", () => {
         const rec = SessionContentSearch.search({ query: "Springer", sort: "recent", limit: 10 })
         expect(rec.total).toBe(3)
         expect(rec.results.map((r) => r.sessionID)).toEqual([sRecent.id, sChild.id, sOld.id])
+
+        // Created sort: strictly ordered by time_created DESC.
+        const created = SessionContentSearch.search({ query: "Springer", sort: "created", limit: 10 })
+        expect(created.total).toBe(3)
+        expect(created.results.map((r) => r.sessionID)).toEqual([sChild.id, sOld.id, sRecent.id])
+
+        // Multi-directory filter (opened projects scope).
+        const multiDir = SessionContentSearch.search({
+          query: "Springer",
+          directories: ["/tmp/proj-a", "/tmp/proj-c"],
+          sort: "recent",
+          limit: 10,
+        })
+        expect(multiDir.total).toBe(2)
+        expect(multiDir.results.map((r) => r.sessionID)).toEqual([sRecent.id, sOld.id])
+
+        const emptyDirs = SessionContentSearch.search({ query: "Springer", directories: [], limit: 10 })
+        expect(emptyDirs.total).toBe(0)
+        expect(emptyDirs.results).toEqual([])
 
         // Offset pagination: page through all 3 results without drops or duplicates.
         const page1 = SessionContentSearch.search({ query: "Springer", sort: "relevance", limit: 2, offset: 0 })

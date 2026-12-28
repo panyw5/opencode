@@ -2529,12 +2529,13 @@ export class Session extends HeyApiClient {
   public contentSearch<ThrowOnError extends boolean = false>(
     parameters: {
       directory?: string
+      directories?: string
       workspace?: string
       q: string
       cursor?: string
       offset?: string
       limit?: string
-      sort?: "relevance" | "recent"
+      sort?: "relevance" | "recent" | "created"
       archived?: "true" | "false"
     },
     options?: Options<never, ThrowOnError>,
@@ -2545,6 +2546,7 @@ export class Session extends HeyApiClient {
         {
           args: [
             { in: "query", key: "directory" },
+            { in: "query", key: "directories" },
             { in: "query", key: "workspace" },
             { in: "query", key: "q" },
             { in: "query", key: "cursor" },
