@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 100" width="1024" height="1024">
+  <title>Vertex — Graphite Solid</title>
+  <defs>
+    <linearGradient id="accent" x2="0.25" y2="1"><stop stop-color="#ff974a"/><stop offset="1" stop-color="#f45f13"/></linearGradient>
+    <filter id="shadow" filterUnits="userSpaceOnUse" x="0" y="0" width="100" height="100" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="1.85"/>
+    </filter>
+    <linearGradient id="graphite" x2="1" y2="0.35">
+      <stop stop-color="#303137"/><stop offset="1" stop-color="#08080a"/>
+    </linearGradient>
+    <linearGradient id="silver" x2="0.8" y2="0.5">
+      <stop stop-color="#73747c"/><stop offset="1" stop-color="#33343a"/>
+    </linearGradient>
+    <linearGradient id="inside">
+      <stop stop-color="#d3d4da"/><stop offset="0.7" stop-color="#fafafb"/>
+    </linearGradient>
+    <!-- x=50+42cos(t), y=25+15.5363sin(t)(1-0.34cos(t)) -->
+    <path id="rim" d="M92 25C92 26.589 90.46 28.186 87.542 29.849C84.624 31.511 80.332 33.248 75.115 34.921C69.899 36.594 63.765 38.195 57.357 39.385C50.949 40.575 44.276 41.335 38.037 41.335C32.302 41.335 26.94 40.684 22.428 39.335C17.915 37.987 14.256 35.939 11.777 33.431C9.297 30.923 8 27.965 8 25"/>
+    <path id="cone" d="M50 91 9.818 31 90.59 28Z"/>
+  </defs>
+  <use xlink:href="#cone" fill="#101014" opacity=".25" filter="url(#shadow)" transform="translate(1.25 2.6)"/>
+  <use xlink:href="#cone" fill="url(#graphite)"/>
+  <path fill="url(#silver)" d="M50 91 9.818 31 38.037 41.335Z"/>
+  <path fill="url(#inside)" d="M8 24H92V26H8Z"/>
+  <g stroke-width="5.4" fill="url(#inside)">
+    <use xlink:href="#rim" transform="translate(0 50) scale(1 -1)" stroke="#17181c"/>
+    <use xlink:href="#rim" stroke="#93969f"/>
+    <path d="M38.037 41.335 50 91" stroke="#93969f"/>
+  </g>
+  <g fill="#93969f">
+    <circle cx="8" cy="25" r="6.4"/>
+    <circle cx="92" cy="25" r="6.4"/>
+    <circle cx="38.037" cy="41.335" r="7.4" fill="url(#accent)"/>
+    <circle cx="50" cy="91" r="8"/>
+  </g>
+</svg>
