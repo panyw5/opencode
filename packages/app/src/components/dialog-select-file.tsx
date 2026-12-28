@@ -959,6 +959,7 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
   const contentSearch = createContentSearchEntries({ globalSDK, language, pageSize: 50 })
   const [query, setQuery] = createSignal("")
   const [active, setActive] = createSignal(0)
+  let activeSource: "keyboard" | "pointer" | "reset" = "reset"
   const [scope, setScope] = createSignal<ContentSearchScope>("all")
   const [expanded, setExpanded] = createSignal<Record<string, boolean>>({})
   const currentDirectory = createMemo(() => props?.directory || layout.sidebar.project() || "")
@@ -1013,6 +1014,7 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
   const handleSortChange = (nextSort: ContentSearchSort) => {
     if (contentSearch.sort() === nextSort) return
     contentSearch.setSort(nextSort)
+    activeSource = "reset"
     setActive(0)
     setExpanded({})
     if (viewport) viewport.scrollTop = 0
@@ -1033,6 +1035,7 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
     }
     setScope(nextScope)
     contentSearch.setDirectories(nextDirs)
+    activeSource = "reset"
     setActive(0)
     setExpanded({})
     if (viewport) viewport.scrollTop = 0
@@ -1063,13 +1066,14 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
   createEffect(() => {
     const text = query()
     void contentSearch.search(text)
+    activeSource = "reset"
     setActive(0)
     setExpanded({})
   })
 
   createEffect(() => {
     const item = contentSearch.results()[active()]
-    if (!item || !viewport) return
+    if (activeSource === "pointer" || !item || !viewport) return
     viewport.querySelector<HTMLElement>(`[data-key="${CSS.escape(item.id)}"]`)?.scrollIntoView({ block: "nearest" })
   })
 
@@ -1085,12 +1089,18 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
     const results = contentSearch.results()
     if (event.key === "ArrowDown") {
       event.preventDefault()
-      if (results.length) setActive((index) => Math.min(index + 1, results.length - 1))
+      if (results.length) {
+        activeSource = "keyboard"
+        setActive((index) => Math.min(index + 1, results.length - 1))
+      }
       return
     }
     if (event.key === "ArrowUp") {
       event.preventDefault()
-      if (results.length) setActive((index) => Math.max(index - 1, 0))
+      if (results.length) {
+        activeSource = "keyboard"
+        setActive((index) => Math.max(index - 1, 0))
+      }
       return
     }
     if (event.key === "Enter" && !event.isComposing) {
@@ -1100,7 +1110,15 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
   }
 
   return (
-    <Dialog size="large" class="pt-4" transition>
+    <Dialog
+      size="x-large"
+      containerStyle={{
+        width: "min(calc(100vw - 48px), 1120px)",
+        height: "min(calc(100vh - 64px), 800px)",
+      }}
+      class="pt-4"
+      transition
+    >
       <div data-component="list" class="w-full h-full min-h-0 flex flex-col">
         <div data-slot="list-search-wrapper" class="w-full !flex-col !items-stretch gap-2">
           <div data-slot="list-search" class="w-full !flex-none flex items-center gap-2">
@@ -1299,7 +1317,10 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
                     class="!items-start !py-2.5 cursor-pointer"
                     onClick={() => handleSelect(item)}
                     onMouseMove={(event) => {
-                      if (event.movementX || event.movementY) setActive(index())
+                      if (event.movementX || event.movementY) {
+                        activeSource = "pointer"
+                        setActive(index())
+                      }
                     }}
                     onKeyDown={handleKeyDown}
                   >
