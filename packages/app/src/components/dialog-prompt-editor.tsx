@@ -215,6 +215,7 @@ export function DialogPromptEditor(props: DialogPromptEditorProps) {
   const {
     flat: atFlat,
     active: atActive,
+    activeSource: atActiveSource,
     setActive: setAtActive,
     onInput: atOnInput,
     onKeyDown: atOnKeyDown,
@@ -275,6 +276,7 @@ export function DialogPromptEditor(props: DialogPromptEditorProps) {
   createEffect(() => {
     if (popover() !== "at") return
     atActive()
+    if (atActiveSource() === "pointer") return
     requestAnimationFrame(reveal)
   })
 

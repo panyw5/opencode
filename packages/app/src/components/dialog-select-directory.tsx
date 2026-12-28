@@ -184,6 +184,7 @@ export function DialogSelectDirectory(props: DialogSelectDirectoryProps) {
   const rowRefs = new Map<string, HTMLButtonElement>()
   const [showHidden, setShowHidden] = createSignal(true)
   const [highlightedIndex, setHighlightedIndex] = createSignal(0)
+  let activeSource: "keyboard" | "pointer" | "reset" = "reset"
   const [error, setError] = createSignal("")
   const [selecting, setSelecting] = createSignal(false)
   const [resolvedHome, setResolvedHome] = createSignal("")
@@ -269,6 +270,7 @@ export function DialogSelectDirectory(props: DialogSelectDirectoryProps) {
   createEffect(() => {
     query()
     rows().length
+    activeSource = "reset"
     setHighlightedIndex(0)
   })
 
@@ -279,7 +281,7 @@ export function DialogSelectDirectory(props: DialogSelectDirectoryProps) {
 
   createEffect(() => {
     const row = rows()[highlightedIndex()]
-    if (!row) return
+    if (activeSource === "pointer" || !row) return
     rowRefs.get(row.key)?.scrollIntoView({ block: "nearest" })
   })
 
@@ -371,11 +373,13 @@ export function DialogSelectDirectory(props: DialogSelectDirectoryProps) {
     }
     if (event.key === "ArrowDown") {
       event.preventDefault()
+      activeSource = "keyboard"
       setHighlightedIndex((index) => Math.min(rows().length - 1, index + 1))
       return
     }
     if (event.key === "ArrowUp") {
       event.preventDefault()
+      activeSource = "keyboard"
       setHighlightedIndex((index) => Math.max(0, index - 1))
       return
     }
@@ -471,7 +475,10 @@ export function DialogSelectDirectory(props: DialogSelectDirectoryProps) {
                           else rowRefs.delete(row.key)
                         }}
                         type="button"
-                        onMouseEnter={() => setHighlightedIndex(index())}
+                        onMouseEnter={() => {
+                          activeSource = "pointer"
+                          setHighlightedIndex(index())
+                        }}
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={() => executeRow(row)}
                         class="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-14-regular transition-colors focus:outline-none"

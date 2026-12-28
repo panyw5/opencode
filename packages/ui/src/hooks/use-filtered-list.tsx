@@ -1,8 +1,10 @@
 import fuzzysort from "fuzzysort"
 import { entries, flatMap, groupBy, map, pipe } from "remeda"
-import { createEffect, createMemo, createResource, on } from "solid-js"
+import { createEffect, createMemo, createResource, createSignal, on } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createList } from "solid-list"
+
+export type ActiveSource = "keyboard" | "pointer" | "reset"
 
 export interface FilteredListProps<T> {
   items: T[] | ((filter: string) => T[] | Promise<T[]>)
@@ -66,13 +68,21 @@ export function useFilteredList<T>(props: FilteredListProps<T>) {
     return props.key(items[0])
   }
 
+  const [activeSource, setActiveSource] = createSignal<ActiveSource>("reset")
+
   const list = createList({
     items: () => flat().map(props.key),
     initialActive: initialActive(),
     loop: true,
   })
 
+  const setActive = (key: string | null, source: ActiveSource = "pointer") => {
+    setActiveSource(source)
+    list.setActive(key)
+  }
+
   const reset = () => {
+    setActiveSource("reset")
     if (props.noInitialSelection) {
       list.setActive("")
       return
@@ -91,6 +101,7 @@ export function useFilteredList<T>(props: FilteredListProps<T>) {
     } else if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
       if (event.key === "n" || event.key === "p") {
         event.preventDefault()
+        setActiveSource("keyboard")
         const navEvent = new KeyboardEvent("keydown", {
           key: event.key === "n" ? "ArrowDown" : "ArrowUp",
           bubbles: true,
@@ -100,6 +111,7 @@ export function useFilteredList<T>(props: FilteredListProps<T>) {
     } else {
       // Skip list navigation for text editing shortcuts (e.g., Option+Arrow, Option+Backspace on macOS)
       if (event.altKey || event.metaKey) return
+      setActiveSource("keyboard")
       list.onKeyDown(event)
     }
   }
@@ -124,6 +136,7 @@ export function useFilteredList<T>(props: FilteredListProps<T>) {
     onKeyDown,
     onInput,
     active: list.active,
-    setActive: list.setActive,
+    activeSource,
+    setActive,
   }
 }

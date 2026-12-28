@@ -1594,6 +1594,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const {
     flat: atFlat,
     active: atActive,
+    activeSource: atActiveSource,
     setActive: setAtActive,
     onInput: atOnInput,
     onKeyDown: atOnKeyDown,
@@ -1760,6 +1761,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const {
     flat: slashFlat,
     active: slashActive,
+    activeSource: slashActiveSource,
     setActive: setSlashActive,
     onInput: slashOnInput,
     onKeyDown: slashOnKeyDown,
@@ -1867,7 +1869,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   createEffect(() => {
     const popover = store.popover
     const active = popover === "at" ? atActive() : popover === "slash" ? slashActive() : undefined
-    if (!active) return
+    const source = popover === "at" ? atActiveSource() : popover === "slash" ? slashActiveSource() : undefined
+    if (!active || source === "pointer") return
     scrollActivePopoverItemIntoView()
   })
 

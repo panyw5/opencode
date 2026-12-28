@@ -1,3 +1,4 @@
 export * from "./use-filtered-list"
 export * from "./create-auto-scroll"
 export * from "./use-scroll-container"
+export * from "./use-hover-scroll-guard"

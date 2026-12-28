@@ -56,6 +56,7 @@ export function DirectoryInput(props: {
     query: props.value,
     open: false,
     highlighted: 0,
+    activeSource: "reset" as "keyboard" | "pointer" | "reset",
     browsing: false,
     browseError: "",
   })
@@ -100,15 +101,17 @@ export function DirectoryInput(props: {
   })
   createEffect(() => {
     state.query
-    set("highlighted", 0)
+    set({ highlighted: 0, activeSource: "reset" })
   })
   createEffect(() => {
     const count = available().length
-    if (state.highlighted >= count && state.highlighted !== 0) set("highlighted", Math.max(0, count - 1))
+    if (state.highlighted >= count && state.highlighted !== 0)
+      set({ highlighted: Math.max(0, count - 1), activeSource: "reset" })
   })
   createEffect(() => {
     if (!open()) return
     const highlighted = state.highlighted
+    if (state.activeSource === "pointer") return
     queueMicrotask(() => {
       if (!disposed) options.get(highlighted)?.scrollIntoView({ block: "nearest" })
     })
@@ -166,7 +169,11 @@ export function DirectoryInput(props: {
     const items = available()
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault()
-      set({ open: true, highlighted: moveDirectoryHighlight(state.highlighted, items.length, event.key, open()) })
+      set({
+        open: true,
+        highlighted: moveDirectoryHighlight(state.highlighted, items.length, event.key, open()),
+        activeSource: "keyboard",
+      })
     } else if (event.key === "Tab" && !event.shiftKey && open() && complete(items[state.highlighted])) {
       event.preventDefault()
     } else if (event.key === "Enter") {
@@ -308,7 +315,7 @@ export function DirectoryInput(props: {
                         aria-selected={state.highlighted === index()}
                         data-slot="completion-menu-item"
                         data-active={state.highlighted === index() ? "" : undefined}
-                        onPointerEnter={() => set("highlighted", index())}
+                        onPointerEnter={() => set({ highlighted: index(), activeSource: "pointer" })}
                         onPointerDown={(event) => event.preventDefault()}
                         onClick={() => complete(entry)}
                       >

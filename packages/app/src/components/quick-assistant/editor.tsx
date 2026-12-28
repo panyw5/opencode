@@ -359,9 +359,10 @@ export function QuickAssistantEditor(props: {
     ),
   )
   createEffect(() => {
-    state.popover
-    at.active()
-    slash.active()
+    const popover = state.popover
+    const active = popover === "at" ? at.active() : popover === "slash" ? slash.active() : undefined
+    const source = popover === "at" ? at.activeSource() : popover === "slash" ? slash.activeSource() : undefined
+    if (!active || source === "pointer") return
     queueMicrotask(() => menu?.querySelector("[data-prompt-popover-active]")?.scrollIntoView({ block: "nearest" }))
   })
   onCleanup(() => console.debug("[quick-assistant:input] editor unmounted"))

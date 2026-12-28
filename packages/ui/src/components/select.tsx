@@ -1,6 +1,7 @@
 import { Select as Kobalte } from "@kobalte/core/select"
 import { createMemo, onCleanup, splitProps, type ComponentProps, type JSX } from "solid-js"
 import { pipe, groupBy, entries, map } from "remeda"
+import { createHoverScrollGuardRef } from "../hooks/use-hover-scroll-guard"
 import { Button, ButtonProps } from "./button"
 import { Icon } from "./icon"
 
@@ -308,7 +309,7 @@ export function Select<T>(props: SelectProps<T> & Omit<ButtonProps, "children">)
           data-trigger-style={local.triggerVariant}
           style={local.contentStyle}
         >
-          <Kobalte.Listbox data-slot="select-select-content-list" />
+          <Kobalte.Listbox ref={createHoverScrollGuardRef()} data-slot="select-select-content-list" />
         </Kobalte.Content>
       </Kobalte.Portal>
     </Kobalte>

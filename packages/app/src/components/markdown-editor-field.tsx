@@ -94,6 +94,7 @@ export function MarkdownEditorField(props: {
   const {
     flat: atFlat,
     active: atActive,
+    activeSource: atActiveSource,
     setActive: setAtActive,
     onInput: atOnInput,
     onKeyDown: atOnKeyDown,
@@ -265,7 +266,7 @@ export function MarkdownEditorField(props: {
   createEffect(() => {
     if (popover() !== "at" || !menuRef) return
     const key = atActive()
-    if (!key) return
+    if (!key || atActiveSource() === "pointer") return
     requestAnimationFrame(() =>
       menuRef?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: "nearest" }),
     )

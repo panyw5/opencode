@@ -1,4 +1,5 @@
 import { ContextMenu as Kobalte } from "@kobalte/core/context-menu"
+import { createHoverScrollGuardRef } from "../hooks/use-hover-scroll-guard"
 import { splitProps } from "solid-js"
 import type { ComponentProps, ParentProps } from "solid-js"
 
@@ -64,10 +65,11 @@ function ContextMenuPortal(props: ContextMenuPortalProps) {
 }
 
 function ContextMenuContent(props: ParentProps<ContextMenuContentProps>) {
-  const [local, rest] = splitProps(props, ["class", "classList", "children"])
+  const [local, rest] = splitProps(props, ["class", "classList", "children", "ref"])
   return (
     <Kobalte.Content
       {...rest}
+      ref={createHoverScrollGuardRef(local.ref)}
       data-component="context-menu-content"
       classList={{
         ...(local.classList ?? {}),
@@ -272,10 +274,11 @@ function ContextMenuSubTrigger(props: ParentProps<ContextMenuSubTriggerProps>) {
 }
 
 function ContextMenuSubContent(props: ParentProps<ContextMenuSubContentProps>) {
-  const [local, rest] = splitProps(props, ["class", "classList", "children"])
+  const [local, rest] = splitProps(props, ["class", "classList", "children", "ref"])
   return (
     <Kobalte.SubContent
       {...rest}
+      ref={createHoverScrollGuardRef(local.ref)}
       data-component="context-menu-sub-content"
       classList={{
         ...(local.classList ?? {}),

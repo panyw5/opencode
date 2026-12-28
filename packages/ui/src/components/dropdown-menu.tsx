@@ -1,4 +1,5 @@
 import { DropdownMenu as Kobalte } from "@kobalte/core/dropdown-menu"
+import { createHoverScrollGuardRef } from "../hooks/use-hover-scroll-guard"
 import { keepDialogFocus } from "./dropdown-menu-focus"
 import { splitProps } from "solid-js"
 import type { ComponentProps, ParentProps } from "solid-js"
@@ -67,10 +68,11 @@ function DropdownMenuPortal(props: DropdownMenuPortalProps) {
 }
 
 function DropdownMenuContent(props: ParentProps<DropdownMenuContentProps>) {
-  const [local, rest] = splitProps(props, ["class", "classList", "children", "onCloseAutoFocus"])
+  const [local, rest] = splitProps(props, ["class", "classList", "children", "onCloseAutoFocus", "ref"])
   return (
     <Kobalte.Content
       {...rest}
+      ref={createHoverScrollGuardRef(local.ref)}
       data-component="dropdown-menu-content"
       onCloseAutoFocus={(event) => {
         local.onCloseAutoFocus?.(event)
@@ -279,10 +281,11 @@ function DropdownMenuSubTrigger(props: ParentProps<DropdownMenuSubTriggerProps>)
 }
 
 function DropdownMenuSubContent(props: ParentProps<DropdownMenuSubContentProps>) {
-  const [local, rest] = splitProps(props, ["class", "classList", "children"])
+  const [local, rest] = splitProps(props, ["class", "classList", "children", "ref"])
   return (
     <Kobalte.SubContent
       {...rest}
+      ref={createHoverScrollGuardRef(local.ref)}
       data-component="dropdown-menu-sub-content"
       classList={{
         ...(local.classList ?? {}),
