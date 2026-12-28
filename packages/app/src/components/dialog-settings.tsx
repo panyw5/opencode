@@ -1,4 +1,4 @@
-import { Component, Show } from "solid-js"
+import { Component, Show, onMount } from "solid-js"
 import { useNavigate, useParams } from "@solidjs/router"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { Tabs } from "@opencode-ai/ui/tabs"
@@ -18,6 +18,7 @@ import { SettingsRemote } from "./settings-remote"
 import { SettingsSsh } from "./settings-ssh"
 import { SettingsUpdates } from "./settings-updates"
 import { createUpdateNotification } from "@/pages/layout/update-notification"
+import { preloadRemoteAccess } from "@/remote/access-ui"
 import type { ConfigReturnTarget } from "@/pages/config-navigation"
 
 export const DialogSettings: Component<{ returnTarget?: ConfigReturnTarget; defaultTab?: string }> = (props) => {
@@ -27,6 +28,10 @@ export const DialogSettings: Component<{ returnTarget?: ConfigReturnTarget; defa
   const params = useParams()
   const dialog = useDialog()
   const updateAvailable = createUpdateNotification(platform)
+
+  onMount(() => {
+    if (platform.remoteAccess) void preloadRemoteAccess(platform.remoteAccess)
+  })
 
   const logoutRemote = async () => {
     try {

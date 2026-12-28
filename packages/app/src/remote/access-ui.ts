@@ -1,4 +1,45 @@
-import type { RemoteAccessStatus, RemoteDevice } from "./types"
+import type { RemoteAccessApi, RemoteAccessStatus, RemoteDevice } from "./types"
+
+export type RemoteAccessSnapshot = {
+  status?: RemoteAccessStatus
+  devices?: RemoteDevice[]
+}
+
+const remoteAccessSnapshots = new WeakMap<object, RemoteAccessSnapshot>()
+const remoteAccessPreloads = new WeakMap<object, Promise<RemoteAccessSnapshot | undefined>>()
+
+export function readRemoteAccessSnapshot(api: object): RemoteAccessSnapshot | undefined {
+  return remoteAccessSnapshots.get(api)
+}
+
+export function writeRemoteAccessSnapshot(api: object, patch: RemoteAccessSnapshot) {
+  const current = remoteAccessSnapshots.get(api)
+  const next: RemoteAccessSnapshot = {
+    status: patch.status ?? current?.status,
+    devices: patch.devices ?? current?.devices,
+  }
+  remoteAccessSnapshots.set(api, next)
+  return next
+}
+
+export function preloadRemoteAccess(api: Pick<RemoteAccessApi, "status" | "devices">) {
+  const existing = remoteAccessPreloads.get(api)
+  if (existing) return existing
+  const request = Promise.all([api.status(), api.devices()])
+    .then(([status, devices]) => {
+      console.debug(`[settings-remote] preload completed phase=${status.phase} devices=${devices.length}`)
+      return writeRemoteAccessSnapshot(api, { status, devices })
+    })
+    .catch((error) => {
+      console.debug(`[settings-remote] preload failed message=${error instanceof Error ? error.message : String(error)}`)
+      return undefined
+    })
+    .finally(() => {
+      if (remoteAccessPreloads.get(api) === request) remoteAccessPreloads.delete(api)
+    })
+  remoteAccessPreloads.set(api, request)
+  return request
+}
 
 export function connectionPending(status: RemoteAccessStatus) {
   return status.enabled && ["starting", "connecting", "reconnecting"].includes(status.phase)

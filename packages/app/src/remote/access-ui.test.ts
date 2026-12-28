@@ -6,9 +6,12 @@ import {
   connectionPending,
   deviceActivityAt,
   pairingRemainingSeconds,
+  preloadRemoteAccess,
+  readRemoteAccessSnapshot,
   revokeAfterConfirmation,
   shouldClearPairing,
   sortRemoteDevices,
+  writeRemoteAccessSnapshot,
 } from "./access-ui"
 import type { RemoteAccessStatus, RemoteDevice } from "./types"
 
@@ -107,5 +110,35 @@ describe("remote access settings behavior", () => {
     expect(revoked).toEqual([])
     expect(await revokeAfterConfirmation(device.id, () => true, revoke)).toBe(true)
     expect(revoked).toEqual([device.id])
+  })
+
+  test("preloads and caches remote access status and devices per api instance", async () => {
+    let statusCalls = 0
+    let deviceCalls = 0
+    const api = {
+      status: async () => {
+        statusCalls++
+        return online
+      },
+      devices: async () => {
+        deviceCalls++
+        return [device]
+      },
+    }
+
+    expect(readRemoteAccessSnapshot(api)).toBeUndefined()
+
+    const [first, second] = await Promise.all([preloadRemoteAccess(api), preloadRemoteAccess(api)])
+    expect(statusCalls).toBe(1)
+    expect(deviceCalls).toBe(1)
+    expect(first).toEqual({ status: online, devices: [device] })
+    expect(second).toEqual(first)
+    expect(readRemoteAccessSnapshot(api)).toEqual({ status: online, devices: [device] })
+
+    writeRemoteAccessSnapshot(api, { status: { enabled: false, phase: "disabled" } })
+    expect(readRemoteAccessSnapshot(api)).toEqual({
+      status: { enabled: false, phase: "disabled" },
+      devices: [device],
+    })
   })
 })
