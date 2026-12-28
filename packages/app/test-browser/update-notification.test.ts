@@ -1,7 +1,12 @@
-import { describe, expect, test } from "bun:test"
+import { beforeEach, describe, expect, test } from "bun:test"
 import { createRoot } from "solid-js"
 import type { UpdaterState } from "../src/context/platform"
-import { createUpdateNotification } from "../src/pages/layout/update-notification"
+import {
+  createUpdateNotification,
+  markCurrentUpdateSeen,
+  markUpdateVersionSeen,
+  resetSeenUpdateVersion,
+} from "../src/pages/layout/update-notification"
 
 function mount(initial: Promise<UpdaterState>) {
   let listener: ((state: UpdaterState) => void) | undefined
@@ -22,6 +27,10 @@ function mount(initial: Promise<UpdaterState>) {
 }
 
 describe("settings update notification", () => {
+  beforeEach(() => {
+    resetSeenUpdateVersion()
+  })
+
   test("reads an update that was ready before mounting and unsubscribes", async () => {
     const root = mount(Promise.resolve({ status: "ready", version: "2.0.0" }))
     try {
@@ -96,5 +105,29 @@ describe("settings update notification", () => {
     const root = createRoot((dispose) => ({ available: createUpdateNotification({}), dispose }))
     expect(root.available()).toBe(false)
     root.dispose()
+  })
+
+  test("clears notification for the seen version and shows again when a newer version arrives", async () => {
+    const root = mount(Promise.resolve({ status: "available", version: "2.0.0" }))
+    try {
+      await Promise.resolve()
+      expect(root.available()).toBe(true)
+
+      markCurrentUpdateSeen()
+      expect(root.available()).toBe(false)
+
+      // Same version in another active status stays dismissed
+      root.emit({ status: "ready", version: "2.0.0" })
+      expect(root.available()).toBe(false)
+
+      // A newer version lights the indicator up again
+      root.emit({ status: "available", version: "2.1.0" })
+      expect(root.available()).toBe(true)
+
+      markUpdateVersionSeen("2.1.0")
+      expect(root.available()).toBe(false)
+    } finally {
+      root.dispose()
+    }
   })
 })

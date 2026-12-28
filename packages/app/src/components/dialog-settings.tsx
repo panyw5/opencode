@@ -17,6 +17,7 @@ import { SettingsAssistant } from "./settings-assistant"
 import { SettingsRemote } from "./settings-remote"
 import { SettingsSsh } from "./settings-ssh"
 import { SettingsUpdates } from "./settings-updates"
+import { createUpdateNotification } from "@/pages/layout/update-notification"
 import type { ConfigReturnTarget } from "@/pages/config-navigation"
 
 export const DialogSettings: Component<{ returnTarget?: ConfigReturnTarget; defaultTab?: string }> = (props) => {
@@ -25,6 +26,7 @@ export const DialogSettings: Component<{ returnTarget?: ConfigReturnTarget; defa
   const navigate = useNavigate()
   const params = useParams()
   const dialog = useDialog()
+  const updateAvailable = createUpdateNotification(platform)
 
   const logoutRemote = async () => {
     try {
@@ -123,7 +125,14 @@ export const DialogSettings: Component<{ returnTarget?: ConfigReturnTarget; defa
                     <Show when={platform.getUpdaterState}>
                       <Tabs.Trigger value="updates">
                         <Icon name="arrow-down-to-line" />
-                        {language.t("settings.tab.updates")}
+                        <span class="flex-1 text-left truncate">{language.t("settings.tab.updates")}</span>
+                        <Show when={updateAvailable()}>
+                          <span
+                            data-slot="settings-updates-tab-dot"
+                            aria-hidden="true"
+                            class="shrink-0 size-1.5 rounded-full bg-[var(--blue-light-9)]"
+                          />
+                        </Show>
                       </Tabs.Trigger>
                     </Show>
                   </div>

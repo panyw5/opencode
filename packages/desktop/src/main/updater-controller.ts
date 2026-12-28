@@ -12,6 +12,21 @@ export type UpdaterState =
 
 export type UpdaterReadyRecord = { version: string }
 
+export type UpdaterSettings = {
+  autoCheck: boolean
+  autoUpdate: boolean
+}
+
+export const DEFAULT_UPDATER_SETTINGS: UpdaterSettings = {
+  autoCheck: true,
+  autoUpdate: false,
+}
+
+export type UpdaterSettingsPersistence = {
+  get(): Partial<UpdaterSettings> | undefined
+  set(value: UpdaterSettings): void
+}
+
 export type UpdaterBackend = {
   checkForUpdates(): Promise<
     { isUpdateAvailable?: boolean; updateInfo?: { version?: string; notes?: string } } | null | undefined
@@ -19,6 +34,7 @@ export type UpdaterBackend = {
   downloadUpdate(onProgress?: (percent: number) => void): Promise<unknown>
   cancelDownload?(): void
   quitAndInstall(): void
+  setAutoInstallOnAppQuit?(enabled: boolean): void
 }
 
 type UpdaterPersistence = {
@@ -32,14 +48,29 @@ export function createUpdaterController(input: {
   currentVersion: string
   backend: UpdaterBackend
   persistence: UpdaterPersistence
+  settings?: UpdaterSettingsPersistence
   stop: () => Promise<void>
   log?: (message: string, data?: object) => void
   startupDelayMs?: number
   checkIntervalMs?: number
 }) {
+  const initialSettings = input.settings?.get()
+  let settings: UpdaterSettings = {
+    autoCheck:
+      typeof initialSettings?.autoCheck === "boolean"
+        ? initialSettings.autoCheck
+        : DEFAULT_UPDATER_SETTINGS.autoCheck,
+    autoUpdate:
+      typeof initialSettings?.autoUpdate === "boolean"
+        ? initialSettings.autoUpdate
+        : DEFAULT_UPDATER_SETTINGS.autoUpdate,
+  }
+  input.backend.setAutoInstallOnAppQuit?.(settings.autoUpdate)
+
   let state: UpdaterState = input.enabled ? { status: "idle" } : { status: "disabled" }
   let pending: Promise<UpdaterState> | undefined
   let generation = 0
+  let started = false
   let startupTimer: ReturnType<typeof setTimeout> | undefined
   let intervalTimer: ReturnType<typeof setInterval> | undefined
   const listeners = new Set<(state: UpdaterState) => void>()
@@ -53,6 +84,17 @@ export function createUpdaterController(input: {
       clearInterval(intervalTimer)
       intervalTimer = undefined
     }
+  }
+
+  const schedulePeriodic = () => {
+    const intervalMs = input.checkIntervalMs ?? 0
+    if (intervalMs <= 0) return
+    input.log?.(`updater periodic check scheduled intervalMs=${intervalMs}`)
+    intervalTimer = setInterval(() => {
+      input.log?.("updater periodic check triggered")
+      void check()
+    }, intervalMs)
+    intervalTimer.unref?.()
   }
 
   const transition = (next: UpdaterState) => {
@@ -162,19 +204,57 @@ export function createUpdaterController(input: {
       }
 
       input.log?.(`updater check completed result=available version=${version}`)
-      return transition({ status: "available", version, notes })
+      transition({ status: "available", version, notes })
+      if (settings.autoUpdate) {
+        input.log?.(`updater auto-update download triggered version=${version}`)
+        return download(version, notes, id)
+      }
+      return state
     })
   }
 
   return {
     getState: () => state,
+    getSettings: (): UpdaterSettings => ({ ...settings }),
+    setSettings(patch: Partial<UpdaterSettings>): UpdaterSettings {
+      const prev = settings
+      const next: UpdaterSettings = {
+        autoCheck: typeof patch.autoCheck === "boolean" ? patch.autoCheck : prev.autoCheck,
+        autoUpdate: typeof patch.autoUpdate === "boolean" ? patch.autoUpdate : prev.autoUpdate,
+      }
+      settings = next
+      input.settings?.set(next)
+      input.log?.(`updater settings updated autoCheck=${next.autoCheck} autoUpdate=${next.autoUpdate}`)
+      input.backend.setAutoInstallOnAppQuit?.(next.autoUpdate)
+
+      if (next.autoCheck !== prev.autoCheck) {
+        if (!next.autoCheck) {
+          clearTimers()
+          input.log?.("updater auto-check timers cleared reason=auto-check-disabled")
+        } else if (started && input.enabled) {
+          clearTimers()
+          schedulePeriodic()
+        }
+      }
+
+      if (next.autoUpdate && !prev.autoUpdate && input.enabled && state.status === "available" && !pending) {
+        const { version, notes } = state
+        input.log?.(`updater auto-update download triggered on enable version=${version}`)
+        void run((id) => download(version, notes, id))
+      }
+
+      return { ...settings }
+    },
     subscribe(listener: (state: UpdaterState) => void) {
       listeners.add(listener)
       listener(state)
       return () => listeners.delete(listener)
     },
     async start() {
-      input.log?.(`updater start currentVersion=${input.currentVersion}`)
+      started = true
+      input.log?.(
+        `updater start currentVersion=${input.currentVersion} autoCheck=${settings.autoCheck} autoUpdate=${settings.autoUpdate}`,
+      )
       const ready = await input.persistence.get()
       input.log?.(`updater persisted ready version=${ready?.version ?? "none"}`)
       if (ready?.version === input.currentVersion) {
@@ -187,16 +267,12 @@ export function createUpdaterController(input: {
       }
 
       clearTimers()
-
-      const intervalMs = input.checkIntervalMs ?? 0
-      if (intervalMs > 0) {
-        input.log?.(`updater periodic check scheduled intervalMs=${intervalMs}`)
-        intervalTimer = setInterval(() => {
-          input.log?.("updater periodic check triggered")
-          void check()
-        }, intervalMs)
-        intervalTimer.unref?.()
+      if (!settings.autoCheck) {
+        input.log?.("updater startup check skipped reason=auto-check-disabled")
+        return state
       }
+
+      schedulePeriodic()
 
       const delayMs = input.startupDelayMs ?? 0
       if (delayMs > 0) {
@@ -214,6 +290,7 @@ export function createUpdaterController(input: {
       return check()
     },
     dispose() {
+      started = false
       clearTimers()
       input.log?.("updater timers disposed")
     },

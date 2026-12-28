@@ -27,6 +27,11 @@ export type UpdaterState =
   | { status: "ready" | "installing"; version: string; notes?: string }
   | { status: "error"; message: string }
 
+export type UpdaterSettings = {
+  autoCheck: boolean
+  autoUpdate: boolean
+}
+
 export type PromptHistoryPlatform = {
   append(kind: "normal" | "shell", entry: string): Promise<{ added: boolean }>
   page(
@@ -377,6 +382,8 @@ export type Platform = {
   checkUpdate?(): Promise<UpdateInfo>
 
   getUpdaterState?(): Promise<UpdaterState>
+  getUpdaterSettings?(): Promise<UpdaterSettings>
+  setUpdaterSettings?(settings: Partial<UpdaterSettings>): Promise<UpdaterSettings>
   onUpdaterStateChanged?(listener: (state: UpdaterState) => void): () => void
   /** Download the update reported by the latest check (or re-download a ready one). */
   downloadUpdate?(): Promise<UpdaterState>

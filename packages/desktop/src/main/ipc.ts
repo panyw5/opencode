@@ -12,6 +12,7 @@ import type {
   ServerReadyData,
   SqliteMigrationProgress,
   TitlebarTheme,
+  UpdaterSettings,
   UpdaterState,
   WindowConfig,
   WslConfig,
@@ -176,6 +177,8 @@ type Deps = {
   checkUpdate: () => Promise<{ updateAvailable: boolean; version?: string; failed?: boolean; error?: string }>
   installUpdate: () => Promise<void> | void
   getUpdaterState: () => Promise<UpdaterState>
+  getUpdaterSettings: () => Promise<UpdaterSettings>
+  setUpdaterSettings: (settings: Partial<UpdaterSettings>) => Promise<UpdaterSettings>
   downloadUpdate: () => Promise<UpdaterState>
   pauseUpdate: () => Promise<void>
   resumeUpdate: () => Promise<UpdaterState>
@@ -451,6 +454,10 @@ export function registerIpcHandlers(deps: Deps) {
   ipcMain.handle("check-update", () => deps.checkUpdate())
   ipcMain.handle("install-update", () => deps.installUpdate())
   ipcMain.handle("get-updater-state", () => deps.getUpdaterState())
+  ipcMain.handle("get-updater-settings", () => deps.getUpdaterSettings())
+  ipcMain.handle("set-updater-settings", (_event: IpcMainInvokeEvent, settings: Partial<UpdaterSettings>) =>
+    deps.setUpdaterSettings(settings),
+  )
   ipcMain.handle("download-update", () => deps.downloadUpdate())
   ipcMain.handle("pause-update", () => deps.pauseUpdate())
   ipcMain.handle("resume-update", () => deps.resumeUpdate())
@@ -462,14 +469,16 @@ export function registerIpcHandlers(deps: Deps) {
     if (!win) return
     updaterSubs.set(
       win.id,
+      id,
       deps.onUpdaterStateChanged((state) => {
         if (!win.isDestroyed()) win.webContents.send("updater-state-changed", id, state)
       }),
     )
+    win.once("closed", () => updaterSubs.delete(win.id))
   })
-  ipcMain.on("unsubscribe-updater-state", (_event: IpcMainEvent, _id: string) => {
-    const win = BrowserWindow.fromWebContents(_event.sender)
-    if (win) updaterSubs.delete(win.id)
+  ipcMain.on("unsubscribe-updater-state", (event: IpcMainEvent, id: string) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (win) updaterSubs.delete(win.id, id)
   })
   ipcMain.handle("set-background-color", (_event: IpcMainInvokeEvent, color: string) => deps.setBackgroundColor(color))
   ipcMain.handle("export-debug-logs", () => deps.exportDebugLogs())

@@ -45,5 +45,9 @@ export function createUpdaterBackend(updater: AppUpdater, log: (message: string)
       downloadToken?.cancel()
     },
     quitAndInstall: () => updater.quitAndInstall(),
+    setAutoInstallOnAppQuit(enabled: boolean) {
+      updater.autoInstallOnAppQuit = enabled
+      log(`updater autoInstallOnAppQuit updated enabled=${enabled}`)
+    },
   }
 }

@@ -89,6 +89,11 @@ export type UpdaterState =
   | { status: "installing"; version: string; notes?: string }
   | { status: "error"; message: string }
 
+export type UpdaterSettings = {
+  autoCheck: boolean
+  autoUpdate: boolean
+}
+
 export type WindowConfig = {
   updaterEnabled: boolean
 }
@@ -492,6 +497,8 @@ export type ElectronAPI = {
   checkUpdate: () => Promise<{ updateAvailable: boolean; version?: string; failed?: boolean; error?: string }>
   installUpdate: () => Promise<void>
   getUpdaterState: () => Promise<UpdaterState>
+  getUpdaterSettings: () => Promise<UpdaterSettings>
+  setUpdaterSettings: (settings: Partial<UpdaterSettings>) => Promise<UpdaterSettings>
   downloadUpdate: () => Promise<UpdaterState>
   pauseUpdate: () => Promise<void>
   resumeUpdate: () => Promise<UpdaterState>

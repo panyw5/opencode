@@ -2,16 +2,33 @@ import { app, dialog } from "electron"
 import pkg from "electron-updater"
 import { UPDATER_ENABLED } from "./constants"
 import { getLogger } from "./logging"
-import { createUpdaterController, type UpdaterController, type UpdaterReadyRecord } from "./updater-controller"
+import {
+  createUpdaterController,
+  DEFAULT_UPDATER_SETTINGS,
+  type UpdaterController,
+  type UpdaterReadyRecord,
+  type UpdaterSettings,
+} from "./updater-controller"
 import { getStore } from "./store"
 import { createUpdaterBackend } from "./updater-backend"
 
 const { autoUpdater } = pkg
 const PERSISTENCE_KEY = "ready"
+const SETTINGS_KEY = "settings"
 const STARTUP_CHECK_DELAY_MS = 5_000
 const PERIODIC_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000
 
 let controller: UpdaterController | undefined
+
+function readUpdaterSettings(store: ReturnType<typeof getStore>): UpdaterSettings {
+  const raw = store.get(SETTINGS_KEY)
+  if (!raw || typeof raw !== "object") return { ...DEFAULT_UPDATER_SETTINGS }
+  const record = raw as Record<string, unknown>
+  return {
+    autoCheck: typeof record.autoCheck === "boolean" ? record.autoCheck : DEFAULT_UPDATER_SETTINGS.autoCheck,
+    autoUpdate: typeof record.autoUpdate === "boolean" ? record.autoUpdate : DEFAULT_UPDATER_SETTINGS.autoUpdate,
+  }
+}
 
 export function setupAutoUpdater(stop: () => Promise<void>): UpdaterController {
   const logger = getLogger()
@@ -21,18 +38,22 @@ export function setupAutoUpdater(stop: () => Promise<void>): UpdaterController {
   autoUpdater.allowDowngrade = false
   autoUpdater.autoDownload = false
   autoUpdater.autoInstallOnAppQuit = false
+  const store = getStore("opencode.updater")
+  const initialSettings = readUpdaterSettings(store)
+  autoUpdater.autoInstallOnAppQuit = initialSettings.autoUpdate
   logger.log("auto updater configured", {
     channel: autoUpdater.channel,
     allowPrerelease: autoUpdater.allowPrerelease,
     allowDowngrade: autoUpdater.allowDowngrade,
     autoDownload: autoUpdater.autoDownload,
     autoInstallOnAppQuit: autoUpdater.autoInstallOnAppQuit,
+    autoCheck: initialSettings.autoCheck,
+    autoUpdate: initialSettings.autoUpdate,
     startupDelayMs: STARTUP_CHECK_DELAY_MS,
     checkIntervalMs: PERIODIC_CHECK_INTERVAL_MS,
     currentVersion: app.getVersion(),
   })
 
-  const store = getStore("opencode.updater")
   controller = createUpdaterController({
     enabled: UPDATER_ENABLED,
     currentVersion: app.getVersion(),
@@ -45,6 +66,10 @@ export function setupAutoUpdater(stop: () => Promise<void>): UpdaterController {
       },
       set: (value) => store.set(PERSISTENCE_KEY, value),
       clear: () => store.delete(PERSISTENCE_KEY),
+    },
+    settings: {
+      get: () => readUpdaterSettings(store),
+      set: (value) => store.set(SETTINGS_KEY, value),
     },
     stop,
     log: (message, data) => logger.log(message, data),

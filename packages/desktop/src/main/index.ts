@@ -59,6 +59,7 @@ import {
 import { migrate } from "./migrate"
 import { getStore } from "./store"
 import { checkUpdate, checkForUpdates, installUpdate, setupAutoUpdater, getUpdaterController } from "./updater"
+import { DEFAULT_UPDATER_SETTINGS } from "./updater-controller"
 import { Deferred, Effect, Fiber } from "effect"
 import { bundledCliPath } from "./native"
 import { createRemoteAccessController } from "./remote/controller"
@@ -407,6 +408,14 @@ const main = Effect.gen(function* () {
     getUpdaterState: async () => {
       const ctrl = getUpdaterController()
       return ctrl ? ctrl.getState() : { status: "disabled" }
+    },
+    getUpdaterSettings: async () => {
+      const ctrl = getUpdaterController()
+      return ctrl ? ctrl.getSettings() : { ...DEFAULT_UPDATER_SETTINGS }
+    },
+    setUpdaterSettings: async (settings) => {
+      const ctrl = getUpdaterController()
+      return ctrl ? ctrl.setSettings(settings) : { ...DEFAULT_UPDATER_SETTINGS, ...settings }
     },
     downloadUpdate: async () => (await getUpdaterController()?.download()) ?? { status: "disabled" },
     pauseUpdate: async () => getUpdaterController()?.pause(),

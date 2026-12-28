@@ -666,4 +666,159 @@ describe("createUpdaterController", () => {
       expect(logs[0].message).toBe("updater state changed from=idle to=checking")
     })
   })
+
+  describe("updater settings", () => {
+    test("defaults autoCheck to true and autoUpdate to false", () => {
+      const autoInstallCalls: boolean[] = []
+      const ctrl = createUpdaterController({
+        enabled: true,
+        currentVersion: "1.0.0",
+        backend: createMockBackend({
+          setAutoInstallOnAppQuit: (enabled) => autoInstallCalls.push(enabled),
+        }),
+        persistence: createMockPersistence(),
+        stop: async () => {},
+      })
+      expect(ctrl.getSettings()).toEqual({ autoCheck: true, autoUpdate: false })
+      expect(autoInstallCalls).toEqual([false])
+    })
+
+    test("skips startup and periodic checks when autoCheck is false, while allowing manual check", async () => {
+      let checkCount = 0
+      const ctrl = createUpdaterController({
+        enabled: true,
+        currentVersion: "1.0.0",
+        backend: createMockBackend({
+          checkForUpdates: async () => {
+            checkCount++
+            return { isUpdateAvailable: false }
+          },
+        }),
+        persistence: createMockPersistence(),
+        settings: {
+          get: () => ({ autoCheck: false, autoUpdate: false }),
+          set: () => {},
+        },
+        stop: async () => {},
+        startupDelayMs: 10,
+        checkIntervalMs: 20,
+      })
+
+      await ctrl.start()
+      await Bun.sleep(50)
+      expect(checkCount).toBe(0)
+      expect(ctrl.getState()).toEqual({ status: "idle" })
+
+      const manual = await ctrl.check()
+      expect(checkCount).toBe(1)
+      expect(manual).toEqual({ status: "up-to-date" })
+      ctrl.dispose()
+    })
+
+    test("cancels timers when autoCheck is turned off and resumes periodic checks when turned on", async () => {
+      let checkCount = 0
+      let saved: { autoCheck: boolean; autoUpdate: boolean } | undefined
+      const ctrl = createUpdaterController({
+        enabled: true,
+        currentVersion: "1.0.0",
+        backend: createMockBackend({
+          checkForUpdates: async () => {
+            checkCount++
+            return { isUpdateAvailable: false }
+          },
+        }),
+        persistence: createMockPersistence(),
+        settings: {
+          get: () => ({ autoCheck: true, autoUpdate: false }),
+          set: (next) => {
+            saved = next
+          },
+        },
+        stop: async () => {},
+        startupDelayMs: 40,
+        checkIntervalMs: 25,
+      })
+
+      await ctrl.start()
+      ctrl.setSettings({ autoCheck: false })
+      expect(saved).toEqual({ autoCheck: false, autoUpdate: false })
+      await Bun.sleep(70)
+      expect(checkCount).toBe(0)
+
+      ctrl.setSettings({ autoCheck: true })
+      expect(saved).toEqual({ autoCheck: true, autoUpdate: false })
+      await Bun.sleep(60)
+      expect(checkCount).toBeGreaterThanOrEqual(1)
+      ctrl.dispose()
+    })
+
+    test("autoUpdate automatically downloads available updates and enables autoInstallOnAppQuit", async () => {
+      let downloadCount = 0
+      const autoInstallCalls: boolean[] = []
+      const persistence = createMockPersistence()
+      const ctrl = createUpdaterController({
+        enabled: true,
+        currentVersion: "1.0.0",
+        backend: createMockBackend({
+          checkForUpdates: async () => ({
+            isUpdateAvailable: true,
+            updateInfo: { version: "1.2.0", notes: "New features" },
+          }),
+          downloadUpdate: async (onProgress) => {
+            downloadCount++
+            onProgress?.(50)
+            onProgress?.(100)
+          },
+          setAutoInstallOnAppQuit: (enabled) => autoInstallCalls.push(enabled),
+        }),
+        persistence,
+        settings: {
+          get: () => ({ autoCheck: true, autoUpdate: true }),
+          set: () => {},
+        },
+        stop: async () => {},
+      })
+
+      expect(autoInstallCalls).toEqual([true])
+      const states = collectStates(ctrl)
+      const result = await ctrl.check()
+      expect(downloadCount).toBe(1)
+      expect(result).toEqual({ status: "ready", version: "1.2.0", notes: "New features" })
+      expect(persistence._getStored()).toEqual({ version: "1.2.0" })
+      expect(states.map((s) => s.status)).toContain("available")
+      expect(states.map((s) => s.status)).toContain("downloading")
+      expect(states[states.length - 1]?.status).toBe("ready")
+    })
+
+    test("enabling autoUpdate downloads an already-available update", async () => {
+      let downloadCount = 0
+      const autoInstallCalls: boolean[] = []
+      const ctrl = createUpdaterController({
+        enabled: true,
+        currentVersion: "1.0.0",
+        backend: createMockBackend({
+          checkForUpdates: async () => ({
+            isUpdateAvailable: true,
+            updateInfo: { version: "1.3.0" },
+          }),
+          downloadUpdate: async () => {
+            downloadCount++
+          },
+          setAutoInstallOnAppQuit: (enabled) => autoInstallCalls.push(enabled),
+        }),
+        persistence: createMockPersistence(),
+        stop: async () => {},
+      })
+
+      const checked = await ctrl.check()
+      expect(checked.status).toBe("available")
+      expect(downloadCount).toBe(0)
+
+      ctrl.setSettings({ autoUpdate: true })
+      await Bun.sleep(20)
+      expect(downloadCount).toBe(1)
+      expect(ctrl.getState()).toEqual({ status: "ready", version: "1.3.0", notes: undefined })
+      expect(autoInstallCalls).toEqual([false, true])
+    })
+  })
 })

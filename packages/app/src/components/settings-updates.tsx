@@ -1,12 +1,14 @@
-import { Component, Show, createMemo, onCleanup, onMount } from "solid-js"
+import { Component, Show, createEffect, createMemo, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Button } from "@opencode-ai/ui/button"
 import { Icon } from "@opencode-ai/ui/icon"
 import { Markdown } from "@opencode-ai/ui/markdown"
 import { Progress } from "@opencode-ai/ui/progress"
+import { Switch } from "@opencode-ai/ui/switch"
 import { showToast } from "@opencode-ai/ui/toast"
 import { useLanguage } from "@/context/language"
-import { usePlatform, type UpdaterState } from "@/context/platform"
+import { usePlatform, type UpdaterSettings, type UpdaterState } from "@/context/platform"
+import { markCurrentUpdateSeen, markUpdateVersionSeen } from "@/pages/layout/update-notification"
 import { SettingsRow } from "./settings-row"
 import { SettingsList } from "./settings-list"
 import "./settings-updates.css"
@@ -17,20 +19,41 @@ export const SettingsUpdates: Component = () => {
 
   const [updater, setUpdater] = createStore<{
     state: UpdaterState
+    settings: UpdaterSettings
     busy: boolean
     installing: boolean
     checking: boolean
+    savingSettings: boolean
   }>({
     state: { status: "idle" },
+    settings: { autoCheck: true, autoUpdate: false },
     busy: false,
     installing: false,
     checking: false,
+    savingSettings: false,
   })
 
   onMount(() => {
-    if (!platform.getUpdaterState || !platform.onUpdaterStateChanged) return
-    let received = false
+    markCurrentUpdateSeen()
     let disposed = false
+    if (platform.getUpdaterSettings) {
+      void platform
+        .getUpdaterSettings()
+        .then((next) => {
+          if (disposed) return
+          console.debug(`[settings-updater] settings loaded autoCheck=${next.autoCheck} autoUpdate=${next.autoUpdate}`)
+          setUpdater("settings", next)
+        })
+        .catch((error) => console.error(`[settings-updater] settings read failed message=${String(error)}`))
+    }
+
+    if (!platform.getUpdaterState || !platform.onUpdaterStateChanged) {
+      onCleanup(() => {
+        disposed = true
+      })
+      return
+    }
+    let received = false
     const unsubscribe = platform.onUpdaterStateChanged((state) => {
       received = true
       console.debug(`[settings-updater] state status=${state.status}`)
@@ -52,6 +75,35 @@ export const SettingsUpdates: Component = () => {
       unsubscribe()
     })
   })
+
+  createEffect(() => {
+    const state = updater.state
+    if ("version" in state) markUpdateVersionSeen(state.version)
+  })
+
+  const updateSettings = async (patch: Partial<UpdaterSettings>) => {
+    if (!platform.setUpdaterSettings || updater.savingSettings) return
+    const previous = { ...updater.settings }
+    const optimistic = { ...previous, ...patch }
+    setUpdater("savingSettings", true)
+    setUpdater("settings", optimistic)
+    console.debug(
+      `[settings-updater] settings update requested autoCheck=${optimistic.autoCheck} autoUpdate=${optimistic.autoUpdate}`,
+    )
+    try {
+      const saved = await platform.setUpdaterSettings(patch)
+      setUpdater("settings", saved)
+      console.debug(
+        `[settings-updater] settings update saved autoCheck=${saved.autoCheck} autoUpdate=${saved.autoUpdate}`,
+      )
+    } catch (error) {
+      setUpdater("settings", previous)
+      console.error(`[settings-updater] settings update failed message=${String(error)}`)
+      showToast({ title: language.t("common.requestFailed"), description: String(error) })
+    } finally {
+      setUpdater("savingSettings", false)
+    }
+  }
 
   const updateAction = async (action: "download" | "pause" | "resume" | "cancel" | "install") => {
     if (updater.busy || updater.installing) return
@@ -175,6 +227,32 @@ export const SettingsUpdates: Component = () => {
       <div class="flex flex-col gap-8 w-full">
         <div class="flex flex-col gap-1">
           <SettingsList>
+            <SettingsRow
+              title={language.t("settings.updates.row.autoCheck.title")}
+              description={language.t("settings.updates.row.autoCheck.description")}
+            >
+              <div data-action="settings-updates-auto-check">
+                <Switch
+                  checked={updater.settings.autoCheck}
+                  disabled={updater.savingSettings || !platform.setUpdaterSettings}
+                  onChange={(checked) => void updateSettings({ autoCheck: checked })}
+                />
+              </div>
+            </SettingsRow>
+
+            <SettingsRow
+              title={language.t("settings.updates.row.autoUpdate.title")}
+              description={language.t("settings.updates.row.autoUpdate.description")}
+            >
+              <div data-action="settings-updates-auto-update">
+                <Switch
+                  checked={updater.settings.autoUpdate}
+                  disabled={updater.savingSettings || !platform.setUpdaterSettings}
+                  onChange={(checked) => void updateSettings({ autoUpdate: checked })}
+                />
+              </div>
+            </SettingsRow>
+
             <SettingsRow
               title={language.t("settings.updates.row.check.title")}
               description={language.t("settings.updates.row.check.description")}

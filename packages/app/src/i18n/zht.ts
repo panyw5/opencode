@@ -1031,6 +1031,10 @@ export const dict = {
 
   "settings.updates.row.startup.title": "啟動時檢查更新",
   "settings.updates.row.startup.description": "在 OpenCode 啟動時自動檢查更新",
+  "settings.updates.row.autoCheck.title": "自動檢查更新",
+  "settings.updates.row.autoCheck.description": "在啟動時及背景定期自動檢查新版本",
+  "settings.updates.row.autoUpdate.title": "自動更新",
+  "settings.updates.row.autoUpdate.description": "發現新版本時自動下載，並在結束應用程式時自動安裝",
   "settings.updates.row.check.title": "檢查更新",
   "settings.updates.row.check.description": "手動檢查是否有新版本",
   "settings.updates.action.checkNow": "立即檢查",

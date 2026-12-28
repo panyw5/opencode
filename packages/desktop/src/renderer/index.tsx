@@ -387,6 +387,8 @@ const createPlatform = (
     },
 
     getUpdaterState: () => desktopApi.getUpdaterState(),
+    getUpdaterSettings: () => desktopApi.getUpdaterSettings(),
+    setUpdaterSettings: (settings) => desktopApi.setUpdaterSettings(settings),
     onUpdaterStateChanged: (listener) => desktopApi.onUpdaterStateChanged(listener),
     downloadUpdate: () => desktopApi.downloadUpdate(),
     pauseUpdate: () => desktopApi.pauseUpdate(),

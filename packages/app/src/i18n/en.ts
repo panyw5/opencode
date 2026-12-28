@@ -2252,6 +2252,10 @@ export const dict = {
 
   "settings.updates.row.startup.title": "Check for updates on startup",
   "settings.updates.row.startup.description": "Automatically check for updates when OpenCode launches",
+  "settings.updates.row.autoCheck.title": "Automatically check for updates",
+  "settings.updates.row.autoCheck.description": "Automatically check for new versions on startup and in the background",
+  "settings.updates.row.autoUpdate.title": "Automatic updates",
+  "settings.updates.row.autoUpdate.description": "Automatically download new versions and install them when quitting the app",
   "settings.updates.row.check.title": "Check for updates",
   "settings.updates.row.check.description": "Manually check whether an update is available",
   "settings.updates.action.checkNow": "Check now",
