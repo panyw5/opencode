@@ -1102,8 +1102,8 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
   return (
     <Dialog size="large" class="pt-4" transition>
       <div data-component="list" class="w-full h-full min-h-0 flex flex-col">
-        <div data-slot="list-search-wrapper" class="w-full flex flex-col !items-stretch gap-2">
-          <div data-slot="list-search" class="w-full flex items-center gap-2">
+        <div data-slot="list-search-wrapper" class="w-full !flex-col !items-stretch gap-2">
+          <div data-slot="list-search" class="w-full !flex-none flex items-center gap-2">
             <div data-slot="list-search-container" class="flex-1 min-w-0">
               <TextField
                 autofocus
@@ -1131,17 +1131,21 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
           </div>
           <div
             data-testid="content-search-toolbar"
-            class="flex items-center justify-between gap-2 flex-wrap px-0.5"
+            class="w-full flex items-center justify-between gap-2 flex-wrap"
           >
-            <div class="inline-flex items-center rounded-md bg-surface-raised-base border border-border-weak-base p-0.5">
+            <div
+              role="group"
+              class="inline-flex items-stretch overflow-hidden rounded-[10px] border border-border-weak-base bg-[color-mix(in_srgb,var(--text-strong)_4.5%,var(--background-base))]"
+            >
               <button
                 type="button"
                 data-testid="content-search-scope-all"
                 aria-pressed={scope() === "all"}
-                class="px-2 py-0.5 text-11-medium rounded transition-colors cursor-pointer whitespace-nowrap"
+                class="inline-flex items-center justify-center h-7 px-3 border-0 rounded-none text-12-medium leading-none whitespace-nowrap cursor-pointer select-none transition-colors"
                 classList={{
-                  "bg-surface-raised-stronger-non-alpha text-text-strong": scope() === "all",
-                  "text-text-weak hover:text-text-base": scope() !== "all",
+                  "bg-[var(--surface-base-active)] text-text-strong": scope() === "all",
+                  "bg-transparent text-text-weak hover:bg-[var(--surface-base-hover)] hover:text-text-strong":
+                    scope() !== "all",
                 }}
                 onClick={() => handleScopeChange("all")}
               >
@@ -1152,10 +1156,11 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
                 data-testid="content-search-scope-opened"
                 aria-pressed={scope() === "opened"}
                 disabled={openedProjectDirectories().length === 0}
-                class="px-2 py-0.5 text-11-medium rounded transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
+                class="inline-flex items-center justify-center h-7 px-3 border-0 rounded-none text-12-medium leading-none whitespace-nowrap cursor-pointer select-none transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                 classList={{
-                  "bg-surface-raised-stronger-non-alpha text-text-strong": scope() === "opened",
-                  "text-text-weak hover:text-text-base": scope() !== "opened",
+                  "bg-[var(--surface-base-active)] text-text-strong": scope() === "opened",
+                  "bg-transparent text-text-weak hover:bg-[var(--surface-base-hover)] hover:text-text-strong":
+                    scope() !== "opened",
                 }}
                 onClick={() => handleScopeChange("opened")}
               >
@@ -1167,25 +1172,30 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
                 aria-pressed={scope() === "current"}
                 disabled={!currentDirectory()}
                 title={currentProjectName()}
-                class="px-2 py-0.5 text-11-medium rounded transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
+                class="inline-flex items-center justify-center h-7 px-3 border-0 rounded-none text-12-medium leading-none whitespace-nowrap cursor-pointer select-none transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                 classList={{
-                  "bg-surface-raised-stronger-non-alpha text-text-strong": scope() === "current",
-                  "text-text-weak hover:text-text-base": scope() !== "current",
+                  "bg-[var(--surface-base-active)] text-text-strong": scope() === "current",
+                  "bg-transparent text-text-weak hover:bg-[var(--surface-base-hover)] hover:text-text-strong":
+                    scope() !== "current",
                 }}
                 onClick={() => handleScopeChange("current")}
               >
                 {language.t("dialog.contentSearch.scope.current")}
               </button>
             </div>
-            <div class="inline-flex items-center rounded-md bg-surface-raised-base border border-border-weak-base p-0.5">
+            <div
+              role="group"
+              class="inline-flex items-stretch overflow-hidden rounded-[10px] border border-border-weak-base bg-[color-mix(in_srgb,var(--text-strong)_4.5%,var(--background-base))]"
+            >
               <button
                 type="button"
                 data-testid="content-search-sort-relevance"
                 aria-pressed={contentSearch.sort() === "relevance"}
-                class="px-2 py-0.5 text-11-medium rounded transition-colors cursor-pointer whitespace-nowrap"
+                class="inline-flex items-center justify-center h-7 px-3 border-0 rounded-none text-12-medium leading-none whitespace-nowrap cursor-pointer select-none transition-colors"
                 classList={{
-                  "bg-surface-raised-stronger-non-alpha text-text-strong": contentSearch.sort() === "relevance",
-                  "text-text-weak hover:text-text-base": contentSearch.sort() !== "relevance",
+                  "bg-[var(--surface-base-active)] text-text-strong": contentSearch.sort() === "relevance",
+                  "bg-transparent text-text-weak hover:bg-[var(--surface-base-hover)] hover:text-text-strong":
+                    contentSearch.sort() !== "relevance",
                 }}
                 onClick={() => handleSortChange("relevance")}
               >
@@ -1195,10 +1205,11 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
                 type="button"
                 data-testid="content-search-sort-recent"
                 aria-pressed={contentSearch.sort() === "recent"}
-                class="px-2 py-0.5 text-11-medium rounded transition-colors cursor-pointer whitespace-nowrap"
+                class="inline-flex items-center justify-center h-7 px-3 border-0 rounded-none text-12-medium leading-none whitespace-nowrap cursor-pointer select-none transition-colors"
                 classList={{
-                  "bg-surface-raised-stronger-non-alpha text-text-strong": contentSearch.sort() === "recent",
-                  "text-text-weak hover:text-text-base": contentSearch.sort() !== "recent",
+                  "bg-[var(--surface-base-active)] text-text-strong": contentSearch.sort() === "recent",
+                  "bg-transparent text-text-weak hover:bg-[var(--surface-base-hover)] hover:text-text-strong":
+                    contentSearch.sort() !== "recent",
                 }}
                 onClick={() => handleSortChange("recent")}
               >
@@ -1208,10 +1219,11 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
                 type="button"
                 data-testid="content-search-sort-created"
                 aria-pressed={contentSearch.sort() === "created"}
-                class="px-2 py-0.5 text-11-medium rounded transition-colors cursor-pointer whitespace-nowrap"
+                class="inline-flex items-center justify-center h-7 px-3 border-0 rounded-none text-12-medium leading-none whitespace-nowrap cursor-pointer select-none transition-colors"
                 classList={{
-                  "bg-surface-raised-stronger-non-alpha text-text-strong": contentSearch.sort() === "created",
-                  "text-text-weak hover:text-text-base": contentSearch.sort() !== "created",
+                  "bg-[var(--surface-base-active)] text-text-strong": contentSearch.sort() === "created",
+                  "bg-transparent text-text-weak hover:bg-[var(--surface-base-hover)] hover:text-text-strong":
+                    contentSearch.sort() !== "created",
                 }}
                 onClick={() => handleSortChange("created")}
               >
