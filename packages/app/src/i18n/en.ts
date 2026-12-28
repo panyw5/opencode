@@ -754,6 +754,12 @@ export const dict = {
   "dialog.contentSearch.sort.created": "Session created",
   "dialog.contentSearch.loadMore": "Load more",
   "dialog.contentSearch.total": "{{count}} results",
+  "dialog.contentSearch.time.active": "Active",
+  "dialog.contentSearch.time.created": "Created",
+  "dialog.contentSearch.match.title": "Title",
+  "dialog.contentSearch.match.hits": "{{count}} hits",
+  "dialog.contentSearch.group.expand": "Expand matches",
+  "dialog.contentSearch.group.collapse": "Collapse matches",
 
   "dialog.provider.search.placeholder": "Search providers",
   "dialog.provider.empty": "No providers found",

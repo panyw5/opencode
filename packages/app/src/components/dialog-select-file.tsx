@@ -1283,6 +1283,12 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
                     : language.locale().startsWith("zh")
                       ? "助手"
                       : "Assistant"
+                const hitCount = () => item.hits ?? (groupMatches().length > 0 ? groupMatches().length : 1)
+                const hitLabel = () =>
+                  item.matchSource === "title"
+                    ? language.t("dialog.contentSearch.match.title")
+                    : language.t("dialog.contentSearch.match.hits", { count: String(hitCount()) })
+                const formatExact = (ts: number) => new Date(ts).toLocaleString()
                 return (
                   <div
                     role="button"
@@ -1316,64 +1322,99 @@ export function DialogSessionContentSearch(props?: { directory?: string }) {
                         </Show>
                       </div>
                       <div class="flex items-center gap-2 min-w-0" data-slot="content-search-header">
+                        <span class="text-12-medium text-text-strong truncate min-w-0">{item.title}</span>
                         <Show when={item.project}>
-                          <span class="text-12-regular text-text-weak shrink-0 max-w-[28%] truncate">
+                          <span
+                            data-slot="content-search-project"
+                            title={item.directory || item.project}
+                            class="text-11-regular text-text-weak bg-surface-raised-base border border-border-weak-base rounded-full px-2 py-0.25 shrink-0 max-w-[140px] truncate"
+                          >
                             {item.project}
                           </span>
-                          <span class="text-12-regular text-text-weak shrink-0">·</span>
                         </Show>
-                        <span class="text-12-regular text-text-strong truncate min-w-0">{item.title}</span>
-                        <Show when={item.matchSource === "title" || item.role === "user" || item.role === "assistant"}>
-                          <span class="text-11-regular text-text-weak bg-surface-raised-base border border-border-weak-base rounded px-1.5 py-0.25 shrink-0 whitespace-nowrap">
-                            {item.matchSource === "title"
-                              ? language.locale().startsWith("zh")
-                                ? "标题"
-                                : "Title"
-                              : roleLabel(item.role)}
-                          </span>
+                        <Show when={item.updated}>
+                          {(ts) => (
+                            <span
+                              data-slot="content-search-updated"
+                              title={`${language.t("dialog.contentSearch.time.active")}: ${formatExact(ts())}`}
+                              class="text-11-regular text-text-weak whitespace-nowrap shrink-0"
+                            >
+                              {language.t("dialog.contentSearch.time.active")}{" "}
+                              {getRelativeTime(new Date(ts()).toISOString(), language.t)}
+                            </span>
+                          )}
                         </Show>
-                        <Show when={(item.hits ?? 0) > 1}>
+                        <Show when={item.created}>
+                          {(ts) => (
+                            <span
+                              data-slot="content-search-created"
+                              title={`${language.t("dialog.contentSearch.time.created")}: ${formatExact(ts())}`}
+                              class="text-11-regular text-text-weak opacity-75 whitespace-nowrap shrink-0"
+                            >
+                              {language.t("dialog.contentSearch.time.created")}{" "}
+                              {getRelativeTime(new Date(ts()).toISOString(), language.t)}
+                            </span>
+                          )}
+                        </Show>
+                        <div class="ml-auto flex items-center gap-1 shrink-0">
                           <Show
                             when={hasGroup()}
                             fallback={
-                              <span class="text-11-regular text-text-weak shrink-0 whitespace-nowrap">
-                                {language.locale().startsWith("zh") ? `${item.hits} 处` : `${item.hits} hits`}
+                              <span
+                                data-slot="content-search-hits"
+                                class="text-11-regular text-text-weak bg-surface-raised-base border border-border-weak-base rounded-full px-2 py-0.25 whitespace-nowrap"
+                              >
+                                {hitLabel()}
                               </span>
                             }
                           >
                             <button
                               type="button"
-                              data-testid="content-search-group-toggle"
-                              aria-expanded={isExpanded()}
-                              class="inline-flex items-center gap-0.5 text-11-regular text-text-weak hover:text-text-strong bg-surface-raised-base border border-border-weak-base rounded px-1.5 py-0.25 shrink-0 whitespace-nowrap transition-colors cursor-pointer"
+                              data-slot="content-search-hits"
+                              class="text-11-regular text-text-weak hover:text-text-strong bg-surface-raised-base border border-border-weak-base rounded-full px-2 py-0.25 whitespace-nowrap transition-colors cursor-pointer"
                               onClick={(event) => item.sessionID && toggleGroup(item.sessionID, event)}
                             >
-                              <Icon
-                                name={isExpanded() ? "chevron-down" : "chevron-right"}
-                                size="small"
-                                class="size-3 shrink-0"
-                              />
-                              <span>
-                                {language.locale().startsWith("zh") ? `${item.hits} 处` : `${item.hits} hits`}
-                              </span>
+                              {hitLabel()}
                             </button>
                           </Show>
-                        </Show>
-                        <Show when={contentSearch.sort() === "created" ? (item.created ?? item.updated) : item.updated}>
-                          {(ts) => (
-                            <span class="text-12-regular text-text-weak whitespace-nowrap ml-auto shrink-0">
-                              {getRelativeTime(new Date(ts()).toISOString(), language.t)}
-                            </span>
-                          )}
-                        </Show>
+                          <div class="w-5 flex items-center justify-center shrink-0">
+                            <Show when={hasGroup()}>
+                              <button
+                                type="button"
+                                data-testid="content-search-group-toggle"
+                                aria-expanded={isExpanded()}
+                                aria-label={
+                                  isExpanded()
+                                    ? language.t("dialog.contentSearch.group.collapse")
+                                    : language.t("dialog.contentSearch.group.expand")
+                                }
+                                class="size-5 inline-flex items-center justify-center rounded text-icon-weak hover:text-text-strong hover:bg-surface-raised-base transition-colors cursor-pointer"
+                                onClick={(event) => item.sessionID && toggleGroup(item.sessionID, event)}
+                              >
+                                <Icon
+                                  name={isExpanded() ? "chevron-down" : "chevron-right"}
+                                  size="small"
+                                  class="size-3.5 shrink-0"
+                                />
+                              </button>
+                            </Show>
+                          </div>
+                        </div>
                       </div>
                       <Show
                         when={isExpanded() && hasGroup()}
                         fallback={
                           <Show when={item.snippet}>
-                            <span class="col-start-2 text-13-regular text-text-weak truncate text-left">
-                              {renderSnippet(item.snippet!)}
-                            </span>
+                            <div class="col-start-2 flex items-center gap-1.5 min-w-0">
+                              <Show when={item.role === "user" || item.role === "assistant"}>
+                                <span class="text-11-regular text-text-weak bg-surface-raised-base border border-border-weak-base rounded px-1 py-0 shrink-0 whitespace-nowrap">
+                                  {roleLabel(item.role)}
+                                </span>
+                              </Show>
+                              <span class="text-13-regular text-text-weak truncate text-left min-w-0">
+                                {renderSnippet(item.snippet!)}
+                              </span>
+                            </div>
                           </Show>
                         }
                       >

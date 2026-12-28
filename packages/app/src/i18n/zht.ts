@@ -287,6 +287,12 @@ export const dict = {
   "dialog.contentSearch.sort.created": "工作階段建立時間",
   "dialog.contentSearch.loadMore": "載入更多",
   "dialog.contentSearch.total": "共 {{count}} 筆",
+  "dialog.contentSearch.time.active": "活躍",
+  "dialog.contentSearch.time.created": "建立",
+  "dialog.contentSearch.match.title": "標題",
+  "dialog.contentSearch.match.hits": "{{count}} 處",
+  "dialog.contentSearch.group.expand": "展開符合項目",
+  "dialog.contentSearch.group.collapse": "摺疊符合項目",
 
   "dialog.provider.search.placeholder": "搜尋提供者",
   "dialog.provider.empty": "找不到提供者",

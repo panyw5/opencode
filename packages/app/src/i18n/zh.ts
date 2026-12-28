@@ -762,6 +762,12 @@ export const dict = {
   "dialog.contentSearch.sort.created": "会话创建时间",
   "dialog.contentSearch.loadMore": "加载更多",
   "dialog.contentSearch.total": "共 {{count}} 条",
+  "dialog.contentSearch.time.active": "活跃",
+  "dialog.contentSearch.time.created": "新建",
+  "dialog.contentSearch.match.title": "标题",
+  "dialog.contentSearch.match.hits": "{{count}} 处",
+  "dialog.contentSearch.group.expand": "展开匹配",
+  "dialog.contentSearch.group.collapse": "折叠匹配",
 
   "dialog.theme.search.placeholder": "搜索主题",
   "dialog.theme.empty": "未找到主题",
