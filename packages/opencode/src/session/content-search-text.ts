@@ -126,9 +126,37 @@ function stripMarkdownLinks(text: string): string {
   return out
 }
 
+const INJECTED_CURRENT_SESSION_RE = /<current-opencode-session>[\s\S]*?<\/current-opencode-session>\s*/g
+const INJECTED_SURROUNDING_MESSAGE_RE = /<surrounding_message>[\s\S]*?<\/surrounding_message>\s*/g
+const QUICK_QA_PREAMBLE =
+  "You are answering a quick inline question about a selected excerpt from a conversation message. Be clear, direct, and concise."
+const QUICK_QA_TAGS_RE = /<\/?(?:selected_excerpt|user_question)>/g
+
+/**
+ * Strip system-injected context blocks (Quick Assistant `<current-opencode-session>`
+ * snapshots and Quick Q&A `<surrounding_message>`) so repeated context injections
+ * do not produce duplicate false-positive hits in global search.
+ */
+export function stripInjectedContext(text: string): string {
+  if (!text.includes("<")) return text
+  let out = text
+  if (out.includes("<current-opencode-session>")) {
+    out = out.replace(INJECTED_CURRENT_SESSION_RE, "")
+  }
+  if (out.includes("<surrounding_message>")) {
+    out = out.replace(INJECTED_SURROUNDING_MESSAGE_RE, "")
+  }
+  if (out.includes("<selected_excerpt>") || out.includes("<user_question>")) {
+    out = out.replace(QUICK_QA_PREAMBLE, "").replace(QUICK_QA_TAGS_RE, "")
+  }
+  return out.trim()
+}
+
 /** Readable text used for matching and snippet display. */
 export function normalizeReadableText(text: string): string {
-  const stripped = stripMarkdownLinks(text)
+  const cleaned = stripInjectedContext(text)
+  if (!cleaned) return ""
+  const stripped = stripMarkdownLinks(cleaned)
   const foldedQuotes = stripped.includes("’") || stripped.includes("‘") ? stripped.replace(CURLY_APOSTROPHES_RE, "'") : stripped
   return NON_ASCII_RE.test(foldedQuotes) ? foldedQuotes.normalize("NFC") : foldedQuotes
 }

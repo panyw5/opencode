@@ -651,4 +651,83 @@ describe("session content search index management", () => {
       }),
     { git: true },
   )
+
+  it.instance(
+    "ignores system-injected Quick Assistant and Quick Q&A context snapshots",
+    () =>
+      Effect.gen(function* () {
+        yield* TestInstance
+        Database.transaction((db) => SessionContentSearch.clear(db))
+
+        const sQuick = yield* Session.use.create({ title: "Quick Assistant follow-up" })
+        const injectedSnapshot =
+          "<current-opencode-session>\ndirectory: /repo\nsession_id: ses_main\n<session-messages>\n<message>twisted affine Springer model</message>\n</session-messages>\n</current-opencode-session>\n\n"
+
+        // Two follow-up questions that do NOT mention Springer themselves, only in the injected snapshot.
+        insertTextPart({
+          sessionID: sQuick.id,
+          messageID: "msg_qa_1",
+          partID: "part_qa_1",
+          role: "user",
+          text: `${injectedSnapshot}这里为什么满足正交关系？`,
+        })
+        insertTextPart({
+          sessionID: sQuick.id,
+          messageID: "msg_qa_2",
+          partID: "part_qa_2",
+          role: "user",
+          text: `${injectedSnapshot}第二步的符号有没有笔误？`,
+        })
+        // One genuine assistant reply mentioning Springer.
+        insertTextPart({
+          sessionID: sQuick.id,
+          messageID: "msg_qa_3",
+          partID: "part_qa_3",
+          role: "assistant",
+          text: "这里用到的确实是 affine Springer fiber 的维数公式。",
+        })
+
+        // A Quick Q&A message where Springer only appears in <surrounding_message>, not in <user_question>.
+        const sInline = yield* Session.use.create({ title: "Quick Q&A: 符号含义" })
+        insertTextPart({
+          sessionID: sInline.id,
+          messageID: "msg_inline_1",
+          partID: "part_inline_1",
+          role: "user",
+          text: [
+            "You are answering a quick inline question about a selected excerpt from a conversation message. Be clear, direct, and concise.",
+            "",
+            "<selected_excerpt>",
+            "这里的 $h^i$ 是什么？",
+            "</selected_excerpt>",
+            "",
+            "<surrounding_message>",
+            "这段话涉及 twisted affine Springer 模型。",
+            "</surrounding_message>",
+            "",
+            "<user_question>",
+            "这个上标代表对偶基吗？",
+            "</user_question>",
+          ].join("\n"),
+        })
+
+        Database.transaction((db) => SessionContentSearch.rebuild(db))
+        yield* SessionContentSearch.backfill()
+
+        const res = SessionContentSearch.search({ query: "Springer", limit: 10 })
+        expect(res.results).toHaveLength(1)
+        expect(res.results[0]).toMatchObject({
+          sessionID: sQuick.id,
+          partID: "part_qa_3",
+          role: "assistant",
+          hits: 1,
+        })
+        expect(res.results[0]?.matches).toBeUndefined()
+
+        yield* Session.use.remove(sInline.id)
+        yield* Session.use.remove(sQuick.id)
+        Database.transaction((db) => SessionContentSearch.clear(db))
+      }),
+    { git: true },
+  )
 })

@@ -898,18 +898,24 @@ export function search(input: {
             ...(entry.row.channelKind ? { channelKind: entry.row.channelKind } : {}),
             ...(entry.row.channelAdvisor ? { channelAdvisor: entry.row.channelAdvisor } : {}),
             ...(entry.matches.length > 1
-              ? {
-                  matches: entry.matches
-                    .slice()
-                    .sort((a, b) => b.time - a.time)
-                    .map((item) => ({
+              ? (() => {
+                  const seenSnippets = new Set<string>()
+                  const deduped: SearchResultMatch[] = []
+                  for (const item of entry.matches.slice().sort((a, b) => b.time - a.time)) {
+                    const snippet = buildHighlightedSnippet(item.readable, item.offset, item.ranges)
+                    const key = `${item.role ?? ""}\u0000${snippet}`
+                    if (seenSnippets.has(key)) continue
+                    seenSnippets.add(key)
+                    deduped.push({
                       messageID: item.messageID,
                       partID: item.partID,
-                      snippet: buildHighlightedSnippet(item.readable, item.offset, item.ranges),
+                      snippet,
                       time: item.time,
                       ...(item.role ? { role: item.role } : {}),
-                    })),
-                }
+                    })
+                  }
+                  return deduped.length > 1 ? { matches: deduped } : {}
+                })()
               : {}),
           },
         }
