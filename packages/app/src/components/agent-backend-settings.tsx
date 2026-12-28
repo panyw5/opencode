@@ -44,7 +44,7 @@ export type AdvisorID =
   | "codebuddy"
   | "copilot"
 type AcpConfig = Extract<NonNullable<NonNullable<Config["agent_backends"]>["claude"]>, { type: "acp" }>
-type ActionAnchor = "update" | "install" | "remove" | "recommend" | "refresh" | "test" | "message" | "save"
+type ActionAnchor = "update" | "version" | "recommend" | "refresh" | "test" | "message" | "save"
 
 const normalizePermission = (value?: string): "deny" | "opencode" => (value === "deny" ? "deny" : "opencode")
 
@@ -630,7 +630,7 @@ export function AgentBackendSettings(props: {
     })
   }
   const prepare = (action: "install" | "remove", version = state.version) => {
-    openAnchor(version === "latest" ? "update" : action === "remove" ? "remove" : "install")
+    openAnchor(version === "latest" ? "update" : "version")
     return perform(version === "latest" ? "latest" : action === "remove" ? "remove" : "prepare", async (signal, current) => {
       setState({ confirmation: undefined, upgradeNotice: "" })
       const adapter = recipe()
@@ -668,7 +668,7 @@ export function AgentBackendSettings(props: {
     })
   }
   const commit = (confirmation: AgentBackendPrepareResponse) => {
-    const anchor = state.activeAnchor ?? (confirmation.action === "remove" ? "remove" : "install")
+    const anchor = state.activeAnchor ?? "version"
     openAnchor(anchor)
     return perform(confirmation.action === "remove" ? "uninstall" : "commit", async (signal, current) => {
       const { token, action, version, advisor } = confirmation
@@ -874,30 +874,32 @@ export function AgentBackendSettings(props: {
                       </Button>,
                     )}
                     {renderAnchorPopover(
-                      "install",
+                      "version",
                       "bottom-start",
-                      <Button
-                        size="small"
-                        style={{ height: "2.25rem" }}
-                        variant="secondary"
-                        disabled={installDisabled()}
-                        onClick={() => void prepare("install")}
+                      <Show
+                        when={installed()}
+                        fallback={
+                          <Button
+                            size="small"
+                            style={{ height: "2.25rem" }}
+                            variant="secondary"
+                            disabled={installDisabled()}
+                            onClick={() => void prepare("install")}
+                          >
+                            {t("agentBackend.install")}
+                          </Button>
+                        }
                       >
-                        {t("agentBackend.install")}
-                      </Button>,
-                    )}
-                    {renderAnchorPopover(
-                      "remove",
-                      "bottom-start",
-                      <Button
-                        size="small"
-                        style={{ height: "2.25rem" }}
-                        variant="ghost"
-                        disabled={!!state.busy || !installed() || activeVersion() === state.version}
-                        onClick={() => void prepare("remove")}
-                      >
-                        {t("agentBackend.remove")}
-                      </Button>,
+                        <Button
+                          size="small"
+                          style={{ height: "2.25rem" }}
+                          variant="ghost"
+                          disabled={!!state.busy || activeVersion() === state.version}
+                          onClick={() => void prepare("remove")}
+                        >
+                          {t("agentBackend.remove")}
+                        </Button>
+                      </Show>,
                     )}
                   </div>
                 </div>
