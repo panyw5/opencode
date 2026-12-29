@@ -8,6 +8,7 @@ import { inlineIsolationWarning, load, type Loaded } from "./manifest"
 import { ID_PATTERN, type ExtensionID, type RegistryRow, type OperationReceipt, type Source } from "./schema"
 import { extensionPaths, generationPath, privateDirectory, canonicalRegistryFile } from "./paths"
 import { ExtensionLeases } from "./leases"
+import { dataPresent } from "./data"
 import { generationOwnership, operationOwnership } from "./cleanup"
 import { archiveLimits, extractArchive } from "./archive"
 import {
@@ -49,6 +50,9 @@ export type InstallPreview = {
   kind: InstallRequest["kind"]
   id: ExtensionID
   name: string
+  /** Human-facing name and summary from the manifest; the dialog headline uses these. */
+  displayName?: string
+  description?: string
   oldVersion?: string
   version: string
   /** Explicit updates may reinstall the same version or downgrade; confirmation must display this distinction. */
@@ -67,6 +71,12 @@ export type InstallPreview = {
   expectedRevision?: number
   expectedRegistryVersion?: number
   registryUpgrade?: { from: 2; to: 3 }
+  /**
+   * Settings/data left by an earlier installation of this id from another
+   * source. They never pass to the new source: an empty record is discarded
+   * on commit; otherwise the commit must explicitly confirm discarding it.
+   */
+  retainedData?: { source: Source; settings: number; secrets: number; files: boolean }
   hasServer: boolean
   /** Stable warning codes carried over from the approved manifest plus source-derived ones (e.g. `server.isolation:inline`). */
   warnings?: string[]
@@ -104,6 +114,10 @@ export type InstallerOptions = {
   trustedKeys?: readonly TrustedKey[]
   /** Host version for descriptor engines.opencode gating; defaults to the running installation. */
   opencodeVersion?: string
+  /** Purges an uninstalled extension's retained settings and data (install-service supplies it). */
+  discardRetained?: (id: ExtensionID, expectedRevision: number) => Promise<{ cleanupPending: boolean }>
+  /** Whether the id's data/cache directories hold files; defaults to the real data locations. */
+  dataPresent?: (id: ExtensionID) => Promise<boolean>
   materializeNpm?: typeof materializeNpm
   extract?: typeof extractArchive
   now?: () => number
@@ -557,6 +571,8 @@ export function createInstaller(options: InstallerOptions = {}) {
             kind: request.kind,
             id: expectedID!,
             name: previous!.name,
+            ...(old ? { displayName: old.displayName } : {}),
+            ...(old?.description ? { description: old.description } : {}),
             oldVersion: previous!.version,
             version: previous!.version,
             permissions: [],
@@ -713,6 +729,24 @@ export function createInstaller(options: InstallerOptions = {}) {
           const permissions = manifest.permissions
           const before = old?.permissions ?? []
           const pub = publicSource(source, op.npm, release)
+          const foreign =
+            request.kind === "install" &&
+            Registry.retainedBlocks(snapshot.retained, { name: manifest.name, source: pub })
+              ? snapshot.retained
+              : undefined
+          const retainedData = foreign && {
+            source: foreign.source,
+            settings: Object.keys(foreign.settings ?? {}).length,
+            secrets: Object.keys(foreign.settings ?? {}).filter((key) => foreign.secretKeys?.includes(key)).length,
+            files: await (options.dataPresent ?? dataPresent)(manifest.id).catch(() => true),
+          }
+          if (retainedData)
+            log.info("install would replace retained data from another source", {
+              extensionID: manifest.id,
+              retainedSource: foreign!.source.type,
+              settings: retainedData.settings,
+              files: retainedData.files,
+            })
           // Managed sources (never `path` here) may still declare `inline` —
           // the declaration is advisory, never silently dropped (design §7).
           const warnings = [...manifest.warnings]
@@ -730,6 +764,8 @@ export function createInstaller(options: InstallerOptions = {}) {
             kind: request.kind,
             id: manifest.id,
             name: manifest.name,
+            displayName: manifest.displayName,
+            ...(manifest.description ? { description: manifest.description } : {}),
             oldVersion: previous?.version,
             version: manifest.version,
             ...(request.kind === "update"
@@ -756,6 +792,7 @@ export function createInstaller(options: InstallerOptions = {}) {
             expectedRevision: previous ? (previous.revision ?? 0) : undefined,
             expectedRegistryVersion: registryVersion,
             ...(release && registryVersion === 2 ? { registryUpgrade: { from: 2 as const, to: 3 as const } } : {}),
+            ...(retainedData ? { retainedData } : {}),
             hasServer: !!manifest.serverEntry,
             enable: previous?.enabled ?? false,
             installId: randomUUID(),
@@ -821,21 +858,28 @@ export function createInstaller(options: InstallerOptions = {}) {
   async function commit(
     operationId: string,
     token: string,
-    input: { enable?: boolean; acceptRegistryUpgrade?: boolean } = {},
+    input: { enable?: boolean; acceptRegistryUpgrade?: boolean; discardRetainedData?: boolean } = {},
   ): Promise<InstallResult> {
     return locked(operationId, async () => {
       const op = await capability(operationId, token)
       if (!op) return recovered(operationId, token)
       await durableResult(op)
       if (op.result) return clone(op.result)
-      if (!op.preview || !op.stage) throw new InstallError("conflict", "Operation is not prepared")
+      if (!op.preview || !op.stage) {
+        log.warn("commit rejected; operation is not prepared", { operationId, kind: op.kind })
+        throw new InstallError("conflict", "Operation is not prepared")
+      }
       if (input.enable !== undefined && typeof input.enable !== "boolean") invalid("Invalid enable option")
       if (input.acceptRegistryUpgrade !== undefined && typeof input.acceptRegistryUpgrade !== "boolean")
         invalid("Invalid registry upgrade confirmation")
+      if (input.discardRetainedData !== undefined && typeof input.discardRetainedData !== "boolean")
+        invalid("Invalid retained data confirmation")
       const preview = op.preview
       log.info("commit started", { kind: op.kind, extensionID: preview.id, version: preview.version })
-      if (preview.registryUpgrade && input.acceptRegistryUpgrade !== true)
+      if (preview.registryUpgrade && input.acceptRegistryUpgrade !== true) {
+        log.warn("commit rejected; registry upgrade not confirmed", { kind: op.kind, extensionID: preview.id })
         throw new InstallError("conflict", "Registry format upgrade requires explicit confirmation")
+      }
       const receipt: OperationReceipt = {
         id: op.id,
         kind: op.kind,
@@ -846,6 +890,34 @@ export function createInstaller(options: InstallerOptions = {}) {
         cleanupPending: true,
         purgeData: op.purgeData,
         previousInstallId: op.previous?.installId,
+      }
+      // Retained data from another source never passes to this installation.
+      // Without settings or files it is discarded silently; otherwise only
+      // after the user confirmed it in the preview.
+      const retained = preview.retainedData
+      const retainedEmpty = !!retained && retained.settings === 0 && !retained.files
+      if (retained && !retainedEmpty && input.discardRetainedData !== true) {
+        log.warn("commit rejected; retained data discard not confirmed", { kind: op.kind, extensionID: preview.id })
+        throw new InstallError("conflict", "Extension data belongs to a different installation")
+      }
+      // Runs inside the lifecycle fence: the runtime has released the id's
+      // data lease, so the purge cannot be deferred by a live reference.
+      const discardRetained = async () => {
+        if (!retained) return
+        if (!options.discardRetained || op.retainedRevision === undefined)
+          throw new InstallError("conflict", "Extension data belongs to a different installation")
+        log.info("discarding retained data from another source", {
+          extensionID: preview.id,
+          retainedSource: retained.source.type,
+          confirmed: !retainedEmpty,
+        })
+        const purged = await options.discardRetained(preview.id, op.retainedRevision)
+        if (purged.cleanupPending) {
+          log.warn("retained data discard did not finish", { extensionID: preview.id })
+          throw new InstallError("busy", "Old extension data is still being removed; try again shortly")
+        }
+        op.retainedRevision = (await Registry.snapshot(preview.id, target)).retained?.revision
+        log.info("retained data discarded", { extensionID: preview.id, retainedRevision: op.retainedRevision })
       }
       let release: (() => void | Promise<void>) | undefined
       try {
@@ -928,6 +1000,7 @@ export function createInstaller(options: InstallerOptions = {}) {
             if (typeof release !== "function") throw new Error("Lifecycle fence did not return a release callback")
           }
           if (now() >= op.expiresAt) throw new InstallError("expired", "Extension operation expired")
+          await discardRetained()
           const fenced = await Registry.snapshot(preview.id, target)
           if (
             fenced.registryVersion !== preview.expectedRegistryVersion ||
@@ -985,13 +1058,26 @@ export function createInstaller(options: InstallerOptions = {}) {
             await removeOwned(op.generation).catch(() => {
               op.result!.cleanupPending = true
             })
+            const rejection =
+              error instanceof InstallError
+                ? error
+                : (gateLocked(error) ??
+                  (error instanceof Registry.ConflictError || error instanceof Registry.SettingsError
+                    ? new InstallError("conflict", error.message)
+                    : new InstallError("failed", "Extension commit failed; no registry change was confirmed")))
+            // The reason is recorded on the terminal result so a later status
+            // query can still explain why nothing changed.
+            op.result.warnings.push(rejection.message)
+            log.warn("commit rejected; registry unchanged", {
+              kind: op.kind,
+              extensionID: preview.id,
+              version: preview.version,
+              code: rejection.code,
+              reason: rejection.message,
+              cause: error instanceof InstallError ? undefined : error instanceof Error ? error.name : typeof error,
+            })
             await finishOperation(op)
-            if (error instanceof InstallError) throw error
-            const gate = gateLocked(error)
-            if (gate) throw gate
-            if (error instanceof Registry.ConflictError) throw new InstallError("conflict", error.message)
-            if (error instanceof Registry.SettingsError) throw new InstallError("conflict", error.message)
-            throw new InstallError("failed", "Extension commit failed; no registry change was confirmed")
+            throw rejection
           }
         }
         op.result = {

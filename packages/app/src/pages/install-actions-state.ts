@@ -24,6 +24,8 @@ export interface PreparedInstallation {
   kind: InstallationRequest["kind"]
   id: string
   name: string
+  displayName?: string
+  description?: string
   oldVersion?: string
   version: string
   versionChange?: "upgrade" | "same-version" | "downgrade"
@@ -42,6 +44,8 @@ export interface PreparedInstallation {
   expectedRevision?: WireNumber
   expectedRegistryVersion?: WireNumber
   registryUpgrade?: { from: 2; to: 3 }
+  /** Settings/data left by an earlier install of this id from another source. */
+  retainedData?: { source: NonNullable<ExtensionInfo["source"]>; settings: number; secrets: number; files: boolean }
   hasServer: boolean
   /** Stable warning codes from the approved manifest (same contract as ExtensionInfo.warnings). */
   warnings?: string[]
@@ -66,6 +70,8 @@ export type InstallationStatus =
 export interface InstallationCommitInput {
   enable?: boolean
   acceptRegistryUpgrade?: boolean
+  /** The user chose to delete settings/data left by an install from another source. */
+  discardRetainedData?: boolean
 }
 export interface InstallationOperations {
   prepareInstallation(request: InstallationRequest): Promise<PreparedInstallation>
@@ -218,6 +224,78 @@ export function installationDownloadHost(source: PreparedInstallation["source"])
     return ""
   }
 }
+const GITHUB_HOSTS = new Set(["github.com", "raw.githubusercontent.com", "objects.githubusercontent.com"])
+
+function siteOf(host: string) {
+  if (GITHUB_HOSTS.has(host)) return "github.com"
+  return host.split(".").slice(-2).join(".")
+}
+
+/**
+ * Short, human-readable publisher location for the trust line, e.g.
+ * `github.com/panyw5/open-extensions` for a raw GitHub descriptor URL.
+ */
+export function installationOrigin(source: PreparedInstallation["source"]) {
+  if (source.type === "npm") return `npm · ${source.spec}`
+  if (source.type === "path") return source.path
+  try {
+    const url = new URL(source.type === "release" ? source.descriptor : source.location)
+    if (url.host === "raw.githubusercontent.com" || url.host === "github.com") {
+      const [owner, repo] = url.pathname.split("/").filter(Boolean)
+      if (owner && repo) return `github.com/${owner}/${repo}`
+    }
+    return url.host
+  } catch {
+    return ""
+  }
+}
+
+/**
+ * Artifact host when a release downloads its package from a different site
+ * than its descriptor (worth an explicit warning), otherwise undefined.
+ */
+export function installationArtifactMismatch(source: PreparedInstallation["source"]) {
+  if (source.type !== "release") return undefined
+  try {
+    const artifact = new URL(source.artifact).host
+    return siteOf(artifact) === siteOf(new URL(source.descriptor).host) ? undefined : artifact
+  } catch {
+    return undefined
+  }
+}
+
+export type InstallationContributionKind =
+  | "completions"
+  | "fileViewers"
+  | "commands"
+  | "panels"
+  | "toolRenderers"
+  | "settings"
+
+/** Declared features by kind with their manifest titles; empty kinds are omitted. */
+export function installationContributionSummary(contributes: PreparedInstallation["contributes"]) {
+  const settings = Object.values(contributes.settings ?? {}).map((value) =>
+    value && typeof value === "object" && typeof (value as { title?: unknown }).title === "string"
+      ? (value as { title: string }).title
+      : "",
+  )
+  const rows: Array<{ kind: InstallationContributionKind; names: string[] }> = [
+    { kind: "completions", names: (contributes.completions ?? []).map((item) => item.title) },
+    { kind: "fileViewers", names: (contributes.fileViewers ?? []).map((item) => item.title) },
+    { kind: "commands", names: (contributes.commands ?? []).map((item) => item.title) },
+    { kind: "panels", names: (contributes.panels ?? []).map((item) => item.title) },
+    { kind: "toolRenderers", names: (contributes.toolRenderers ?? []).map((item) => item.tool) },
+    { kind: "settings", names: settings },
+  ]
+  return rows.map((row) => ({ ...row, names: row.names.filter(Boolean) })).filter((row) => row.names.length > 0)
+}
+
+/** Retained data that needs the user's decision; an empty record is discarded silently. */
+export function installationRetainedConflict(prepared: Pick<PreparedInstallation, "retainedData">) {
+  const retained = prepared.retainedData
+  return retained && (retained.settings > 0 || retained.files) ? retained : undefined
+}
+
 // Do not forward service objects wholesale: capabilities must never reach callbacks, logs or the DOM.
 export function installationPublicResult(result: InstallationResult, token: string): InstallationResult {
   return {
@@ -251,8 +329,6 @@ export const installationTranslationKeys = [
   "config.extensions.install.release",
   "config.extensions.install.releaseUrl",
   "config.extensions.install.releaseCurrent",
-  "config.extensions.install.downloadHost",
-  "config.extensions.install.integrityMatched",
   "config.extensions.install.publisherUnsigned",
   "config.extensions.install.publisherVerified",
   "config.extensions.install.registryUpgradeWarning",
@@ -335,6 +411,42 @@ export const installationTranslationKeys = [
   "config.extensions.install.diagDescriptorSize",
   "config.extensions.install.diagDescriptorNetwork",
   "config.extensions.install.diagLocked",
+  "config.extensions.install.diagChanged",
+  "config.extensions.install.diagCandidateChanged",
+  "config.extensions.install.diagNotPrepared",
+  "config.extensions.install.diagRegistryUpgrade",
+  "config.extensions.install.diagCommitFailed",
+  "config.extensions.install.diagRejected",
+  "config.extensions.install.errorCode",
+  "config.extensions.install.retainedTitle",
+  "config.extensions.install.retainedSettings",
+  "config.extensions.install.retainedFiles",
+  "config.extensions.install.retainedJoin",
+  "config.extensions.install.retainedHint",
+  "config.extensions.install.retainedConfirm",
+  "config.extensions.install.diagDataBusy",
+  "config.extensions.install.diagDataOwner",
+  "config.extensions.install.diagIdOwner",
+  "config.extensions.install.checking",
+  "config.extensions.install.notCommitted",
+  "config.extensions.install.colon",
+  "config.extensions.install.verifiedFrom",
+  "config.extensions.install.unsignedFrom",
+  "config.extensions.install.artifactHostMismatch",
+  "config.extensions.install.provides",
+  "config.extensions.install.providesNothing",
+  "config.extensions.install.completions",
+  "config.extensions.install.permissionsNone",
+  "config.extensions.install.permFsRead",
+  "config.extensions.install.permFsWrite",
+  "config.extensions.install.permProcessSpawn",
+  "config.extensions.install.permNetwork",
+  "config.extensions.install.permTools",
+  "config.extensions.install.permSettingsSecret",
+  "config.extensions.install.details",
+  "config.extensions.install.detailArtifact",
+  "config.extensions.install.detailId",
+  "config.extensions.install.detailPackage",
   "config.extensions.install.unlock",
   "config.extensions.install.unlockHint",
   "config.extensions.install.unlockRecent",

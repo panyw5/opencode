@@ -90,6 +90,58 @@ const diagnostics: ReadonlyArray<{
     key: "config.extensions.install.diagLocked",
     category: "storage-locked",
   },
+  // Commit-time rejections. Each one is thrown before the registry write
+  // succeeds, so the dialog can report a definite failure with its reason.
+  {
+    message: "Extension changed; prepare the operation again",
+    key: "config.extensions.install.diagChanged",
+    category: "changed",
+  },
+  ...[
+    "Prepared extension content changed",
+    "Copied extension differs from the approved candidate",
+    "Materialized npm root differs from the approved candidate",
+    "Extension manifest changed",
+  ].map((message) => ({
+    message,
+    key: "config.extensions.install.diagCandidateChanged" as const,
+    category: "candidate-changed",
+  })),
+  {
+    message: "Extension data belongs to a different installation",
+    key: "config.extensions.install.diagDataOwner",
+    category: "data-owner",
+  },
+  {
+    message: "Old extension data is still being removed; try again shortly",
+    key: "config.extensions.install.diagDataBusy",
+    category: "data-busy",
+  },
+  {
+    message: "Extension id belongs to a different installation",
+    key: "config.extensions.install.diagIdOwner",
+    category: "id-owner",
+  },
+  {
+    message: "Operation is not prepared",
+    key: "config.extensions.install.diagNotPrepared",
+    category: "not-prepared",
+  },
+  {
+    message: "Registry format upgrade requires explicit confirmation",
+    key: "config.extensions.install.diagRegistryUpgrade",
+    category: "registry-upgrade",
+  },
+  {
+    message: "Extension operation expired",
+    key: "config.extensions.install.expired",
+    category: "expired",
+  },
+  {
+    message: "Extension commit failed; no registry change was confirmed",
+    key: "config.extensions.install.diagCommitFailed",
+    category: "commit-failed",
+  },
 ]
 
 const whitelist = new Map(diagnostics.map((diagnostic) => [diagnostic.message, diagnostic]))
@@ -127,6 +179,32 @@ export function installationDiagnostic(error: unknown): string | undefined {
 export function installationDiagnosticKey(error: unknown): InstallationTranslationKey | undefined {
   const message = installationDiagnostic(error)
   return message ? whitelist.get(message)?.key : undefined
+}
+
+// Codes of the backend InstallError. The desktop channel forwards them as
+// `error.code`; the installer only throws them once it has established that
+// the registry did not change.
+const REJECTION_CODES = new Set([
+  "invalid",
+  "unauthorized",
+  "busy",
+  "expired",
+  "conflict",
+  "failed",
+  "signature_invalid",
+  "rollback_detected",
+])
+
+/**
+ * Backend rejection code when an operation error is a definite refusal (the
+ * server answered and nothing was changed), or undefined for transport
+ * failures whose outcome is unknown. Whitelisted diagnostics are always
+ * definite: each is raised by the installer before a registry change.
+ */
+export function installationRejection(error: unknown): string | undefined {
+  const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined
+  if (typeof code === "string" && REJECTION_CODES.has(code)) return code
+  if (installationDiagnostic(error)) return "rejected"
 }
 
 /** Fixed ASCII category for logs; never echoes the raw error text or any secret. */

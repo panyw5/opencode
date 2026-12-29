@@ -6,18 +6,22 @@ import { Select } from "@opencode-ai/ui/select"
 import { TextField } from "@opencode-ai/ui/text-field"
 import { For, Show, createMemo, createRenderEffect, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
-import { ExtensionCard, ExtensionContributions } from "./extension-card"
+import { ExtensionCard } from "./extension-card"
 import {
   installationDiagnostic,
   installationDiagnosticCategory,
   installationDiagnosticKey,
+  installationRejection,
 } from "../extensions/install-error"
 import { isKnownExtensionPermission } from "../extensions/permissions"
 import { extensionWarningLabel } from "../extensions/warnings"
 import { isSha256Hex } from "@opencode-ai/util/extension-release"
 import {
   installationBlocked,
-  installationDownloadHost,
+  installationArtifactMismatch,
+  installationContributionSummary,
+  installationOrigin,
+  installationRetainedConflict,
   installationPublicResult,
   installationRequest,
   installationSourceLabel,
@@ -86,6 +90,10 @@ export function ExtensionInstallationForm(props: ExtensionInstallationProps) {
     error: undefined as InstallationTranslationKey | undefined,
     diagnostic: undefined as string | undefined,
     diagnosticKey: undefined as InstallationTranslationKey | undefined,
+    // True while an unknown commit outcome is being resolved automatically.
+    checking: false,
+    // Backend code of a definite commit rejection, shown next to its reason.
+    rejection: undefined as string | undefined,
     unlockNotice: undefined as InstallationTranslationKey | undefined,
     enable: false,
     stale: false,
@@ -195,7 +203,14 @@ export function ExtensionInstallationForm(props: ExtensionInstallationProps) {
     if (!alive || state.stale || state.phase === "committing" || state.phase === "status" || state.result) return
     serial++
     cancelOwned()
-    setState({ phase: "edit", prepared: undefined, error: undefined, diagnostic: undefined, diagnosticKey: undefined })
+    setState({
+      phase: "edit",
+      prepared: undefined,
+      error: undefined,
+      diagnostic: undefined,
+      diagnosticKey: undefined,
+      rejection: undefined,
+    })
     setState("input", key, value)
   }
   const prepare = async () => {
@@ -217,6 +232,7 @@ export function ExtensionInstallationForm(props: ExtensionInstallationProps) {
       error: undefined,
       diagnostic: undefined,
       diagnosticKey: undefined,
+      rejection: undefined,
     })
     console.info(`[extension-install] preview requested kind=${request.kind}`)
     try {
@@ -272,6 +288,8 @@ export function ExtensionInstallationForm(props: ExtensionInstallationProps) {
       const result = await operation.operations.commitInstallation(operation.prepared, {
         enable: state.enable,
         ...(operation.prepared.registryUpgrade ? { acceptRegistryUpgrade: true } : {}),
+        // Confirming a preview that shows leftover data means "delete it".
+        ...(installationRetainedConflict(operation.prepared) ? { discardRetainedData: true } : {}),
       })
       console.info(
         `[extension-install] commit returned state=${result.state} committed=${result.committed} synced=${result.synced} current=${current(ticket)}`,
@@ -281,11 +299,65 @@ export function ExtensionInstallationForm(props: ExtensionInstallationProps) {
       console.warn(
         `[extension-install] commit response failed code=${(error as { code?: string })?.code ?? "transport"} current=${current(ticket)}`,
       )
-      // A lost response is not proof that the registry write failed. Keep the capability for status, never retry install.
       if (!current(ticket)) return
-      if (!removal()) return finish(installationUnknown(operation.prepared), operation.prepared)
+      // The backend answered with a refusal: nothing was installed, so say so
+      // and why instead of reporting an unknown outcome.
+      const rejection = installationRejection(error)
+      if (rejection && !removal()) {
+        const key = installationDiagnosticKey(error)
+        console.warn(
+          `[extension-install] commit rejected code=${rejection} category=${installationDiagnosticCategory(error)} id=${operation.prepared.id}`,
+        )
+        finish(
+          {
+            operationId: operation.prepared.operationId,
+            kind: operation.prepared.kind,
+            id: operation.prepared.id,
+            state: rejection === "expired" ? "expired" : "failed",
+            committed: false,
+            synced: false,
+            cleanupPending: false,
+            warnings: [],
+          },
+          operation.prepared,
+        )
+        setState({
+          diagnostic: undefined,
+          diagnosticKey: key ?? "config.extensions.install.diagRejected",
+          rejection,
+        })
+        return
+      }
+      // A lost response is not proof that the registry write failed. Keep the capability for status, never retry install.
       setState({ result: installationUnknown(operation.prepared), phase: "result" })
-      await status()
+      if (removal()) return void (await status())
+      await settle(operation.prepared)
+    }
+  }
+  // Resolves an unknown commit outcome by itself: the status endpoint reports
+  // the durable result, so the user sees it without having to ask. Retries
+  // cover a server that is briefly unreachable (for example restarting).
+  const settle = async (prepared: PreparedInstallation) => {
+    const delays = [0, 1000, 3000]
+    setState("checking", true)
+    try {
+      for (const [attempt, delay] of delays.entries()) {
+        if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
+        if (!alive || owned?.prepared !== prepared) return
+        console.info(`[extension-install] status check attempt=${attempt + 1} id=${prepared.id}`)
+        await status()
+        if (state.error !== "config.extensions.install.statusFailed") {
+          console.info(`[extension-install] status resolved state=${state.result?.state ?? state.phase}`)
+          return
+        }
+        // Keep the "checking" message up between attempts; only the final
+        // failure is reported.
+        if (attempt < delays.length - 1) setState("error", undefined)
+      }
+      console.warn(`[extension-install] status unresolved after ${delays.length} attempts id=${prepared.id}`)
+      if (state.result) props.onResult?.(installationPublicResult(state.result, prepared.token))
+    } finally {
+      setState("checking", false)
     }
   }
   const status = async (retryRemoval = false) => {
@@ -299,7 +371,13 @@ export function ExtensionInstallationForm(props: ExtensionInstallationProps) {
       if (result.state === "prepared") {
         operation.submitted = false
         // Status deliberately has no token. Keep the original identity-bound object/capability.
-        setState({ result: undefined, phase: "preview" })
+        setState({
+          result: undefined,
+          phase: "preview",
+          // The commit never reached the installer: nothing changed and the
+          // same preview can be confirmed again.
+          error: removal() ? undefined : "config.extensions.install.notCommitted",
+        })
         if (removal()) {
           if (retryRemoval) await commit()
           else setState({ result: undefined, phase: "result", error: "config.extensions.install.failed" })
@@ -334,7 +412,13 @@ export function ExtensionInstallationForm(props: ExtensionInstallationProps) {
         return
       }
       // Continue the interrupted operation: removal prepares and commits, other intents return to the preview.
-      setState({ phase: "edit", error: undefined, diagnostic: undefined, diagnosticKey: undefined })
+      setState({
+        phase: "edit",
+        error: undefined,
+        diagnostic: undefined,
+        diagnosticKey: undefined,
+        rejection: undefined,
+      })
       await prepare()
     } catch (error) {
       console.warn(`[extension-install] unlock failed category=${installationDiagnosticCategory(error)}`)
@@ -366,24 +450,19 @@ export function ExtensionInstallationForm(props: ExtensionInstallationProps) {
   }
   // Only permission lists use this helper today: entries outside the declared
   // vocabulary are tolerated and flagged instead of rejected.
-  const list = (title: InstallationTranslationKey, values: string[]) => (
-    <ExtensionCard title={t(title)}>
-      <Show when={values.length} fallback={<p>{t("config.extensions.install.none")}</p>}>
-        <ul class="list-disc pl-5">
-          <For each={values}>
-            {(value) => (
-              <li class="break-all">
-                {value}
-                <Show when={!isKnownExtensionPermission(value)}>
-                  <span class="text-text-weak">{` (${t("config.extensions.install.permissionUnknown")})`}</span>
-                </Show>
-              </li>
-            )}
-          </For>
-        </ul>
-      </Show>
-    </ExtensionCard>
-  )
+  const PERMISSION_KEYS: Record<string, InstallationTranslationKey> = {
+    "fs:read": "config.extensions.install.permFsRead",
+    "fs:write": "config.extensions.install.permFsWrite",
+    "process:spawn": "config.extensions.install.permProcessSpawn",
+    network: "config.extensions.install.permNetwork",
+    tools: "config.extensions.install.permTools",
+    "settings:secret": "config.extensions.install.permSettingsSecret",
+  }
+  // Plain-language permission name; unknown entries keep their raw id.
+  const permissionLabel = (value: string) =>
+    isKnownExtensionPermission(value) && PERMISSION_KEYS[value]
+      ? t(PERMISSION_KEYS[value])
+      : `${value} (${t("config.extensions.install.permissionUnknown")})`
   return (
     <div
       class="flex min-h-0 max-h-[70vh] flex-1 flex-col text-13-regular text-text-base"
@@ -547,10 +626,9 @@ export function ExtensionInstallationForm(props: ExtensionInstallationProps) {
               </Show>
               <ExtensionCard>
                 <div class="flex flex-wrap items-start justify-between gap-3">
-                  <div class="min-w-0 flex-1">
-                    <h2 class="break-words text-16-medium text-text-strong">{prepared().name}</h2>
-                    <p class="mt-1 break-all font-mono text-12-regular text-text-weak">{prepared().id}</p>
-                  </div>
+                  <h2 data-preview="title" class="min-w-0 flex-1 break-words text-16-medium text-text-strong">
+                    {prepared().displayName || prepared().name}
+                  </h2>
                   <p
                     data-preview="versions"
                     class="rounded-md bg-surface-secondary px-2 py-1 text-12-medium text-text-strong"
@@ -559,6 +637,9 @@ export function ExtensionInstallationForm(props: ExtensionInstallationProps) {
                     {prepared().version}
                   </p>
                 </div>
+                <Show when={prepared().description}>
+                  {(description) => <p data-preview="description">{description()}</p>}
+                </Show>
                 <Show when={prepared().versionChange || prepared().downgrade || prepared().sameVersion}>
                   <p data-preview="version-change">
                     {t(
@@ -570,70 +651,152 @@ export function ExtensionInstallationForm(props: ExtensionInstallationProps) {
                     )}
                   </p>
                 </Show>
+                {prepared().source.type === "release" && prepared().signatureStatus === "verified" ? (
+                  <p data-preview="trust" class="text-text-success-base">
+                    {"✓ "}
+                    {t("config.extensions.install.verifiedFrom", { origin: installationOrigin(prepared().source) })}
+                  </p>
+                ) : (
+                  <p role="alert" data-preview="trust" class="text-text-danger-base">
+                    {prepared().source.type === "release"
+                      ? t("config.extensions.install.unsignedFrom", { origin: installationOrigin(prepared().source) })
+                      : t("config.extensions.install.unverified")}
+                  </p>
+                )}
               </ExtensionCard>
-              <div data-preview="source">
-                <ExtensionCard title={t("config.extensions.install.source")}>
-                  <p class="break-all">
+              <Show
+                when={
+                  installationArtifactMismatch(prepared().source) ||
+                  prepared().hasServer ||
+                  (prepared().kind === "update" && prepared().permissionsAdded.length > 0) ||
+                  prepared().warnings?.length
+                }
+              >
+                <div data-preview="risks" class="flex flex-col gap-1 text-text-danger-base">
+                  <Show when={installationArtifactMismatch(prepared().source)}>
+                    {(host) => (
+                      <p role="alert" class="break-all">
+                        {t("config.extensions.install.artifactHostMismatch", { host: host() })}
+                      </p>
+                    )}
+                  </Show>
+                  <Show when={prepared().hasServer}>
+                    <p role="alert">{t("config.extensions.install.serverWarning")}</p>
+                  </Show>
+                  <Show when={prepared().kind === "update" && prepared().permissionsAdded.length > 0}>
+                    <p role="alert">
+                      {t("config.extensions.install.permissionsAdded")}
+                      {t("config.extensions.install.colon")}
+                      {prepared().permissionsAdded.map(permissionLabel).join("、")}
+                    </p>
+                  </Show>
+                  <Show when={prepared().warnings?.length}>
+                    <div data-preview="warnings" class="flex flex-col gap-1">
+                      <For each={prepared().warnings}>
+                        {(warning) => {
+                          const label = extensionWarningLabel(warning)
+                          return (
+                            <p role="status" class="break-all">
+                              {label ? t(label.key, label.params) : warning}
+                            </p>
+                          )
+                        }}
+                      </For>
+                    </div>
+                  </Show>
+                </div>
+              </Show>
+              <Show when={installationRetainedConflict(prepared())}>
+                {(retained) => (
+                  <div
+                    role="alert"
+                    data-preview="retained-data"
+                    class="flex flex-col gap-1 rounded-lg border border-border-warning-base bg-surface-warning-weak p-3"
+                  >
+                    <p class="text-text-strong">
+                      {t("config.extensions.install.retainedTitle", {
+                        origin: installationOrigin(retained().source) || retained().source.type,
+                      })}
+                    </p>
+                    <p>
+                      {[
+                        retained().settings > 0
+                          ? t("config.extensions.install.retainedSettings", { count: retained().settings })
+                          : "",
+                        retained().files ? t("config.extensions.install.retainedFiles") : "",
+                      ]
+                        .filter(Boolean)
+                        .join(t("config.extensions.install.retainedJoin"))}
+                    </p>
+                    <p class="text-12-regular text-text-weak">{t("config.extensions.install.retainedHint")}</p>
+                  </div>
+                )}
+              </Show>
+              <dl data-preview="summary" class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2">
+                <dt class="text-text-weak">{t("config.extensions.install.provides")}</dt>
+                <dd data-preview="contributes" class="flex flex-col gap-1">
+                  <For
+                    each={installationContributionSummary(prepared().contributes)}
+                    fallback={<span>{t("config.extensions.install.providesNothing")}</span>}
+                  >
+                    {(row) => (
+                      <span class="break-words">
+                        {t(`config.extensions.install.${row.kind}`)}
+                        {t("config.extensions.install.colon")}
+                        {row.names.join("、")}
+                      </span>
+                    )}
+                  </For>
+                </dd>
+                <dt class="text-text-weak">{t("config.extensions.install.permissions")}</dt>
+                <dd data-preview="permissions" class="break-words">
+                  {prepared().permissions.length
+                    ? prepared().permissions.map(permissionLabel).join("、")
+                    : t("config.extensions.install.permissionsNone")}
+                </dd>
+                <Show when={prepared().kind === "update" && prepared().permissionsRemoved.length > 0}>
+                  <dt class="text-text-weak">{t("config.extensions.install.permissionsRemoved")}</dt>
+                  <dd class="break-words">{prepared().permissionsRemoved.map(permissionLabel).join("、")}</dd>
+                </Show>
+              </dl>
+              <details data-preview="details" class="text-12-regular text-text-weak">
+                <summary class="cursor-pointer select-none">{t("config.extensions.install.details")}</summary>
+                <dl class="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
+                  <dt>{t("config.extensions.install.source")}</dt>
+                  <dd class="break-all font-mono">
                     {state.input.sourceType === "local"
                       ? state.input.localPath
                       : installationSourceLabel(prepared().source)}
-                  </p>
-                  <Show when={prepared().source.type === "release"}>
-                    <section data-preview="release-integrity" class="flex flex-col gap-1">
-                      <h3 class="text-13-medium text-text-strong">{t("config.extensions.install.downloadHost")}</h3>
-                      <p class="break-all">{installationDownloadHost(prepared().source)}</p>
-                      <p>{t("config.extensions.install.integrityMatched")}</p>
-                    </section>
+                  </dd>
+                  {(() => {
+                    const source = prepared().source
+                    return source.type === "release" ? (
+                      <>
+                        <dt>{t("config.extensions.install.detailArtifact")}</dt>
+                        <dd class="break-all font-mono">
+                          {installationSourceLabel({ ...source, descriptor: source.artifact })}
+                        </dd>
+                        <dt>SHA-256</dt>
+                        <dd class="break-all font-mono">{source.sha256}</dd>
+                      </>
+                    ) : source.type === "archive" ? (
+                      <>
+                        <dt>SHA-256</dt>
+                        <dd class="break-all font-mono">{source.sha256}</dd>
+                      </>
+                    ) : null
+                  })()}
+                  <dt>{t("config.extensions.install.detailId")}</dt>
+                  <dd class="break-all font-mono">{prepared().id}</dd>
+                  <dt>{t("config.extensions.install.detailPackage")}</dt>
+                  <dd class="break-all font-mono">{prepared().name}</dd>
+                  <Show when={prepared().permissions.length}>
+                    <dt>{t("config.extensions.install.permissions")}</dt>
+                    <dd class="break-all font-mono">{prepared().permissions.join(", ")}</dd>
                   </Show>
-                  {prepared().source.type === "release" && prepared().signatureStatus === "verified" ? (
-                    <p data-preview="trust">{t("config.extensions.install.publisherVerified")}</p>
-                  ) : (
-                    <p role="alert" data-preview="trust" class="text-text-danger-base">
-                      {t(
-                        prepared().source.type === "release"
-                          ? "config.extensions.install.publisherUnsigned"
-                          : "config.extensions.install.unverified",
-                      )}
-                    </p>
-                  )}
-                  <Show when={prepared().hasServer}>
-                    <p>{t("config.extensions.install.serverWarning")}</p>
-                  </Show>
-                </ExtensionCard>
-              </div>
-              <Show when={prepared().warnings?.length}>
-                <div data-preview="warnings" class="flex flex-col gap-1">
-                  <For each={prepared().warnings}>
-                    {(warning) => {
-                      const label = extensionWarningLabel(warning)
-                      return (
-                        <p role="status" class="break-all">
-                          {label ? t(label.key, label.params) : warning}
-                        </p>
-                      )
-                    }}
-                  </For>
-                </div>
-              </Show>
-              <div class="grid grid-cols-1 items-start gap-4 sm:grid-cols-2" data-preview="capabilities">
-                <div data-preview="permissions" class="grid grid-cols-1 gap-3">
-                  {list("config.extensions.install.permissions", prepared().permissions)}
-                  <Show when={prepared().kind === "update" && prepared().permissionsAdded.length > 0}>
-                    {list("config.extensions.install.permissionsAdded", prepared().permissionsAdded)}
-                  </Show>
-                  <Show when={prepared().kind === "update" && prepared().permissionsRemoved.length > 0}>
-                    {list("config.extensions.install.permissionsRemoved", prepared().permissionsRemoved)}
-                  </Show>
-                  <p data-preview="permissions-note" class="text-12-regular text-text-weak">
-                    {t("config.extensions.install.permissionsNote")}
-                  </p>
-                </div>
-                <div data-preview="contributes">
-                  <ExtensionCard title={t("config.extensions.install.contributes")}>
-                    <ExtensionContributions contributes={prepared().contributes} t={t} />
-                  </ExtensionCard>
-                </div>
-              </div>
+                </dl>
+                <p class="mt-2">{t("config.extensions.install.permissionsNote")}</p>
+              </details>
               <Show when={prepared().kind === "install"}>
                 <Checkbox
                   data-field="enable"
@@ -702,17 +865,31 @@ export function ExtensionInstallationForm(props: ExtensionInstallationProps) {
             <div role="status" class="flex flex-col gap-2" data-result={result().state}>
               <p>
                 {t(
-                  result().state === "unknown" || result().committed === undefined
-                    ? "config.extensions.install.unknown"
-                    : result().committed
-                      ? "config.extensions.install.committed"
-                      : result().state === "cancelled"
-                        ? "config.extensions.install.cancelled"
-                        : result().state === "expired"
-                          ? "config.extensions.install.expired"
-                          : "config.extensions.install.failed",
+                  state.checking || state.phase === "status"
+                    ? "config.extensions.install.checking"
+                    : result().state === "unknown" || result().committed === undefined
+                      ? "config.extensions.install.unknown"
+                      : result().committed
+                        ? "config.extensions.install.committed"
+                        : result().state === "cancelled"
+                          ? "config.extensions.install.cancelled"
+                          : result().state === "expired"
+                            ? "config.extensions.install.expired"
+                            : "config.extensions.install.failed",
                 )}
               </p>
+              <Show when={result().committed === false && state.diagnosticKey}>
+                {(key) => (
+                  <p role="alert" data-install-reason class="text-text-danger-base">
+                    {t(key())}
+                  </p>
+                )}
+              </Show>
+              <Show when={result().committed === false && state.rejection && state.rejection !== "rejected"}>
+                <p class="text-12-regular text-text-weak">
+                  {t("config.extensions.install.errorCode")} {state.rejection}
+                </p>
+              </Show>
               <Show when={result().committed && !result().synced}>
                 <p role="alert">{t("config.extensions.install.syncPending")}</p>
               </Show>
@@ -722,9 +899,10 @@ export function ExtensionInstallationForm(props: ExtensionInstallationProps) {
               <For each={result().warnings}>{(warning) => <p class="break-all">{warning}</p>}</For>
               <Show
                 when={
-                  result().state === "unknown" ||
-                  result().committed === undefined ||
-                  state.error === "config.extensions.install.statusFailed"
+                  !state.checking &&
+                  (result().state === "unknown" ||
+                    result().committed === undefined ||
+                    state.error === "config.extensions.install.statusFailed")
                 }
               >
                 <Button
@@ -777,7 +955,13 @@ export function ExtensionInstallationForm(props: ExtensionInstallationProps) {
             disabled={blocked() || pending()}
             onClick={() => void commit()}
           >
-            {t(pending() ? "config.extensions.install.busy" : "config.extensions.install.confirm")}
+            {t(
+              pending()
+                ? "config.extensions.install.busy"
+                : state.prepared && installationRetainedConflict(state.prepared)
+                  ? "config.extensions.install.retainedConfirm"
+                  : "config.extensions.install.confirm",
+            )}
           </Button>
         </Show>
       </div>

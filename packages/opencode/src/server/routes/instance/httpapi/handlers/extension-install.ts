@@ -66,14 +66,22 @@ export const extensionInstallHandlers = HttpApiBuilder.group(RootHttpApi, "exten
       (kind: InstallRequest["kind"]) =>
       (ctx: {
         headers: { "x-opencode-extension-token": string }
-        payload: { operationId: string; enable?: boolean; acceptRegistryUpgrade?: boolean }
+        payload: {
+          operationId: string
+          enable?: boolean
+          acceptRegistryUpgrade?: boolean
+          discardRetainedData?: boolean
+        }
         params?: { id: string }
       }) =>
         Effect.gen(function* () {
           yield* allowed()
           // Decoders may strip unknown properties; inspect the original envelope before committing.
           const raw = yield* rawPayload
-          if (kind === "uninstall" && ("enable" in raw || "acceptRegistryUpgrade" in raw))
+          if (
+            kind === "uninstall" &&
+            ("enable" in raw || "acceptRegistryUpgrade" in raw || "discardRetainedData" in raw)
+          )
             return yield* new InvalidRequestError({ message: "Removal does not accept installation options" })
           return yield* run(async (service) => {
             const capability = token(ctx.headers)
@@ -87,7 +95,11 @@ export const extensionInstallHandlers = HttpApiBuilder.group(RootHttpApi, "exten
               kind === "uninstall"
                 ? {}
                 : kind === "install"
-                  ? { enable: ctx.payload.enable, acceptRegistryUpgrade: ctx.payload.acceptRegistryUpgrade }
+                  ? {
+                      enable: ctx.payload.enable,
+                      acceptRegistryUpgrade: ctx.payload.acceptRegistryUpgrade,
+                      discardRetainedData: ctx.payload.discardRetainedData,
+                    }
                   : { acceptRegistryUpgrade: ctx.payload.acceptRegistryUpgrade },
             )
           })

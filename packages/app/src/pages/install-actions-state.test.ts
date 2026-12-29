@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import {
+  installationArtifactMismatch,
+  installationContributionSummary,
   installationDownloadHost,
+  installationOrigin,
+  installationRetainedConflict,
   installationGitHubBlobUrl,
   installationRequest,
   installationSourceLabel,
@@ -206,5 +210,64 @@ describe("extension installation requests", () => {
     ).toBe("https://cdn.example/viewer.tgz")
     expect(installationSourceLabel({ ...release, descriptor: "invalid?token=secret" })).toBe("")
     expect(installationDownloadHost({ ...release, artifact: "invalid?token=secret" })).toBe("")
+  })
+})
+
+describe("install preview summary", () => {
+  const release = {
+    type: "release" as const,
+    descriptor: "https://raw.githubusercontent.com/panyw5/open-extensions/main/latex-completion/stable.json",
+    extensionID: "panyw5.latex-completion",
+    version: "0.1.0",
+    artifact: "https://github.com/panyw5/open-extensions/releases/download/v/a.tgz",
+    sha256: "0".repeat(64),
+    descriptorSha256: "1".repeat(64),
+  }
+
+  test("names the GitHub repository as the publisher origin", () => {
+    expect(installationOrigin(release)).toBe("github.com/panyw5/open-extensions")
+    expect(installationOrigin({ type: "npm", spec: "x@1", registry: "", integrity: "" })).toBe("npm · x@1")
+  })
+
+  test("warns only when the package comes from a different site", () => {
+    expect(installationArtifactMismatch(release)).toBeUndefined()
+    expect(installationArtifactMismatch({ ...release, artifact: "https://evil.example/a.tgz" })).toBe("evil.example")
+    expect(
+      installationArtifactMismatch({
+        ...release,
+        descriptor: "https://cdn.example.com/stable.json",
+        artifact: "https://dl.example.com/a.tgz",
+      }),
+    ).toBeUndefined()
+  })
+
+  test("lists declared features by title and drops empty kinds", () => {
+    expect(
+      installationContributionSummary({
+        completions: [{ id: "latex", title: "LaTeX" }],
+        commands: [],
+        settings: { path: { type: "string", title: "wolframscript path" } },
+      }),
+    ).toEqual([
+      { kind: "completions", names: ["LaTeX"] },
+      { kind: "settings", names: ["wolframscript path"] },
+    ])
+    expect(installationContributionSummary({})).toEqual([])
+  })
+})
+
+describe("retained data decision", () => {
+  const source = { type: "path" as const, path: "/dev/ext" }
+  test("asks only when settings or files would be deleted", () => {
+    expect(installationRetainedConflict({})).toBeUndefined()
+    expect(
+      installationRetainedConflict({ retainedData: { source, settings: 0, secrets: 0, files: false } }),
+    ).toBeUndefined()
+    expect(
+      installationRetainedConflict({ retainedData: { source, settings: 2, secrets: 1, files: false } })?.settings,
+    ).toBe(2)
+    expect(
+      installationRetainedConflict({ retainedData: { source, settings: 0, secrets: 0, files: true } })?.files,
+    ).toBe(true)
   })
 })

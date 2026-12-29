@@ -1029,6 +1029,7 @@ export class ExtensionInstallation extends HeyApiClient {
       operationId?: string
       enable?: boolean
       acceptRegistryUpgrade?: boolean
+      discardRetainedData?: boolean
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -1041,6 +1042,7 @@ export class ExtensionInstallation extends HeyApiClient {
             { in: "body", key: "operationId" },
             { in: "body", key: "enable" },
             { in: "body", key: "acceptRegistryUpgrade" },
+            { in: "body", key: "discardRetainedData" },
           ],
         },
       ],

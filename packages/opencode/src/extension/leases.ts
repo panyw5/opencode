@@ -251,6 +251,10 @@ async function nativeDriver(): Promise<Driver | undefined> {
     return undefined
   })())
 }
+/** Whether this runtime can prove OS-level lease liveness (Bun FFI flock). Electron/Node cannot. */
+export async function canProveLeases() {
+  return (await nativeDriver()) !== undefined
+}
 async function readRegular(file: string, limit = 2048) {
   const before = await lstat(file)
   if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.size > limit)

@@ -9,6 +9,8 @@ import { ExtensionRuntime, ExtensionMutationError } from "./runtime"
 import { publish } from "./event"
 import type { ExtensionWatcher as Watcher } from "./watch"
 
+const log = Log.create({ service: "extension" })
+
 const token = randomBytes(18).toString("base64url")
 
 function base(manifest: Loaded) {
@@ -120,10 +122,39 @@ export const layer = Layer.effect(
             const item = await ExtensionRegistry.get(id, base)
             return { ...item, server: ExtensionRuntime.describe(id) }
           })
+    // A link is a new source; data retained by an earlier install of the same
+    // id never passes to it. When that record holds nothing (no settings, no
+    // files) it is discarded so the link does not fail on an empty leftover.
+    const discardEmptyRetained = async (directory: string) => {
+      const { load } = await import("./manifest")
+      const manifest = await load(directory).catch(() => undefined)
+      if (!manifest) return
+      const registry = ExtensionRegistry.registryFile()
+      const snapshot = await ExtensionRegistry.snapshot(manifest.id, registry)
+      if (
+        snapshot.row ||
+        !ExtensionRegistry.retainedBlocks(snapshot.retained, {
+          name: manifest.name,
+          source: { type: "path", path: manifest.dir },
+        })
+      )
+        return
+      const { dataPresent } = await import("./data")
+      const empty = Object.keys(snapshot.retained!.settings ?? {}).length === 0 && !(await dataPresent(manifest.id))
+      log.info("link found retained data from another source", { extension: manifest.id, empty })
+      if (!empty) return
+      const { discardRetainedData } = await import("./install-service")
+      const result = await discardRetainedData(registry, manifest.id, snapshot.retained!.revision)
+      log.info("discarded empty retained data before link", {
+        extension: manifest.id,
+        cleanupPending: result.cleanupPending,
+      })
+    }
     const link = (directory: string) =>
       disabled()
         ? Effect.fail(new Error("Extensions are disabled"))
         : attempt(async () => {
+            await discardEmptyRetained(directory)
             const info = await ExtensionRegistry.link(directory, base)
             await refreshWatcher()
             return info

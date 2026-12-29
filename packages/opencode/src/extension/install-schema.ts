@@ -51,6 +51,7 @@ export const ExtensionInstallInput = Schema.Struct({
   operationId: OperationID,
   enable: Schema.optional(Schema.Boolean),
   acceptRegistryUpgrade: Schema.optional(Schema.Boolean),
+  discardRetainedData: Schema.optional(Schema.Boolean),
 })
 export const ExtensionUpdateInput = Schema.Struct({
   operationId: OperationID,
@@ -64,6 +65,8 @@ const preview = {
   kind: Schema.Literals(["install", "update", "uninstall"]),
   id: ExtensionID,
   name: Schema.String,
+  displayName: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.String),
   oldVersion: Schema.optional(Schema.String),
   version: Schema.String,
   versionChange: Schema.optional(Schema.Literals(["upgrade", "same-version", "downgrade"])),
@@ -79,6 +82,9 @@ const preview = {
   expectedRevision: Schema.optional(Schema.Number),
   expectedRegistryVersion: Schema.optional(Schema.Number),
   registryUpgrade: Schema.optional(Schema.Struct({ from: Schema.Literal(2), to: Schema.Literal(3) })),
+  retainedData: Schema.optional(
+    Schema.Struct({ source: Source, settings: Schema.Number, secrets: Schema.Number, files: Schema.Boolean }),
+  ),
   hasServer: Schema.Boolean,
   // Stable machine-oriented warning codes from the approved manifest, same
   // contract as ExtensionInfo.warnings (e.g. "server.isolation:inline").

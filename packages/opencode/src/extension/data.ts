@@ -120,6 +120,30 @@ async function writeJournal(file: string, value: PurgeJournal) {
   }
 }
 
+/** True when the extension's data or cache directory holds any entries. */
+export async function dataPresent(id: string) {
+  const paths = locations(id)
+  for (const target of [paths.data, paths.cache]) {
+    const entries = await readdir(target).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return []
+      throw error
+    })
+    if (entries.length > 0) return true
+  }
+  return false
+}
+
+/**
+ * Removes the ownership record of an empty namespace so a new source can
+ * provision it. Refuses when any data or cache entry exists.
+ */
+export async function dropEmptyOwnership(id: string) {
+  if (await dataPresent(id)) throw new Error("Extension data is not empty")
+  await unlink(locations(id).owner).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error
+  })
+}
+
 /** Called under the extension's data-reference gate. Never adopts legacy files. */
 export async function provisionData(identity: DataIdentity) {
   const paths = locations(identity.id)
@@ -190,7 +214,11 @@ export async function quarantineData(identity: DataIdentity) {
   })
   // Global ownership exists independently of lazy data/cache directory creation.
   // Another registry's source must not erase an empty namespace's provenance.
-  if ((owner !== undefined || candidates.length > 0) && !matchesRecord(owner, identity)) {
+  // Development links never write an ownership record (provisionData leaves
+  // their data unowned), so an unowned namespace retained by a link belongs
+  // to that link and may be purged by it.
+  const unownedLink = owner === undefined && identity.source.type === "path"
+  if ((owner !== undefined || candidates.length > 0) && !unownedLink && !matchesRecord(owner, identity)) {
     throw new Error("Extension data ownership is unknown")
   }
   const journal: PurgeJournal = previous ?? {

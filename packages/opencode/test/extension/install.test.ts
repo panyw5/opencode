@@ -258,6 +258,12 @@ describe("extension installation transactions", () => {
     )
     await expect(context.installer.commit(prepared.operationId, prepared.token)).rejects.toThrow("prepare")
     expect((await Registry.snapshot(id, context.registry)).row).toBeUndefined()
+    // The status of a rejected commit still explains why nothing changed.
+    expect(await context.installer.status(prepared.operationId, prepared.token)).toMatchObject({
+      state: "failed",
+      committed: false,
+      warnings: ["Extension changed; prepare the operation again"],
+    })
   })
 
   test("offline local tgz is previewed without executing entries; defaults disabled and has atomic receipt", async () => {
@@ -550,6 +556,53 @@ describe("extension installation transactions", () => {
     await other.commit(removal.operationId, removal.token)
     await expect(context.installer.commit(stale.operationId, stale.token)).rejects.toThrow("changed")
     expect((await Registry.snapshot(id, context.registry)).row).toBeUndefined()
+  })
+
+  describe("retained data from another source", () => {
+    const discarding = (registry: () => string) => ({
+      dataPresent: async () => false,
+      discardRetained: async (target: ExtensionID, revision: number) => {
+        const state = await Registry.snapshot(target, registry())
+        if (Object.keys(state.retained?.settings ?? {}).length === 0)
+          await Registry.discardEmptyRetained(target, revision, registry())
+        else await Registry.withPurge(target, revision, async () => ({ cleanupPending: false }), registry())
+        return { cleanupPending: false }
+      },
+    })
+    async function retained(settings: boolean) {
+      let registry = ""
+      const context = await setup(discarding(() => registry))
+      registry = context.registry
+      await install(context, "1.0.0")
+      if (settings) await Registry.updateSettings(id, { apiKey: "old" }, undefined, context.registry)
+      const removal = await context.installer.prepare({ kind: "uninstall", id, purgeData: !settings })
+      await context.installer.commit(removal.operationId, removal.token)
+      // A different archive is a different source; the retained record must not pass to it.
+      const next = await context.installer.prepare({ kind: "install", source: await context.archive("2.0.0") })
+      return { context, next }
+    }
+
+    test("an empty record is discarded without asking", async () => {
+      const { context, next } = await retained(false)
+      expect(next.retainedData).toMatchObject({ settings: 0, files: false })
+      expect((await context.installer.commit(next.operationId, next.token)).committed).toBe(true)
+      expect((await Registry.snapshot(id, context.registry)).row?.version).toBe("2.0.0")
+    })
+
+    test("a record with settings needs explicit confirmation and is never inherited", async () => {
+      const { context, next } = await retained(true)
+      expect(next.retainedData).toMatchObject({ settings: 1, secrets: 1, files: false })
+      await expect(context.installer.commit(next.operationId, next.token)).rejects.toThrow(
+        "Extension data belongs to a different installation",
+      )
+      expect((await Registry.snapshot(id, context.registry)).row).toBeUndefined()
+      const again = await context.installer.prepare({ kind: "install", source: await context.archive("2.0.0") })
+      const result = await context.installer.commit(again.operationId, again.token, { discardRetainedData: true })
+      expect(result.committed).toBe(true)
+      const row = (await Registry.snapshot(id, context.registry)).row!
+      expect(row.version).toBe("2.0.0")
+      expect(row.settings).toBeUndefined()
+    })
   })
 
   test("absent-row ABA is rejected using the retained-data revision", async () => {

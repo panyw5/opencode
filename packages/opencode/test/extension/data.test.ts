@@ -168,3 +168,14 @@ test("quarantined data can resume after a crash without losing the deletion jour
   expect(await resumed.finish()).toBe(true)
   expect(await Bun.file(pending).exists()).toBe(false)
 })
+
+test("a development link may purge the unowned data it left behind", async () => {
+  const value = { ...identity(), source: { type: "path" as const, path: "/tmp/dev-extension" } }
+  await provisionData(value)
+  const data = path.join(Global.Path.data, "extensions", "data", value.id)
+  await mkdir(data, { recursive: true })
+  await writeFile(path.join(data, "notes"), "dev")
+  const moved = await quarantineData(value)
+  expect(await Bun.file(path.join(data, "notes")).exists()).toBe(false)
+  expect(await moved.finish()).toBe(true)
+})

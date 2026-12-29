@@ -15,7 +15,7 @@ export function ExtensionCard(props: { title?: string; children: JSX.Element; cl
   )
 }
 
-const contributionKeys = ["fileViewers", "toolRenderers", "commands", "panels", "settings"] as const
+const contributionKeys = ["completions", "fileViewers", "toolRenderers", "commands", "panels", "settings"] as const
 type ContributionKey = (typeof contributionKeys)[number]
 type Contributions = Partial<Record<Exclude<ContributionKey, "settings">, readonly unknown[]>> & { settings?: object }
 

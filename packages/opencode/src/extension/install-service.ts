@@ -1,3 +1,6 @@
+import { Log } from "@opencode-ai/core/util/log"
+import { execFile } from "node:child_process"
+import { selfArgv } from "@/math/spawn"
 import { createInstaller, InstallError, type InstallerOptions } from "./install"
 import { ExtensionRegistry } from "./registry"
 import { ExtensionRuntime } from "./runtime"
@@ -6,7 +9,7 @@ import { publish } from "./event"
 import { ExtensionWatcher } from "./watch"
 import { ExtensionLeases } from "./leases"
 import { createCleanup } from "./cleanup"
-import { quarantineData } from "./data"
+import { dataPresent, dropEmptyOwnership, quarantineData } from "./data"
 import { track } from "./drain"
 import type { ExtensionID, RegistryRow } from "./schema"
 
@@ -67,13 +70,81 @@ export function installationCleanup(registry = ExtensionRegistry.registryFile())
   })
 }
 
+/**
+ * Discards retained data before a different source takes the id. An empty
+ * record (no settings, no files) is retired directly; anything else goes
+ * through the lease-guarded purge.
+ */
+export async function discardRetainedData(registry: string, id: ExtensionID, expectedRevision: number) {
+  const purgeLog = Log.create({ service: "extension" })
+  const state = await ExtensionRegistry.snapshot(id, registry)
+  const empty = Object.keys(state.retained?.settings ?? {}).length === 0 && !(await dataPresent(id))
+  purgeLog.info("discard retained data", { extensionID: id, empty, revision: expectedRevision })
+  if (!empty) {
+    if (await ExtensionLeases.canProveLeases()) return purgeRetainedData(registry, id, expectedRevision)
+    // Desktop runs this server inside Electron, which cannot take or prove OS
+    // file locks, so a purge here would always be deferred. Hand it to the
+    // bundled CLI (Bun), which can prove that no process holds the data.
+    return delegatePurge(id, expectedRevision)
+  }
+  await dropEmptyOwnership(id)
+  const revision = await ExtensionRegistry.discardEmptyRetained(id, expectedRevision, registry)
+  purgeLog.info("empty retained record retired", { extensionID: id, revision })
+  return { cleanupPending: false }
+}
+
+async function delegatePurge(id: ExtensionID, expectedRevision: number) {
+  const purgeLog = Log.create({ service: "extension" })
+  let argv: string[]
+  try {
+    argv = selfArgv(["extension", "purge-retained", id, "--revision", String(expectedRevision)])
+  } catch (error) {
+    purgeLog.warn("retained purge delegation unavailable", { extensionID: id, error: String(error) })
+    return { cleanupPending: true }
+  }
+  purgeLog.info("delegating retained purge to CLI", { extensionID: id, executable: argv[0] })
+  const output = await new Promise<string | undefined>((resolve) =>
+    execFile(argv[0]!, argv.slice(1), { timeout: 60_000, env: process.env }, (error, stdout, stderr) => {
+      if (error) {
+        purgeLog.warn("delegated retained purge failed", {
+          extensionID: id,
+          code: (error as { code?: unknown }).code,
+          stderr: stderr.slice(-500),
+        })
+        return resolve(undefined)
+      }
+      resolve(stdout)
+    }),
+  )
+  const line = output?.trim().split("\n").at(-1)
+  try {
+    const parsed = JSON.parse(line ?? "") as { cleanupPending?: unknown }
+    const cleanupPending = parsed.cleanupPending !== false
+    purgeLog.info("delegated retained purge finished", { extensionID: id, cleanupPending })
+    return { cleanupPending }
+  } catch {
+    purgeLog.warn("delegated retained purge returned no result", { extensionID: id })
+    return { cleanupPending: true }
+  }
+}
+
 export async function purgeRetainedData(registry: string, id: ExtensionID, expectedRevision?: number) {
+  const purgeLog = Log.create({ service: "extension" })
   const exclusive = await ExtensionLeases.withExclusiveData(registry, id, async () => {
     const state = await ExtensionRegistry.snapshot(id, registry)
-    if (state.row || !state.retained) return { cleanupPending: true }
-    const revision = expectedRevision ?? state.retained.purgeRevision ?? state.retained.revision
-    if (state.retained.revision !== revision && state.retained.purgeRevision !== revision)
+    if (state.row || !state.retained) {
+      purgeLog.info("retained purge skipped", { extensionID: id, installed: !!state.row, retained: !!state.retained })
       return { cleanupPending: true }
+    }
+    const revision = expectedRevision ?? state.retained.purgeRevision ?? state.retained.revision
+    if (state.retained.revision !== revision && state.retained.purgeRevision !== revision) {
+      purgeLog.info("retained purge skipped; revision changed", {
+        extensionID: id,
+        expected: revision,
+        actual: state.retained.revision,
+      })
+      return { cleanupPending: true }
+    }
     if (state.retained.purgedAt !== undefined && !state.retained.purging) return { cleanupPending: false }
     let moved: Awaited<ReturnType<typeof quarantineData>> | undefined
     const claim = await ExtensionRegistry.withPurge(
@@ -90,6 +161,8 @@ export async function purgeRetainedData(registry: string, id: ExtensionID, expec
     if (complete) await ExtensionRegistry.finishPurge(id, revision, registry)
     return { cleanupPending: !complete }
   })
+  if (exclusive.status === "busy")
+    purgeLog.info("retained purge deferred; data is in use", { extensionID: id, reason: exclusive.reason })
   return exclusive.status === "busy" ? { cleanupPending: true } : exclusive.value
 }
 
@@ -125,6 +198,7 @@ export function installation() {
   service = createInstaller({
     registry,
     beforeCoordinate: ({ id }) => stop(id),
+    discardRetained: (id, revision) => discardRetainedData(registry, id, revision),
     coordinate: async ({ id, row, previous, purgeData }) => {
       remember(registry, id, row)
       let cleanupPending = false
@@ -152,7 +226,13 @@ export function installation() {
 
 export type InstallationService = ReturnType<typeof installation>
 export function createInstallationService(options: InstallerOptions) {
-  return createInstaller({ ...options, beforeCoordinate: options.beforeCoordinate ?? (({ id }) => stop(id)) })
+  const registry = options.registry
+  return createInstaller({
+    ...options,
+    beforeCoordinate: options.beforeCoordinate ?? (({ id }) => stop(id)),
+    discardRetained:
+      options.discardRetained ?? (registry ? (id, revision) => discardRetainedData(registry, id, revision) : undefined),
+  })
 }
 
 type Monitor = {

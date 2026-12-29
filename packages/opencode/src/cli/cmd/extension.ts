@@ -8,6 +8,7 @@ import { effectCmd, fail } from "../effect-cmd"
 import { UI } from "../ui"
 import { Extension } from "@/extension"
 import { installation } from "@/extension/install-service"
+import { ExtensionRegistry } from "@/extension/registry"
 import { normalizeReleaseUrl } from "@/extension/release"
 import {
   InstallError,
@@ -586,6 +587,27 @@ function setEnabledCommand(enabled: boolean) {
   })
 }
 
+// Internal: the desktop server (Electron) cannot prove OS file locks, so it
+// delegates purging an uninstalled extension's retained data to this CLI.
+const PurgeRetainedCommand = effectCmd({
+  command: "purge-retained <id>",
+  describe: false,
+  instance: false,
+  builder: (yargs) =>
+    yargs
+      .positional("id", { type: "string", demandOption: true })
+      .option("revision", { type: "number", demandOption: true }),
+  handler: Effect.fn("Cli.extension.purgeRetained")(function* (args) {
+    yield* mutationsAllowed
+    const id = ExtensionID.make(String(args.id))
+    const result = yield* Effect.promise(async () => {
+      const { purgeRetainedData } = await import("@/extension/install-service")
+      return purgeRetainedData(ExtensionRegistry.registryFile(), id, Number(args.revision))
+    })
+    process.stdout.write(JSON.stringify({ cleanupPending: result.cleanupPending }) + "\n")
+  }),
+})
+
 export const ExtensionCommand = cmd({
   command: "extension",
   aliases: ["ext"],
@@ -602,6 +624,7 @@ export const ExtensionCommand = cmd({
       .command(ListCommand)
       .command(setEnabledCommand(true))
       .command(setEnabledCommand(false))
+      .command(PurgeRetainedCommand)
       .demandCommand(),
   async handler() {},
 })

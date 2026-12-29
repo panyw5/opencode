@@ -270,6 +270,21 @@ export async function linked(
   return { row, manifest }
 }
 
+/**
+ * Whether retained data from a previous installation must not pass to a new
+ * row: it is still live (not purged) and belongs to a different package name
+ * or source. Archive acquisitions differ by their temporary location, so byte
+ * identity (sha256) is the durable sameness for them.
+ */
+export function retainedBlocks(retained: RetainedData | undefined, row: Pick<RegistryRow, "name" | "source">) {
+  if (!retained || retained.purgedAt !== undefined) return false
+  if (retained.name !== row.name) return true
+  if (sourceIdentity(retained.source) === sourceIdentity(row.source)) return false
+  if (retained.source.type === "archive" && row.source.type === "archive")
+    return retained.source.sha256 !== row.source.sha256
+  return true
+}
+
 export async function link(directory: string, base: (manifest: Loaded) => string = () => "", target = file()) {
   const dir = Filesystem.resolve(directory)
   await assertDevelopmentDirectory(dir)
@@ -517,6 +532,29 @@ export async function finishPurge(id: ExtensionID, expectedPurgeRevision: number
   })
 }
 
+/**
+ * Retires a retained record that holds no settings. The caller has verified
+ * the data/cache namespace is empty, so there are no files to protect and no
+ * data lease is needed (desktop runtimes cannot prove one).
+ */
+export async function discardEmptyRetained(id: ExtensionID, expectedRevision: number, target = file()) {
+  return Flock.withLock(lock(target), async () => {
+    const store = await readStore(target)
+    if (store.extensions[id]) throw new ConflictError("Installed extensions cannot have their data purged")
+    const retained = store.retained?.[id]
+    if (!retained || retained.revision !== expectedRevision)
+      throw new ConflictError("Extension data changed; prepare the operation again")
+    if (retained.purging) throw new ConflictError("Extension data cleanup must finish before linking")
+    if (Object.keys(retained.settings ?? {}).length > 0) throw new ConflictError("Extension data is not empty")
+    delete retained.settings
+    retained.secretKeys = []
+    retained.purgedAt = Date.now()
+    retained.revision = nextRevision(store)
+    await writeStore(target, store)
+    return retained.revision
+  })
+}
+
 export async function withPurge<T>(
   id: ExtensionID,
   expectedRetainedRevision: number,
@@ -710,22 +748,7 @@ export async function commitInstallation(
     // byte identity (sha256) decides inheritance here: reinstalling the same
     // archive after a deferred uninstall inherits its data, a different
     // archive does not. Other source types keep the exact-identity rule.
-    const retainedIdentityMatches = (() => {
-      if (!retained) return true
-      if (sourceIdentity(retained.source) === sourceIdentity(input.row.source)) return true
-      // Archive acquisitions normally differ by their temporary location;
-      // byte identity (sha256) is the durable sameness for them.
-      if (retained.source.type === "archive" && input.row.source.type === "archive") {
-        return retained.source.sha256 === input.row.source.sha256
-      }
-      return false
-    })()
-    if (
-      !current &&
-      retained &&
-      retained.purgedAt === undefined &&
-      (retained.name !== input.row.name || !retainedIdentityMatches)
-    ) {
+    if (!current && retainedBlocks(retained, input.row)) {
       throw new ConflictError("Extension data belongs to a different installation")
     }
     const inherited = current ?? retained

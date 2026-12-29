@@ -340,6 +340,8 @@ export type ExtensionPreparedOperation = {
   kind: "install" | "update" | "uninstall"
   id: string
   name: string
+  displayName?: string
+  description?: string
   oldVersion?: string
   version: string
   versionChange?: "upgrade" | "same-version" | "downgrade"
@@ -357,6 +359,12 @@ export type ExtensionPreparedOperation = {
   registryUpgrade?: {
     from: 2
     to: 3
+  }
+  retainedData?: {
+    source: ExtensionPathSource | ExtensionNpmSource | ExtensionArchiveSource | ExtensionReleaseSource
+    settings: number
+    secrets: number
+    files: boolean
   }
   hasServer: boolean
   warnings?: Array<string>
@@ -400,6 +408,8 @@ export type ExtensionOperationStatus =
       kind: "install" | "update" | "uninstall"
       id: string
       name: string
+      displayName?: string
+      description?: string
       oldVersion?: string
       version: string
       versionChange?: "upgrade" | "same-version" | "downgrade"
@@ -417,6 +427,12 @@ export type ExtensionOperationStatus =
       registryUpgrade?: {
         from: 2
         to: 3
+      }
+      retainedData?: {
+        source: ExtensionPathSource | ExtensionNpmSource | ExtensionArchiveSource | ExtensionReleaseSource
+        settings: number
+        secrets: number
+        files: boolean
       }
       hasServer: boolean
       warnings?: Array<string>
@@ -7081,6 +7097,7 @@ export type ExtensionInstallationInstallData = {
   }
   headers: {
     "x-opencode-extension-token": string
+    discardRetainedData?: boolean
   }
   path?: never
   query?: never

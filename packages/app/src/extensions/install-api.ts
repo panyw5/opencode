@@ -79,7 +79,17 @@ export function createInstallationApi(globalSDK: Pick<ReturnType<typeof useGloba
       const upgrade =
         input.acceptRegistryUpgrade === undefined ? {} : { acceptRegistryUpgrade: input.acceptRegistryUpgrade }
       if (prepared.kind === "install")
-        return result(() => client.install({ ...fields, ...upgrade, enable: input.enable ?? false }, noRedirect))
+        return result(() =>
+          client.install(
+            {
+              ...fields,
+              ...upgrade,
+              ...(input.discardRetainedData ? { discardRetainedData: true } : {}),
+              enable: input.enable ?? false,
+            },
+            noRedirect,
+          ),
+        )
       if (prepared.kind === "update")
         return result(() => client.update({ ...fields, ...upgrade, id: prepared.id }, noRedirect))
       return result(() => client.uninstall({ ...fields, id: prepared.id }, noRedirect))
