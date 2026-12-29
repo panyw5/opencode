@@ -1,5 +1,5 @@
 import type { ScheduledTaskSchedule } from "@opencode-ai/sdk/v2/client"
-import { TextField } from "@opencode-ai/ui/text-field"
+import { ScheduleDateTime } from "./schedule-date-time"
 import { Show } from "solid-js"
 import { useLanguage } from "@/context/language"
 import { formatDateTimeLocal, parseDateTimeLocal } from "@/utils/time"
@@ -41,14 +41,12 @@ export function ScheduleBounds(props: { fields: Fields; onChange: (key: keyof Fi
   return (
     <div class="col-span-full flex flex-col gap-2">
       <div class="flex flex-wrap gap-3">
-        <TextField
-          type="datetime-local"
+        <ScheduleDateTime
           label={language.t("scheduled.startAt")}
           value={props.fields.startAt}
           onChange={(value) => props.onChange("startAt", value)}
         />
-        <TextField
-          type="datetime-local"
+        <ScheduleDateTime
           label={language.t("scheduled.endAt")}
           value={props.fields.endAt}
           onChange={(value) => props.onChange("endAt", value)}
