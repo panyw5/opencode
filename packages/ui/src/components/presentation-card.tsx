@@ -313,12 +313,12 @@ function PresentationItem(props: PresentationItemProps): JSX.Element {
       data-presentation-state={state()}
       data-presentation-index={props.index}
     >
-      <Show when={metadata()?.sourcePath && !!data.openPresentationSource}>
+      <Show when={state() === "ready" && !!metadata() && !!data.loadPresentation}>
         <button
           type="button"
           class="presentation-card__open"
-          aria-label={`${i18n.t("ui.presentation.openPreview")} ${label()}`}
-          onClick={openSource}
+          aria-label={`${i18n.t("ui.presentation.zoom")} ${label()}`}
+          onClick={openPreview}
         />
       </Show>
       <div class="presentation-card__preview" style={{ "aspect-ratio": ratio() }}>
@@ -348,13 +348,13 @@ function PresentationItem(props: PresentationItemProps): JSX.Element {
             aria-label={`${i18n.t("ui.presentation.save")} ${label()}`}
             onClick={() => void save()}
           />
-          <Show when={!!url()}>
+          <Show when={metadata()?.sourcePath && !!data.openPresentationSource}>
             <IconButton
-              icon="expand"
-              class="presentation-card__zoom"
+              icon="open-file"
+              class="presentation-card__source"
               variant="secondary"
-              aria-label={`${i18n.t("ui.presentation.zoom")} ${label()}`}
-              onClick={openPreview}
+              aria-label={`${i18n.t("ui.presentation.openPreview")} ${label()}`}
+              onClick={openSource}
             />
           </Show>
         </div>
