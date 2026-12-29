@@ -207,8 +207,32 @@ const freeze = (sessions: Ports, request: Request) =>
     if (request.strategy !== "context-seed" && delivery && delivery !== "admitted")
       fail("STRATEGY_REQUIRED", "Unconsumed reference context requires explicit context-seed")
     const statuses = yield* SessionStatus.Service
-    if ((yield* statuses.get(source.id)).type !== "idle" || source.time.compacting)
+    const status = yield* statuses.get(source.id)
+    const allowBusyHistoricalFork =
+      request.strategy === "native-copy" &&
+      request.target.backend === "native" &&
+      !source.channel &&
+      !source.external &&
+      request.anchor.kind === "message" &&
+      request.anchor.store === "legacy"
+    if (source.time.compacting || (status.type !== "idle" && !allowBusyHistoricalFork)) {
+      log.warn("source busy rejected", {
+        sessionID: source.id,
+        status: status.type,
+        compacting: !!source.time.compacting,
+        strategy: request.strategy,
+        targetBackend: request.target.backend,
+        anchor: request.anchor,
+      })
       fail("SOURCE_BUSY", "Source must be stable before forking")
+    }
+    if (status.type !== "idle") {
+      log.info("allowing busy historical fork", {
+        sessionID: source.id,
+        status: status.type,
+        anchor: request.anchor,
+      })
+    }
     const frozen = prepare(snapshot, request)
     if (request.strategy === "cli-native" && forksOnFirstInput(source.channel?.advisor)) {
       if (source.revert) unsupported()

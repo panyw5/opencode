@@ -249,6 +249,99 @@ it.instance("anchors validate membership, use actual order, honor before/after a
   }),
 )
 
+it.instance(
+  "allows native historical message fork while busy, while still guarding tail, unfinished turns, compacting and non-native strategies",
+  () =>
+    Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const statuses = yield* SessionStatus.Service
+      const source = yield* sessions.create({})
+      const first = yield* turn(source.id, "first")
+      const second = yield* turn(source.id, "second")
+
+      const activeUser = yield* sessions.updateMessage({
+        id: MessageID.ascending(),
+        sessionID: source.id,
+        role: "user",
+        agent: "build",
+        model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test") },
+        time: { created: Date.now() },
+      })
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        sessionID: source.id,
+        messageID: activeUser.id,
+        type: "text",
+        text: "third",
+      })
+      const activeAssistant = yield* sessions.updateMessage({
+        id: MessageID.ascending(),
+        sessionID: source.id,
+        role: "assistant",
+        parentID: activeUser.id,
+        agent: "build",
+        mode: "build",
+        providerID: ProviderID.make("test"),
+        modelID: ModelID.make("test"),
+        path: { cwd: "/", root: "/" },
+        cost: 0,
+        tokens: { input: 1, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        time: { created: Date.now() },
+      })
+
+      yield* statuses.set(source.id, { type: "busy" })
+
+      // Tail fork still requires idle
+      expect((yield* failure(sessions.fork({ sessionID: source.id }))).code).toBe("SOURCE_BUSY")
+
+      // Non-native strategy still requires idle even with historical message anchor
+      expect(
+        (
+          yield* failure(
+            sessions.fork({
+              sessionID: source.id,
+              strategy: "context-seed",
+              anchor: { kind: "message", store: "legacy", messageID: second.user.id, side: "before" },
+            }),
+          )
+        ).code,
+      ).toBe("SOURCE_BUSY")
+
+      // Historical before/after forks succeed while busy
+      const beforeSecond = yield* sessions.fork({ sessionID: source.id, messageID: second.user.id })
+      expect(yield* historyText(sessions, beforeSecond.id)).toEqual(["first", "reply:first"])
+
+      const afterSecond = yield* sessions.fork({
+        sessionID: source.id,
+        anchor: { kind: "message", store: "legacy", messageID: second.assistant.id, side: "after" },
+      })
+      expect(yield* historyText(sessions, afterSecond.id)).toEqual(["first", "reply:first", "second", "reply:second"])
+
+      const beforeActive = yield* sessions.fork({ sessionID: source.id, messageID: activeUser.id })
+      expect(yield* historyText(sessions, beforeActive.id)).toEqual(["first", "reply:first", "second", "reply:second"])
+
+      // Forking after an unfinished assistant message is rejected by resolve()
+      expect(
+        (
+          yield* failure(
+            sessions.fork({
+              sessionID: source.id,
+              anchor: { kind: "message", store: "legacy", messageID: activeAssistant.id, side: "after" },
+            }),
+          )
+        ).code,
+      ).toBe("UNSAFE_ANCHOR")
+
+      // Compacting still blocks all forks, including historical message anchors
+      Database.use((db) =>
+        db.update(SessionTable).set({ time_compacting: Date.now() }).where(eq(SessionTable.id, source.id)).run(),
+      )
+      expect((yield* failure(sessions.fork({ sessionID: source.id, messageID: second.user.id }))).code).toBe(
+        "SOURCE_BUSY",
+      )
+    }),
+)
+
 it.instance("request payload conflicts do not create another target; titles never manufacture lineage", () =>
   Effect.gen(function* () {
     const sessions = yield* Session.Service
