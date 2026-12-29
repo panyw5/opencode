@@ -119,6 +119,7 @@ export function Select<T>(props: SelectProps<T> & Omit<ButtonProps, "children">)
     // @ts-ignore
     <Kobalte<T, { category: string; options: T[] }>
       preventScroll={false}
+      allowDuplicateSelectionEvents={false}
       {...others}
       data-component="select"
       data-trigger-style={local.triggerVariant}
