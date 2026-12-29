@@ -1466,6 +1466,31 @@ export function userMessageMarkdownInput(input: {
   }
 }
 
+function MessageTimestamp(props: { value: string }) {
+  const i18n = useI18n()
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(props.value)
+      showToast(i18n.t("ui.message.copied"))
+    } catch (error) {
+      showToast({ variant: "error", title: i18n.t("ui.message.copy"), description: String(error) })
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      data-slot="message-timestamp"
+      class="cursor-pointer hover:underline focus-visible:underline active:opacity-70"
+      title={i18n.t("ui.message.copy")}
+      aria-label={`${i18n.t("ui.message.copy")} ${props.value}`}
+      onClick={copy}
+    >
+      {props.value}
+    </button>
+  )
+}
+
 export function UserMessageDisplay(props: {
   message: UserMessage
   parts: PartType[]
@@ -1588,10 +1613,7 @@ export function UserMessageDisplay(props: {
     return timefmt().format(created)
   })
 
-  const metaTail = createMemo(() => {
-    const items = [stamp(), props.interrupted ? i18n.t("ui.message.interrupted") : ""]
-    return items.filter((x) => !!x).join("\u00A0\u00B7\u00A0")
-  })
+  const metaTail = () => stamp() || props.interrupted
   const openImagePreview = (file: FilePart, filename: string) => {
     const { sessionID, id } = props.message
     const extras = sessionAttachmentImages(props.parts, i18n.t("ui.message.attachment.alt"))
@@ -1826,7 +1848,13 @@ export function UserMessageDisplay(props: {
                 </Show>
                 <Show when={metaTail()}>
                   <span data-slot="user-message-meta-tail" class="text-12-regular cursor-default">
-                    {metaTail()}
+                    <Show when={stamp()}>
+                      <MessageTimestamp value={stamp()} />
+                    </Show>
+                    <Show when={props.interrupted}>
+                      {stamp() && "\u00A0\u00B7\u00A0"}
+                      {i18n.t("ui.message.interrupted")}
+                    </Show>
                   </span>
                 </Show>
                 <Show when={props.queued}>
@@ -2392,9 +2420,6 @@ PART_MAPPING["text"] = function TextPartDisplay(props) {
       agent ? agent[0]?.toUpperCase() + agent.slice(1) : "",
       provider(),
       model(),
-      timestamp(),
-      duration(),
-      interrupted() ? i18n.t("ui.message.interrupted") : "",
     ]
     return items.filter((x) => !!x).join(" \u00B7 ")
   })
@@ -2547,9 +2572,21 @@ PART_MAPPING["text"] = function TextPartDisplay(props) {
                 aria-label={copied() ? i18n.t("ui.message.copied") : i18n.t("ui.message.copyResponse")}
               />
             </Tooltip>
-            <Show when={meta()}>
+            <Show when={props.message.role === "assistant" && (meta() || timestamp() || duration() || interrupted())}>
               <span data-slot="text-part-meta" class="text-12-regular text-text-weak cursor-default">
                 {meta()}
+                <Show when={timestamp()}>
+                  {meta() && " · "}
+                  <MessageTimestamp value={timestamp()} />
+                </Show>
+                <Show when={duration()}>
+                  {(meta() || timestamp()) && " · "}
+                  {duration()}
+                </Show>
+                <Show when={interrupted()}>
+                  {(meta() || timestamp() || duration()) && " · "}
+                  {i18n.t("ui.message.interrupted")}
+                </Show>
               </span>
             </Show>
           </div>
