@@ -52,6 +52,7 @@ import { filterTasks } from "./task-search"
 import { TaskSearchField } from "./task-search-field"
 import { sortScheduledTasks, type TaskSort } from "./task-sort"
 import { mergeScheduledTaskRuns } from "./scheduled-task-runs"
+import { TaskCardActionButton, TaskCardShell } from "./task-panel-shared"
 import {
   sameScheduledTaskPanelScope,
   scheduledTaskEventMatchesScope,
@@ -67,6 +68,23 @@ function statusTone(status?: ScheduledTask["lastStatus"] | ScheduledTaskRun["sta
   return "text-text-weak"
 }
 
+/** Compact local date: "today 23:00" / "tomorrow 09:00", else short month/day (+ year if not current). */
+function formatCompactDate(value: number, locale: string) {
+  const date = new Date(value)
+  const now = new Date()
+  const days = Math.round((new Date(value).setHours(0, 0, 0, 0) - new Date(now).setHours(0, 0, 0, 0)) / 86_400_000)
+  const time = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(date)
+  if (Math.abs(days) <= 1)
+    return `${new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(days, "day")} ${time}`
+  return new Intl.DateTimeFormat(locale, {
+    year: date.getFullYear() === now.getFullYear() ? undefined : "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(date)
+}
+
 export function ScheduledTaskCard(props: {
   task: ScheduledTask
   active?: boolean
@@ -77,78 +95,116 @@ export function ScheduledTaskCard(props: {
   nextRunLabel: string
   t: (key: string, vars?: Record<string, string | number>) => string
   onOpen: () => void
+  onRunNow?: (task: ScheduledTask) => Promise<unknown>
+  onToggle?: (task: ScheduledTask) => Promise<unknown>
 }): JSX.Element {
-  let card!: HTMLButtonElement
-  const runLabel = createMemo(() =>
+  const language = useLanguage()
+  const [pending, setPending] = createSignal<"run" | "toggle">()
+  let card!: HTMLDivElement
+  const act = (kind: "run" | "toggle", fn: (task: ScheduledTask) => Promise<unknown>) => {
+    console.debug(`[scheduled-panel] card action start task=${props.task.id} action=${kind}`)
+    setPending(kind)
+    fn(props.task)
+      .then(() => console.debug(`[scheduled-panel] card action done task=${props.task.id} action=${kind}`))
+      .catch((error) =>
+        console.error(
+          `[scheduled-panel] card action failed task=${props.task.id} action=${kind} error=${String(error)}`,
+        ),
+      )
+      .finally(() => setPending(undefined))
+  }
+  const lastRun = () =>
     props.task.lastRunAt
-      ? `${props.lastRunLabel} ${formatDate(props.task.lastRunAt)}`
-      : props.task.enabled
-        ? `${props.nextRunLabel} ${formatDate(props.task.nextRunAt)}`
-        : "-",
-  )
+      ? `${props.lastRunLabel} ${formatDate(props.task.lastRunAt)}${props.task.lastStatus ? ` · ${props.task.lastStatus}` : ""}`
+      : undefined
+  const compact = (value: number) => formatCompactDate(value, language.intl())
+  const schedule = createMemo(() => scheduleLabel(props.task.schedule, props.t))
+  const frequency = createMemo(() => {
+    const value = props.task.schedule
+    if (value.kind === "at") return compact(value.at)
+    if (value.kind === "every")
+      return props.t("scheduled.schedule.every.interval", { count: Math.round(value.interval / 60_000) })
+    return value.expression
+  })
+  const next = () => (props.task.enabled ? props.task.nextRunAt : undefined)
   onMount(() => {
     const frame = requestAnimationFrame(() => {
       const style = getComputedStyle(card)
       const prompt = card.querySelector('[data-slot="scheduled-task-prompt"]')
+      const actions = card.querySelector('[data-slot="task-card-actions"]')
       console.debug(
-        `[scheduled-panel] card mounted task=${props.task.id} active=${String(!!props.active)} border=${style.borderTopWidth} radius=${style.borderTopLeftRadius} promptLines=${prompt ? getComputedStyle(prompt).webkitLineClamp : "missing"} scheduleInFooter=${Boolean(card.querySelector('[data-slot="scheduled-task-footer"] [data-slot="scheduled-task-schedule"]'))} statusInHeader=${Boolean(card.querySelector('[data-slot="scheduled-task-header"] [data-slot="scheduled-task-status"]'))}`,
+        `[scheduled-panel] card mounted task=${props.task.id} active=${String(!!props.active)} border=${style.borderTopWidth} radius=${style.borderTopLeftRadius} promptFont=${prompt ? getComputedStyle(prompt).fontFamily.split(",")[0] : "missing"} scheduleInFooter=${Boolean(card.querySelector('[data-slot="scheduled-task-footer"] [data-slot="scheduled-task-schedule"]'))} statusInHeader=${Boolean(card.querySelector('[data-slot="task-card-header"] [data-slot="scheduled-task-status"]'))} actionsOpacity=${actions ? getComputedStyle(actions).opacity : "none"} height=${card.offsetHeight}`,
       )
     })
     onCleanup(() => cancelAnimationFrame(frame))
   })
   return (
-    <button
+    <TaskCardShell
       ref={card}
-      type="button"
       data-component="scheduled-task-card"
       data-task-id={props.task.id}
       aria-pressed={props.active}
-      class="flex min-h-24 w-full flex-col gap-2 rounded-[var(--task-surface-radius)] border border-border-weak-base bg-surface-raised-base px-3 py-3 text-left transition-colors hover:bg-surface-raised-base-hover"
-      classList={{ "border-border-strong-base bg-surface-base-active": !!props.active }}
-      onClick={props.onOpen}
-    >
-      <div data-slot="scheduled-task-header" class="flex w-full items-center gap-2">
-        <div data-slot="task-card-icon" class="flex shrink-0 items-center">
-          <Icon name="clock" size="normal" class="text-icon-base" />
-        </div>
-        <div data-slot="task-card-content" class="min-w-0 flex-1">
-          <div class="truncate text-16-medium !leading-5 text-text-strong">{props.task.name}</div>
-        </div>
-        <Show when={props.projectName}>
-          {(name) => (
-            <span
-              data-slot="scheduled-task-project"
-              class="max-w-[32%] shrink-0 truncate rounded-full bg-surface-base/20 px-2 py-0.5 text-11-medium text-text-weak"
-              title={name()}
-            >
-              {name()}
-            </span>
-          )}
-        </Show>
-        <span data-slot="scheduled-task-status" class="shrink-0 text-11-regular text-text-weaker">
+      title={props.task.name}
+      active={props.active}
+      progressKind="empty"
+      icon="clock"
+      iconClass={props.task.enabled ? "text-icon-base" : "text-icon-weak"}
+      badges={props.projectName ? [props.projectName] : undefined}
+      status={
+        <span
+          data-slot="scheduled-task-status"
+          class="flex items-center gap-1 text-11-regular"
+          classList={{ "text-text-weak": props.task.enabled, "text-text-weaker": !props.task.enabled }}
+        >
+          <span
+            class="size-1.5 rounded-full"
+            classList={{ "bg-icon-success-base": props.task.enabled, "bg-border-strong-base": !props.task.enabled }}
+          />
           {props.task.enabled ? props.enabledLabel : props.disabledLabel}
         </span>
-      </div>
-      <div data-slot="scheduled-task-prompt" class="line-clamp-2 text-12-mono text-text-weak">
-        {props.task.prompt.length > 200 ? props.task.prompt.slice(0, 200) + "…" : props.task.prompt}
-      </div>
-      <Show when={props.task.lastError}>
-        <div class="line-clamp-2 text-11-regular text-text-danger">{props.task.lastError}</div>
-      </Show>
-      <div data-slot="scheduled-task-footer" class="flex w-full items-center gap-2 text-11-regular text-text-weaker">
-        <span
-          data-slot="scheduled-task-schedule"
-          class="flex min-w-0 max-w-[45%] shrink-0 items-center gap-1"
-          title={scheduleLabel(props.task.schedule, props.t)}
+      }
+      subtitle={<span data-slot="scheduled-task-prompt">{props.task.prompt.replace(/\s+/g, " ").trim()}</span>}
+      meta={
+        <div
+          data-slot="scheduled-task-footer"
+          class="flex min-w-0 items-center gap-1.5"
+          title={[schedule(), lastRun()].filter(Boolean).join("\n")}
         >
-          <Icon name="alarm-clock-check" size="small" />
-          <span class="truncate">{scheduleLabel(props.task.schedule, props.t)}</span>
-        </span>
-        <span class="min-w-0 flex-1 truncate text-right" title={runLabel()}>
-          {runLabel()}
-        </span>
-      </div>
-    </button>
+          <span data-slot="scheduled-task-schedule" class="flex min-w-0 items-center gap-1">
+            <Icon name="alarm-clock-check" size="small" class="shrink-0" />
+            <span class="truncate">{frequency()}</span>
+          </span>
+          <Show when={next()}>
+            {(at) => (
+              <span class="shrink-0 truncate">
+                · {props.nextRunLabel} {compact(at())}
+              </span>
+            )}
+          </Show>
+        </div>
+      }
+      error={props.task.lastError}
+      actions={
+        props.onRunNow &&
+        props.onToggle && (
+          <>
+            <TaskCardActionButton
+              icon="arrow-right"
+              label={language.t("scheduled.runNow")}
+              disabled={!!pending()}
+              onClick={() => act("run", props.onRunNow!)}
+            />
+            <TaskCardActionButton
+              icon={props.task.enabled ? "stop" : "play"}
+              label={language.t(props.task.enabled ? "scheduled.disable" : "scheduled.enable")}
+              disabled={!!pending()}
+              onClick={() => act("toggle", props.onToggle!)}
+            />
+          </>
+        )
+      }
+      onOpen={props.onOpen}
+    />
   )
 }
 
@@ -1094,6 +1150,12 @@ export function ScheduledTasksPanel(props: {
                       nextRunLabel={language.t("scheduled.nextRun")}
                       t={language.t}
                       onOpen={() => open(task)}
+                      onRunNow={(item) => sdk.client.scheduledTask.runNow({ taskID: item.id })}
+                      onToggle={(item) =>
+                        sdk.client.scheduledTask
+                          .update({ taskID: item.id, scheduledTaskUpdateInput: { enabled: !item.enabled } })
+                          .then(() => load({ silent: true, source: "card-toggle" }))
+                      }
                     />
                   )}
                 </For>

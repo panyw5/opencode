@@ -210,9 +210,6 @@ export function ProjectTaskCard(props: {
     if (project && desc) return `${project} · ${desc}`
     return desc || project || undefined
   })
-  const meta = createMemo(() => {
-    return [language.t("projectTask.sessions.count", { count: props.task.sessionCount })]
-  })
   return (
     <TaskCardShell
       data-component="project-task-item"
@@ -224,24 +221,25 @@ export function ProjectTaskCard(props: {
       disabled={props.disabled}
       badges={props.badges}
       progressKind={progressKind()}
-      meta={meta()}
+      meta={language.t("projectTask.sessions.count", { count: props.task.sessionCount })}
       onOpen={() => props.onOpen(props.task)}
       actions={
         <>
-          <TaskCardActionButton icon="new-session" onClick={() => props.onNewSession(props.task, props.directory)}>
-            {language.t("projectTask.sessions.new")}
-          </TaskCardActionButton>
+          <TaskCardActionButton
+            icon="new-session"
+            label={language.t("projectTask.sessions.new")}
+            onClick={() => props.onNewSession(props.task, props.directory)}
+          />
           <TaskCardActionButton
             danger
             icon="archive"
+            label={pending() === "archive" ? language.t("common.loading") : language.t("projectTask.archive.action")}
             disabled={!canAct() || props.task.status === "archived"}
             onClick={() => {
               setPending("archive")
               Promise.resolve(props.onArchive(props.task)).finally(() => setPending(undefined))
             }}
-          >
-            {pending() === "archive" ? language.t("common.loading") : language.t("projectTask.archive.action")}
-          </TaskCardActionButton>
+          />
         </>
       }
     />

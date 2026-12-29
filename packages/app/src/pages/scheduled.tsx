@@ -523,6 +523,8 @@ export default function Scheduled() {
                         nextRunLabel={language.t("scheduled.nextRun")}
                         t={language.t}
                         onOpen={() => selectTask(task)}
+                        onRunNow={platform.remoteMode ? undefined : runNow}
+                        onToggle={platform.remoteMode ? undefined : toggle}
                       />
                     )}
                   </For>

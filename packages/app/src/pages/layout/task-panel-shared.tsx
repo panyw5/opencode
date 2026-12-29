@@ -132,44 +132,41 @@ export function TaskPanelShell(props: {
   )
 }
 
-/** Shared chip chrome for meta labels and non-danger action buttons on task cards. */
-export const TASK_CARD_CHIP_CLASS =
-  "inline-flex items-center gap-1 rounded-md border border-border-weak-base bg-background-base px-2 py-1 text-12-medium text-text-base"
+/**
+ * Actions fade in on hover / keyboard focus / active / touch (no hover). They sit in the
+ * fixed-height meta row and only toggle opacity, so revealing them never changes card height.
+ */
+const TASK_CARD_ACTIONS_CLASS =
+  "pointer-events-none flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 motion-reduce:transition-none group-hover/task:pointer-events-auto group-hover/task:opacity-100 group-focus-within/task:pointer-events-auto group-focus-within/task:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100"
 
 export function TaskCardShell(props: {
   title: string
-  subtitle?: string
+  /** Single truncated line under the title. */
+  subtitle?: JSX.Element
   active?: boolean
   activeBadge?: string
   disabled?: boolean
   progressKind: TaskProgressKind
+  /** Overrides the progress icon (e.g. scheduled tasks). */
+  icon?: IconName
+  iconClass?: string
   badges?: string[]
-  /** Optional status capsule (e.g. Trellis). Prefer folding status into `meta` for project tasks. */
-  statusLabel?: string
-  /**
-   * Meta capsules (status / progress / sessions / …).
-   * Always rendered on the **last row** together with `actions` (not a middle row).
-   * Uses the same chip style as TaskCardActionButton (non-danger).
-   */
-  meta?: string[]
-  onOpen: () => void
+  /** Right-aligned compact status on the title row. */
+  status?: JSX.Element
+  /** Quiet always-visible meta line (session count, schedule, …). */
+  meta?: JSX.Element
+  /** Always-visible single-line danger text. */
+  error?: string
+  /** Icon action buttons, revealed at the end of the meta row on hover / focus / active. */
   actions?: JSX.Element
+  onOpen: () => void
+  ref?: HTMLDivElement | ((el: HTMLDivElement) => void)
   "data-component"?: string
   "data-task-id"?: string
   "aria-pressed"?: boolean
 }): JSX.Element {
-  const icon = () => progressIconName(props.progressKind)
-  const iconColor = () => progressColorClass(props.progressKind, { active: props.active })
-  const capsules = () => {
-    const items: string[] = []
-    if (props.statusLabel?.trim()) items.push(props.statusLabel.trim())
-    for (const item of props.meta ?? []) {
-      const text = item.trim()
-      if (text) items.push(text)
-    }
-    return items
-  }
-  const hasFooter = () => capsules().length > 0 || !!props.actions
+  const iconColor = () =>
+    props.active ? "text-icon-brand-base" : (props.iconClass ?? progressColorClass(props.progressKind))
 
   const onKeyDown: JSX.EventHandlerUnion<HTMLDivElement, KeyboardEvent> = (event) => {
     if (props.disabled) return
@@ -181,6 +178,7 @@ export function TaskCardShell(props: {
 
   return (
     <div
+      ref={props.ref}
       data-component={props["data-component"] ?? "task-list-item"}
       data-task-id={props["data-task-id"]}
       role="button"
@@ -200,13 +198,12 @@ export function TaskCardShell(props: {
       <div class="flex items-start gap-3">
         <div
           data-slot="task-card-icon"
-          class="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg border border-border-weak-base bg-background-base"
-          classList={{ [iconColor()]: true, "text-icon-brand-base": !!props.active }}
+          class={`mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg border border-border-weak-base bg-background-base ${iconColor()}`}
         >
-          <Icon name={icon()} size="small" />
+          <Icon name={props.icon ?? progressIconName(props.progressKind)} size="small" />
         </div>
         <div data-slot="task-card-content" class="min-w-0 flex-1">
-          <div class="flex items-center gap-2">
+          <div data-slot="task-card-header" class="flex items-center gap-2">
             <div class="min-w-0 truncate text-14-medium text-text-strong">{props.title}</div>
             <For each={props.badges ?? []}>
               {(badge) => (
@@ -225,21 +222,35 @@ export function TaskCardShell(props: {
                 </span>
               )}
             </Show>
+            <Show when={props.status}>
+              <div class="ml-auto flex shrink-0 items-center">{props.status}</div>
+            </Show>
           </div>
           <Show when={props.subtitle}>
-            <div class="mt-1 truncate text-12-regular text-text-base">{props.subtitle}</div>
-          </Show>
-          {/* Last row: meta + actions share the same chip style and spacing. */}
-          <Show when={hasFooter()}>
-            <div
-              class="mt-2 flex flex-wrap items-center gap-2"
-              onClick={(event) => {
-                if ((event.target as HTMLElement | null)?.closest("button")) event.stopPropagation()
-              }}
-            >
-              <For each={capsules()}>{(item) => <span class={TASK_CARD_CHIP_CLASS}>{item}</span>}</For>
-              {props.actions}
+            <div data-slot="task-card-subtitle" class="mt-1 truncate text-12-regular text-text-base">
+              {props.subtitle}
             </div>
+          </Show>
+          <Show when={props.meta || props.actions}>
+            <div data-slot="task-card-meta" class="mt-1 flex h-6 min-w-0 items-center gap-2 -mb-1">
+              <div class="flex min-w-0 flex-1 items-center gap-1.5 text-11-regular text-text-weaker">{props.meta}</div>
+              <Show when={props.actions}>
+                <div
+                  data-slot="task-card-actions"
+                  class={TASK_CARD_ACTIONS_CLASS}
+                  classList={{ "!pointer-events-auto !opacity-100": !!props.active }}
+                >
+                  {props.actions}
+                </div>
+              </Show>
+            </div>
+          </Show>
+          <Show when={props.error}>
+            {(error) => (
+              <div data-slot="task-card-error" class="mt-1 truncate text-11-regular text-text-danger" title={error()}>
+                {error()}
+              </div>
+            )}
           </Show>
         </div>
       </div>
@@ -247,34 +258,34 @@ export function TaskCardShell(props: {
   )
 }
 
-/** Compact action button; default chrome matches meta chips via TASK_CARD_CHIP_CLASS. */
+/** Icon-only card action; the label shows as tooltip and accessible name. */
 export function TaskCardActionButton(props: {
-  children: JSX.Element
+  label: string
+  icon: IconName
   onClick: (event: MouseEvent) => void
   disabled?: boolean
   danger?: boolean
-  icon?: IconName
 }): JSX.Element {
   return (
-    <button
-      type="button"
-      class={`${TASK_CARD_CHIP_CLASS} cursor-pointer transition-colors transition-transform disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-background-base disabled:active:scale-100 [&_[data-component=icon]]:!text-current`}
-      classList={{
-        "hover:bg-surface-base-hover hover:border-border-strong-base active:bg-surface-base-active active:scale-[0.97]":
-          !props.danger,
-        // Mix critical hue into the theme's strong text so the red stays muted
-        // and tracks light/dark (and custom themes) instead of a neon fill.
-        "!text-[color-mix(in_oklch,var(--text-critical-base)_48%,var(--text-strong))] hover:!text-[color-mix(in_oklch,var(--text-critical-base)_62%,var(--text-strong))] hover:!bg-[color-mix(in_oklch,var(--surface-critical-base)_58%,var(--background-base))] hover:!border-border-weak-base active:!text-[color-mix(in_oklch,var(--text-critical-base)_70%,var(--text-strong))] active:!bg-[color-mix(in_oklch,var(--surface-critical-base)_72%,var(--background-base))] active:scale-[0.97]":
-          !!props.danger,
-      }}
-      disabled={props.disabled}
-      onClick={(event) => {
-        event.stopPropagation()
-        props.onClick(event)
-      }}
-    >
-      <Show when={props.icon}>{(name) => <Icon name={name()} size="small" />}</Show>
-      {props.children}
-    </button>
+    <Tooltip placement="top" value={props.label}>
+      <button
+        type="button"
+        aria-label={props.label}
+        class="flex size-6 cursor-pointer items-center justify-center rounded-md text-icon-weak transition-colors disabled:cursor-not-allowed disabled:opacity-50 [&_[data-component=icon]]:!text-current"
+        classList={{
+          "hover:bg-surface-base-hover hover:text-icon-strong-base active:bg-surface-base-active": !props.danger,
+          // Mix critical hue into the theme's strong text so the red stays muted and tracks themes.
+          "hover:!text-[color-mix(in_oklch,var(--text-critical-base)_62%,var(--text-strong))] hover:!bg-[color-mix(in_oklch,var(--surface-critical-base)_58%,var(--background-base))] active:!bg-[color-mix(in_oklch,var(--surface-critical-base)_72%,var(--background-base))]":
+            !!props.danger,
+        }}
+        disabled={props.disabled}
+        onClick={(event) => {
+          event.stopPropagation()
+          props.onClick(event)
+        }}
+      >
+        <Icon name={props.icon} size="small" />
+      </button>
+    </Tooltip>
   )
 }
