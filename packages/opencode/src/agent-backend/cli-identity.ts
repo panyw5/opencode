@@ -58,29 +58,32 @@ export const checkCliGrant = (session: Session.Info, storage: Storage.Interface)
 function resolve(advisor: CliAdvisor, info: Config.Info, profileID?: string) {
   const config = resolveAdvisorConfig(advisor, info)
   if (config?.enabled === false) throw new Error(`${advisor} integration is disabled`)
-  if (advisor !== "pi") {
-    const local = resolveExternalCli(advisor, config)
-    if (advisor === "droid" && local.home !== path.resolve(process.env.HOME || homedir(), ".factory"))
-      throw new Error("Droid requires its default HOME/.factory store for verified resume")
-    if (advisor === "kiro") {
-      const home = kiroHome()
-      return { ...local, home, env: { KIRO_HOME: home } }
-    }
-    if (isManagedProfileAdvisor(advisor)) {
-      const runtime = resolveAgentProfileRuntimeSync({
-        advisor,
-        profileID,
-        fallbackHome: local.home,
-      })
-      return { ...local, home: runtime.home, env: runtime.env }
-    }
-    return local
+  const local = (() => {
+    if (advisor !== "pi") return resolveExternalCli(advisor, config)
+    const expand = (s: string) => s.startsWith("~/") ? path.join(homedir(), s.slice(2)) : s
+    const binary = config?.binaryPath?.trim() || process.env.OPENCODE_PI_BIN || which("pi")
+    if (!binary) throw new Error("Pi CLI is not installed")
+    const home = path.resolve(expand(config?.configHome?.trim() || process.env.PI_CODING_AGENT_DIR || path.join(homedir(), ".pi/agent")))
+    return { binary: expand(binary), home, model: config?.model?.trim() || undefined, env: { PI_CODING_AGENT_DIR: home } as NodeJS.ProcessEnv }
+  })()
+  if (advisor === "droid" && local.home !== path.resolve(process.env.HOME || homedir(), ".factory"))
+    throw new Error("Droid requires its default HOME/.factory store for verified resume")
+  if (advisor === "kiro") {
+    const home = kiroHome()
+    return { ...local, home, env: { KIRO_HOME: home } }
   }
-  const expand = (s: string) => s.startsWith("~/") ? path.join(homedir(), s.slice(2)) : s
-  const binary = config?.binaryPath?.trim() || process.env.OPENCODE_PI_BIN || which("pi")
-  if (!binary) throw new Error("Pi CLI is not installed")
-  const home = path.resolve(expand(config?.configHome?.trim() || process.env.PI_CODING_AGENT_DIR || path.join(homedir(), ".pi/agent")))
-  return { binary: expand(binary), home, model: config?.model, env: { PI_CODING_AGENT_DIR: home } }
+  if (!isManagedProfileAdvisor(advisor)) return local
+  // The account service owns the home directory and credentials of every advisor with accounts.
+  const runtime = resolveAgentProfileRuntimeSync({
+    advisor,
+    profileID,
+    fallbackHome: local.home,
+    strict: profileID?.trim() ? "id" : undefined,
+  })
+  // Accounts that share the host directory differ only by key, so the binding must name the account.
+  // Directory accounts are already distinguished by `home`; leaving them out keeps existing bindings valid.
+  const account = runtime.isolated && runtime.home === path.resolve(local.home) ? runtime.profile.id : undefined
+  return { ...local, home: runtime.home, env: runtime.env, account }
 }
 
 // Pi's --session accepts prefix matches. Resolve the exact header before sending
@@ -122,6 +125,7 @@ export function cliBinding(session: Session.Info, info: Config.Info, storage: St
   const id = channel.cliSessionID
   const signature = (native: string) => createHash("sha256").update(JSON.stringify([
     session.id, session.projectID, session.directory, session.workspaceID, advisor, local.binary, local.home, native,
+    ...("account" in local && local.account ? [local.account] : []),
   ])).digest("hex")
   const key = ["cli-binding", session.id]
   const verify = Effect.gen(function* () {

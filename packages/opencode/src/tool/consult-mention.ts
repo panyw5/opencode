@@ -1,4 +1,5 @@
 import { fileURLToPath } from "url"
+import { ALL_PROFILE_ADVISORS } from "@/agent-backend/agent-profiles"
 
 /** Reserved @-mention names that route to external CLI consult tools (not task/subagent). */
 export type ConsultMentionID =
@@ -71,7 +72,7 @@ export const CONSULT_MENTIONS: Record<ConsultMentionID, { tool: ConsultMentionTo
   "gpt-pro": { tool: "gpt_pro_consult", label: "GPT-6 Pro (Chat)" },
 }
 
-export const PROFILE_CONSULT_MENTION_IDS = ["antigravity", "codex", "claude"] as const
+export const PROFILE_CONSULT_MENTION_IDS = ALL_PROFILE_ADVISORS
 export type ProfileConsultMentionID = (typeof PROFILE_CONSULT_MENTION_IDS)[number]
 
 const PROFILE_CONSULT_ID_SET = new Set<string>(PROFILE_CONSULT_MENTION_IDS)
@@ -211,7 +212,10 @@ export function buildConsultMentionGuidance(
         `@${name} requested ${mention.tool}, which is not exposed in this session. Explain that limitation; do not route around it.`,
       ]
     if (mention.id === "gpt-pro") return gptProGuidance(options)
-    const profileDirective = mention.profile ? ` with profile="${mention.profile}"` : ""
+    // dsh_consult already uses `profile` for the DSH boot profile, so its account parameter is `account`.
+    const profileDirective = mention.profile
+      ? ` with ${mention.id === "dsh" ? "account" : "profile"}="${mention.profile}"`
+      : ""
     return [
       `For @${name}, use the ${mention.tool} tool${profileDirective} if available for the requested consultation. Evaluate the advisor's permission needs before calling: use read-only only when file reading/searching is sufficient (ACP automatically denies shell/execute commands and MCP tools in read-only mode). When the task requires shell commands, scripts, builds/tests, numerical computation, or file changes, request permission_mode=workspace-write explicitly.`,
     ]

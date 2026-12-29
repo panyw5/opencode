@@ -304,7 +304,7 @@ export const AgentBackendApi = HttpApi.make("agent-backend").add(
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "agentBackend.agentProfileCreate",
-          summary: "Create an isolated account profile for Codex or Claude",
+          summary: "Create an isolated account profile for an external agent account",
         }),
       ),
       HttpApiEndpoint.put("agentProfileUpdate", "/agent-backend/profiles/update", {
@@ -315,7 +315,7 @@ export const AgentBackendApi = HttpApi.make("agent-backend").add(
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "agentBackend.agentProfileUpdate",
-          summary: "Update a Codex or Claude account profile",
+          summary: "Update an external agent account profile",
         }),
       ),
       HttpApiEndpoint.post("agentProfileDelete", "/agent-backend/profiles/delete", {
@@ -329,7 +329,7 @@ export const AgentBackendApi = HttpApi.make("agent-backend").add(
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "agentBackend.agentProfileDelete",
-          summary: "Delete a Codex or Claude account profile and its isolated data",
+          summary: "Delete an external agent account profile and its isolated data",
         }),
       ),
       HttpApiEndpoint.post("agentProfileAuthStart", "/agent-backend/profiles/auth/start", {
@@ -344,7 +344,7 @@ export const AgentBackendApi = HttpApi.make("agent-backend").add(
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "agentBackend.agentProfileAuthStart",
-          summary: "Start interactive login or credential verification for a Codex or Claude profile",
+          summary: "Start interactive login or credential verification for an external agent account profile",
         }),
       ),
       HttpApiEndpoint.post("agentProfileAuthCancel", "/agent-backend/profiles/auth/cancel", {
@@ -358,7 +358,7 @@ export const AgentBackendApi = HttpApi.make("agent-backend").add(
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "agentBackend.agentProfileAuthCancel",
-          summary: "Cancel an active Codex or Claude profile sign-in flow",
+          summary: "Cancel an active external agent account sign-in flow",
         }),
       ),
       HttpApiEndpoint.post("agentProfileAuthLogout", "/agent-backend/profiles/auth/logout", {
@@ -372,7 +372,7 @@ export const AgentBackendApi = HttpApi.make("agent-backend").add(
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "agentBackend.agentProfileAuthLogout",
-          summary: "Sign out of a Codex or Claude profile and clear its saved credentials",
+          summary: "Sign out of an external agent account profile and clear its saved credentials",
         }),
       ),
     )

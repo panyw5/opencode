@@ -12,6 +12,7 @@ import { which } from "@/util/which"
 import { registerAdvisorIntervention } from "./advisor-intervention"
 import { askConsult, ConsultModeSchema, frameConsult, type ConsultMode } from "./consult-permission"
 import { pickModel, resolveAdvisorConfig } from "./external-cli"
+import { accountParameterDescription, withAccount } from "@/agent-backend/agent-profiles"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import * as Tool from "./tool"
 import DESCRIPTION from "./pi_consult.txt"
@@ -28,6 +29,9 @@ export const Parameters = Schema.Struct({
   }),
   model: Schema.optional(Schema.String).annotate({
     description: "Optional Pi model selector, e.g. provider/model-id.",
+  }),
+  profile: Schema.optional(Schema.String).annotate({
+    description: accountParameterDescription("pi"),
   }),
   timeout_ms: Schema.optional(Schema.Number).annotate({
     description: "Per-turn timeout in milliseconds, default 600000, maximum 1800000.",
@@ -95,12 +99,16 @@ export const PiConsultTool = Tool.define(
             const timeout = Number.isFinite(params.timeout_ms)
               ? Math.min(1800000, Math.max(1000, Math.floor(params.timeout_ms!)))
               : 600000
-            const home = config?.configHome?.trim() ? expand(config.configHome.trim()) : undefined
+            const host = path.resolve(
+              expand(config?.configHome?.trim() || process.env.PI_CODING_AGENT_DIR?.trim() || path.join(homedir(), ".pi/agent")),
+            )
+            const account = withAccount("pi", { home: host, env: {} }, params.profile)
+            log.info("account resolved advisor=pi", { profile: account.profile.id, isolated: account.isolated, home: account.home })
             const client = new PiRpcClient({
               binary,
               cwd,
               args: buildPiArgs(model, mode),
-              env: home ? { PI_CODING_AGENT_DIR: home } : undefined,
+              env: account.env,
             })
             yield* Effect.addFinalizer(() => Effect.promise(() => client.stop()))
             const live = new PiTranscript()

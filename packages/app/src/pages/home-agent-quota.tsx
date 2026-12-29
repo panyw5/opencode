@@ -1,17 +1,16 @@
 import { Button } from "@opencode-ai/ui/button"
 import { Spinner } from "@opencode-ai/ui/spinner"
 import { createEffect, createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js"
-import {
-  fetchAgentProfilesSummary,
-  isMultiAccountAdvisor,
-  type ProfileSummaryItem,
-} from "@/components/external-agent-profiles-card"
+import { fetchAgentProfilesSummary, type ProfileSummaryItem } from "@/components/external-agent-profiles-card"
 import { formatResetLabel, QUOTA_ADVISORS, useChannelQuotas } from "@/components/channel-quota"
 import { ChannelIcon, loadLocalAgentToggles, readyChannels } from "@/components/session-channel-picker"
 import { usePlatform } from "@/context/platform"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
 import { useLanguage } from "@/context/language"
+
+// The Grok and DSH quota probes are agent-wide even though they support multiple profiles.
+const PROFILE_QUOTA_ADVISORS = new Set<string>(["codex", "claude", "antigravity"])
 
 function barColor(percent: number) {
   if (percent <= 15) return "var(--border-critical-selected)"
@@ -40,14 +39,14 @@ export default function HomeAgentQuota() {
     readyChannels(sync.data.config, local.latest).filter((item) => QUOTA_ADVISORS.has(item.id)),
   )
 
-  const multiAccountChannelIDs = createMemo(() =>
+  const profileQuotaChannelIDs = createMemo(() =>
     channels()
       .map((item) => item.id)
-      .filter((id) => isMultiAccountAdvisor(id)),
+      .filter((id) => PROFILE_QUOTA_ADVISORS.has(id)),
   )
 
   createEffect(() => {
-    const ids = multiAccountChannelIDs()
+    const ids = profileQuotaChannelIDs()
     if (ids.length === 0) {
       setProfilesByAdvisor({})
       return
@@ -74,7 +73,7 @@ export default function HomeAgentQuota() {
     const byAdvisor = profilesByAdvisor()
     for (const ch of channels()) {
       const profiles = byAdvisor[ch.id] ?? []
-      if (isMultiAccountAdvisor(ch.id) && profiles.length > 1) {
+      if (PROFILE_QUOTA_ADVISORS.has(ch.id) && profiles.length > 1) {
         let added = 0
         for (const profile of profiles) {
           if (!profile.ready) continue

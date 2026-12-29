@@ -722,7 +722,9 @@ export async function applyAntigravityProfileToAcpConfig(
   if (!isAntigravityCommand(config.command)) {
     return { config, env: { ...process.env, ...config.env } as Record<string, string>, isolated: false }
   }
-  const auth = await resolveAntigravityAuthConfig(options?.profileID)
+  const requested = options?.profileID?.trim()
+  const auth = await resolveAntigravityAuthConfig(requested || undefined, { strict: Boolean(requested) })
+  log.info(`resolved ACP profile advisor=antigravity requested=${requested ?? "default"} profile=${auth.id}`)
   if (!auth.isolated || hasFlag(config.command, "gemini-dir")) {
     return {
       config,

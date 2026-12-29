@@ -8,6 +8,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import { Config } from "@/config/config"
 import { externalTurnFailure, pickModel, resolveExternalCli } from "./external-cli"
+import { accountParameterDescription, withAccount } from "@/agent-backend/agent-profiles"
 import { registerAdvisorIntervention } from "./advisor-intervention"
 import { attachExternalTranscript, type TranscriptItem } from "@/session/external"
 import * as Log from "@opencode-ai/core/util/log"
@@ -35,6 +36,9 @@ export const Parameters = Schema.Struct({
     description: "Optional Grok model override (passed to `grok --model`).",
   }),
   permission_mode: ConsultModeSchema,
+  profile: Schema.optional(Schema.String).annotate({
+    description: accountParameterDescription("grok"),
+  }),
   timeout_ms: Schema.optional(Schema.Number).annotate({
     description: `Timeout in milliseconds (default ${DEFAULT_TIMEOUT_MS}, max ${MAX_TIMEOUT_MS}).`,
   }),
@@ -322,7 +326,7 @@ export const GrokConsultTool = Tool.define(
           const ins = yield* InstanceState.context
           const workingDirectory = resolveWorkingDirectory(params.working_directory, ins.directory)
 
-          const runtime = resolveExternalCli("grok", (yield* configs.get()).external_agents?.grok)
+          const runtime = withAccount("grok", resolveExternalCli("grok", (yield* configs.get()).external_agents?.grok), params.profile)
           const bin = runtime.binary
           const model = pickModel(params.model, runtime.model)
           const env = { ...runtime.env, GROK_DISABLE_AUTOUPDATER: "1" }

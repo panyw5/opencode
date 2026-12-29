@@ -12,6 +12,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import { Config } from "@/config/config"
 import { externalTurnFailure, resolveExternalCli } from "./external-cli"
+import { accountParameterDescription, withAccount } from "@/agent-backend/agent-profiles"
 import { parseDshCredentials } from "@opencode-ai/util/dsh-credentials"
 import {
   DSH_DEFAULT_TIMEOUT_MS as DEFAULT_TIMEOUT_MS,
@@ -40,6 +41,9 @@ export const Parameters = Schema.Struct({
   working_directory: Schema.optional(Schema.String).annotate({
     description:
       "Absolute directory dsh should run in. Overrides the saved working directory; otherwise uses the current project. External directories require OpenCode approval.",
+  }),
+  account: Schema.optional(Schema.String).annotate({
+    description: accountParameterDescription("dsh"),
   }),
   timeout_ms: Schema.optional(Schema.Number).annotate({
     description: `Timeout in milliseconds. Overrides the user's default (otherwise ${DEFAULT_TIMEOUT_MS}, max ${MAX_TIMEOUT_MS}).`,
@@ -271,7 +275,7 @@ export const DshConsultTool = Tool.define(
         return Effect.scoped(
           Effect.gen(function* () {
             const ins = yield* InstanceState.context
-            const runtime = resolveExternalCli("dsh", (yield* configs.get()).external_agents?.dsh)
+            const runtime = withAccount("dsh", resolveExternalCli("dsh", (yield* configs.get()).external_agents?.dsh), params.account)
             const options = resolveDshConsultOptions(params, runtime.defaults)
             const { profile, timeoutMs, patchSources, permissionMode, approvalPolicy, additionalWritableRoots } =
               options
@@ -356,8 +360,14 @@ export const DshConsultTool = Tool.define(
 
             const credentialsFile = path.join(runtime.home, ".credentials.yaml")
             const env: Record<string, string | undefined> = { ...runtime.env }
-            // Modern headless omits the GUI credential store.
-            if (yield* fs.exists(credentialsFile).pipe(Effect.orDie)) {
+            log.info("account resolved advisor=dsh profile=" + runtime.profile.id + " isolated=" + runtime.isolated)
+            // Modern headless omits the GUI credential store. An isolated account supplies its own key.
+            // Only fall back to the host key file when the account has no key of its own.
+            if (
+              !runtime.isolated &&
+              !runtime.profile.apiKey &&
+              (yield* fs.exists(credentialsFile).pipe(Effect.orDie))
+            ) {
               log.info("credentials reading advisor=dsh")
               const document = yield* fs.readFileString(credentialsFile).pipe(Effect.orDie)
               const key = parseDshCredentials(document).get("DEEPSEEK_API_KEY")

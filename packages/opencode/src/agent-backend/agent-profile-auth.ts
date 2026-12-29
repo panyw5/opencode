@@ -1,24 +1,34 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import * as fs from "node:fs/promises"
+import { homedir } from "node:os"
 import * as path from "node:path"
 import { promisify } from "node:util"
 import * as Log from "@opencode-ai/core/util/log"
 import { Schema } from "effect"
 import type { Config } from "@/config/config"
-import { resolveExternalCli } from "@/tool/external-cli"
+import { resolveAdvisorConfig, resolveExternalCli } from "@/tool/external-cli"
+import { which } from "@/util/which"
+import {
+  ACCOUNT_ADVISORS,
+  accountAdapter,
+  accountCapabilities,
+  accountTerminalCommand,
+  type AccountLogin,
+} from "./account-adapters"
 import {
   AGENT_PROFILE_AUTH_METHODS,
   MANAGED_PROFILE_ADVISORS,
   PROFILE_AUTH_BROWSER_MARKER,
   agentProfileConfigIssue,
   buildAgentProfileEnv,
-  claudeKeychainServiceName,
   createAgentProfile,
+  defaultHostConfigDir,
   deleteAgentProfile,
   invalidateProfileKeychainCache,
   listAgentProfilesPublic,
   prepareIsolatedProfileDir,
+  profileUsesOwnDir,
   resolveAgentProfileConfig,
   resolveProfileConfigDir,
   updateAgentProfile,
@@ -56,11 +66,24 @@ export const AgentProfilePublicSchema = Schema.Struct({
   accountEmail: Schema.optional(Schema.String),
   baseUrl: Schema.String,
   configDir: Schema.String,
+  /** Shell command that signs this profile in, for agents whose login only runs in a terminal. */
+  terminalCommand: Schema.optional(Schema.String),
   createdAt: Schema.Number,
+})
+
+export const AgentProfileCapabilitiesSchema = Schema.Struct({
+  label: Schema.String,
+  methods: Schema.Array(AgentProfileAuthMethodSchema),
+  homeEnv: Schema.String,
+  hostFolder: Schema.String,
+  isolation: Schema.Literals(["directory", "env"]),
+  apiKeyLabel: Schema.NullOr(Schema.String),
+  baseUrl: Schema.Boolean,
 })
 
 export const AgentProfilesStatusSchema = Schema.Struct({
   advisor: ManagedProfileAdvisorSchema,
+  capabilities: AgentProfileCapabilitiesSchema,
   defaultProfileID: Schema.String,
   profiles: Schema.Array(AgentProfilePublicSchema),
   activeProfileID: Schema.NullOr(Schema.String),
@@ -144,9 +167,12 @@ function stopActiveFlow(advisor: ManagedProfileAdvisor, phase: "cancelled" | "fa
   flow.abort.abort()
   killProcess(flow.child)
   lastTerminals.set(advisor, { profileID: flow.profileID, phase, message })
+  log.info(`profile auth stopped advisor=${advisor} profile=${flow.profileID} phase=${phase}`)
 }
 
-export function extractAuthUrl(line: string): string | undefined {
+const ALL_AUTH_HOSTS = [...new Set(ACCOUNT_ADVISORS.flatMap((advisor) => accountAdapter(advisor).authHosts))]
+
+export function extractAuthUrl(line: string, hosts: readonly string[] = ALL_AUTH_HOSTS): string | undefined {
   const clean = line.replace(ANSI_ESCAPE, "").replace(/\r$/, "").trim()
   if (!clean) return undefined
   if (clean.startsWith(PROFILE_AUTH_BROWSER_MARKER)) {
@@ -158,18 +184,16 @@ export function extractAuthUrl(line: string): string | undefined {
     }
   }
   const match = clean.match(/https:\/\/[^\s"'<>]+/)
-  if (match) {
-    const url = match[0].replace(/[.,;)]+$/, "")
-    if (
-      url.includes("auth.openai.com") ||
-      url.includes("openai.com") ||
-      url.includes("claude.ai") ||
-      url.includes("anthropic.com") ||
-      url.includes("oauth")
-    ) {
-      return url
+  if (!match) return undefined
+  const url = match[0].replace(/[.,;)]+$/, "")
+  const host = (() => {
+    try {
+      return new URL(url).hostname
+    } catch {
+      return ""
     }
-  }
+  })()
+  if (hosts.some((item) => host === item || host.endsWith(`.${item}`)) || url.includes("oauth")) return url
   return undefined
 }
 
@@ -184,31 +208,45 @@ export function extractDeviceUserCode(line: string): string | undefined {
   return undefined
 }
 
-function resolveBinary(advisor: ManagedProfileAdvisor, info?: Pick<Config.Info, "external_agents">): {
-  binary: string
-  hostHome: string
-} {
-  const resolved = resolveExternalCli(advisor, info?.external_agents?.[advisor])
-  return { binary: resolved.binary, hostHome: resolved.home }
+/** Host binary and configuration directory for an advisor; the binary is absent when the CLI is not installed. */
+function hostRuntime(
+  advisor: ManagedProfileAdvisor,
+  info?: Pick<Config.Info, "external_agents">,
+): { binary?: string; home: string; error?: string } {
+  if (advisor === "pi") {
+    const config = resolveAdvisorConfig("pi", info)
+    const expand = (value: string) => (value.startsWith("~/") ? path.join(homedir(), value.slice(2)) : value)
+    const configured = config?.configHome?.trim()
+    const binary = config?.binaryPath?.trim() || process.env.OPENCODE_PI_BIN?.trim() || which("pi")
+    return {
+      binary: binary ? expand(binary) : undefined,
+      home: configured ? path.resolve(expand(configured)) : defaultHostConfigDir("pi"),
+      error: binary ? undefined : "Pi CLI not found. Install it or configure its executable in Settings > External agents.",
+    }
+  }
+  try {
+    const resolved = resolveExternalCli(advisor, info?.external_agents?.[advisor])
+    return { binary: resolved.binary, home: resolved.home }
+  } catch (error) {
+    return { home: defaultHostConfigDir(advisor), error: error instanceof Error ? error.message : String(error) }
+  }
 }
 
 export async function getAgentProfilesStatus(
   advisor: ManagedProfileAdvisor,
   info?: Pick<Config.Info, "external_agents">,
 ): Promise<AgentProfilesStatus> {
-  let hostHome: string | undefined
-  try {
-    hostHome = resolveExternalCli(advisor, info?.external_agents?.[advisor]).home
-  } catch {
-    // CLI binary may not be installed yet; still return profiles list.
-  }
-  const { defaultProfileID, profiles } = await listAgentProfilesPublic(advisor, hostHome)
+  const { defaultProfileID, profiles: listed } = await listAgentProfilesPublic(advisor, hostRuntime(advisor, info).home)
+  const profiles = listed.map((profile) => {
+    const terminalCommand =
+      profile.authMethod === "terminal" ? accountTerminalCommand(advisor, profile.configDir) : undefined
+    return terminalCommand ? { ...profile, terminalCommand } : profile
+  })
+  const base = { advisor, capabilities: accountCapabilities(advisor), defaultProfileID, profiles }
   const flow = activeFlows.get(advisor)
   if (flow) {
     return {
-      advisor,
-      defaultProfileID,
-      profiles,
+      ...base,
       activeProfileID: flow.profileID,
       phase: flow.phase,
       flowID: flow.id,
@@ -221,9 +259,7 @@ export async function getAgentProfilesStatus(
   }
   const term = lastTerminals.get(advisor) ?? { profileID: null, phase: "idle" as const, message: null }
   return {
-    advisor,
-    defaultProfileID,
-    profiles,
+    ...base,
     activeProfileID: term.profileID,
     phase: term.phase,
     flowID: null,
@@ -275,6 +311,7 @@ function runInteractiveLoginProcess(input: {
   env: Record<string, string>
   cwd: string
   interaction: "browser" | "device"
+  hosts: readonly string[]
 }): Promise<void> {
   return new Promise((resolve, reject) => {
     const { flow, binary, args, env, cwd, interaction } = input
@@ -301,7 +338,7 @@ function runInteractiveLoginProcess(input: {
     }
 
     const onLine = (line: string) => {
-      const url = extractAuthUrl(line)
+      const url = extractAuthUrl(line, input.hosts)
       if (url && !flow.authorizationUrl) {
         flow.authorizationUrl = url
         flow.phase = "waiting"
@@ -312,32 +349,25 @@ function runInteractiveLoginProcess(input: {
             : "Open the sign-in link in your browser to complete authentication."
         log.info(`captured auth URL advisor=${flow.advisor} profile=${flow.profileID} interaction=${interaction}`)
       }
-      if (interaction === "device") {
-        const code = extractDeviceUserCode(line)
-        if (code && !flow.userCode) {
-          flow.userCode = code
-          flow.phase = "waiting"
-          flow.interaction = "device"
-          flow.message = `Open the link below and enter code ${code}.`
-          log.info(`captured device user code advisor=${flow.advisor} profile=${flow.profileID}`)
-        }
+      if (interaction !== "device") return
+      const code = extractDeviceUserCode(line)
+      if (code && !flow.userCode) {
+        flow.userCode = code
+        flow.phase = "waiting"
+        flow.interaction = "device"
+        flow.message = `Open the link below and enter code ${code}.`
+        log.info(`captured device user code advisor=${flow.advisor} profile=${flow.profileID}`)
       }
     }
 
     const pump = (chunk: Buffer, isStderr: boolean) => {
       const text = chunk.toString("utf8")
       tail = (tail + text.replace(ANSI_ESCAPE, "")).slice(-4000)
-      if (isStderr) {
-        stderrBuf += text
-        const lines = stderrBuf.split("\n")
-        stderrBuf = lines.pop() ?? ""
-        for (const line of lines) onLine(line)
-      } else {
-        stdoutBuf += text
-        const lines = stdoutBuf.split("\n")
-        stdoutBuf = lines.pop() ?? ""
-        for (const line of lines) onLine(line)
-      }
+      const lines = ((isStderr ? stderrBuf : stdoutBuf) + text).split("\n")
+      const rest = lines.pop() ?? ""
+      if (isStderr) stderrBuf = rest
+      else stdoutBuf = rest
+      for (const line of lines) onLine(line)
     }
 
     child.stdout.on("data", (chunk: Buffer) => pump(chunk, false))
@@ -356,6 +386,7 @@ function runInteractiveLoginProcess(input: {
     child.on("close", (code, sig) => {
       if (stdoutBuf.trim()) onLine(stdoutBuf)
       if (stderrBuf.trim()) onLine(stderrBuf)
+      log.info(`profile login exited advisor=${flow.advisor} profile=${flow.profileID} code=${code} signal=${sig}`)
       if (flow.abort.signal.aborted) {
         finish(new Error("Sign-in was cancelled."))
         return
@@ -370,6 +401,22 @@ function runInteractiveLoginProcess(input: {
   })
 }
 
+function runWithStdin(binary: string, args: string[], input: string, cwd: string, env: Record<string, string>) {
+  return new Promise<void>((resolve, reject) => {
+    const child = spawn(binary, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
+    let errText = ""
+    child.stderr.on("data", (d: Buffer) => {
+      errText = (errText + d.toString("utf8")).slice(-2000)
+    })
+    child.on("error", reject)
+    child.on("close", (code) => {
+      if (code === 0) resolve()
+      else reject(new Error(errText.trim() || `${args.join(" ")} exited with code ${code}`))
+    })
+    child.stdin.end(`${input}\n`)
+  })
+}
+
 export async function startAgentProfileSignIn(input: {
   advisor: ManagedProfileAdvisor
   profileID?: string
@@ -377,168 +424,103 @@ export async function startAgentProfileSignIn(input: {
   info?: Pick<Config.Info, "external_agents">
   verifyOnly?: boolean
 }): Promise<AgentProfilesStatus> {
-  const { advisor, cwd, info, verifyOnly = false } = input
-  const existing = activeFlows.get(advisor)
-  if (existing) {
-    stopActiveFlow(advisor, "cancelled", "Previous sign-in was superseded.")
-  }
+  const { advisor, cwd, info } = input
+  const adapter = accountAdapter(advisor)
+  if (activeFlows.has(advisor)) stopActiveFlow(advisor, "cancelled", "Previous sign-in was superseded.")
 
-  const profile = await resolveAgentProfileConfig(advisor, input.profileID)
+  const profile = await resolveAgentProfileConfig(advisor, input.profileID, { strict: Boolean(input.profileID?.trim()) })
   const issue = agentProfileConfigIssue(advisor, profile)
   if (issue) {
     lastTerminals.set(advisor, { profileID: profile.id, phase: "failed", message: issue })
     return getAgentProfilesStatus(advisor, info)
   }
 
-  let binary: string
-  let hostHome: string
-  try {
-    const resolved = resolveBinary(advisor, info)
-    binary = resolved.binary
-    hostHome = resolved.hostHome
-  } catch (err) {
-    lastTerminals.set(advisor, {
-      profileID: profile.id,
-      phase: "failed",
-      message: err instanceof Error ? err.message : String(err),
-    })
+  const method = profile.authMethod
+  const login: AccountLogin | undefined =
+    !input.verifyOnly && (method === "oauth" || method === "device-auth") ? adapter.login?.[method] : undefined
+  // Terminal-only logins cannot be driven from here; starting one checks whether the user finished it.
+  const verifyOnly = !login && !(method === "api-key" && adapter.apiKeyLogin && !input.verifyOnly)
+  // Checking stored credentials only reads files, so it works even when the CLI is missing or disabled.
+  const needsBinary = Boolean(login) || !verifyOnly || Boolean(adapter.verify)
+
+  const host = hostRuntime(advisor, info)
+  if (needsBinary && !host.binary) {
+    lastTerminals.set(advisor, { profileID: profile.id, phase: "failed", message: host.error ?? `${adapter.label} CLI not found.` })
     return getAgentProfilesStatus(advisor, info)
   }
+  const binary = host.binary ?? adapter.label
 
-  const configDir = resolveProfileConfigDir(advisor, profile, hostHome)
-  if (profile.isolated) {
-    await prepareIsolatedProfileDir(advisor, profile.id)
-  }
+  const configDir = resolveProfileConfigDir(advisor, profile, host.home)
+  if (profileUsesOwnDir(advisor, profile)) await prepareIsolatedProfileDir(advisor, profile.id)
 
   const flow: ActiveFlow = {
     id: randomUUID(),
     advisor,
     profileID: profile.id,
     expiresAt: Date.now() + AUTH_TIMEOUT_MS,
-    phase: verifyOnly ? "verifying" : "starting",
+    phase: login ? "starting" : "verifying",
     interaction: null,
     authorizationUrl: null,
     userCode: null,
-    message:
-      verifyOnly || profile.authMethod === "api-key" || profile.authMethod === "setup-token"
-        ? `Verifying ${profile.displayName} connection...`
-        : `Starting ${advisor} sign-in for ${profile.displayName}...`,
+    message: login
+      ? `Starting ${adapter.label} sign-in for ${profile.displayName}...`
+      : `Verifying ${profile.displayName} connection...`,
     abort: new AbortController(),
     timers: [],
   }
   activeFlows.set(advisor, flow)
   lastTerminals.set(advisor, { profileID: profile.id, phase: "idle", message: null })
-
-  const timeoutTimer = setTimeout(() => {
-    if (activeFlows.get(advisor) !== flow) return
-    stopActiveFlow(advisor, "failed", "Sign-in timed out. Start sign-in again.")
-  }, AUTH_TIMEOUT_MS)
-  flow.timers.push(timeoutTimer)
+  log.info(
+    `profile auth start advisor=${advisor} profile=${profile.id} method=${method} login=${login ? login.args.join(" ") : "none"} verifyOnly=${verifyOnly} dir=${configDir}`,
+  )
+  flow.timers.push(
+    setTimeout(() => {
+      if (activeFlows.get(advisor) !== flow) return
+      stopActiveFlow(advisor, "failed", "Sign-in timed out. Start sign-in again.")
+    }, AUTH_TIMEOUT_MS),
+  )
 
   void (async () => {
     try {
-      const usesBrowser = !verifyOnly && (profile.authMethod === "oauth" || profile.authMethod === "device-auth")
       const env = await buildAgentProfileEnv({
         advisor,
         profile,
         configDir,
-        includeBrowserHelper: !verifyOnly && profile.authMethod === "oauth",
+        includeBrowserHelper: Boolean(login?.browserHelper),
       })
+      const run = async (args: string[]) => {
+        const { stdout, stderr } = await execFileAsync(binary, args, { cwd, env, timeout: 10_000, windowsHide: true })
+        return (stdout.trim() || stderr.trim()).replace(ANSI_ESCAPE, "")
+      }
 
-      let verifiedDetail = ""
-      if (verifyOnly) {
-        flow.phase = "verifying"
-        if (advisor === "codex") {
-          const { stdout, stderr } = await execFileAsync(binary, ["login", "status"], {
-            cwd,
-            env,
-            timeout: 10_000,
-            windowsHide: true,
-          })
-          const summary = (stdout.trim() || stderr.trim()).split(/\r?\n/).filter(Boolean).at(-1) ?? ""
-          if (/not logged in/i.test(summary)) {
-            throw new Error(summary || "Codex is not logged in for this profile.")
-          }
-          verifiedDetail = summary
-        } else {
-          // Claude: `claude auth status` reports JSON or text login state for the active CLAUDE_CONFIG_DIR.
-          if (profile.authMethod === "api-key" || profile.authMethod === "setup-token") {
-            await execFileAsync(binary, ["--version"], { cwd, env, timeout: 8_000, windowsHide: true })
-            verifiedDetail = profile.authMethod === "api-key" ? "API key configured" : "Setup token configured"
-          } else {
-            const { stdout, stderr } = await execFileAsync(binary, ["auth", "status"], {
-              cwd,
-              env,
-              timeout: 10_000,
-              windowsHide: true,
-            })
-            const raw = (stdout.trim() || stderr.trim()).replace(ANSI_ESCAPE, "")
-            try {
-              const parsed = JSON.parse(raw) as { loggedIn?: boolean; email?: string; authMethod?: string }
-              if (parsed.loggedIn === false) {
-                throw new Error("Claude is not logged in for this profile.")
-              }
-              verifiedDetail = [parsed.authMethod, parsed.email].filter(Boolean).join(" · ")
-            } catch (parseErr) {
-              if (parseErr instanceof Error && parseErr.message.includes("not logged in")) throw parseErr
-              if (/not logged in|unauthenticated/i.test(raw)) {
-                throw new Error(raw || "Claude is not logged in for this profile.")
-              }
-              verifiedDetail = raw.split(/\r?\n/).filter(Boolean)[0] ?? ""
-            }
-          }
+      let detail = ""
+      if (login) {
+        await runInteractiveLoginProcess({ flow, binary, args: login.args, env, cwd, interaction: login.interaction, hosts: adapter.authHosts })
+      } else if (!verifyOnly && adapter.apiKeyLogin) {
+        // Persist the key through the CLI so both its CLI and ACP modes recognize it.
+        await runWithStdin(binary, adapter.apiKeyLogin, profile.apiKey, cwd, env)
+      } else if (adapter.verify) {
+        detail = await adapter.verify(run, method)
+      } else {
+        const ready =
+          (method === "api-key" && profile.apiKey.length > 0) ||
+          (await adapter.hasCredentials({
+            dir: configDir,
+            isolated: profile.isolated,
+            apiKey: profile.apiKey,
+            oauthToken: profile.oauthToken,
+            env: process.env,
+          }))
+        log.info(`profile credentials check advisor=${advisor} profile=${profile.id} ready=${ready}`)
+        if (!ready) {
+          const command = method === "terminal" ? accountTerminalCommand(advisor, configDir) : undefined
+          throw new Error(
+            command
+              ? `${profile.displayName} is not signed in yet. Run this in a terminal, then verify again: ${command}`
+              : `${profile.displayName} has no ${adapter.label} credentials yet.`,
+          )
         }
-      } else if (advisor === "codex" && profile.authMethod === "api-key") {
-        flow.phase = "verifying"
-        // Also write into isolated Codex auth.json via `codex login --with-api-key` so CLI & ACP both recognize it.
-        await new Promise<void>((resolve, reject) => {
-          const child = spawn(binary, ["login", "--with-api-key"], {
-            cwd,
-            env,
-            stdio: ["pipe", "pipe", "pipe"],
-            windowsHide: true,
-          })
-          let errText = ""
-          child.stderr.on("data", (d: Buffer) => {
-            errText = (errText + d.toString("utf8")).slice(-2000)
-          })
-          child.on("error", reject)
-          child.on("close", (code) => {
-            if (code === 0) resolve()
-            else reject(new Error(errText.trim() || `codex login --with-api-key exited with code ${code}`))
-          })
-          child.stdin.end(`${profile.apiKey}\n`)
-        })
-      } else if (advisor === "claude" && (profile.authMethod === "api-key" || profile.authMethod === "setup-token")) {
-        flow.phase = "verifying"
-        await execFileAsync(binary, ["--version"], { cwd, env, timeout: 5_000, windowsHide: true })
-      } else if (advisor === "codex" && profile.authMethod === "device-auth") {
-        await runInteractiveLoginProcess({
-          flow,
-          binary,
-          args: ["login", "--device-auth"],
-          env,
-          cwd,
-          interaction: "device",
-        })
-      } else if (advisor === "codex" && profile.authMethod === "oauth") {
-        await runInteractiveLoginProcess({
-          flow,
-          binary,
-          args: ["login"],
-          env,
-          cwd,
-          interaction: "browser",
-        })
-      } else if (advisor === "claude" && profile.authMethod === "oauth") {
-        await runInteractiveLoginProcess({
-          flow,
-          binary,
-          args: ["auth", "login"],
-          env,
-          cwd,
-          interaction: "browser",
-        })
+        detail = "credentials found"
       }
 
       if (activeFlows.get(advisor) !== flow) return
@@ -548,15 +530,13 @@ export async function startAgentProfileSignIn(input: {
       lastTerminals.set(advisor, {
         profileID: profile.id,
         phase: "succeeded",
-        message: verifyOnly
-          ? verifiedDetail
-            ? `Connection verified for ${profile.displayName}: ${verifiedDetail}`
-            : `Connection verified for ${profile.displayName}.`
-          : usesBrowser
-            ? `Signed in to ${profile.displayName}.`
+        message: login
+          ? `Signed in to ${profile.displayName}.`
+          : detail
+            ? `Connection verified for ${profile.displayName}: ${detail}`
             : `Credentials verified for ${profile.displayName}.`,
       })
-      log.info(`profile auth succeeded advisor=${advisor} profile=${profile.id} verifyOnly=${verifyOnly}`)
+      log.info(`profile auth succeeded advisor=${advisor} profile=${profile.id}`)
     } catch (error) {
       if (activeFlows.get(advisor) !== flow) return
       clearFlowTimers(flow)
@@ -566,7 +546,7 @@ export async function startAgentProfileSignIn(input: {
       lastTerminals.set(advisor, {
         profileID: profile.id,
         phase: "failed",
-        message: msg.length > 0 && msg.length < 300 ? msg : `${advisor} sign-in failed.`,
+        message: msg.length > 0 && msg.length < 400 ? msg : `${adapter.label} sign-in failed.`,
       })
     }
   })()
@@ -593,54 +573,38 @@ export async function logoutAgentProfile(input: {
   info?: Pick<Config.Info, "external_agents">
 }): Promise<AgentProfilesStatus> {
   const { advisor, cwd, info } = input
-  const profile = await resolveAgentProfileConfig(advisor, input.profileID)
+  const adapter = accountAdapter(advisor)
+  const profile = await resolveAgentProfileConfig(advisor, input.profileID, { strict: Boolean(input.profileID?.trim()) })
   const flow = activeFlows.get(advisor)
-  if (flow && flow.profileID === profile.id) {
-    stopActiveFlow(advisor, "cancelled", "Sign-in cancelled before logout.")
-  }
+  if (flow && flow.profileID === profile.id) stopActiveFlow(advisor, "cancelled", "Sign-in cancelled before logout.")
 
-  let binary: string | undefined
-  let hostHome: string | undefined
-  try {
-    const resolved = resolveBinary(advisor, info)
-    binary = resolved.binary
-    hostHome = resolved.hostHome
-  } catch {}
-
-  const configDir = resolveProfileConfigDir(advisor, profile, hostHome)
+  const host = hostRuntime(advisor, info)
+  const configDir = resolveProfileConfigDir(advisor, profile, host.home)
   const env = await buildAgentProfileEnv({ advisor, profile, configDir })
+  const owned = profileUsesOwnDir(advisor, profile)
+  log.info(`profile logout advisor=${advisor} profile=${profile.id} owned=${owned} dir=${configDir}`)
 
-  if (binary) {
-    const logoutArgs = advisor === "codex" ? ["logout"] : ["auth", "logout"]
-    await execFileAsync(binary, logoutArgs, { cwd, env, timeout: 10_000, windowsHide: true }).catch((err) => {
+  if (host.binary && adapter.logout?.args) {
+    await execFileAsync(host.binary, adapter.logout.args, { cwd, env, timeout: 10_000, windowsHide: true }).catch((err) => {
       log.debug(`cli logout advisor=${advisor} profile=${profile.id} err=${String(err)}`)
     })
   }
-
-  if (advisor === "codex") {
-    await fs.rm(path.join(configDir, "auth.json"), { force: true }).catch(() => {})
-  } else {
-    await fs.rm(path.join(configDir, ".credentials.json"), { force: true }).catch(() => {})
-    if (process.platform === "darwin") {
-      const service = claudeKeychainServiceName(configDir)
-      await execFileAsync("security", ["delete-generic-password", "-s", service], {
-        timeout: 3_000,
-        windowsHide: true,
-      }).catch(() => {})
+  // Never delete files from a directory OpenCode does not own unless the adapter's own logout already would.
+  if (owned || adapter.logout?.hostFiles) {
+    for (const file of adapter.logout?.files ?? []) {
+      await fs.rm(path.join(configDir, file), { force: true }).catch(() => {})
     }
   }
+  const service = adapter.logout?.keychainService?.(configDir)
+  if (service && process.platform === "darwin") {
+    await execFileAsync("security", ["delete-generic-password", "-s", service], { timeout: 3_000, windowsHide: true }).catch(
+      () => {},
+    )
+  }
 
-  await updateAgentProfile(advisor, {
-    profileID: profile.id,
-    clearApiKey: true,
-    clearOAuthToken: true,
-  })
+  await updateAgentProfile(advisor, { profileID: profile.id, clearApiKey: true, clearOAuthToken: true })
   invalidateProfileKeychainCache()
-  lastTerminals.set(advisor, {
-    profileID: profile.id,
-    phase: "idle",
-    message: `Signed out of ${profile.displayName}.`,
-  })
+  lastTerminals.set(advisor, { profileID: profile.id, phase: "idle", message: `Signed out of ${profile.displayName}.` })
   log.info(`logged out profile advisor=${advisor} profile=${profile.id}`)
   return getAgentProfilesStatus(advisor, info)
 }

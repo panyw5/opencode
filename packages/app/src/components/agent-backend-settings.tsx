@@ -965,14 +965,16 @@ export function AgentBackendSettings(props: {
             }}
           />
         </Show>
-        <Show when={isManagedProfileAdvisor(props.advisor)}>
-          <ExternalAgentProfilesCard
-            advisor={props.advisor as "codex" | "claude"}
-            client={props.client}
-            onChanged={() => {
-              void status.refresh()
-            }}
-          />
+        <Show when={isManagedProfileAdvisor(props.advisor) ? props.advisor : undefined} keyed>
+          {(advisor) => (
+            <ExternalAgentProfilesCard
+              advisor={advisor}
+              client={props.client}
+              onChanged={() => {
+                void status.refresh()
+              }}
+            />
+          )}
         </Show>
         <Show when={state.type === "acp"}>
           <AgentSettingsCard size="wide">

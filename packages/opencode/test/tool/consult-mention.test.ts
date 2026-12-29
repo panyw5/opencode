@@ -127,13 +127,17 @@ describe("consult-mention", () => {
     })
     expect(isAnyConsultMention("antigravity:fbisvlop02")).toBe(true)
     expect(isConsultMention("antigravity:fbisvlop02")).toBe(false)
-    expect(parseConsultMention("grok:work")).toBeUndefined()
+    expect(parseConsultMention("grok:work")?.profile).toBe("work")
+    expect(parseConsultMention("qoder:work")?.tool).toBe("qoder_consult")
+    expect(parseConsultMention("kiro:work")).toBeUndefined()
     expect(parseConsultMention("antigravity:")).toBeUndefined()
     expect(parseConsultMention("antigravity:has space")).toBeUndefined()
 
-    const guidance = buildConsultMentionGuidance(["antigravity:fbisvlop02", "codex:work"])
+    const guidance = buildConsultMentionGuidance(["antigravity:fbisvlop02", "codex:work", "dsh:team"])
     expect(guidance).toContain('For @antigravity:fbisvlop02, use the antigravity_consult tool with profile="fbisvlop02"')
     expect(guidance).toContain('For @codex:work, use the codex_consult tool with profile="work"')
+    // dsh_consult's `profile` is the DSH boot profile, so accounts use `account`.
+    expect(guidance).toContain('For @dsh:team, use the dsh_consult tool with account="team"')
 
     const crossAccount = buildConsultMentionGuidance(["antigravity:fbisvlop02"], { currentAdvisor: "antigravity" })
     expect(crossAccount).toContain('antigravity_consult tool with profile="fbisvlop02"')

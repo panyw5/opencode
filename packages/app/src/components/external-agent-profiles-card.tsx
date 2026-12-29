@@ -11,10 +11,21 @@ import { AgentSettingsCard, AgentSettingsField, AgentSettingsGrid } from "./agen
 import { getRawOpencodeClient, type AntigravityAuthStatus } from "./antigravity-auth-card"
 import { invalidateAgentProfilesSummary } from "@/context/channel-options-cache"
 
-export type ManagedProfileAdvisor = "codex" | "claude"
+export const MANAGED_PROFILE_ADVISORS = ["codex", "claude", "grok", "qoder", "cline", "pi", "dsh", "vibe", "codebuddy"] as const
+export type ManagedProfileAdvisor = (typeof MANAGED_PROFILE_ADVISORS)[number]
 export type MultiAccountAdvisor = "antigravity" | ManagedProfileAdvisor
 
-export type AgentProfileAuthMethod = "oauth" | "device-auth" | "setup-token" | "api-key"
+export type AgentProfileAuthMethod = "oauth" | "device-auth" | "setup-token" | "api-key" | "terminal"
+
+type AgentProfileCapabilities = {
+  label: string
+  methods: AgentProfileAuthMethod[]
+  homeEnv: string
+  hostFolder: string
+  isolation: "directory" | "env"
+  apiKeyLabel: string | null
+  baseUrl: boolean
+}
 
 export type AgentProfilePublic = {
   id: string
@@ -28,10 +39,12 @@ export type AgentProfilePublic = {
   baseUrl: string
   configDir: string
   createdAt: number
+  terminalCommand?: string
 }
 
 export type AgentProfilesStatus = {
   advisor: ManagedProfileAdvisor
+  capabilities: AgentProfileCapabilities
   defaultProfileID: string
   profiles: AgentProfilePublic[]
   activeProfileID: string | null
@@ -57,14 +70,14 @@ export type ProfileSummaryList = {
   profiles: ProfileSummaryItem[]
 }
 
-export const MULTI_ACCOUNT_ADVISORS = new Set<string>(["antigravity", "codex", "claude"])
+export const MULTI_ACCOUNT_ADVISORS = new Set<string>(["antigravity", ...MANAGED_PROFILE_ADVISORS])
 
 export function isMultiAccountAdvisor(advisor: string): advisor is MultiAccountAdvisor {
   return MULTI_ACCOUNT_ADVISORS.has(advisor)
 }
 
 export function isManagedProfileAdvisor(advisor: string): advisor is ManagedProfileAdvisor {
-  return advisor === "codex" || advisor === "claude"
+  return (MANAGED_PROFILE_ADVISORS as readonly string[]).includes(advisor)
 }
 
 type GenericRawClient = {
@@ -129,6 +142,31 @@ type MethodOption = {
   label: string
 }
 
+const profileIdentityFallback: Record<
+  ManagedProfileAdvisor,
+  Pick<AgentProfileCapabilities, "label" | "homeEnv" | "hostFolder">
+> = {
+  codex: { label: "Codex", homeEnv: "CODEX_HOME", hostFolder: "~/.codex" },
+  claude: { label: "Claude", homeEnv: "CLAUDE_CONFIG_DIR", hostFolder: "~/.claude" },
+  grok: { label: "Grok", homeEnv: "GROK_HOME", hostFolder: "~/.grok" },
+  qoder: { label: "Qoder", homeEnv: "QODER_CONFIG_DIR", hostFolder: "~/.qoder" },
+  cline: { label: "Cline", homeEnv: "CLINE_DIR", hostFolder: "~/.cline" },
+  pi: { label: "Pi", homeEnv: "PI_CODING_AGENT_DIR", hostFolder: "~/.pi/agent" },
+  dsh: { label: "DeepSeek Harness", homeEnv: "DSH_HOME", hostFolder: "~/.dsh" },
+  vibe: { label: "Mistral Vibe", homeEnv: "VIBE_HOME", hostFolder: "~/.vibe" },
+  codebuddy: { label: "CodeBuddy Code", homeEnv: "CODEBUDDY_CONFIG_DIR", hostFolder: "~/.codebuddy" },
+}
+
+// Preserve the existing Codex and Claude field copy without special-casing their capabilities.
+const legacyApiKeyCopy: Record<string, { label: string; placeholder: string; baseUrl: string }> = {
+  "OpenAI API key": { label: "OpenAI API Key", placeholder: "sk-...", baseUrl: "https://api.openai.com/v1" },
+  "Anthropic API key": {
+    label: "Anthropic API Key",
+    placeholder: "sk-ant-api03-...",
+    baseUrl: "https://api.anthropic.com",
+  },
+}
+
 export function ExternalAgentProfilesCard(props: {
   advisor: ManagedProfileAdvisor
   client: OpencodeClient
@@ -137,24 +175,6 @@ export function ExternalAgentProfilesCard(props: {
   const language = useLanguage()
   const platform = usePlatform()
   const isZh = () => language.locale().startsWith("zh")
-  const brand = () => (props.advisor === "codex" ? "Codex" : "Claude")
-  const hostEnvName = () => (props.advisor === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR")
-  const hostDefaultDir = () => (props.advisor === "codex" ? "~/.codex" : "~/.claude")
-
-  const methodOptions = (): MethodOption[] => {
-    if (props.advisor === "codex") {
-      return [
-        { value: "oauth", label: isZh() ? "ChatGPT 浏览器登录 (OAuth)" : "ChatGPT Browser OAuth" },
-        { value: "device-auth", label: isZh() ? "设备码登录 (Device Code)" : "Device Code (Remote)" },
-        { value: "api-key", label: "OpenAI API Key" },
-      ]
-    }
-    return [
-      { value: "oauth", label: isZh() ? "Claude 浏览器登录 (OAuth)" : "Claude Browser OAuth" },
-      { value: "setup-token", label: isZh() ? "Setup Token (长期令牌)" : "Setup Token (Long-lived)" },
-      { value: "api-key", label: "Anthropic API Key" },
-    ]
-  }
 
   const [state, setState] = createStore({
     loading: true,
@@ -164,7 +184,7 @@ export function ExternalAgentProfilesCard(props: {
     status: undefined as AgentProfilesStatus | undefined,
     selectedID: "",
     displayName: "",
-    authMethod: "oauth" as AgentProfileAuthMethod,
+    authMethod: undefined as AgentProfileAuthMethod | undefined,
     isolated: false,
     baseUrl: "",
     apiKeyInput: "",
@@ -174,6 +194,30 @@ export function ExternalAgentProfilesCard(props: {
     copied: "",
   })
   const [dirty, setDirty] = createSignal(false)
+
+  const capabilities = () => state.status?.capabilities
+  const identity = () => capabilities() ?? profileIdentityFallback[props.advisor]
+  const brand = () => identity().label
+  const hostEnvName = () => identity().homeEnv
+  const hostDefaultDir = () => identity().hostFolder
+  const envIsolation = () => capabilities()?.isolation === "env"
+  const apiKeyCopy = () => {
+    const label = capabilities()?.apiKeyLabel
+    return label && Object.hasOwn(legacyApiKeyCopy, label) ? legacyApiKeyCopy[label] : undefined
+  }
+  const apiKeyLabel = () => apiKeyCopy()?.label ?? capabilities()?.apiKeyLabel ?? (isZh() ? "API 密钥" : "API key")
+  const methodOptions = createMemo((): MethodOption[] => {
+    const oauthLabel = brand() === "Codex" ? "ChatGPT" : brand()
+    const labels: Record<AgentProfileAuthMethod, string> = {
+      oauth: isZh() ? `${oauthLabel} 浏览器登录 (OAuth)` : `${oauthLabel} Browser OAuth`,
+      "device-auth": isZh() ? "设备码登录 (Device Code)" : "Device Code (Remote)",
+      "setup-token": isZh() ? "Setup Token (长期令牌)" : "Setup Token (Long-lived)",
+      "api-key": apiKeyLabel(),
+      terminal: isZh() ? "在终端登录" : "Sign in from a terminal",
+    }
+    return (capabilities()?.methods ?? []).map((value) => ({ value, label: labels[value] }))
+  })
+
   let pollTimer: ReturnType<typeof setTimeout> | undefined
   let lastPhase: AgentProfilesStatus["phase"] | undefined
   let requestSeq = 0
@@ -293,7 +337,8 @@ export function ExternalAgentProfilesCard(props: {
 
   const createProfile = async () => {
     const name = state.newProfileName.trim()
-    if (!name) return
+    const authMethod = capabilities()?.methods[0]
+    if (!name || !authMethod) return
     setState("busy", true)
     setState("error", "")
     try {
@@ -303,7 +348,7 @@ export function ExternalAgentProfilesCard(props: {
         body: {
           advisor: props.advisor,
           displayName: name,
-          authMethod: "oauth",
+          authMethod,
           isolated: true,
         },
       })
@@ -340,9 +385,9 @@ export function ExternalAgentProfilesCard(props: {
           advisor: props.advisor,
           profileID: profile.id,
           displayName: state.displayName.trim() || profile.displayName,
-          authMethod: state.authMethod,
+          authMethod: state.authMethod ?? profile.authMethod,
           isolated: extra?.isolatedOverride ?? state.isolated,
-          baseUrl: state.baseUrl.trim(),
+          ...(capabilities()?.baseUrl ? { baseUrl: state.baseUrl.trim() } : {}),
           ...(state.apiKeyInput.trim() ? { apiKey: state.apiKeyInput.trim() } : {}),
           ...(extra?.clearApiKey ? { clearApiKey: true } : {}),
           ...(state.oauthTokenInput.trim() ? { oauthToken: state.oauthTokenInput.trim() } : {}),
@@ -495,7 +540,8 @@ export function ExternalAgentProfilesCard(props: {
   const isDefault = () => selectedProfile()?.id === state.status?.defaultProfileID
   const canDelete = () => (state.status?.profiles.length ?? 0) > 1
 
-  const cliCmd = () => (props.advisor === "codex" ? "codex" : "claude")
+  const cliCmd = () => props.advisor
+  const usesTerminalLogin = () => state.authMethod === "terminal"
   const usesInteractiveLogin = () => state.authMethod === "oauth" || state.authMethod === "device-auth"
 
   return (
@@ -567,7 +613,7 @@ export function ExternalAgentProfilesCard(props: {
                   size="small"
                   variant="ghost"
                   icon="plus"
-                  disabled={inProgress() || state.busy || state.saving}
+                  disabled={!methodOptions().length || inProgress() || state.busy || state.saving}
                   data-action={`add-${props.advisor}-profile`}
                   onClick={() => setState({ adding: true, newProfileName: "" })}
                 >
@@ -667,16 +713,24 @@ export function ExternalAgentProfilesCard(props: {
                           ? isZh()
                             ? `已检测到本机 ${hostDefaultDir()} 登录凭据，无需再次登录，新建会话选择 ${brand()} 即可直接使用。`
                             : `Local ${hostDefaultDir()} credentials detected. Ready to use in ${brand()} sessions without signing in again.`
-                          : isZh()
-                            ? `当前配置为复用本机 ${cliCmd()}，但未检测到凭据（${profile().configDir}）。请在终端登录或点击下方按钮登录。`
-                            : `Configured to reuse local ${cliCmd()}, but no credentials were detected in ${profile().configDir}.`
-                        : isReady()
+                           : usesTerminalLogin() || envIsolation()
+                             ? isZh()
+                               ? `此账号使用本机 ${hostDefaultDir()} 目录，但尚未检测到凭据。`
+                               : `This profile uses the local ${hostDefaultDir()} directory, but no credentials were detected.`
+                             : isZh()
+                               ? `当前配置为复用本机 ${cliCmd()}，但未检测到凭据（${profile().configDir}）。请在终端登录或点击下方按钮登录。`
+                               : `Configured to reuse local ${cliCmd()}, but no credentials were detected in ${profile().configDir}.`
+                        : envIsolation()
                           ? isZh()
-                            ? `此账号凭据独立隔离存储（${hostEnvName()}），与本机 ${cliCmd()} 及其他账号互不干扰，可在新建会话时自由切换。`
-                            : `Credentials are stored in an isolated ${hostEnvName()} directory, separate from local ${cliCmd()} and other accounts.`
-                          : isZh()
-                            ? `独立隔离账号不会读取本机 ${cliCmd()} 登录态，请先完成登录以绑定第二个账号。`
-                            : `Isolated accounts do not share local ${cliCmd()} login. Sign in below to link another account.`}
+                            ? `独立账号仍使用本机 ${hostDefaultDir()} 目录，但不会继承本机 API 密钥，而是使用此账号单独保存的密钥。`
+                            : `Isolated profiles still use the local ${hostDefaultDir()} directory, but use their own stored API key instead of inheriting the host key.`
+                          : isReady()
+                            ? isZh()
+                              ? `此账号凭据独立隔离存储（${hostEnvName()}），与本机 ${cliCmd()} 及其他账号互不干扰，可在新建会话时自由切换。`
+                              : `Credentials are stored in an isolated ${hostEnvName()} directory, separate from local ${cliCmd()} and other accounts.`
+                            : isZh()
+                              ? `独立隔离账号不会读取本机 ${cliCmd()} 登录态，请先完成登录以绑定第二个账号。`
+                              : `Isolated accounts do not share local ${cliCmd()} login. Sign in below to link another account.`}
                     </div>
                   </div>
                 </div>
@@ -767,20 +821,12 @@ export function ExternalAgentProfilesCard(props: {
                   <AgentSettingsGrid>
                     <AgentSettingsField>
                       <div class="flex flex-col gap-2">
-                        <span data-slot="input-label">
-                          {props.advisor === "codex" ? "OpenAI API Key" : "Anthropic API Key"}
-                        </span>
+                        <span data-slot="input-label">{apiKeyLabel()}</span>
                         <div class="flex items-center gap-2">
                           <TextField
                             type="password"
                             value={state.apiKeyInput}
-                            placeholder={
-                              profile().hasApiKey
-                                ? "••••••••••••"
-                                : props.advisor === "codex"
-                                  ? "sk-..."
-                                  : "sk-ant-api03-..."
-                            }
+                             placeholder={profile().hasApiKey ? "••••••••••••" : (apiKeyCopy()?.placeholder ?? apiKeyLabel())}
                             disabled={inProgress() || state.busy}
                             onChange={(value) => {
                               setState("apiKeyInput", value)
@@ -810,25 +856,25 @@ export function ExternalAgentProfilesCard(props: {
                         </span>
                       </div>
                     </AgentSettingsField>
-                    <AgentSettingsField>
-                      <TextField
-                        label={isZh() ? "自定义 Base URL（可选）" : "Custom Base URL (optional)"}
-                        value={state.baseUrl}
-                        placeholder={
-                          props.advisor === "codex" ? "https://api.openai.com/v1" : "https://api.anthropic.com"
-                        }
-                        disabled={inProgress() || state.busy}
-                        onChange={(value) => {
-                          setState("baseUrl", value)
-                          setDirty(true)
-                        }}
-                      />
-                    </AgentSettingsField>
+                     <Show when={capabilities()?.baseUrl}>
+                       <AgentSettingsField>
+                         <TextField
+                           label={isZh() ? "自定义 Base URL（可选）" : "Custom Base URL (optional)"}
+                           value={state.baseUrl}
+                           placeholder={apiKeyCopy()?.baseUrl ?? "https://api.example.com"}
+                           disabled={inProgress() || state.busy}
+                           onChange={(value) => {
+                             setState("baseUrl", value)
+                             setDirty(true)
+                           }}
+                         />
+                       </AgentSettingsField>
+                     </Show>
                   </AgentSettingsGrid>
                 </Show>
 
                 {/* Claude Setup Token input */}
-                <Show when={state.isolated && props.advisor === "claude" && state.authMethod === "setup-token"}>
+                 <Show when={state.isolated && state.authMethod === "setup-token"}>
                   <div class="flex flex-col gap-2">
                     <span data-slot="input-label">Claude Setup Token (CLAUDE_CODE_OAUTH_TOKEN)</span>
                     <div class="flex items-center gap-2">
@@ -862,7 +908,32 @@ export function ExternalAgentProfilesCard(props: {
                   </div>
                 </Show>
 
-                {/* Active Login Progress Box */}
+                 <Show when={usesTerminalLogin() && profile().terminalCommand}>
+                   {(command) => (
+                     <div class="flex min-w-0 flex-col gap-2">
+                       <p class="text-12-regular text-text-weak">
+                         {isZh()
+                           ? "在终端运行以下命令，完成登录后点击「检查登录状态」。"
+                           : "Run this command in a terminal, then select Check sign-in when you’re done."}
+                       </p>
+                       <div class="flex min-w-0 items-center gap-2 rounded-md border border-border-weak-base bg-surface-raised-base px-3 py-2">
+                         <code class="min-w-0 flex-1 whitespace-pre-wrap break-all font-mono text-12-regular text-text-strong">
+                           {command()}
+                         </code>
+                         <Button
+                           type="button"
+                           size="small"
+                           variant="ghost"
+                           onClick={() => copyText("terminal", command())}
+                         >
+                           {state.copied === "terminal" ? (isZh() ? "已复制" : "Copied") : isZh() ? "复制" : "Copy"}
+                         </Button>
+                       </div>
+                     </div>
+                   )}
+                 </Show>
+
+                 {/* Active Login Progress Box */}
                 <Show when={isFlowForSelected() && (inProgress() || state.status?.message)}>
                   <div class="flex flex-col gap-2.5 rounded-md border border-border-info-base bg-surface-info-base/20 p-3 text-12-regular">
                     <Show when={state.status?.message}>
@@ -875,7 +946,7 @@ export function ExternalAgentProfilesCard(props: {
                         {state.status?.message}
                       </div>
                     </Show>
-                    <Show when={state.status?.userCode}>
+                     <Show when={!usesTerminalLogin() && state.status?.userCode}>
                       {(code) => (
                         <div class="flex items-center gap-2">
                           <span class="text-text-weak">{isZh() ? "设备验证码：" : "Device code:"}</span>
@@ -888,7 +959,7 @@ export function ExternalAgentProfilesCard(props: {
                         </div>
                       )}
                     </Show>
-                    <Show when={state.status?.authorizationUrl}>
+                     <Show when={!usesTerminalLogin() && state.status?.authorizationUrl}>
                       {(url) => (
                         <div class="flex flex-wrap items-center gap-2">
                           <Button
@@ -949,7 +1020,7 @@ export function ExternalAgentProfilesCard(props: {
                     }
                   >
                     <Show
-                      when={isReady()}
+                       when={isReady() && !usesTerminalLogin()}
                       fallback={
                         <Button
                           type="button"
@@ -958,17 +1029,21 @@ export function ExternalAgentProfilesCard(props: {
                           disabled={state.busy || state.saving}
                           onClick={() => void startSignIn()}
                         >
-                          {!state.isolated
-                            ? isZh()
-                              ? `登录本机 ${cliCmd()}`
-                              : `Sign in local ${cliCmd()}`
-                            : usesInteractiveLogin()
-                              ? isZh()
-                                ? `登录 ${brand()}`
-                                : `Sign in to ${brand()}`
-                              : isZh()
-                                ? "验证凭据并连接"
-                                : "Verify credentials"}
+                           {usesTerminalLogin()
+                             ? isZh()
+                               ? "检查登录状态"
+                               : "Check sign-in"
+                             : !state.isolated
+                               ? isZh()
+                                 ? `登录本机 ${cliCmd()}`
+                                 : `Sign in local ${cliCmd()}`
+                               : usesInteractiveLogin()
+                                 ? isZh()
+                                   ? `登录 ${brand()}`
+                                   : `Sign in to ${brand()}`
+                                 : isZh()
+                                   ? "验证凭据并连接"
+                                   : "Verify credentials"}
                         </Button>
                       }
                     >

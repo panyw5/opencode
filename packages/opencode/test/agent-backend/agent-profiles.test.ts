@@ -6,6 +6,8 @@ import {
   PROFILE_AUTH_BROWSER_MARKER,
   agentProfileConfigIssue,
   agentProfileDir,
+  applyAccountToAcpConfig,
+  applyManagedProfileToAcpConfig,
   buildAgentProfileEnv,
   claudeKeychainServiceName,
   createAgentProfile,
@@ -16,8 +18,16 @@ import {
   resolveAgentProfileConfig,
   resolveAgentProfileRuntimeSync,
   updateAgentProfile,
+  withAccount,
 } from "@/agent-backend/agent-profiles"
-import { extractAuthUrl, extractDeviceUserCode } from "@/agent-backend/agent-profile-auth"
+import {
+  extractAuthUrl,
+  extractDeviceUserCode,
+  getAgentProfilesStatus,
+  logoutAgentProfile,
+} from "@/agent-backend/agent-profile-auth"
+import { applyAntigravityProfileToAcpConfig } from "@/agent-backend/antigravity-profile"
+import { tmpdir } from "../fixture/fixture"
 
 describe("generic external agent multi-account profiles (Codex & Claude)", () => {
   test("maps distinct profile IDs to isolated directories and computes Claude keychain service names", () => {
@@ -169,5 +179,163 @@ describe("generic external agent multi-account profiles (Codex & Claude)", () =>
     }
     const after = await readAgentProfilesStore("codex")
     expect(after.profiles.length).toBe(before.profiles.length)
+  })
+
+  test("every directory adapter launches an isolated ACP account in its own configuration directory", async () => {
+    for (const [advisor, variable] of [
+      ["qoder", "QODER_CONFIG_DIR"],
+      ["cline", "CLINE_DIR"],
+      ["grok", "GROK_HOME"],
+      ["pi", "PI_CODING_AGENT_DIR"],
+    ] as const) {
+      const created = await createAgentProfile(advisor, { displayName: `Work ${Date.now()}` })
+      try {
+        const resolved = await applyAccountToAcpConfig(
+          { command: ["some-acp-bin"], env: { [variable]: "/host/dir" } },
+          { advisor, profileID: created.id },
+        )
+        expect(resolved.profileID).toBe(created.id)
+        expect(resolved.env[variable]).toBe(agentProfileDir(advisor, created.id))
+        expect((await fs.stat(agentProfileDir(advisor, created.id))).isDirectory()).toBe(true)
+
+        // The default account keeps the host directory configured for the adapter.
+        const host = await applyAccountToAcpConfig(
+          { command: ["some-acp-bin"], env: { [variable]: "/host/dir" } },
+          { advisor },
+        )
+        expect(host.env[variable]).toBe("/host/dir")
+      } finally {
+        await deleteAgentProfile(advisor, created.id)
+      }
+    }
+  })
+
+  test("DSH accounts keep the host DSH_HOME and only swap the API key", async () => {
+    const created = await createAgentProfile("dsh", { displayName: "Team", authMethod: "api-key", apiKey: "sk-team" })
+    try {
+      const runtime = withAccount("dsh", { home: "/host/.dsh", env: { DSH_HOME: "/host/.dsh" } }, created.id)
+      expect(runtime.home).toBe("/host/.dsh")
+      expect(runtime.env.DEEPSEEK_API_KEY).toBe("sk-team")
+      expect(runtime.isolated).toBe(true)
+      const base = withAccount("dsh", { home: "/host/.dsh", env: {} }, undefined)
+      expect("DEEPSEEK_API_KEY" in base.env).toBe(false)
+    } finally {
+      await deleteAgentProfile("dsh", created.id)
+    }
+  })
+
+  test("Grok isolated accounts drop the host xAI key and inject their own", async () => {
+    const created = await createAgentProfile("grok", { displayName: "Key", authMethod: "api-key", apiKey: "xai-own" })
+    try {
+      const env = await buildAgentProfileEnv({
+        advisor: "grok",
+        profile: await resolveAgentProfileConfig("grok", created.id),
+        configDir: agentProfileDir("grok", created.id),
+        baseEnv: { PATH: "/usr/bin", XAI_API_KEY: "xai-host", GROK_HOME: "/host/.grok" },
+      })
+      expect(env.XAI_API_KEY).toBe("xai-own")
+      expect(env.GROK_HOME).toBe(agentProfileDir("grok", created.id))
+      expect(env.PATH).toBe("/usr/bin")
+    } finally {
+      await deleteAgentProfile("grok", created.id)
+    }
+  })
+
+  test("logout never deletes credential files from a host directory OpenCode does not own", async () => {
+    await using tmp = await tmpdir()
+    const host = path.join(tmp.path, "qoder-host")
+    await fs.mkdir(path.join(host, ".auth"), { recursive: true })
+    await fs.writeFile(path.join(host, ".auth", "user"), "host-login")
+    const info = { external_agents: { qoder: { configHome: host, binaryPath: "/bin/true" } } }
+    await logoutAgentProfile({ advisor: "qoder", cwd: tmp.path, info })
+    expect(await fs.readFile(path.join(host, ".auth", "user"), "utf8")).toBe("host-login")
+
+    const created = await createAgentProfile("qoder", { displayName: "Isolated" })
+    try {
+      const own = agentProfileDir("qoder", created.id)
+      await fs.mkdir(path.join(own, ".auth"), { recursive: true })
+      await fs.writeFile(path.join(own, ".auth", "user"), "own-login")
+      const status = await getAgentProfilesStatus("qoder", info)
+      expect(status.capabilities.label).toBe("Qoder")
+      expect(status.profiles.find((p) => p.id === created.id)?.hasToken).toBe(true)
+      await logoutAgentProfile({ advisor: "qoder", profileID: created.id, cwd: tmp.path, info })
+      await expect(fs.stat(path.join(own, ".auth", "user"))).rejects.toThrow()
+    } finally {
+      await deleteAgentProfile("qoder", created.id)
+    }
+  })
+
+  test("terminal-login profiles expose the exact sign-in command for their directory", async () => {
+    const created = await createAgentProfile("cline", { displayName: "Terminal" })
+    try {
+      const status = await getAgentProfilesStatus("cline")
+      const profile = status.profiles.find((p) => p.id === created.id)
+      expect(profile?.authMethod).toBe("terminal")
+      expect(profile?.terminalCommand).toContain(`CLINE_DIR=`)
+      expect(profile?.terminalCommand).toContain(agentProfileDir("cline", created.id))
+      expect(profile?.terminalCommand).toContain("cline auth")
+    } finally {
+      await deleteAgentProfile("cline", created.id)
+    }
+  })
+
+  test("extracts sign-in URLs for the new adapters' hosts only", () => {
+    expect(extractAuthUrl("  https://accounts.x.ai/oauth2/device?user_code=AB", ["x.ai"])).toBe(
+      "https://accounts.x.ai/oauth2/device?user_code=AB",
+    )
+    expect(extractAuthUrl("  https://qoder.com/device/selectAccounts?challenge=1", ["qoder.com"])).toBe(
+      "https://qoder.com/device/selectAccounts?challenge=1",
+    )
+    expect(extractAuthUrl("Docs at https://example.com/help", ["qoder.com"])).toBeUndefined()
+  })
+
+  test("an isolated key-only account without a key refuses to launch instead of using the host sign-in", async () => {
+    const created = await createAgentProfile("vibe", { displayName: "Empty" })
+    try {
+      expect(() => withAccount("vibe", { home: "/host/.vibe", env: {} }, created.id)).toThrow(/Mistral API key/)
+      await expect(
+        applyAccountToAcpConfig({ command: ["vibe-acp"] }, { advisor: "vibe", profileID: created.id }),
+      ).rejects.toThrow(/Mistral API key/)
+      await updateAgentProfile("vibe", { profileID: created.id, apiKey: "m-1" })
+      const ready = withAccount("vibe", { home: "/host/.vibe", env: {} }, created.id)
+      expect(ready.env.MISTRAL_API_KEY).toBe("m-1")
+      expect(ready.env.ELECTRON_RUN_AS_NODE).toBeUndefined()
+      expect("ELECTRON_RUN_AS_NODE" in ready.env).toBe(true)
+    } finally {
+      await deleteAgentProfile("vibe", created.id)
+    }
+  })
+
+  test("a persisted profile ID binds by exact ID, while user input may use the display name", async () => {
+    const created = await createAgentProfile("grok", { displayName: "Work Team" })
+    try {
+      // A launch bound to a removed ID must not attach to an account that merely shares its name.
+      await expect(
+        applyAccountToAcpConfig({ command: ["grok"] }, { advisor: "grok", profileID: "work team" }),
+      ).rejects.toThrow(/Unknown Grok profile/)
+      expect(() =>
+        resolveAgentProfileRuntimeSync({ advisor: "grok", profileID: "Work Team", strict: "id" }),
+      ).toThrow(/Unknown Grok profile/)
+      expect(withAccount("grok", { home: "/host/.grok", env: {} }, "work team").profile.id).toBe(created.id)
+    } finally {
+      await deleteAgentProfile("grok", created.id)
+    }
+  })
+
+  test("an explicitly requested missing profile fails on every launch path instead of using the default", async () => {
+    const missing = `deleted-${Date.now()}`
+    await expect(
+      applyManagedProfileToAcpConfig({ command: ["node", "codex-acp"] }, { advisor: "codex", profileID: missing }),
+    ).rejects.toThrow(/Unknown Codex profile/)
+    expect(() =>
+      resolveAgentProfileRuntimeSync({ advisor: "claude", profileID: missing, fallbackHome: "/host/.claude", strict: true }),
+    ).toThrow(/Unknown Claude profile/)
+    await expect(
+      applyAntigravityProfileToAcpConfig({ command: ["agy", "acp"] }, { profileID: missing }),
+    ).rejects.toThrow(missing)
+
+    // Without an explicit profile, every path still resolves the default account.
+    const resolved = await applyManagedProfileToAcpConfig({ command: ["node", "codex-acp"] }, { advisor: "codex" })
+    expect(resolved.profileID).toBe((await readAgentProfilesStore("codex")).defaultProfileID)
   })
 })

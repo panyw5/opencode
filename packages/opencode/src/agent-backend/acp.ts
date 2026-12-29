@@ -29,6 +29,13 @@ export function deniedToolsNudge(policy: AcpPermissionPolicy, mode: ConsultMode)
   return "Your tool calls were denied by the host permission policy. Answer the request directly from the provided context without using tools."
 }
 
+/** Account requested by a consult call. DSH names it `account` because `profile` is its boot profile. */
+function accountProfile(advisor: Advisor, input: object) {
+  const record = input as { profile?: unknown; account?: unknown }
+  const value = advisor === "dsh" ? record.account : record.profile
+  return typeof value === "string" && value.trim() ? value.trim() : undefined
+}
+
 export function acpBackend(
   advisor: Advisor,
   config: AcpConfig,
@@ -131,6 +138,7 @@ export function acpBackend(
             config: acpConfig,
             cwd,
             advisor,
+            profileID: accountProfile(advisor, input),
             model: input.model?.trim() || undefined,
             keepAlive: true,
             mcpServers: (capabilities) =>

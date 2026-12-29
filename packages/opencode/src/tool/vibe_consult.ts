@@ -9,6 +9,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import { Config } from "@/config/config"
 import { externalTurnFailure, pickModel, resolveExternalCli } from "./external-cli"
+import { accountParameterDescription, withAccount } from "@/agent-backend/agent-profiles"
 import { registerAdvisorIntervention } from "./advisor-intervention"
 import { askConsult, ConsultModeSchema, frameConsult, type ConsultMode } from "./consult-permission"
 import { attachExternalTranscript, type TranscriptItem } from "@/session/external"
@@ -38,6 +39,9 @@ export const Parameters = Schema.Struct({
   }),
   model: Schema.optional(Schema.String).annotate({
     description: "Optional Mistral Vibe model alias override (passed to `vibe --model`).",
+  }),
+  profile: Schema.optional(Schema.String).annotate({
+    description: accountParameterDescription("vibe"),
   }),
   timeout_ms: Schema.optional(Schema.Number).annotate({
     description: `Timeout in milliseconds (default ${DEFAULT_TIMEOUT_MS}, max ${MAX_TIMEOUT_MS}).`,
@@ -131,7 +135,7 @@ export const VibeConsultTool = Tool.define(
           const workingDirectory = resolveWorkingDirectory(params.working_directory, ins.directory)
 
           const agentConfig = (yield* configs.get()).external_agents?.vibe
-          const runtime = resolveExternalCli("vibe", agentConfig)
+          const runtime = withAccount("vibe", resolveExternalCli("vibe", agentConfig), params.profile)
           const bin = runtime.binary
           const model = pickModel(params.model, runtime.model)
           log.info("runtime resolved advisor=vibe binary=" + bin + " home=" + runtime.home)
