@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { Schema } from "effect"
+import { deniedToolsNudge } from "../../src/agent-backend/acp"
 import { AcpPermission } from "../../src/agent-backend/acp-permission"
 import { Permission } from "../../src/permission"
 import { PermissionID } from "../../src/permission/schema"
@@ -68,4 +69,14 @@ test("permission list can encode ACP tool calls with missing optional details", 
   ])
 
   expect(requests[0]?.metadata.toolCall).toStrictEqual(details)
+})
+
+test("deniedToolsNudge guides read-only opencode sessions to direct read/search tools", () => {
+  const readOnly = deniedToolsNudge("opencode", "read-only")
+  expect(readOnly).toContain("direct file read and search tools")
+  expect(readOnly).not.toContain("without using tools")
+
+  expect(deniedToolsNudge("deny", "read-only")).toContain("without using tools")
+  expect(deniedToolsNudge("deny", "workspace-write")).toContain("without using tools")
+  expect(deniedToolsNudge("opencode", "workspace-write")).toContain("without using tools")
 })

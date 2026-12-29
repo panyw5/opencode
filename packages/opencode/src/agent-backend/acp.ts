@@ -11,16 +11,23 @@ import { assertExternalDirectoryEffect } from "@/tool/external-directory"
 import type { Advisor } from "@/session/external-schema"
 import type { Config } from "@/config/config"
 import type { AgentBackend } from "./backend"
-import { normalizeAcpPermissionPolicy, type AcpConfig } from "./schema"
+import { normalizeAcpPermissionPolicy, type AcpConfig, type AcpPermissionPolicy } from "./schema"
 import { AcpAgentClient, AcpPromptAborted } from "./acp-client"
 import { AcpPermission } from "./acp-permission"
-import { askConsult, frameConsult } from "@/tool/consult-permission"
+import { askConsult, frameConsult, type ConsultMode } from "@/tool/consult-permission"
 import { AcpTranscript } from "./acp-transcript"
 import { acpMcpServers, type McpConfig } from "./mcp-servers"
 import { AgentToolHost } from "./tool-host"
 import { AgentDelegation, type Delegation } from "./delegation"
 
 const log = Log.create({ service: "agent-backend" })
+
+export function deniedToolsNudge(policy: AcpPermissionPolicy, mode: ConsultMode): string {
+  if (policy === "opencode" && mode === "read-only") {
+    return "Your previous tool calls were denied because read-only mode only permits direct file read and search tools within the working directory (shell commands, subagents, edits, and other tools are blocked). Continue by using direct file read/search tools to inspect the codebase, or answer directly from the provided context if no further inspection is needed."
+  }
+  return "Your tool calls were denied by the host permission policy. Answer the request directly from the provided context without using tools."
+}
 
 export function acpBackend(
   advisor: Advisor,
@@ -232,7 +239,7 @@ export function acpBackend(
             return new Error(`ACP agent ended the turn without a response.${detail}${denied}`)
           }
           // Some agents end the turn silently after a denied tool call. Give them
-          // one explicit chance to answer without tools before failing.
+          // one explicit chance to continue within the allowed policy before failing.
           const runExpectingAnswer = (message: string) =>
             Effect.gen(function* () {
               const deniedBefore = deniedPermissions
@@ -240,10 +247,15 @@ export function acpBackend(
               if (first.interrupted) return
               if (live.text.trim()) return
               if (deniedPermissions > deniedBefore) {
-                log.info(`empty answer after denied tools advisor=${advisor}; nudging`)
-                const nudged = yield* run(
-                  "Your tool calls were denied by the host permission policy. Answer the request directly from the provided context without using tools.",
-                )
+                const deniedCount = deniedPermissions - deniedBefore
+                const nudge = deniedToolsNudge(policy, mode)
+                log.info("empty answer after denied tools; nudging", {
+                  advisor,
+                  policy,
+                  mode,
+                  deniedCount,
+                })
+                const nudged = yield* run(nudge)
                 if (nudged.interrupted) return
               }
               if (!live.text.trim()) throw emptyResponseError()
