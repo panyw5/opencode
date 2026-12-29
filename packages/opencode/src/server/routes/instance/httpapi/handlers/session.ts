@@ -1647,7 +1647,15 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const deleteMessage = Effect.fn("SessionHttpApi.deleteMessage")(function* (ctx: {
       params: { sessionID: SessionID; messageID: MessageID }
     }) {
-      yield* requireSession(ctx.params.sessionID)
+      const info = yield* requireSession(ctx.params.sessionID)
+      if (info.channel) {
+        const removed = yield* channelSvc.deleteQueuedMessage(
+          ctx.params.sessionID,
+          ctx.params.messageID,
+          session.removeMessage(ctx.params),
+        )
+        if (removed) return true
+      }
       yield* SessionError.mapBusy(
         runState.deleteMessage(ctx.params.sessionID, ctx.params.messageID, session.removeMessage(ctx.params)),
       )

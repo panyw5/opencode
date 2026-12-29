@@ -30,6 +30,7 @@ export function makeTranscriptProjector(input: {
   userItems?: "turns" | "ignore"
   finalIdle?: boolean
   live?: boolean
+  onBusyStatus?: (input: { activeUserMessageID: MessageID; activeAssistantMessageID: MessageID }) => Effect.Effect<void>
 }) {
   const { sessions, statuses, backgroundShells, session, agent, model } = input
   const userItems = input.userItems ?? "turns"
@@ -85,11 +86,15 @@ export function makeTranscriptProjector(input: {
       assistants.push(assistant)
       yield* sessions.updateMessage(assistant)
       if (input.live) {
-        yield* statuses.set(session.id, { type: "busy" }, {
-          activeUserMessageID: userID,
-          activeAssistantMessageID: assistant.id,
-          queuedUserMessageIDs: [],
-        })
+        if (input.onBusyStatus) {
+          yield* input.onBusyStatus({ activeUserMessageID: userID, activeAssistantMessageID: assistant.id })
+        } else {
+          yield* statuses.set(session.id, { type: "busy" }, {
+            activeUserMessageID: userID,
+            activeAssistantMessageID: assistant.id,
+            queuedUserMessageIDs: [],
+          })
+        }
       }
     })
 

@@ -377,7 +377,7 @@ export const layer = Layer.effect(
       const target = yield* sessions.get(sessionID).pipe(Effect.option)
       if (Option.isSome(target) && target.value.channel) {
         yield* elog.info("flush external channel", { sessionID })
-        yield* channel.cancel(sessionID)
+        yield* channel.flush(sessionID)
         return
       }
       yield* elog.info("flush start", { sessionID })

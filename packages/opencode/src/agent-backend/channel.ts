@@ -117,6 +117,12 @@ export interface PromptOptions {
 export interface Interface {
   readonly prompt: (input: PromptInput, options?: PromptOptions) => Effect.Effect<MessageV2.WithParts>
   readonly cancel: (sessionID: SessionID) => Effect.Effect<void>
+  readonly flush: (sessionID: SessionID) => Effect.Effect<void>
+  readonly deleteQueuedMessage: (
+    sessionID: SessionID,
+    messageID: MessageID,
+    remove: Effect.Effect<MessageID>,
+  ) => Effect.Effect<boolean>
   readonly recover: (sessionID: SessionID) => Effect.Effect<void>
   readonly options: (sessionID: SessionID) => Effect.Effect<ChannelOptions>
   readonly cachedOptions: (advisor: Advisor) => Effect.Effect<ChannelOptions | undefined>
@@ -808,6 +814,41 @@ export const layer = Layer.effect(
       return user
     })
 
+    const publishBusy = Effect.fnUntraced(function* (
+      current: State,
+      sessionID: SessionID,
+      patch?: {
+        activeUserMessageID?: MessageID
+        activeAssistantMessageID?: MessageID | null
+        phase?: "starting" | null
+      },
+    ) {
+      const queue = current.lifecycle.queue(sessionID)
+      if (queue) {
+        if (patch?.activeUserMessageID !== undefined) queue.activeUserMessageID = patch.activeUserMessageID
+        if (patch?.activeAssistantMessageID !== undefined)
+          queue.activeAssistantMessageID = patch.activeAssistantMessageID ?? undefined
+        if (patch?.phase !== undefined) queue.phase = patch.phase ?? undefined
+      }
+      const activeUserMessageID = queue?.activeUserMessageID ?? patch?.activeUserMessageID
+      const activeAssistantMessageID = queue?.activeAssistantMessageID ?? (patch?.activeAssistantMessageID ?? undefined)
+      const phase = queue?.phase ?? (patch?.phase ?? undefined)
+      const queuedUserMessageIDs = current.lifecycle.queuedMessageIDs(sessionID)
+      const info = phase === "starting" ? ({ type: "busy" as const, phase: "starting" as const }) : ({ type: "busy" as const })
+      const execution =
+        activeUserMessageID || activeAssistantMessageID || queuedUserMessageIDs.length > 0
+          ? {
+              ...(activeUserMessageID ? { activeUserMessageID } : {}),
+              ...(activeAssistantMessageID ? { activeAssistantMessageID } : {}),
+              queuedUserMessageIDs,
+            }
+          : undefined
+      yield* status.set(sessionID, info, execution)
+      log.info(
+        `status published session=${sessionID} phase=${phase ?? "busy"} activeUser=${activeUserMessageID ?? "none"} activeAssistant=${activeAssistantMessageID ?? "none"} queued=${queuedUserMessageIDs.length}`,
+      )
+    })
+
     const turnBody = Effect.fnUntraced(function* (
       session: Session.Info,
       info: Config.Info,
@@ -846,7 +887,8 @@ export const layer = Layer.effect(
         yield* sessions.updateMessage(user)
         log.info(`user message model updated session=${session.id} message=${userID} from=${persisted.model.modelID} to=${modelID}`)
       }
-      yield* status.set(session.id, { type: "busy" }, { activeUserMessageID: userID, queuedUserMessageIDs: [] })
+      const current = yield* InstanceState.get(state)
+      yield* publishBusy(current, session.id, { activeUserMessageID: userID, activeAssistantMessageID: null, phase: null })
       log.info(`turn busy session=${session.id} message=${userID} early=${Boolean(persisted)}`)
 
       if (input.noReply) {
@@ -873,6 +915,8 @@ export const layer = Layer.effect(
         writeInitialUser: false,
         userItems: "ignore",
         finalIdle: false,
+        onBusyStatus: ({ activeUserMessageID, activeAssistantMessageID }) =>
+          publishBusy(current, session.id, { activeUserMessageID, activeAssistantMessageID, phase: null }),
       })
       const result = acp
         ? yield* executeAcp({
@@ -968,6 +1012,9 @@ export const layer = Layer.effect(
               throw new Error("CLI sessions require a text prompt without attachments")
           }
           const idle = status.set(session.id, { type: "idle" })
+          const userID = input.messageID ?? MessageID.ascending()
+          const resolvedInput: PromptInput = input.messageID ? input : { ...input, messageID: userID }
+          let queuedPersisted: MessageV2.User | undefined
           return yield* current.lifecycle.turn(session.id, channel.kind, (controller, queue) =>
             RunScope.execute(session.id, channel.kind === "acp" ? "acp" : "external", Effect.scoped(Effect.gen(function* () {
               yield* reap(current, info)
@@ -990,13 +1037,13 @@ export const layer = Layer.effect(
                 if (latest.channel?.kind !== channel.kind || latest.channel.advisor !== channel.advisor || latest.time.archived || latest.directory !== ctx.directory || latest.revert || latest.external)
                   throw new Error("Channel binding or history changed")
                 const admitted = SessionLineage.byTarget(session.id)?.seed
-                if (input.messageID && admitted?.messageID === input.messageID && admitted.delivery === "admitted") {
+                if (resolvedInput.messageID && admitted?.messageID === resolvedInput.messageID && admitted.delivery === "admitted") {
                   const replay = yield* sessions.findMessage(session.id, (m) =>
-                    m.info.id === input.messageID || (m.info.role === "assistant" && m.info.parentID === input.messageID),
+                    m.info.id === resolvedInput.messageID || (m.info.role === "assistant" && m.info.parentID === resolvedInput.messageID),
                   ).pipe(Effect.orDie)
                   if (Option.isSome(replay)) return { replay: replay.value }
                 }
-                if (input.messageID && Option.isSome(yield* sessions.findMessage(session.id, m => m.info.id === input.messageID).pipe(Effect.orDie)))
+                if (!queuedPersisted && resolvedInput.messageID && Option.isSome(yield* sessions.findMessage(session.id, m => m.info.id === resolvedInput.messageID).pipe(Effect.orDie)))
                   throw new Error("Channel input was already admitted")
                 SessionLineage.assertReady(session.id)
                 SessionLineage.seedText(session.id)
@@ -1007,7 +1054,7 @@ export const layer = Layer.effect(
                 checkCancelled(controller.signal)
                 queue.busy = true
                 if (latest.channel.kind === "cli") {
-                  yield* status.set(session.id, { type: "busy" })
+                  yield* publishBusy(current, session.id, { phase: null })
                   return { latest }
                 }
                 const live = current.entries.get(session.id)
@@ -1017,14 +1064,16 @@ export const layer = Layer.effect(
                 // history (resume into an empty session, fork preparation)
                 // counts existing messages, so those keep the old order.
                 const fork = SessionLineage.byTarget(session.id)
-                const early = !starting || (!fork && (!latest.channel.acpSessionID
+                const early = Boolean(queuedPersisted) || !starting || (!fork && (!latest.channel.acpSessionID
                   || Option.isSome(yield* sessions.findMessage(session.id, () => true).pipe(Effect.orDie))))
-                const busy = starting ? { type: "busy" as const, phase: "starting" as const } : { type: "busy" as const }
-                const user = early ? yield* persistUser(latest, input, live?.client.model) : undefined
-                if (user) yield* status.set(session.id, busy, { activeUserMessageID: user.id, queuedUserMessageIDs: [] })
-                else yield* status.set(session.id, busy)
+                const user = queuedPersisted ?? (early ? yield* persistUser(latest, resolvedInput, live?.client.model) : undefined)
+                yield* publishBusy(current, session.id, {
+                  ...(user ? { activeUserMessageID: user.id } : {}),
+                  activeAssistantMessageID: null,
+                  phase: starting ? "starting" : null,
+                })
                 log.info(
-                  `channel admission session=${session.id} advisor=${channel.advisor} starting=${starting} early=${early} fork=${Boolean(fork)} resume=${latest.channel.acpSessionID ?? "none"} message=${user?.id ?? input.messageID ?? "new"}`,
+                  `channel admission session=${session.id} advisor=${channel.advisor} starting=${starting} early=${early} prePersisted=${Boolean(queuedPersisted)} fork=${Boolean(fork)} resume=${latest.channel.acpSessionID ?? "none"} message=${user?.id ?? resolvedInput.messageID ?? "new"}`,
                 )
                 const start = Effect.gen(function* () {
                   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -1051,11 +1100,11 @@ export const layer = Layer.effect(
                 // A persisted user message always gets a reply explaining why the
                 // turn never ran; without one it is recorded only for adapter errors.
                 if (error instanceof AcpChannelError && !aborted)
-                  yield* recordStartFailure(latest, input, { message: error.message, reason: error.reason }, user)
+                  yield* recordStartFailure(latest, resolvedInput, { message: error.message, reason: error.reason }, user)
                 else if (user)
                   yield* recordStartFailure(
                     latest,
-                    input,
+                    resolvedInput,
                     aborted
                       ? { message: "Aborted", reason: "aborted", aborted: true }
                       : { message: error instanceof Error ? error.message : String(error), reason: "other" },
@@ -1070,13 +1119,42 @@ export const layer = Layer.effect(
               checkCancelled(controller.signal)
               const pending = channel.kind === "cli" && forksOnFirstInput(channel.advisor)
                 ? yield* pendingFork(latest, storage, sessions, yield* config.getGlobal()) : undefined
-              if (pending && input.noReply) throw new Error("The first branch input requires a CLI reply")
-              return yield* runTurn(current, entry, latest, info, input, controller, options, pending, user)
+              if (pending && resolvedInput.noReply) throw new Error("The first branch input requires a CLI reply")
+              return yield* runTurn(current, entry, latest, info, resolvedInput, controller, options, pending, user)
             })).pipe(Effect.ensuring(Effect.suspend(() => {
               if (!queue.busy) return Effect.void
               queue.busy = false
               return idle
-            })))), idle, admission)
+            })))), idle, admission, {
+              messageID: userID,
+              onEnqueued: () =>
+                Effect.gen(function* () {
+                  if (channel.kind !== "acp") return
+                  yield* publishBusy(current, session.id)
+                  if (current.pending.has(session.id) || SessionLineage.byTarget(session.id)) {
+                    log.info(
+                      `queued turn deferred persistence session=${session.id} message=${userID} pending=${current.pending.has(session.id)}`,
+                    )
+                    return
+                  }
+                  yield* history.withLock(
+                    session.id,
+                    Effect.gen(function* () {
+                      if (admission.signal.aborted) return
+                      const existing = yield* sessions
+                        .findMessage(session.id, (m) => m.info.id === userID)
+                        .pipe(Effect.orDie)
+                      if (Option.isSome(existing)) return
+                      queuedPersisted = yield* persistUser(
+                        session,
+                        resolvedInput,
+                        current.entries.get(session.id)?.client.model,
+                      )
+                      log.info(`queued user message persisted session=${session.id} message=${userID}`)
+                    }),
+                  )
+                }),
+            })
         }).pipe(
           Effect.ensuring(
             Effect.sync(() => {
@@ -1102,6 +1180,48 @@ export const layer = Layer.effect(
       // The prompt owns the final join and release. Start withdrawing host
       // work now: some agents wait for the MCP result before acknowledging.
       return yield* AcpTurn.stop(turn)
+    })
+
+    const flush = Effect.fn("SessionChannel.flush")(function* (sessionID: SessionID) {
+      const current = yield* InstanceState.get(state)
+      const cancelledActive = current.lifecycle.cancelActive(sessionID)
+      const pending = current.pending.get(sessionID)
+      if (pending) {
+        log.info(`flush pending spawn session=${sessionID}`)
+        pending.abort.abort()
+      }
+      const turn = AcpTurn.current(sessionID)
+      log.info("flush", {
+        sessionID,
+        cancelledActive,
+        turn: turn?.id,
+        queued: current.lifecycle.queuedMessageIDs(sessionID).length,
+      })
+      if (turn) return yield* AcpTurn.stop(turn)
+      if (!current.lifecycle.hasQueued(sessionID)) return yield* recover(sessionID, true)
+    })
+
+    const deleteQueuedMessage = Effect.fn("SessionChannel.deleteQueuedMessage")(function* (
+      sessionID: SessionID,
+      messageID: MessageID,
+      remove: Effect.Effect<MessageID>,
+    ) {
+      const current = yield* InstanceState.get(state)
+      return yield* history.withLock(
+        sessionID,
+        Effect.gen(function* () {
+          if (!current.lifecycle.cancelQueued(sessionID, messageID)) return false
+          const existing = yield* sessions
+            .findMessage(sessionID, (m) => m.info.id === messageID)
+            .pipe(Effect.orDie)
+          if (Option.isSome(existing)) {
+            yield* remove
+          }
+          yield* publishBusy(current, sessionID)
+          log.info(`queued message removed session=${sessionID} message=${messageID} persisted=${Option.isSome(existing)}`)
+          return true
+        }),
+      )
     })
 
     const options = Effect.fn("SessionChannel.options")(function* (sessionID: SessionID) {
@@ -1213,7 +1333,7 @@ export const layer = Layer.effect(
       }).pipe(Effect.ensuring(Effect.sync(() => current.lifecycle.reopen(sessionID))), Effect.uninterruptible)
     })
 
-    return Service.of({ prompt, cancel, recover, options, cachedOptions, update, dispose })
+    return Service.of({ prompt, cancel, flush, deleteQueuedMessage, recover, options, cachedOptions, update, dispose })
   }),
 )
 
