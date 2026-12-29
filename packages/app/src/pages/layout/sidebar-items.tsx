@@ -506,6 +506,7 @@ const SessionRow = (props: {
   return (
     <A
       href={`/${base64Encode(props.session.directory)}/session/${props.session.id}`}
+      draggable={props.editingTitle() ? "false" : undefined}
       class={`flex items-center gap-1 min-w-0 w-full text-left focus:outline-none ${props.dense ? "py-0.5" : "py-1"}`}
       onPointerDown={(event) => {
         if (isPlainPrimaryPointer(event)) {
