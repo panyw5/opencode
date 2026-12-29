@@ -7097,10 +7097,10 @@ export type ExtensionInstallationInstallData = {
     operationId: string
     enable?: boolean
     acceptRegistryUpgrade?: boolean
+    discardRetainedData?: boolean
   }
   headers: {
     "x-opencode-extension-token": string
-    discardRetainedData?: boolean
   }
   path?: never
   query?: never
