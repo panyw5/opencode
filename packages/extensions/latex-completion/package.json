@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "@opencode-ai/latex-completion-extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    "./web": "./dist/web/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "opencode": ">=1.18.79"
+  },
+  "opencode": {
+    "manifestVersion": 1,
+    "id": "panyw5.latex-completion",
+    "displayName": "TexFlow LaTeX 补全",
+    "description": "LaTeX command completion with template tab stops inside $...$ math in the prompt composer and prompt editor.",
+    "web": {
+      "apiVersion": 1
+    },
+    "activation": [
+      "onCompletion:latex"
+    ],
+    "contributes": {
+      "completions": [
+        {
+          "id": "latex",
+          "title": "LaTeX"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "dev": "vite build --watch",
+    "build": "vite build",
+    "typecheck": "tsgo --noEmit",
+    "test": "bun test test"
+  },
+  "devDependencies": {
+    "@opencode-ai/extension-kit": "workspace:*",
+    "@tsconfig/node22": "catalog:",
+    "@typescript/native-preview": "catalog:",
+    "solid-js": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vite-plugin-solid": "catalog:"
+  }
+}
