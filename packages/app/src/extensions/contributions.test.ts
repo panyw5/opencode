@@ -51,6 +51,7 @@ function context(input: { manifest?: ExtensionInfo; valid?: () => boolean } = {}
         events.push(`panel:add:${contribution.id}`)
         return () => events.push(`panel:remove:${contribution.id}`)
       },
+      registerCompletion: () => () => {},
       registerCommand: (contribution) => {
         events.push(`command:add:${contribution.id}`)
         return () => events.push(`command:remove:${contribution.id}`)

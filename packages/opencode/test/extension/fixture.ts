@@ -16,6 +16,7 @@ export async function extensionPackage(
     toolRenderers?: Array<Record<string, unknown>>
     commands?: Array<Record<string, unknown>>
     panels?: Array<Record<string, unknown>>
+    completions?: Array<Record<string, unknown>>
     settings?: Record<string, unknown>
     webExport?: unknown | null
     serverEntry?: string
@@ -54,6 +55,7 @@ export async function extensionPackage(
   if (input.toolRenderers) contributes.toolRenderers = input.toolRenderers
   if (input.commands) contributes.commands = input.commands
   if (input.panels) contributes.panels = input.panels
+  if (input.completions) contributes.completions = input.completions
   if (input.settings) contributes.settings = input.settings
   await Bun.write(
     path.join(root, "package.json"),

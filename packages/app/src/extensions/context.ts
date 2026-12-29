@@ -5,6 +5,9 @@ import type { FileViewerProps } from "@opencode-ai/ui/file-viewer-registry"
 import type { ExtensionPanelProps } from "./panel-registry"
 import type { ExtensionInfo } from "./types"
 import type { Disposable } from "./types"
+import type { CompletionContribution } from "./completion-registry"
+
+export type { CompletionContribution } from "./completion-registry"
 
 export type FileViewerContribution = {
   id: string
@@ -36,6 +39,7 @@ export type WebExtensionContext = {
   readonly toolRenderers: { register(contribution: ToolRendererContribution): Disposable }
   readonly panels: { register(contribution: PanelContribution): Disposable }
   readonly commands: { register(contribution: CommandContribution): Disposable }
+  readonly completions: { register(contribution: CompletionContribution): Disposable }
   readonly assets: { url(relativePath: string): string }
   readonly log: Record<"debug" | "info" | "warn" | "error", (message: string) => void>
   // Bridge to the extension's server part. The host supplies the transport,
@@ -69,6 +73,7 @@ export type ContextDeps = {
   registerToolRenderer(contribution: ToolRendererContribution): () => void
   registerPanel(contribution: PanelContribution): () => void
   registerCommand(contribution: CommandContribution): () => void
+  registerCompletion(contribution: CompletionContribution): () => void
   callRpc(input: {
     method: string
     input?: unknown
@@ -103,6 +108,10 @@ export function declaredPanel(manifest: ExtensionInfo, id: string) {
 
 export function declaredCommand(manifest: ExtensionInfo, id: string) {
   return manifest.contributes.commands?.find((command) => command.id === id)
+}
+
+export function declaredCompletion(manifest: ExtensionInfo, id: string) {
+  return manifest.contributes.completions?.find((completion) => completion.id === id)
 }
 
 export function makeExtensionContext(deps: ContextDeps): WebExtensionContext {
@@ -171,6 +180,16 @@ export function makeExtensionContext(deps: ContextDeps): WebExtensionContext {
           `Extension registered undeclared command: ${contribution.id}`,
           `Extension command registration failed: ${deps.manifest.id}`,
           () => deps.registerCommand(contribution),
+        )
+      },
+    },
+    completions: {
+      register(contribution) {
+        return registerDeclared(
+          () => !!declaredCompletion(deps.manifest, contribution.id),
+          `Extension registered undeclared completion: ${contribution.id}`,
+          `Extension completion registration failed: ${deps.manifest.id}`,
+          () => deps.registerCompletion(contribution),
         )
       },
     },

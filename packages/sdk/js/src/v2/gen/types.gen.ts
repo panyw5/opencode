@@ -197,6 +197,11 @@ export type ExtensionPanelContribution = {
   icon?: string
 }
 
+export type ExtensionCompletionContribution = {
+  id: string
+  title: string
+}
+
 export type ExtensionSettingDefinition = {
   type: "string" | "number" | "boolean"
   title: string
@@ -211,6 +216,7 @@ export type ExtensionContributes = {
   toolRenderers?: Array<ExtensionToolRendererContribution>
   commands?: Array<ExtensionCommandContribution>
   panels?: Array<ExtensionPanelContribution>
+  completions?: Array<ExtensionCompletionContribution>
   settings?: {
     [key: string]: unknown | ExtensionSettingDefinition
   }

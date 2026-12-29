@@ -351,6 +351,23 @@ describe("extension manifest", () => {
     })
     await expect(load(unknownPanel)).rejects.toThrow("unknown panel")
 
+    const completion = await extensionPackage(tmp.path, {
+      id: "test.completion",
+      activation: ["onCompletion:latex"],
+      fileViewers: null,
+      completions: [{ id: "latex", title: "LaTeX" }],
+    })
+    const completionManifest = await load(completion)
+    expect(completionManifest.contributes.completions).toEqual([{ id: "latex", title: "LaTeX" }])
+
+    const unknownCompletion = await extensionPackage(tmp.path, {
+      id: "test.unknown-completion",
+      activation: ["onCompletion:missing"],
+      fileViewers: null,
+      completions: [{ id: "latex", title: "LaTeX" }],
+    })
+    await expect(load(unknownCompletion)).rejects.toThrow("unknown completion")
+
     const duplicateCommand = await extensionPackage(tmp.path, {
       id: "test.duplicate-command",
       activation: ["onStartup"],

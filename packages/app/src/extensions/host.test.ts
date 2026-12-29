@@ -66,6 +66,7 @@ function manager(
       events.push(`panel:add:${contribution.id}`)
       return () => events.push(`panel:remove:${contribution.id}`)
     },
+    registerCompletion: () => () => {},
     registerCommand: (_manifest, contribution) => {
       events.push(`command:add:${contribution.id}`)
       return () => events.push(`command:remove:${contribution.id}`)
@@ -228,6 +229,7 @@ describe("extension host helpers", () => {
       registerViewer: () => () => {},
       registerToolRenderer: () => () => {},
       registerPanel: () => () => {},
+      registerCompletion: () => () => {},
       registerCommand: () => () => {},
       callRpc: () => Promise.resolve(undefined),
       listenEvents: () => () => {},
@@ -338,6 +340,7 @@ describe("extension host helpers", () => {
       },
       registerToolRenderer: () => () => {},
       registerPanel: () => () => {},
+      registerCompletion: () => () => {},
       registerCommand: () => () => {},
       callRpc: () => Promise.resolve(undefined),
       listenEvents: () => () => {},
@@ -441,6 +444,7 @@ describe("extension host helpers", () => {
       toolRenderers: new Set<string>(),
       panels: new Set<string>(),
       commands: new Set(["restart"]),
+      completions: new Set<string>(),
     })
     expect(missing).toEqual([
       { kind: "toolRenderers", id: "wolfram_eval" },

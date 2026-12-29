@@ -18,6 +18,8 @@ import { paint } from "@/components/prompt-input/expand"
 import { type AtOption } from "@/components/prompt-input/slash-popover"
 import { at, mention, pair } from "@/components/dialog-prompt-editor-input"
 import { indent } from "@/components/markdown-editor-indent"
+import { createExtensionCompletion, textareaCaretAnchor } from "@/components/prompt-input/extension-completion"
+import { ExtensionCompletionMenu } from "@/components/prompt-input/extension-completion-menu"
 
 type DialogPromptEditorProps = {
   text: string
@@ -77,6 +79,39 @@ export function DialogPromptEditor(props: DialogPromptEditorProps) {
     back: undefined as HTMLDivElement | undefined,
     menu: undefined as HTMLDivElement | undefined,
   }
+  const completion = createExtensionCompletion({
+    surface: "prompt-editor",
+    locale: () => language.locale(),
+    read: () => {
+      const box = ref.box
+      if (!box || document.activeElement !== box) return undefined
+      return { text: box.value, start: box.selectionStart ?? 0, end: box.selectionEnd ?? 0 }
+    },
+    apply: (edit) => {
+      const box = ref.box
+      if (!box) return
+      box.focus()
+      box.setSelectionRange(edit.start, edit.end)
+      // Native insertion keeps the textarea undo stack and fires `input`,
+      // which syncs the store through onInput.
+      let applied = false
+      try {
+        applied = edit.text ? document.execCommand("insertText", false, edit.text) : document.execCommand("delete")
+      } catch {}
+      if (!applied || box.value !== state.text) {
+        if (!applied) box.setRangeText(edit.text, edit.start, edit.end, "end")
+        setState("text", box.value)
+        props.onTextChange?.(box.value)
+      }
+      console.debug(`[ext-completion] prompt-editor applied native=${applied}`)
+    },
+    select: (start, end) => {
+      ref.box?.setSelectionRange(start, end)
+      sync()
+    },
+    anchor: () => (ref.box ? textareaCaretAnchor(ref.box, ref.box.selectionEnd ?? 0) : undefined),
+    blocked: () => popover() === "at",
+  })
   let closing = false
   let shouldSaveOnClose = props.saveOnClose ?? true
 
@@ -381,6 +416,11 @@ export function DialogPromptEditor(props: DialogPromptEditorProps) {
                 }}
               </For>
             </div>
+            <ExtensionCompletionMenu
+              completion={completion}
+              container={() => ref.box?.parentElement ?? undefined}
+              bounds={() => ref.box?.parentElement?.getBoundingClientRect()}
+            />
             <div
               ref={(el) => {
                 ref.back = el
@@ -396,6 +436,8 @@ export function DialogPromptEditor(props: DialogPromptEditorProps) {
                 ref.box = el
               }}
               autofocus
+              aria-autocomplete="list"
+              aria-expanded={completion.state.open || popover() === "at"}
               rows={14}
               spellcheck={false}
               value={state.text}
@@ -404,14 +446,18 @@ export function DialogPromptEditor(props: DialogPromptEditorProps) {
                 setState("text", event.currentTarget.value)
                 props.onTextChange?.(event.currentTarget.value)
                 refreshAt()
+                completion.update()
               }}
               onScroll={() => {
                 sync()
+                completion.reposition()
                 if (popover() === "at") requestAnimationFrame(place)
               }}
               onClick={refreshAt}
+              onPointerDown={() => completion.close()}
               onKeyUp={refreshAt}
               onKeyDown={(event) => {
+                if (!popover() && completion.onKeyDown(event)) return
                 if (popover()) {
                   if (event.key === "Tab") {
                     const item = atFlat().find((entry) => atKey(entry) === atActive()) ?? atFlat()[0]
@@ -492,9 +538,11 @@ export function DialogPromptEditor(props: DialogPromptEditorProps) {
                   ref.box.setSelectionRange(next.start, next.end)
                   sync()
                   refreshAt()
+                  completion.update()
                 })
               }}
               onBlur={() => {
+                completion.close()
                 window.setTimeout(() => setPopover(null), 120)
               }}
               onFocus={() => {

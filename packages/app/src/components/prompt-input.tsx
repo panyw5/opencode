@@ -95,6 +95,7 @@ import { promptEnabled, promptProbe } from "@/testing/prompt"
 import {
   createTextFragment,
   getCursorPosition,
+  getTextLength,
   isBreakAnchorNode,
   isBreakNode,
   isPillNode,
@@ -105,6 +106,8 @@ import {
   setRangeEdge,
 } from "./prompt-input/editor-dom"
 import { createPromptAttachments } from "./prompt-input/attachments"
+import { createExtensionCompletion, selectionCaretAnchor } from "./prompt-input/extension-completion"
+import { ExtensionCompletionMenu } from "./prompt-input/extension-completion-menu"
 import { ACCEPTED_FILE_TYPES } from "./prompt-input/files"
 import {
   canNavigateHistoryAtCursor,
@@ -563,6 +566,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   let fileInputRef: HTMLInputElement | undefined
   let scrollRef!: HTMLDivElement
   let popoverRef: HTMLDivElement | undefined
+  let completionContainer: HTMLDivElement | undefined
   let historyLogBudget = 12
   const logHistoryBoundary = (
     stage: "scope-reset" | "stale-page" | "native-history-recovered" | "append-queued" | "append-failed" | "page-failed",
@@ -1259,6 +1263,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const handleBlur = () => {
     closePopover()
+    extensionCompletion.close()
     setComposing(false)
   }
 
@@ -2118,6 +2123,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
     if (shouldReset) {
       closePopover()
+      extensionCompletion.reset()
       resetHistoryNavigation()
       if (prompt.dirty()) {
         syncInputUndo(createEmptyPrompt(), 0, prev)
@@ -2146,6 +2152,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     } else {
       closePopover()
     }
+    extensionCompletion.update()
 
     resetHistoryNavigation()
 
@@ -2329,6 +2336,47 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     addPart,
   })
 
+  // Extension-provided inline completions (for example LaTeX commands). The
+  // host owns the caret-anchored menu and Tab-stop navigation.
+  const readEditorSelection = () => {
+    if (!editorRef || document.activeElement !== editorRef || store.mode === "shell") return undefined
+    const selection = window.getSelection()
+    if (!selection || selection.rangeCount === 0) return undefined
+    const range = selection.getRangeAt(0)
+    if (!editorRef.contains(range.startContainer)) return undefined
+    const tail = range.cloneRange()
+    tail.selectNodeContents(editorRef)
+    tail.setEnd(range.endContainer, range.endOffset)
+    return { text: serialize(editorRef), start: getCursorPosition(editorRef), end: getTextLength(tail.cloneContents()) }
+  }
+  const selectEditorRange = (start: number, end: number) => {
+    const selection = window.getSelection()
+    if (!selection) return
+    const range = document.createRange()
+    setRangeEdge(editorRef, range, "start", start)
+    setRangeEdge(editorRef, range, "end", end)
+    selection.removeAllRanges()
+    selection.addRange(range)
+  }
+  const extensionCompletion = createExtensionCompletion({
+    surface: "prompt",
+    locale: () => language.locale(),
+    read: readEditorSelection,
+    apply: (edit) => {
+      selectEditorRange(edit.start, edit.end)
+      if (edit.text) {
+        addPart({ type: "text", content: edit.text, start: 0, end: 0 })
+      } else {
+        window.getSelection()?.getRangeAt(0).deleteContents()
+        handleInput()
+      }
+      queueScroll()
+    },
+    select: selectEditorRange,
+    anchor: () => selectionCaretAnchor(editorRef),
+    blocked: () => !!store.popover,
+  })
+
   const autocompleteDraft = createMemo(() => value(prompt.current()))
   const autocompleteContextKey = createMemo(() => messages().at(-1)?.id ?? "")
   const autocompleteActive = createMemo(
@@ -2357,6 +2405,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     draft: autocompleteDraft,
     eligible: () => {
       if (!autocompleteActive()) return false
+      if (extensionCompletion.state.open) return false
       // Kept-alive background composers must not spend model calls.
       if (!editorRef?.isConnected || !editorRef.checkVisibility()) return false
       const length = promptLength(prompt.current())
@@ -2619,6 +2668,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   }
 
   const handleKeyDown = (event: KeyboardEvent) => {
+    // Extension completions own their keys while open or inside a snippet.
+    if (!store.popover && extensionCompletion.onKeyDown(event)) return
     // Popovers own Tab; otherwise ghost text can accept it.
     if (!store.popover && autocomplete.handleKeyDown(event)) return
     const mod = event.metaKey || event.ctrlKey
@@ -2657,6 +2708,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
               range.setStart(node, 0)
               range.collapse(true)
               selection.removeAllRanges()
+
               selection.addRange(range)
             } else if (event.key === "ArrowRight" && offset < text.length) {
               const range = document.createRange()
@@ -2706,7 +2758,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         }
       }
     }
-
 
     // Pair auto-completion - call before other key logic
     // The pair handler skips when metaKey/ctrlKey/altKey are held or IME is composing
@@ -3019,7 +3070,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
             </Show>
           </div>
         </Show>
-        <div class="relative">
+        <div class="relative" ref={completionContainer}>
+          <ExtensionCompletionMenu completion={extensionCompletion} container={() => completionContainer} />
           <PromptPopover
             popover={store.popover}
             setPopoverRef={(el) => (popoverRef = el)}
@@ -3157,6 +3209,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   }}
                   onPointerDown={() => {
                     setStore("hoveredFile", undefined)
+                    extensionCompletion.close()
                     // A click may move the caret away from the end of the draft.
                     if (autocompleteDraft()) autocomplete.dismiss("pointer")
                   }}

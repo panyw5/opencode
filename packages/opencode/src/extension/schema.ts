@@ -5,7 +5,7 @@ export const CONTRIBUTION_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/
 export const TOOL_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]*$/
 export const SETTING_KEY_PATTERN = /^[A-Za-z][A-Za-z0-9._-]*$/
 export const ACTIVATION_PATTERN =
-  /^(onStartup|onFileViewer:[a-z0-9][a-z0-9._-]*|onTool:[A-Za-z][A-Za-z0-9_.-]*|onCommand:[a-z0-9][a-z0-9._-]*|onPanel:[a-z0-9][a-z0-9._-]*)$/
+  /^(onStartup|onFileViewer:[a-z0-9][a-z0-9._-]*|onTool:[A-Za-z][A-Za-z0-9_.-]*|onCommand:[a-z0-9][a-z0-9._-]*|onPanel:[a-z0-9][a-z0-9._-]*|onCompletion:[a-z0-9][a-z0-9._-]*)$/
 
 export const ExtensionID = Schema.String.check(
   Schema.isPattern(ID_PATTERN),
@@ -53,6 +53,15 @@ export const PanelContribution = Schema.Struct({
 }).annotate({ identifier: "ExtensionPanelContribution" })
 export type PanelContribution = Types.DeepMutable<Schema.Schema.Type<typeof PanelContribution>>
 
+// Inline text completion provider for the prompt composer and the prompt
+// editor dialog. The host owns the menu UI and keyboard navigation; the web
+// part supplies the matcher through `context.completions.register`.
+export const CompletionContribution = Schema.Struct({
+  id: ContributionID,
+  title: Schema.String,
+}).annotate({ identifier: "ExtensionCompletionContribution" })
+export type CompletionContribution = Types.DeepMutable<Schema.Schema.Type<typeof CompletionContribution>>
+
 export const SettingDefinition = Schema.Struct({
   type: Schema.Literals(["string", "number", "boolean"]),
   title: Schema.String,
@@ -68,6 +77,7 @@ export const Contributes = Schema.Struct({
   toolRenderers: Schema.optional(Schema.Array(ToolRendererContribution)),
   commands: Schema.optional(Schema.Array(CommandContribution)),
   panels: Schema.optional(Schema.Array(PanelContribution)),
+  completions: Schema.optional(Schema.Array(CompletionContribution)),
   settings: Schema.optional(Schema.Record(SettingKey, SettingDefinition)),
 }).annotate({ identifier: "ExtensionContributes" })
 export type Contributes = Types.DeepMutable<Schema.Schema.Type<typeof Contributes>>

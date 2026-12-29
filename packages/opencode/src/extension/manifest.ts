@@ -117,6 +117,7 @@ function validateContributions(manifest: Manifest) {
   const viewers = new Set<string>()
   const commands = new Set<string>()
   const panels = new Set<string>()
+  const completions = new Set<string>()
   const ids = new Set<string>()
   for (const viewer of contributes.fileViewers ?? []) {
     if (ids.has(viewer.id)) throw new Error(`Extension has duplicate file viewer id: ${viewer.id}`)
@@ -140,6 +141,11 @@ function validateContributions(manifest: Manifest) {
     ids.add(panel.id)
     panels.add(panel.id)
   }
+  for (const completion of contributes.completions ?? []) {
+    if (ids.has(completion.id)) throw new Error(`Extension has duplicate completion id: ${completion.id}`)
+    ids.add(completion.id)
+    completions.add(completion.id)
+  }
   for (const activation of manifest.activation ?? ["onStartup"]) {
     if (activation === "onStartup") continue
     const separator = activation.indexOf(":")
@@ -151,6 +157,8 @@ function validateContributions(manifest: Manifest) {
       throw new Error(`Extension activation references unknown command: ${reference}`)
     if (kind === "onPanel" && !panels.has(reference))
       throw new Error(`Extension activation references unknown panel: ${reference}`)
+    if (kind === "onCompletion" && !completions.has(reference))
+      throw new Error(`Extension activation references unknown completion: ${reference}`)
     if (kind === "onTool" && !tools.has(reference))
       throw new Error(`Extension activation references unknown tool: ${reference}`)
   }
@@ -164,6 +172,7 @@ function validateContributions(manifest: Manifest) {
       ["onTool", tools],
       ["onCommand", commands],
       ["onPanel", panels],
+      ["onCompletion", completions],
     ] as const) {
       for (const reference of references) {
         if (declared.has(`${kind}:${reference}`)) continue

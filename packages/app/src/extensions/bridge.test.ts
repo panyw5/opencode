@@ -385,6 +385,7 @@ function bridgeContext(input: { manifest?: ExtensionInfo; valid?: boolean } = {}
     registerViewer: () => () => calls.push("viewer"),
     registerToolRenderer: () => () => calls.push("tool"),
     registerPanel: () => () => calls.push("panel"),
+    registerCompletion: () => () => {},
     registerCommand: () => () => calls.push("command"),
     callRpc: (request) => {
       rpcInputs.push(request)

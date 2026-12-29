@@ -3,6 +3,7 @@ import type { FileViewerProps } from "@opencode-ai/ui/file-viewer-registry"
 import {
   makeExtensionContext,
   type CommandContribution,
+  type CompletionContribution,
   type FileViewerContribution,
   type PanelContribution,
   type ToolRendererContribution,
@@ -51,7 +52,7 @@ function declaredSolidVersion(module: WebExtensionModule) {
   return typeof solid === "string" ? solid : undefined
 }
 
-export type ContributionKind = "fileViewers" | "toolRenderers" | "panels" | "commands"
+export type ContributionKind = "fileViewers" | "toolRenderers" | "panels" | "commands" | "completions"
 
 export type MissingContribution = { kind: ContributionKind; id: string }
 
@@ -75,6 +76,9 @@ export function missingContributions(
   for (const command of manifest.contributes.commands ?? []) {
     if (!registered.commands.has(command.id)) missing.push({ kind: "commands", id: command.id })
   }
+  for (const completion of manifest.contributes.completions ?? []) {
+    if (!registered.completions.has(completion.id)) missing.push({ kind: "completions", id: completion.id })
+  }
   return missing
 }
 
@@ -86,6 +90,7 @@ export type ActivationDeps = {
   registerToolRenderer(manifest: ExtensionInfo, contribution: ToolRendererContribution): () => void
   registerPanel(manifest: ExtensionInfo, contribution: PanelContribution): () => void
   registerCommand(manifest: ExtensionInfo, contribution: CommandContribution): () => void
+  registerCompletion(manifest: ExtensionInfo, contribution: CompletionContribution): () => void
   // Post-activation audit: the manager logs a warn for every declared
   // contribution activate() did not register; the host uses this hook to
   // surface the same list in the UI.
@@ -225,6 +230,7 @@ export class ExtensionActivationManager {
       toolRenderers: new Set<string>(),
       panels: new Set<string>(),
       commands: new Set<string>(),
+      completions: new Set<string>(),
     }
     const track = <T>(kind: ContributionKind, id: string, register: () => T) => {
       const result = register()
@@ -256,6 +262,8 @@ export class ExtensionActivationManager {
               track("panels", contribution.id, () => this.deps.registerPanel(runtime.manifest, contribution)),
             registerCommand: (contribution) =>
               track("commands", contribution.id, () => this.deps.registerCommand(runtime.manifest, contribution)),
+            registerCompletion: (contribution) =>
+              track("completions", contribution.id, () => this.deps.registerCompletion(runtime.manifest, contribution)),
             callRpc: (input) => this.deps.callRpc(runtime.manifest, input),
             listenEvents: (name, listener) => this.deps.listenEvents(runtime.manifest, name, listener),
             readSetting: (key) => this.deps.readSetting(runtime.manifest, key),

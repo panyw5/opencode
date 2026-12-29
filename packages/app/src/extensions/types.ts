@@ -27,6 +27,11 @@ export type PanelDeclaration = {
   icon?: string
 }
 
+export type CompletionDeclaration = {
+  id: string
+  title: string
+}
+
 export type SettingDefinition = {
   type: "string" | "number" | "boolean"
   title: string
@@ -72,6 +77,7 @@ export type ExtensionInfo = {
     toolRenderers?: ToolRendererDeclaration[]
     commands?: CommandDeclaration[]
     panels?: PanelDeclaration[]
+    completions?: CompletionDeclaration[]
     settings?: Record<string, SettingDefinition>
   }
   server?: {

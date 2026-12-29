@@ -238,6 +238,9 @@ export function SessionSelectionToolbar(props: {
       clickPoint = undefined
       releasePoint = undefined
       if (event.key !== "Escape") return
+      // A focused input already consumed Escape (for example to close a
+      // completion menu); clearing the selection would move its caret.
+      if (event.defaultPrevented) return
       hide()
       window.getSelection()?.removeAllRanges()
     }

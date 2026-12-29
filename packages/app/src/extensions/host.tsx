@@ -46,8 +46,10 @@ import {
 } from "./activation"
 import { extensionDefinition } from "./definition"
 import { createExtensionCommandHandler } from "./command"
+import { getCompletion, registerCompletion, type CompletionQuery } from "./completion-registry"
 import {
   declaredCommand,
+  declaredCompletion,
   declaredPanel,
   declaredToolRenderer,
   declaredViewer,
@@ -416,6 +418,16 @@ export function ExtensionHostProvider(props: ParentProps) {
         }),
       })
     },
+    registerCompletion(manifest, contribution) {
+      const declared = declaredCompletion(manifest, contribution.id)
+      if (!declared) throw new Error(`Extension registered undeclared completion: ${contribution.id}`)
+      return registerCompletion({
+        extensionID: manifest.id,
+        id: contribution.id,
+        title: declared.title,
+        match: contribution.match,
+      })
+    },
     callRpc(manifest, input) {
       return bridge.rpc({
         extensionID: manifest.id,
@@ -643,11 +655,33 @@ export function ExtensionHostProvider(props: ParentProps) {
         component: Placeholder,
       })
     })
+    // Completion placeholders activate the extension on the first query and
+    // forward it to the real provider once registered.
+    const completionPlaceholders = (item.contributes.completions ?? []).map((declared) => {
+      const entry = {
+        extensionID: item.id,
+        id: declared.id,
+        title: declared.title,
+        match: async (query: CompletionQuery) => {
+          if (failures().has(item.id)) return undefined
+          console.debug(`[ext-completion] placeholder activating id=${item.id} completion=${declared.id}`)
+          await activate(item.id)
+          const live = getCompletion(item.id, declared.id)
+          if (!live || live === entry) {
+            console.warn(`[ext-completion] completion unavailable id=${item.id} completion=${declared.id}`)
+            return undefined
+          }
+          return live.match(query)
+        },
+      }
+      return registerCompletion(entry)
+    })
     placeholders.set(item.id, [
       ...viewerPlaceholders,
       ...toolPlaceholders,
       ...commandPlaceholders,
       ...panelPlaceholders,
+      ...completionPlaceholders,
     ])
   }
 

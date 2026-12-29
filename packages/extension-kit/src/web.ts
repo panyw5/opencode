@@ -89,6 +89,52 @@ export type CommandContribution = {
   run(source?: CommandSource): void | Promise<void>
 }
 
+// Inline text completion for the session composer ("prompt") and the prompt
+// editor dialog ("prompt-editor"). The host renders the caret-anchored menu,
+// handles Arrow/Enter/Tab/Escape, applies the edit, and runs Tab-stop
+// navigation; the extension only matches text. Providers are queried in
+// registration order and the first non-empty result wins.
+export type CompletionSurface = "prompt" | "prompt-editor"
+
+export type CompletionQuery = {
+  // Plain text of the surface; mention pills count as their text content.
+  text: string
+  // Collapsed caret offset into `text`.
+  caret: number
+  surface: CompletionSurface
+  // Host UI locale such as "en" or "zh".
+  locale: string
+}
+
+export type CompletionItem = {
+  key: string
+  // Rendered in a monospace font.
+  label: string
+  detail?: string
+}
+
+export type CompletionEdit = {
+  // Range of the current text to replace.
+  start: number
+  end: number
+  text: string
+  // Tab stops relative to the start of `text`. The first one is selected
+  // after insertion; Tab after the last one moves to the end of `text`.
+  stops?: Array<{ start: number; end: number }>
+}
+
+export type CompletionResult = {
+  items: CompletionItem[]
+  // Called only while text and caret are unchanged since the query.
+  // Return nothing to cancel the insertion.
+  accept(item: CompletionItem): CompletionEdit | null | undefined
+}
+
+export type CompletionContribution = {
+  id: string
+  match(query: CompletionQuery): CompletionResult | null | undefined | Promise<CompletionResult | null | undefined>
+}
+
 // Bridges to the extension's server part. Since the P2 contract the host
 // always provides them: `rpc.call` reaches POST /extension/:id/rpc/:method,
 // `events.on` receives the extension's `extension.event` payloads, and
@@ -131,6 +177,9 @@ export type ExtensionContext = {
   }
   readonly commands: {
     register(contribution: CommandContribution): Disposable
+  }
+  readonly completions: {
+    register(contribution: CompletionContribution): Disposable
   }
   readonly assets: {
     url(relativePath: string): string

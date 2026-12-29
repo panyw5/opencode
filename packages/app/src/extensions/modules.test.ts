@@ -39,6 +39,7 @@ function manager(input: { load?: () => Promise<WebExtensionModule> } = {}) {
     registerViewer: () => () => {},
     registerToolRenderer: () => () => {},
     registerPanel: () => () => {},
+    registerCompletion: () => () => {},
     registerCommand: () => () => {},
     callRpc: () => Promise.resolve(undefined),
     listenEvents: () => () => {},

@@ -98,13 +98,14 @@ my-ext/
 | `toolRenderers[]`    | `tool`                                                                                                                        | 为某个（本扩展的）工具定制渲染器；`tool` 写**未加前缀的裸名** |
 | `commands[]`         | `id`、`title`、`category?`、`keybind?`、`slash?`                                                                              | 命令                                                          |
 | `panels[]`           | `id`、`title`、`icon?`                                                                                                        | 会话侧栏面板                                                  |
+| `completions[]`      | `id`、`title`                                                                                                                 | 输入补全（会话输入框与提示词编辑器），见"输入补全"节          |
 | `settings`（record） | `{type,title,description?,default?,enum?,secret?}`                                                                            | 设置项，见"Settings 与 secrets"节                             |
 
 校验规则：viewer/command/panel 的 `id` 在扩展内唯一；`default`/`enum` 必须与 `type` 匹配。
 
 ### 激活事件
 
-合法词形：`onStartup`、`onFileViewer:<id>`、`onTool:<tool>`、`onCommand:<id>`、`onPanel:<id>`。
+合法词形：`onStartup`、`onFileViewer:<id>`、`onTool:<tool>`、`onCommand:<id>`、`onPanel:<id>`、`onCompletion:<id>`。
 
 - **`onStartup` 是唯一有运行时含义的事件**：声明后宿主加载清单即激活。省略 `activation` 等价于 `["onStartup"]`——**不声明反而总是立即激活**，想要懒加载就显式写出贡献点事件。
 - 其余事件是**声明性提示，不是门控**（D2）：每个贡献点都注册占位，被用到即隐式激活；贡献点缺对应事件只记 info 日志。
@@ -116,6 +117,28 @@ my-ext/
 web 入口默认导出 `defineWebExtension({...})`；`id` 必须与 manifest 一致，`apiVersion` 当前恒为 `1`。`activate(context)` 可返回清理函数。
 
 `ExtensionContext` 提供：`fileViewers`/`toolRenderers`/`panels`/`commands` 的 `register(...)`（均返回 `Disposable`）、`assets.url(relativePath)`（web 根目录内资源的 URL）、`log`、`rpc`、`events`、`settings`。组件是 Solid `Component`——`solid-js` 与 `@opencode-ai/ui/*` 由宿主共享模块机制提供，**不要打进产物**（kit vite 插件会把这些 import 改写成宿主 shim 并给 CSS 加 `[data-extension="<id>"]` 作用域前缀，同时在入口写入 `__opencodeBuild.solid` 版本戳供宿主做 minor 版本核对）。
+
+### 输入补全（`context.completions`）
+
+`contributes.completions[]` 声明的补全在会话输入框（`surface: "prompt"`）与提示词编辑器（`surface: "prompt-editor"`）中生效。宿主负责光标旁的候选菜单、方向键/`Enter`/`Tab`/`Esc`、应用编辑和模板参数的 `Tab`/`Shift+Tab` 跳转；扩展只实现 `match`：
+
+```ts
+context.completions.register({
+  id: "latex",
+  match({ text, caret, surface, locale }) {
+    return {
+      items: [{ key: "frac", label: "\\frac", detail: "Fraction" }],
+      accept: (item) => ({ start: caret - 3, end: caret, text: "\\frac{}{}", stops: [{ start: 6, end: 6 }, { start: 8, end: 8 }] }),
+    }
+  },
+})
+```
+
+- 每次输入后宿主调用 `match`；返回 `null`/空 `items` 表示不弹菜单。可返回 Promise，过期结果会被丢弃。
+- 多个提供者按注册顺序询问，第一个非空结果生效。
+- `accept` 只在文本与光标与查询时一致时调用；`stops` 是相对插入文本起点的偏移。
+- 占位提供者在首次查询时懒激活扩展，所以 `activation` 可写 `onCompletion:<id>`。
+- 示例：[`packages/extensions/latex-completion`](../extensions/latex-completion)。
 
 ## Server API（`@opencode-ai/extension-kit/server`）
 
