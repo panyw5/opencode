@@ -9,6 +9,7 @@ import {
   ExecutionMode,
   Info,
   Model,
+  PermissionMode,
   Run,
   Schedule,
   ScheduledTaskID,
@@ -20,6 +21,11 @@ import { ScheduledTaskSchedule } from "./schedule"
 
 type TaskRow = typeof ScheduledTaskTable.$inferSelect
 type RunRow = typeof ScheduledTaskRunTable.$inferSelect
+
+// Older ACP tasks encoded their target in the mode as well as the model.
+function executionMode(value: string) {
+  return value === "new_acp_session" ? "new_session" : Schema.decodeUnknownSync(ExecutionMode)(value)
+}
 
 export type ClaimResult = { type: "claimed"; run: Run } | { type: "duplicate" } | { type: "overlap"; run: Run }
 
@@ -40,7 +46,8 @@ export function create(input: CreateInput & { locationID?: LocationID }, now = D
       prompt: input.prompt,
       ...scheduleToRow(input.schedule),
       execution_mode: input.executionMode ?? "automatic_session",
-      session_id: input.sessionID,
+      permission_mode: input.permissionMode ?? "auto-internal",
+      session_id: input.executionMode === "new_session" || input.model.providerID === "acp" ? null : input.sessionID,
       agent: input.agent,
       model: input.model,
       enabled: nextRunAt !== undefined,
@@ -92,6 +99,32 @@ export function list(input?: {
   })
 }
 
+// A run may finish after the user switches advisors. Never bind its session to the new target.
+export function bindTaskSession(task: Info, sessionID: SessionID) {
+  return Effect.sync(() =>
+    Database.use(
+      (db) =>
+        db
+          .update(ScheduledTaskTable)
+          .set({ session_id: sessionID, time_updated: Date.now() })
+          .where(
+            and(
+              eq(ScheduledTaskTable.id, task.id),
+              inArray(ScheduledTaskTable.execution_mode, ["automatic_session", "existing_session"]),
+              eq(ScheduledTaskTable.agent, task.agent),
+              sql`json_extract(${ScheduledTaskTable.model}, '$.providerID') = ${task.model.providerID}`,
+              sql`json_extract(${ScheduledTaskTable.model}, '$.modelID') = ${task.model.modelID}`,
+              task.sessionID
+                ? eq(ScheduledTaskTable.session_id, task.sessionID)
+                : isNull(ScheduledTaskTable.session_id),
+            ),
+          )
+          .returning({ id: ScheduledTaskTable.id })
+          .get() !== undefined,
+    ),
+  )
+}
+
 export function update(id: ScheduledTaskID, input: UpdateInput, now = Date.now()): Effect.Effect<Info | undefined> {
   return Effect.sync(() => {
     return Database.transaction((db) => {
@@ -101,11 +134,19 @@ export function update(id: ScheduledTaskID, input: UpdateInput, now = Date.now()
       ScheduledTaskSchedule.validate(schedule)
       const enabled = input.enabled ?? current.enabled
       const reschedule = input.schedule !== undefined || input.enabled !== undefined
+      const mode = input.executionMode ?? executionMode(current.execution_mode)
+      const model = input.model ?? current.model
+      const reset =
+        (current.model.providerID === "acp" || model.providerID === "acp") &&
+        (current.agent !== (input.agent ?? current.agent) ||
+          current.model.providerID !== model.providerID ||
+          current.model.modelID !== model.modelID)
       const values: Partial<typeof ScheduledTaskTable.$inferInsert> = {
         name: input.name,
         prompt: input.prompt,
-        execution_mode: input.executionMode,
-        session_id: input.sessionID,
+        execution_mode: mode,
+        permission_mode: input.permissionMode,
+        session_id: mode === "new_session" || reset ? null : input.sessionID,
         agent: input.agent,
         model: input.model,
         enabled: input.enabled,
@@ -601,7 +642,8 @@ function taskFromRow(row: TaskRow): Info {
     name: row.name,
     prompt: row.prompt,
     schedule: scheduleFromRow(row),
-    executionMode: Schema.decodeUnknownSync(ExecutionMode)(row.execution_mode),
+    executionMode: executionMode(row.execution_mode),
+    permissionMode: Schema.decodeUnknownSync(PermissionMode)(row.permission_mode),
     sessionID: row.session_id ?? undefined,
     agent: row.agent,
     model: Schema.decodeUnknownSync(Model)(row.model),

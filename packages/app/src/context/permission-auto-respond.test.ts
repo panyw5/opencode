@@ -22,6 +22,15 @@ const permission = (sessionID: string) =>
   }) as Pick<PermissionRequest, "sessionID">
 
 describe("autoRespondsPermission", () => {
+  test("a scheduled manual approval takes priority over session auto-approval", () => {
+    expect(
+      autoRespondsPermission({ root: "auto-all" }, [], {
+        sessionID: "root",
+        permission: "bash",
+        metadata: { scheduledPermissionMode: "user" },
+      }),
+    ).toBe(false)
+  })
   test("automatic requests never mount a capsule before dispatch or during cleanup, failures remain visible", () => {
     for (const state of ["manual", "auto-pending", "resolved"] as const) {
       expect(hidePermissionPrompt(state, () => true)).toBe(true)
@@ -215,15 +224,18 @@ describe("approval modes", () => {
 
   test("a delegation grant covers only that delegation, session and advisor", () => {
     const grants = { [claude.id]: { sessionID: "root", advisor: "claude" } }
-    const approve = (request: (typeof external)[number] | { sessionID: string; permission: string; delegation?: typeof claude }) =>
-      autoRespondsPermission({}, sessions, request, directory, grants)
+    const approve = (
+      request: (typeof external)[number] | { sessionID: string; permission: string; delegation?: typeof claude },
+    ) => autoRespondsPermission({}, sessions, request, directory, grants)
     // Start, write and later requests of the granted run.
     for (const request of external.filter((item) => item.delegation === claude)) expect(approve(request)).toBe(true)
     // A parallel delegation in the same session is untouched.
     for (const request of external.filter((item) => item.delegation === codex)) expect(approve(request)).toBe(false)
     // A forged copy in another session, or under another advisor, does not match.
     expect(approve({ sessionID: "task", permission: "bash", delegation: claude })).toBe(false)
-    expect(approve({ sessionID: "root", permission: "bash", delegation: { id: claude.id, advisor: "codex" } })).toBe(false)
+    expect(approve({ sessionID: "root", permission: "bash", delegation: { id: claude.id, advisor: "codex" } })).toBe(
+      false,
+    )
     // Internal work is not widened by a delegation grant.
     expect(approve({ sessionID: "root", permission: "bash" })).toBe(false)
   })

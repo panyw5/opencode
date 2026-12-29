@@ -48,6 +48,9 @@ export type Schedule = Types.DeepMutable<Schema.Schema.Type<typeof Schedule>>
 export const ExecutionMode = Schema.Literals(["automatic_session", "new_session", "existing_session"])
 export type ExecutionMode = Schema.Schema.Type<typeof ExecutionMode>
 
+export const PermissionMode = Schema.Literals(["user", "auto-internal", "auto-all"])
+export type PermissionMode = Schema.Schema.Type<typeof PermissionMode>
+
 export const Status = Schema.Literals(["pending", "retrying", "running", "ok", "error", "skipped", "missed"])
 export type Status = Schema.Schema.Type<typeof Status>
 
@@ -67,6 +70,7 @@ export const Info = Schema.Struct({
   prompt: Schema.String,
   schedule: Schedule,
   executionMode: ExecutionMode,
+  permissionMode: PermissionMode,
   sessionID: optionalOmitUndefined(SessionID),
   agent: Schema.String,
   model: Model,
@@ -107,6 +111,7 @@ export const CreateInput = Schema.Struct({
   prompt: Schema.String,
   schedule: Schedule,
   executionMode: Schema.optional(ExecutionMode),
+  permissionMode: Schema.optional(PermissionMode),
   sessionID: Schema.optional(SessionID),
   agent: Schema.String,
   model: Model,
@@ -120,6 +125,7 @@ export const UpdateInput = Schema.Struct({
   prompt: Schema.optional(Schema.String),
   schedule: Schema.optional(Schedule),
   executionMode: Schema.optional(ExecutionMode),
+  permissionMode: Schema.optional(PermissionMode),
   sessionID: Schema.optional(Schema.NullOr(SessionID)),
   agent: Schema.optional(Schema.String),
   model: Schema.optional(Model),

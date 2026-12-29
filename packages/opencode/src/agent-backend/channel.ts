@@ -19,6 +19,7 @@ import { InstanceLayer } from "@/project/instance-layer"
 import { Permission } from "@/permission"
 import { LocationLifecycle } from "@/project/location-lifecycle"
 import { ModelID, ProviderID } from "@/provider/schema"
+import { ScheduledTaskUnattended } from "@/scheduled-task/unattended"
 import type { ChannelOptions, SessionChannel as SessionChannelInfo } from "@/session/channel-schema"
 import type { Advisor } from "@/session/external-schema"
 import { MessageV2 } from "@/session/message-v2"
@@ -77,6 +78,7 @@ export type Entry = {
   projector?: Projector
   /** Resolves the assistant message that receives opencode-tools bridge calls for the live turn. */
   bridge?: EffectBridge.Shape
+  scheduledMode?: AcpPermission.ScheduledMode
   publishing: Promise<void>
   /** Slash commands the agent last advertised via available_commands_update. */
   commands: AvailableCommand[]
@@ -428,11 +430,13 @@ export const layer = Layer.effect(
             })
             return Promise.resolve({ outcome: { outcome: "cancelled" as const } })
           }
-          return AcpPermission.handle(request, signal, details, {
+          const ruleset = target.ruleset
+          return AcpPermission.handle(request, AbortSignal.any([signal, target.turn.abort.signal]), details, {
             advisor: target.advisor,
             policy: target.permissionPolicy,
             bridge: target.bridge,
-            ask: (input) => permission.ask({ ...input, sessionID: session.id, ruleset: target.ruleset }),
+            scheduled: { mode: target.scheduledMode, cwd: session.directory },
+            ask: (input) => permission.ask({ ...input, sessionID: session.id, ruleset }),
           })
         },
       })
@@ -687,6 +691,7 @@ export const layer = Layer.effect(
           Exit.isSuccess(exit) ? "completed" : Cause.hasInterrupts(exit.cause) ? "interrupted" : "failed",
         ).pipe(Effect.ensuring(Effect.gen(function* () {
           entry.turn = undefined
+          entry.scheduledMode = undefined
           entry.turnClosed = undefined
           AcpTurn.release(turn)
           yield* Deferred.succeed(turnClosed, undefined)
@@ -819,6 +824,8 @@ export const layer = Layer.effect(
       const titleRounds = channel.kind === "acp" ? (yield* InstanceState.get(state)).titles : undefined
       const entry = acp?.entry
       if (entry) {
+        // This entry can outlive many runs. Install the calling prompt's mode, even when undefined.
+        entry.scheduledMode = yield* ScheduledTaskUnattended.ModeRef
         entry.lastUsed = Date.now()
         entry.ruleset = session.permission ? [...session.permission] : []
         entry.bridge = bridge

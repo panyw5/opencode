@@ -184,6 +184,17 @@ describe("ScheduledTaskRepository", () => {
     expect("locationID" in task).toBe(false)
   })
 
+  test("preserves legacy approval behavior and stores mode changes independently of schedule edits", async () => {
+    const task = await create(project("permissions"))
+    expect(task.permissionMode).toBe("auto-internal")
+    for (const permissionMode of ["user", "auto-all", "auto-internal"] as const) {
+      await Effect.runPromise(ScheduledTaskRepository.update(task.id, { permissionMode }))
+      const saved = await Effect.runPromise(ScheduledTaskRepository.update(task.id, { name: "Updated" }))
+      expect(saved?.permissionMode).toBe(permissionMode)
+      expect(saved?.nextRunAt).toBe(task.nextRunAt)
+    }
+  })
+
   test("creates, filters, updates, and removes tasks", async () => {
     const one = project("one")
     const two = project("two")

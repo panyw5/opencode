@@ -16,6 +16,7 @@ import { InstanceStore } from "@/project/instance-store"
 import { LocationLifecycle } from "@/project/location-lifecycle"
 import { Question } from "@/question"
 import type { QuestionID } from "@/question/schema"
+import { ScheduledTaskUnattended } from "@/scheduled-task/unattended"
 import type { MessageV2 } from "@/session/message-v2"
 import { SessionID } from "@/session/schema"
 import { Session } from "@/session/session"
@@ -57,7 +58,7 @@ const fixtureConfig = {
   },
 }
 
-type Record = { method?: string; params?: { prompt?: Array<{ text?: string }> } }
+type Record = { method?: string; pid?: number; params?: { prompt?: Array<{ text?: string }> } }
 
 const records = (directory: string) =>
   Effect.promise(() =>
@@ -110,6 +111,69 @@ const questionArgs = {
 }
 
 describe("SessionChannel turn lifecycle", () => {
+  it.instance(
+    "uses each scheduled permission mode on the same ACP connection and restores manual approval",
+    () =>
+      Effect.gen(function* () {
+        const ctx = yield* requireInstance
+        const sessions = yield* Session.Service
+        const channel = yield* SessionChannel.Service
+        const permission = yield* Permission.Service
+        const session = yield* sessions.create({ channel: { kind: "acp", advisor: "antigravity" } })
+        const prompt = channel.prompt({ sessionID: session.id, parts: [{ type: "text", text: "permission" }] })
+        const scheduled = (mode: "user" | "auto-internal" | "auto-all") =>
+          prompt.pipe(Effect.provideService(ScheduledTaskUnattended.ModeRef, mode))
+        const replyToRequest = Effect.fnUntraced(function* (turn: typeof prompt, mode: "user" | undefined) {
+          const fiber = yield* turn.pipe(Effect.forkChild)
+          const request = yield* pollWithTimeout(
+            permission.list().pipe(Effect.map((list) => list.find((item) => item.sessionID === session.id))),
+            "ACP permission did not reach the user",
+          )
+          expect(request.metadata.scheduledPermissionMode).toBe(mode)
+          yield* permission.reply({ requestID: request.id, reply: "once" })
+          expect(text(yield* Fiber.join(fiber))).toBe("PERMISSION_allow")
+        })
+
+        expect(text(yield* scheduled("auto-all"))).toBe("PERMISSION_allow")
+        expect(text(yield* scheduled("auto-internal"))).toBe("PERMISSION_reject")
+        yield* replyToRequest(scheduled("user"), "user")
+        yield* replyToRequest(prompt, undefined)
+
+        yield* sessions.setPermission({
+          sessionID: session.id,
+          permission: [{ permission: "external_directory", pattern: "*", action: "deny" }],
+        })
+        expect(text(yield* scheduled("auto-all"))).toBe("PERMISSION_reject")
+        yield* sessions.setPermission({
+          sessionID: session.id,
+          permission: [{ permission: "external_agent_tool", pattern: "*", action: "deny" }],
+        })
+        expect(text(yield* scheduled("auto-all"))).toBe("PERMISSION_reject")
+
+        const turns = (yield* records(ctx.directory)).filter((item) => item.method === "session/prompt")
+        expect(turns).toHaveLength(6)
+        expect(turns[0]?.pid).toBeNumber()
+        expect(new Set(turns.map((item) => item.pid)).size).toBe(1)
+        yield* channel.dispose(session.id)
+      }),
+    {
+      git: true,
+      config: {
+        agent_backends: {
+          antigravity: {
+            ...fixtureConfig.agent_backends.antigravity,
+            env: {
+              ACP_FIXTURE_LOG: LOG,
+              ACP_FIXTURE_SPARSE_PERMISSION: "1",
+              ACP_FIXTURE_TARGET: "../outside-workspace/readme.md",
+            },
+          },
+        },
+      },
+    },
+    { timeout: 30000 },
+  )
+
   test("only confirmed MCP limits constrain the question deadline", () => {
     expect(AgentToolHost.mcpTimeout("antigravity")).toBe(180_000)
     expect(AgentToolHost.mcpTimeout("codex")).toBe(300_000)

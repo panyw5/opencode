@@ -909,6 +909,38 @@ it.instance(
 )
 
 it.instance(
+  "scheduled modes isolate approval decisions for the same session and respect explicit denials",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* Permission.Service
+      const request = (action: "ask" | "deny" = "ask") =>
+        ask({
+          sessionID: SessionID.make("session_scheduled_modes"),
+          permission: "external_directory",
+          patterns: ["/tmp/outside"],
+          metadata: {},
+          always: [],
+          ruleset: [{ permission: "external_directory", pattern: "*", action }],
+        })
+      const mode = ScheduledTaskUnattended.ModeRef
+      yield* request().pipe(Effect.provideService(mode, "auto-all"))
+      expect(yield* fail(request("deny").pipe(Effect.provideService(mode, "auto-all")))).toBeInstanceOf(
+        Permission.DeniedError,
+      )
+      expect(yield* fail(request().pipe(Effect.provideService(mode, "auto-internal")))).toBeInstanceOf(
+        Permission.DeniedError,
+      )
+      const pending = yield* Effect.forkChild(request().pipe(Effect.provideService(mode, "user")))
+      const [approval] = yield* waitForPending(1)
+      expect(approval.metadata.scheduledPermissionMode).toBe("user")
+      yield* service.reply({ requestID: approval.id, reply: "once" })
+      yield* Fiber.join(pending)
+      expect(yield* mode).toBeUndefined()
+    }),
+  { git: true },
+)
+
+it.instance(
   "ask - unattended mode allows workspace-local ask without persisting approval",
   () =>
     Effect.gen(function* () {

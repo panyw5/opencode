@@ -5,7 +5,7 @@ import { SessionTable } from "@/session/session.sql"
 import type { SessionID } from "@/session/schema"
 import { Timestamps } from "@/storage/schema.sql"
 import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
-import type { ExecutionMode, Model, ScheduledTaskID, ScheduledTaskRunID, Status } from "./schema"
+import type { ExecutionMode, Model, PermissionMode, ScheduledTaskID, ScheduledTaskRunID, Status } from "./schema"
 
 export const ScheduledTaskTable = sqliteTable(
   "scheduled_task",
@@ -28,6 +28,7 @@ export const ScheduledTaskTable = sqliteTable(
     schedule_start_at: integer(),
     schedule_end_at: integer(),
     execution_mode: text().$type<ExecutionMode>().notNull(),
+    permission_mode: text().$type<PermissionMode>().notNull().default("auto-internal"),
     session_id: text()
       .$type<SessionID>()
       .references(() => SessionTable.id, { onDelete: "set null" }),

@@ -267,9 +267,10 @@ export const layer = Layer.effect(
     const ask = Effect.fn("Permission.ask")(function* (input: AskInput) {
       const current = yield* InstanceState.get(state)
       const { approved, pending } = current
-      const unattended = yield* ScheduledTaskUnattended.ContextRef
+      const mode = yield* ScheduledTaskUnattended.ModeRef
+      const unattended = mode ? mode !== "user" : yield* ScheduledTaskUnattended.ContextRef
       const imSource = yield* ScheduledTaskUnattended.IMContextRef
-      log.info("permission execution context", { unattended, imSource, permission: input.permission })
+      log.info("permission execution context", { mode, unattended, imSource, permission: input.permission })
       const { ruleset, requires = [], ...request } = input
       const cliPrompt = request.permission === "external_agent_tool" && request.metadata.backend === "cli"
       let needsAsk = false
@@ -284,15 +285,13 @@ export const layer = Layer.effect(
       for (const [check, pattern] of checks.flatMap((item) => item.patterns.map((value) => [item, value] as const))) {
         const explicitConsultGrant = requiresExplicitConsultGrant(check.permission)
         // Remembered consult grants must respect an effective session denial (e.g. Plan).
-        const sessionRule = explicitConsultGrant ? evaluate(check.permission, pattern, ruleset) : undefined
+        const sessionRule = explicitConsultGrant || mode ? evaluate(check.permission, pattern, ruleset) : undefined
         const rule =
-          sessionRule?.action === "deny"
-            ? sessionRule
-            : evaluate(check.permission, pattern, ruleset, approved)
+          sessionRule?.action === "deny" ? sessionRule : evaluate(check.permission, pattern, ruleset, approved)
         log.info("evaluated", { permission: check.permission, pattern, action: rule })
         const deniedByContext =
-          (unattended && !imSource && check.permission === "external_directory") ||
-          ((unattended || imSource) && explicitConsultGrant && rule.action === "ask")
+          (unattended && mode !== "auto-all" && !imSource && check.permission === "external_directory") ||
+          ((unattended || imSource) && mode !== "auto-all" && explicitConsultGrant && rule.action === "ask")
         if (deniedByContext || rule.action === "deny") {
           log.info("permission denied", { permission: check.permission, pattern, deniedByContext, imSource })
           const messageID = yield* ScheduledTaskUnattended.IMMessageRef
@@ -332,7 +331,7 @@ export const layer = Layer.effect(
         sessionID: request.sessionID,
         permission: request.permission,
         patterns: request.patterns,
-        metadata: request.metadata,
+        metadata: mode === "user" ? { ...request.metadata, scheduledPermissionMode: mode } : request.metadata,
         always: request.always,
         tool: request.tool,
         ...(request.delegation && { delegation: request.delegation }),

@@ -18,7 +18,7 @@ export function approvalChoices(delegation: boolean): ApprovalChoice[] {
   return delegation ? [...APPROVAL_MODES, "auto-current-consultation"] : [...APPROVAL_MODES]
 }
 
-/** Shared by the prompt toolbar and permission cards, so both describe the same risks. */
+/** Shared approval-mode options and labels. */
 export function ApprovalModeSelect(props: {
   current: ApprovalChoice
   onSelect: (choice: ApprovalChoice) => void
@@ -28,11 +28,15 @@ export function ApprovalModeSelect(props: {
   triggerVariant?: SelectProps<ApprovalChoice>["triggerVariant"]
   triggerStyle?: JSX.CSSProperties
   triggerClass?: string
+  describedBy?: string
+  modeLabel?: string
+  describe?: (choice: ApprovalChoice) => string | undefined
   action?: string
 }) {
   const language = useLanguage()
   const label = (choice: ApprovalChoice) => language.t(`session.permission.mode.${choice}`)
   const description = (choice: ApprovalChoice) =>
+    props.describe?.(choice) ??
     language.t(`session.permission.mode.${choice}.description`, { advisor: props.advisor ?? "" })
   return (
     <Select
@@ -59,7 +63,8 @@ export function ApprovalModeSelect(props: {
       triggerStyle={props.triggerStyle}
       triggerClass={props.triggerClass}
       triggerProps={{
-        "aria-label": `${language.t("session.permission.mode.label")}: ${label(props.current)}`,
+        "aria-label": `${props.modeLabel ?? language.t("session.permission.mode.label")}: ${label(props.current)}`,
+        "aria-describedby": props.describedBy,
         title: description(props.current),
       }}
       contentStyle={{
@@ -76,7 +81,9 @@ export function ApprovalModeSelect(props: {
             <span class="flex min-w-0 flex-col gap-0.5">
               <span
                 class="text-13-medium"
-                classList={{ "text-text-critical-base": choice === "auto-all" || choice === "auto-current-consultation" }}
+                classList={{
+                  "text-text-critical-base": choice === "auto-all" || choice === "auto-current-consultation",
+                }}
               >
                 {label(choice)}
               </span>

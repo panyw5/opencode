@@ -6,7 +6,6 @@ import type {
 } from "@opencode-ai/sdk/v2/client"
 import { getFilename } from "@opencode-ai/core/util/path"
 import { Button } from "@opencode-ai/ui/button"
-import { Checkbox } from "@opencode-ai/ui/checkbox"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
@@ -30,16 +29,25 @@ import {
 import { createStore, reconcile } from "solid-js/store"
 import { CronExpressionField } from "@/components/cron-expression-field"
 import { boundFields, parseBounds, ScheduleBounds, scheduleLabel } from "@/components/schedule-bounds"
+import { ScheduleDateTime } from "@/components/schedule-date-time"
 import { TimezoneSelectField } from "@/components/timezone-select-field"
 import { MarkdownEditorField } from "@/components/markdown-editor-field"
-import { ScheduledModelSelect } from "@/components/scheduled-model-select"
+import { ScheduledExecutionSelect } from "@/components/scheduled-execution-select"
+import { ScheduledPermissionField } from "@/components/scheduled-permission-field"
 import "../task-editor.css"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
 import { useLanguage } from "@/context/language"
-import { useModels } from "@/context/models"
+import type { ApprovalMode } from "@/context/permission-auto-respond"
 import { useSessionTabs } from "@/context/session-tabs"
+import { scheduledPermissionMode } from "@/utils/scheduled-permission"
 import { formatDateTimeLocal, parseDateTimeLocal } from "@/utils/time"
+import {
+  scheduledExecutionChange,
+  scheduledExecutionFields,
+  scheduledExecutionInput,
+  type ScheduledExecutionFields,
+} from "@/utils/scheduled-execution"
 import { filterTasks } from "./task-search"
 import { TaskSearchField } from "./task-search-field"
 import { sortScheduledTasks, type TaskSort } from "./task-sort"
@@ -145,24 +153,10 @@ export function ScheduledTaskCard(props: {
 }
 
 type ScheduleKind = ScheduledTaskSchedule["kind"]
-type ExecutionMode = ScheduledTask["executionMode"]
-
-function executionModeKey(mode: ExecutionMode) {
-  if (mode === "automatic_session") return "scheduled.execution.automatic" as const
-  if (mode === "new_session") return "scheduled.execution.new" as const
-  return "scheduled.execution.existing" as const
-}
-
 /** Form fields worth carrying across a minimize/restore round-trip. */
-export type ScheduledTaskFormSnapshot = {
+export type ScheduledTaskFormSnapshot = ScheduledExecutionFields & {
   name: string
   prompt: string
-  agent: string
-  providerID: string
-  modelID: string
-  variant: string
-  executionMode: ExecutionMode
-  sessionID: string
   scheduleKind: ScheduleKind
   at: string
   startAt: string
@@ -170,7 +164,7 @@ export type ScheduledTaskFormSnapshot = {
   intervalMinutes: string
   cron: string
   timezone: string
-  unattended: boolean
+  permissionMode: ApprovalMode
   enabled: boolean
 }
 
@@ -183,25 +177,7 @@ export type ScheduledTaskEditorStash = {
   snapshot: ScheduledTaskFormSnapshot
 }
 
-function formSnapshot(state: {
-  name: string
-  prompt: string
-  agent: string
-  providerID: string
-  modelID: string
-  variant: string
-  executionMode: ExecutionMode
-  sessionID: string
-  scheduleKind: ScheduleKind
-  at: string
-  startAt: string
-  endAt: string
-  intervalMinutes: string
-  cron: string
-  timezone: string
-  unattended: boolean
-  enabled: boolean
-}): ScheduledTaskFormSnapshot {
+function formSnapshot(state: ScheduledTaskFormSnapshot): ScheduledTaskFormSnapshot {
   return {
     name: state.name,
     prompt: state.prompt,
@@ -209,6 +185,8 @@ function formSnapshot(state: {
     providerID: state.providerID,
     modelID: state.modelID,
     variant: state.variant,
+    acpAdvisor: state.acpAdvisor,
+    acpModelID: state.acpModelID,
     executionMode: state.executionMode,
     sessionID: state.sessionID,
     scheduleKind: state.scheduleKind,
@@ -218,7 +196,7 @@ function formSnapshot(state: {
     intervalMinutes: state.intervalMinutes,
     cron: state.cron,
     timezone: state.timezone,
-    unattended: state.unattended,
+    permissionMode: state.permissionMode,
     enabled: state.enabled,
   }
 }
@@ -236,7 +214,6 @@ export function ScheduledTaskFormDialog(props: {
 }): JSX.Element {
   const sdk = useGlobalSDK()
   const globalSync = useGlobalSync()
-  const models = useModels()
   const language = useLanguage()
   const dialog = useDialog()
   const sessionTabs = useSessionTabs()
@@ -246,12 +223,7 @@ export function ScheduledTaskFormDialog(props: {
   const [state, setState] = createStore({
     name: restored?.name ?? task?.name ?? "",
     prompt: restored?.prompt ?? task?.prompt ?? "",
-    agent: restored?.agent ?? task?.agent ?? "build",
-    providerID: restored?.providerID ?? task?.model.providerID ?? "",
-    modelID: restored?.modelID ?? task?.model.modelID ?? "",
-    variant: restored?.variant ?? task?.model.variant ?? "",
-    executionMode: restored?.executionMode ?? task?.executionMode ?? ("automatic_session" as ExecutionMode),
-    sessionID: restored?.sessionID ?? task?.sessionID ?? "",
+    ...scheduledExecutionFields(task),
     scheduleKind: restored?.scheduleKind ?? task?.schedule.kind ?? ("every" as ScheduleKind),
     ...(restored ? { startAt: restored.startAt, endAt: restored.endAt } : boundFields(task?.schedule)),
     at:
@@ -272,8 +244,9 @@ export function ScheduledTaskFormDialog(props: {
         : task?.schedule.kind === "at"
           ? (task.schedule.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone)
           : Intl.DateTimeFormat().resolvedOptions().timeZone),
-    unattended: restored?.unattended ?? !!task,
     enabled: restored?.enabled ?? task?.enabled ?? true,
+    ...restored,
+    permissionMode: scheduledPermissionMode(task, restored?.permissionMode),
     runs: [] as ScheduledTaskRun[],
     loadingRuns: !!task,
     pendingAction: false,
@@ -324,6 +297,7 @@ export function ScheduledTaskFormDialog(props: {
   })
 
   createEffect(() => {
+    if (state.acpAdvisor) return
     const agents = agentOptions()
     if (!agents.includes(state.agent) && agents[0]) setState("agent", agents[0])
   })
@@ -483,58 +457,36 @@ export function ScheduledTaskFormDialog(props: {
     const nextSchedule = schedule()
     const projectID = task?.projectID ?? props.projectID
     const directory = task?.directory ?? props.directory
-    if (
-      !nextSchedule ||
-      !projectID ||
-      !directory ||
-      !state.name.trim() ||
-      !state.prompt.trim() ||
-      !state.agent.trim() ||
-      !state.providerID.trim() ||
-      !state.modelID.trim()
-    ) {
+    if (!nextSchedule || !projectID || !directory || !state.name.trim() || !state.prompt.trim()) {
       setState("error", language.t("scheduled.error.required"))
       return
     }
-    if (!state.unattended) {
-      setState("error", language.t("scheduled.error.unattended"))
+    const execution = scheduledExecutionInput(state)
+    if (!execution) {
+      setState("error", language.t("scheduled.error.required"))
       return
     }
-
+    const fields = {
+      name: state.name.trim(),
+      prompt: state.prompt.trim(),
+      schedule: nextSchedule,
+      permissionMode: state.permissionMode,
+      ...execution,
+    }
     setState({ saving: true, error: "" })
     console.debug(`[scheduled-panel] edit save start task=${task?.id ?? "new"}`)
-    const model = {
-      providerID: state.providerID.trim(),
-      modelID: state.modelID.trim(),
-      variant: state.variant.trim() || undefined,
-    }
-    // Automatic and existing modes retain a stable source session; unrelated runs clear it.
-    const sessionID = state.executionMode !== "new_session" ? state.sessionID.trim() || undefined : null
     try {
       if (task) {
         await sdk.client.scheduledTask.update({
           taskID: task.id,
-          scheduledTaskUpdateInput: {
-            name: state.name.trim(),
-            prompt: state.prompt.trim(),
-            schedule: nextSchedule,
-            executionMode: state.executionMode,
-            sessionID,
-            agent: state.agent.trim(),
-            model,
-          },
+          scheduledTaskUpdateInput: fields,
         })
       } else {
         const input: ScheduledTaskCreateInput = {
           projectID,
           directory,
-          name: state.name.trim(),
-          prompt: state.prompt.trim(),
-          schedule: nextSchedule,
-          executionMode: state.executionMode,
-          sessionID: sessionID ?? undefined,
-          agent: state.agent.trim(),
-          model,
+          ...fields,
+          sessionID: execution.sessionID ?? undefined,
           enabled: true,
           unattended: true,
         }
@@ -666,31 +618,18 @@ export function ScheduledTaskFormDialog(props: {
                       onChange={(value) => setState("name", value)}
                     />
                   </div>
-                  <FieldLabel label={language.t("scheduled.agent")}>
-                    <Select
-                      triggerVariant="field"
-                      options={agentOptions()}
-                      current={state.agent}
-                      onSelect={(item) => item && setState("agent", item)}
-                    />
-                  </FieldLabel>
-                  <FieldLabel label={language.t("scheduled.model")}>
-                    <ScheduledModelSelect value={state} onChange={(next) => setState(next)} />
-                  </FieldLabel>
+                  <ScheduledExecutionSelect
+                    field={FieldLabel}
+                    directory={directory()}
+                    value={state}
+                    nativeAgents={agentOptions()}
+                    onChange={(next) => setState(scheduledExecutionChange(state, next))}
+                  />
                 </div>
               </section>
 
               <section class="task-editor-group border border-border-weak-base p-4">
                 <div class="grid gap-4">
-                  <FieldLabel label={language.t("scheduled.execution")}>
-                    <Select
-                      triggerVariant="field"
-                      options={["automatic_session", "existing_session", "new_session"] as const}
-                      current={state.executionMode}
-                      label={(item) => language.t(executionModeKey(item))}
-                      onSelect={(item) => item && setState("executionMode", item)}
-                    />
-                  </FieldLabel>
                   <FieldLabel label={language.t("scheduled.schedule")}>
                     <Select
                       triggerVariant="field"
@@ -709,14 +648,11 @@ export function ScheduledTaskFormDialog(props: {
                     />
                   </FieldLabel>
                   <Show when={state.scheduleKind === "at"}>
-                    <FieldLabel label={language.t("scheduled.schedule.at.time")}>
-                      <TextField
-                        type="datetime-local"
-                        value={state.at}
-                        onChange={(value) => setState("at", value)}
-                        class="!w-fit max-w-full"
-                      />
-                    </FieldLabel>
+                    <ScheduleDateTime
+                      label={language.t("scheduled.schedule.at.time")}
+                      value={state.at}
+                      onChange={(value) => setState("at", value)}
+                    />
                     <TimezoneSelectField
                       label={language.t("scheduled.timezone")}
                       value={state.timezone}
@@ -754,13 +690,10 @@ export function ScheduledTaskFormDialog(props: {
               </section>
 
               <section class="task-editor-group border border-border-weak-base p-4">
-                <Checkbox
-                  checked={state.unattended}
-                  onChange={(value) => setState("unattended", value)}
-                  description={language.t("scheduled.unattended.detail")}
-                >
-                  {language.t("scheduled.unattended.accept")}
-                </Checkbox>
+                <ScheduledPermissionField
+                  value={state.permissionMode}
+                  onChange={(mode) => setState("permissionMode", mode)}
+                />
               </section>
 
               <Show when={state.error}>

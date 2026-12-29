@@ -1,4 +1,9 @@
 import { Context } from "effect"
+import type { PermissionMode } from "./schema"
+
+export const ModeRef = Context.Reference<PermissionMode | undefined>("@opencode/ScheduledTaskPermissionMode", {
+  defaultValue: () => undefined,
+})
 
 export const ContextRef = Context.Reference<boolean>("@opencode/ScheduledTaskUnattended", {
   defaultValue: () => false,

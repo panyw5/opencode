@@ -8,12 +8,13 @@ import { Project } from "@/project/project"
 import type { LocationID } from "@/project/schema"
 import { ProviderID, ModelID } from "@/provider/schema"
 import { Session } from "@/session/session"
+import { Advisor } from "@/session/external-schema"
 import { SessionPrompt } from "@/session/prompt"
 import { SessionID } from "@/session/schema"
 import { SessionStatus } from "@/session/status"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import * as Log from "@opencode-ai/core/util/log"
-import { Cause, Context, Effect, Fiber, Layer, Scope } from "effect"
+import { Cause, Context, Effect, Fiber, Layer, Schema, Scope } from "effect"
 import { ScheduledTaskRepository } from "./repository"
 import { CreateInput, Info, NotFoundError, Run, ScheduledTaskID, ScheduledTaskRunID, UpdateInput } from "./schema"
 import { ScheduledTaskCreate } from "./create"
@@ -126,6 +127,8 @@ export const layer = Layer.effect(
         taskID: task.id,
         runID: run.id,
         executionMode: task.executionMode,
+        advisor: task.model.providerID === "acp" ? task.agent : undefined,
+        permissionMode: task.permissionMode,
         sessionID: run.sessionID,
       })
       // Hold a location lease for the complete prompt execution. A missing,
@@ -197,20 +200,30 @@ export const layer = Layer.effect(
                 previousSessionID = task.sessionID
               }
 
+              const acp = task.model.providerID === "acp"
               if (!sessionID) {
-                if (!(yield* agents.get(task.agent))) throw new Error(`Agent not found: ${task.agent}`)
+                if (!acp && !(yield* agents.get(task.agent))) throw new Error(`Agent not found: ${task.agent}`)
                 const title =
                   task.executionMode === "existing_session"
                     ? task.name
                     : `${task.name} · ${new Date(run.scheduledAt).toLocaleString()}`
                 const session = yield* sessions.create({
                   title: markScheduledSessionTitle(title),
-                  agent: task.agent,
-                  model: {
-                    id: ModelID.make(task.model.modelID),
-                    providerID: ProviderID.make(task.model.providerID),
-                    variant: task.model.variant,
-                  },
+                  channel: acp
+                    ? {
+                        kind: "acp",
+                        advisor: Schema.decodeUnknownSync(Advisor)(task.agent),
+                        model: task.model.modelID.trim() || undefined,
+                      }
+                    : undefined,
+                  agent: acp ? undefined : task.agent,
+                  model: acp
+                    ? undefined
+                    : {
+                        id: ModelID.make(task.model.modelID),
+                        providerID: ProviderID.make(task.model.providerID),
+                        variant: task.model.variant,
+                      },
                 })
                 sessionID = session.id
                 log.info("scheduled task execution session created", {
@@ -221,8 +234,13 @@ export const layer = Layer.effect(
                   previousSessionID,
                 })
                 if (task.executionMode === "existing_session") {
-                  yield* ScheduledTaskRepository.update(task.id, { sessionID })
-                  log.info("scheduled task durable session bound", { taskID: task.id, runID: run.id, sessionID })
+                  const bound = yield* ScheduledTaskRepository.bindTaskSession(task, sessionID)
+                  log.info("scheduled task durable session binding", {
+                    taskID: task.id,
+                    runID: run.id,
+                    sessionID,
+                    bound,
+                  })
                 }
               } else {
                 log.info("scheduled task execution session selected", {
@@ -287,17 +305,19 @@ export const layer = Layer.effect(
               })
               yield* prompts.prompt({
                 sessionID,
-                agent: task.agent,
-                model: {
-                  providerID: ProviderID.make(task.model.providerID),
-                  modelID: ModelID.make(task.model.modelID),
-                },
-                variant: task.model.variant,
+                agent: acp ? undefined : task.agent,
+                model: acp
+                  ? undefined
+                  : {
+                      providerID: ProviderID.make(task.model.providerID),
+                      modelID: ModelID.make(task.model.modelID),
+                    },
+                variant: acp ? undefined : task.model.variant,
                 parts: [
                   {
                     type: "text" as const,
                     text: prompt,
-                    synthetic: true,
+                    synthetic: !acp,
                     metadata: {
                       kind: "scheduled-injection",
                       taskID: task.id,
@@ -309,8 +329,9 @@ export const layer = Layer.effect(
               })
               log.info("scheduled task prompt dispatch completed", { taskID: task.id, runID: run.id, sessionID })
               if (task.executionMode === "automatic_session" && task.sessionID !== sessionID) {
-                yield* ScheduledTaskRepository.update(task.id, { sessionID })
-                log.info("scheduled task automatic session pointer advanced", {
+                const bound = yield* ScheduledTaskRepository.bindTaskSession(task, sessionID)
+                log.info("scheduled task automatic session binding", {
+                  bound,
                   taskID: task.id,
                   runID: run.id,
                   previousSessionID: task.sessionID,
@@ -318,7 +339,10 @@ export const layer = Layer.effect(
                 })
               }
               return { status: "ok" as const, sessionID }
-            }).pipe(Effect.provideService(ScheduledTaskUnattended.ContextRef, true))
+            }).pipe(
+              Effect.provideService(ScheduledTaskUnattended.ModeRef, task.permissionMode),
+              Effect.provideService(ScheduledTaskUnattended.ContextRef, task.permissionMode !== "user"),
+            )
           }),
         )
         .pipe(
@@ -365,8 +389,9 @@ export const layer = Layer.effect(
       const sessionID = persistedRun?.sessionID ?? task.sessionID
       log.error("scheduled task execution failed", { taskID: task.id, runID: run.id, sessionID, error })
       if (task.executionMode === "automatic_session" && sessionID && task.sessionID !== sessionID) {
-        yield* ScheduledTaskRepository.update(task.id, { sessionID })
-        log.info("scheduled task automatic session pointer advanced after failure", {
+        const bound = yield* ScheduledTaskRepository.bindTaskSession(task, sessionID)
+        log.info("scheduled task automatic session binding after failure", {
+          bound,
           taskID: task.id,
           runID: run.id,
           previousSessionID: task.sessionID,

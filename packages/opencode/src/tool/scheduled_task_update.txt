@@ -15,6 +15,7 @@ Provide (at least one) changed data: name/schedule/prompt/executionMode/model/en
 - `executionMode === "automatic_session"`: keeps the existing session binding (or binds a fresh session on the next run if none exists); reuses one session until 30 runs or the current context reaches 1000000 tokens, then rotates and references the previous session
 - `executionMode === "existing_session"`: keeps the existing session binding (or binds a fresh session on the next run if none exists) and never rotates
 - `executionMode === "new_session"`: clears the binding and creates unrelated sessions on every future run
+- All three modes apply to ACP. Use `acp.advisor` and optionally `acp.model` to choose an ACP target, or `model` to switch back to OpenCode. Changing the ACP target clears the old binding.
 
 ## Prompt update workflow
 1. `scheduled_task_list`: `taskID`

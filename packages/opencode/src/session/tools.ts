@@ -54,6 +54,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
 }) {
   using _ = log.time("resolveTools")
   const inheritedUnattended = yield* ScheduledTaskUnattended.ContextRef
+  const scheduledMode = yield* ScheduledTaskUnattended.ModeRef
   const inheritedIM = yield* ScheduledTaskUnattended.IMContextRef
   const inheritedMessage = yield* ScheduledTaskUnattended.IMMessageRef
   const tools: Record<string, AITool> = {}
@@ -153,6 +154,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
           })
           .pipe(
             Effect.provideService(ScheduledTaskUnattended.ContextRef, input.unattended ?? inheritedUnattended),
+            Effect.provideService(ScheduledTaskUnattended.ModeRef, scheduledMode),
             Effect.provideService(ScheduledTaskUnattended.IMContextRef, input.imSource ?? inheritedIM),
             Effect.provideService(ScheduledTaskUnattended.IMMessageRef, input.imMessageID ?? inheritedMessage),
           )

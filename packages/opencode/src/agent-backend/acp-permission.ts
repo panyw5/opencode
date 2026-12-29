@@ -3,6 +3,7 @@ import * as Log from "@opencode-ai/core/util/log"
 import { Effect, Fiber } from "effect"
 import type { EffectBridge } from "@/effect/bridge"
 import type { Permission } from "@/permission"
+import { ScheduledTaskUnattended } from "@/scheduled-task/unattended"
 import type { Advisor } from "@/session/external-schema"
 import type { ConsultMode } from "@/tool/consult-permission"
 import type { AcpPermissionPolicy } from "./schema"
@@ -12,6 +13,7 @@ import path from "node:path"
 type ToolCall = RequestPermissionRequest["toolCall"]
 type ConsultScope = { mode: ConsultMode; cwd: string }
 type Ask = Omit<Permission.AskInput, "sessionID" | "ruleset">
+export type ScheduledMode = typeof ScheduledTaskUnattended.ModeRef.Service
 const log = Log.create({ service: "agent-backend.acp.permission" })
 const cancelled = { outcome: { outcome: "cancelled" as const } }
 
@@ -104,6 +106,7 @@ export async function handle<E>(
     advisor: Advisor
     policy: AcpPermissionPolicy
     consult?: ConsultScope
+    scheduled?: { mode: ScheduledMode; cwd: string }
     bridge?: EffectBridge.Shape
     ask: (input: Ask) => Effect.Effect<void, E>
     onDeny?: () => void
@@ -121,8 +124,31 @@ export async function handle<E>(
   if (policy !== "opencode" || !allow || !bridge) return deny()
   const decision = input.consult ? await consultDecision(input.consult, toolCall) : "normal"
   if (signal.aborted) return cancelled
-  log.info("operation scope", { advisor, kind: toolCall.kind, decision })
   if (decision === "deny") return deny()
+  const scheduled = input.scheduled
+  const external: string[] = []
+  if (scheduled?.mode) {
+    // A path alone cannot bound commands, moves, or unknown operations.
+    const { kind, locations } = toolCall
+    const bounded = kind === "read" || kind === "search" || kind === "edit" || kind === "delete"
+    if (scheduled.mode === "auto-internal" && (!bounded || !locations?.length)) return deny()
+    if (locations?.length) {
+      const cwd = await realpath(scheduled.cwd).catch(() => undefined)
+      for (const location of locations) {
+        if (!cwd || !(await inside(cwd, location.path).catch(() => false))) {
+          external.push(path.resolve(scheduled.cwd, location.path))
+        }
+      }
+    }
+  }
+  if (signal.aborted) return cancelled
+  log.info("operation scope", {
+    advisor,
+    kind: toolCall.kind,
+    decision,
+    scheduledMode: scheduled?.mode,
+    externalLocations: external.length,
+  })
 
   log.debug("enqueue approval", {
     session: request.sessionId,
@@ -141,21 +167,24 @@ export async function handle<E>(
     // A confirmed operation folds the tool rule into the explicit confirmation: one prompt, both rule sets.
     layers: operation ? "external_consult_operation+external_agent_tool" : "external_agent_tool",
   })
+  const requires = external.length ? [{ permission: "external_directory", patterns: external }] : []
+  const ask = operation
+    ? input.ask({
+        permission: "external_consult_operation",
+        patterns: [`${advisor}:${toolCall.kind ?? "unknown"}:${operation.cwd}`],
+        always: [],
+        metadata: { advisor, backend: "acp", toolCall, working_directory: operation.cwd },
+        requires: [...requires, { permission: "external_agent_tool", patterns }],
+      })
+    : input.ask({
+        permission: "external_agent_tool",
+        patterns,
+        always: [],
+        metadata: { advisor, backend: "acp", toolCall },
+        ...(requires.length && { requires }),
+      })
   const fiber = bridge.fork(
-    operation
-      ? input.ask({
-          permission: "external_consult_operation",
-          patterns: [`${advisor}:${toolCall.kind ?? "unknown"}:${operation.cwd}`],
-          always: [],
-          metadata: { advisor, backend: "acp", toolCall, working_directory: operation.cwd },
-          requires: [{ permission: "external_agent_tool", patterns }],
-        })
-      : input.ask({
-          permission: "external_agent_tool",
-          patterns,
-          always: [],
-          metadata: { advisor, backend: "acp", toolCall },
-        }),
+    scheduled ? ask.pipe(Effect.provideService(ScheduledTaskUnattended.ModeRef, scheduled.mode)) : ask,
   )
   const abort = () => {
     bridge.fork(Fiber.interrupt(fiber))

@@ -137,6 +137,7 @@ export function autoRespondsPermission(
   directory?: string,
   grants?: DelegationGrants,
 ) {
+  if (permission.metadata?.scheduledPermissionMode === "user") return false
   if (
     permission.permission !== undefined &&
     isInteractiveBrowserPermission(permission as { permission: string; metadata?: { [key: string]: unknown } })

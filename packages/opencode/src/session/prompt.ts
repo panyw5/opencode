@@ -3006,6 +3006,7 @@ export const layer = Layer.effect(
       const currentStatus = yield* status.get(input.sessionID)
       if (currentStatus.type === "idle") yield* promoteInbox(input.sessionID)
       const unattended = yield* ScheduledTaskUnattended.ContextRef
+      const scheduledMode = yield* ScheduledTaskUnattended.ModeRef
       const imSource = yield* ScheduledTaskUnattended.IMContextRef
       const imMessageID = yield* ScheduledTaskUnattended.IMMessageRef
       return yield* state.ensureRunning(
@@ -3013,6 +3014,7 @@ export const layer = Layer.effect(
         lastAssistant(input.sessionID),
         runLoop(input.sessionID).pipe(
           Effect.provideService(ScheduledTaskUnattended.ContextRef, unattended),
+          Effect.provideService(ScheduledTaskUnattended.ModeRef, scheduledMode),
           Effect.provideService(ScheduledTaskUnattended.IMContextRef, imSource),
           Effect.provideService(ScheduledTaskUnattended.IMMessageRef, imMessageID),
         ),

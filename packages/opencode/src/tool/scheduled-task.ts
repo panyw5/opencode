@@ -2,7 +2,8 @@ import { InstanceState } from "@/effect/instance-state"
 import { ScheduledTaskCreate } from "@/scheduled-task/create"
 import { ScheduledTaskMutate } from "@/scheduled-task/mutate"
 import { ScheduledTaskRepository } from "@/scheduled-task/repository"
-import { ScheduledTaskID, type Info, type Run } from "@/scheduled-task/schema"
+import { ExecutionMode, ScheduledTaskID, type Info, type Run } from "@/scheduled-task/schema"
+import { Advisor } from "@/session/external-schema"
 import { NonNegativeInt, PositiveInt } from "@opencode-ai/core/schema"
 import * as Log from "@opencode-ai/core/util/log"
 import { Effect, Option, Schema } from "effect"
@@ -57,6 +58,16 @@ const Schedule = Schema.Union([
   }),
 ]).annotate({ description: "When the scheduled task should run" })
 
+const execution = {
+  executionMode: Schema.optional(ExecutionMode).annotate({
+    description:
+      "For OpenCode and ACP: automatic_session rotates after 30 runs or 1000000 tokens (default); existing_session never rotates; new_session starts fresh each run",
+  }),
+  acp: Schema.optional(Schema.Struct({ advisor: Advisor, model: Schema.optional(Text) })).annotate({
+    description: "Select a configured ACP advisor independently of executionMode. Omit model for the adapter default.",
+  }),
+}
+
 const Model = Schema.Struct({
   providerID: Text.annotate({ description: "Provider ID, for example anthropic or openai" }),
   modelID: Text.annotate({ description: "Model ID exposed by the provider" }),
@@ -69,10 +80,7 @@ export const Parameters = Schema.Struct({
   name: Text.annotate({ description: "Short name shown in the scheduled tasks UI" }),
   prompt: Text.annotate({ description: "Prompt the agent should execute when the task runs" }),
   schedule: Schedule,
-  executionMode: Schema.optional(Schema.Literals(["automatic_session", "existing_session", "new_session"])).annotate({
-    description:
-      "automatic_session reuses one session until 30 runs or the current context reaches 1000000 tokens, then rotates and references the previous session (default); existing_session never rotates; new_session creates unrelated sessions",
-  }),
+  ...execution,
   enabled: Schema.optional(Schema.Boolean).annotate({
     description: "Whether the task should start enabled. Defaults to true.",
   }),
@@ -110,13 +118,14 @@ export const ScheduledTaskCreateTool = Tool.define<typeof Parameters, Metadata, 
             name: params.name,
             schedule: params.schedule,
             executionMode: params.executionMode ?? "automatic_session",
+            acp: params.acp,
           },
         })
         log.info("scheduled task tool permission granted", { sessionID: ctx.sessionID, name: params.name })
 
         const instance = yield* InstanceState.context
-        const selectedModel = model(ctx)
         const executionMode = params.executionMode ?? "automatic_session"
+        const selectedModel = params.acp ? { providerID: "acp", modelID: params.acp.model ?? "" } : model(ctx)
         log.info("scheduled task tool context resolved", {
           sessionID: ctx.sessionID,
           projectID: instance.project.id,
@@ -134,8 +143,8 @@ export const ScheduledTaskCreateTool = Tool.define<typeof Parameters, Metadata, 
             prompt: params.prompt,
             schedule: params.schedule,
             executionMode,
-            sessionID: executionMode === "new_session" ? undefined : ctx.sessionID,
-            agent: ctx.agent,
+            sessionID: executionMode === "new_session" || params.acp ? undefined : ctx.sessionID,
+            agent: params.acp?.advisor ?? ctx.agent,
             model: selectedModel,
             enabled: params.enabled,
             unattended: true,
@@ -238,10 +247,7 @@ const UpdateParameters = Schema.Struct({
     description: "New prompt the agent should execute when the task runs",
   }),
   schedule: Schema.optional(Schedule),
-  executionMode: Schema.optional(Schema.Literals(["automatic_session", "existing_session", "new_session"])).annotate({
-    description:
-      "automatic_session reuses one session until 30 runs or the current context reaches 1000000 tokens, then rotates and references the previous session (default); existing_session never rotates; new_session creates unrelated sessions",
-  }),
+  ...execution,
   model: Schema.optional(Model).annotate({
     description: "New model and optional reasoning or thinking intensity used when the task runs",
   }),
@@ -276,6 +282,7 @@ export const ScheduledTaskUpdateTool = Tool.define<typeof UpdateParameters, { ta
             name: params.name,
             schedule: params.schedule,
             executionMode: params.executionMode,
+            acp: params.acp,
             model: params.model,
             enabled: params.enabled,
           },
@@ -286,13 +293,14 @@ export const ScheduledTaskUpdateTool = Tool.define<typeof UpdateParameters, { ta
           params.prompt === undefined &&
           params.schedule === undefined &&
           params.executionMode === undefined &&
+          params.acp === undefined &&
           params.model === undefined &&
           params.enabled === undefined
         ) {
           return {
             title: "No scheduled task fields to update",
             output: JSON.stringify(
-              { error: "Provide at least one of name, prompt, schedule, executionMode, model, enabled" },
+              { error: "Provide at least one of name, prompt, schedule, executionMode, acp, model, enabled" },
               null,
               2,
             ),
@@ -301,17 +309,15 @@ export const ScheduledTaskUpdateTool = Tool.define<typeof UpdateParameters, { ta
         }
         const existing = yield* ScheduledTaskRepository.get(taskID)
         if (!existing) return notFoundOutput(params.taskID, { task: null })
-        // The task session binding belongs to the scheduler (bound on creation or first
-        // run, rotated in automatic_session). Mode switches must never rebind it to the
-        // updating session; only new_session clears it.
-        const sessionID = params.executionMode === "new_session" ? null : undefined
+        if (params.acp && params.model) throw new Error("Choose either acp or an OpenCode model")
+        if (params.model?.providerID === "acp") throw new Error("Use acp.advisor and acp.model for ACP tasks")
+        const leaving = existing.model.providerID === "acp" && params.model !== undefined
         log.info("scheduled task update resolved", {
           sessionID: ctx.sessionID,
           taskID,
           previousExecutionMode: existing.executionMode,
           nextExecutionMode: params.executionMode,
           previousSessionID: existing.sessionID,
-          boundSessionID: sessionID,
           previousModelProviderID: existing.model.providerID,
           previousModelID: existing.model.modelID,
           nextModelProviderID: params.model?.providerID,
@@ -323,8 +329,8 @@ export const ScheduledTaskUpdateTool = Tool.define<typeof UpdateParameters, { ta
           prompt: params.prompt,
           schedule: params.schedule,
           executionMode: params.executionMode,
-          sessionID,
-          model: params.model,
+          agent: params.acp?.advisor ?? (leaving ? ctx.agent : undefined),
+          model: params.acp ? { providerID: "acp", modelID: params.acp.model ?? "" } : params.model,
           enabled: params.enabled,
         })
         log.info("scheduled task update completed", { sessionID: ctx.sessionID, taskID: task.id })

@@ -1365,6 +1365,7 @@ export type ScheduledTask = {
   prompt: string
   schedule: ScheduledTaskSchedule
   executionMode: "automatic_session" | "new_session" | "existing_session"
+  permissionMode: "user" | "auto-internal" | "auto-all"
   sessionID?: string
   agent: string
   model: {
@@ -3370,6 +3371,7 @@ export type ScheduledTaskCreateInput = {
   prompt: string
   schedule: ScheduledTaskSchedule
   executionMode?: "automatic_session" | "new_session" | "existing_session"
+  permissionMode?: "user" | "auto-internal" | "auto-all"
   sessionID?: string
   agent: string
   model: {
@@ -3386,6 +3388,7 @@ export type ScheduledTaskUpdateInput = {
   prompt?: string
   schedule?: ScheduledTaskSchedule
   executionMode?: "automatic_session" | "new_session" | "existing_session"
+  permissionMode?: "user" | "auto-internal" | "auto-all"
   sessionID?: string | null
   agent?: string
   model?: {

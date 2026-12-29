@@ -10,3 +10,4 @@ Use this tool when the user asks the agent to run a prompt once at a specific ti
   1. `automatic_session` is the default. It reuses one session until 30 runs or the current context reaches 1000000 tokens, then starts a new session referencing the previous one.
   2. `existing_session` never rotates.
   3. `new_session` creates unrelated sessions for every run.
+- For ACP, supply `acp.advisor` and optionally `acp.model`. All three modes apply. Reusable modes bind a dedicated ACP session on the first run.
