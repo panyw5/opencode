@@ -12,7 +12,7 @@ import {
   untrack,
   type Accessor,
 } from "solid-js"
-import { useLocation, useNavigate, useParams } from "@solidjs/router"
+import { useBeforeLeave, useLocation, useNavigate, useParams } from "@solidjs/router"
 import { useLayout, type LocalProject } from "@/context/layout"
 import { createSessionViews } from "./session/timeline/keepalive"
 import {
@@ -167,8 +167,14 @@ import {
   ProjectDragOverlay,
   RemoteServerProject,
   SortableProject,
+  ProjectSessionSwitchCue,
   type ProjectSidebarContext,
 } from "./layout/sidebar-project"
+import {
+  createSessionSwitchTrackerState,
+  stepSessionSwitchTracker,
+  type SessionSwitchEvent,
+} from "./layout/sidebar-project-helpers"
 import { mergeRailProjects, type RailServerGroup } from "./layout/rail-servers"
 import { createSshServersState, waitForSshServerReady } from "@/ssh/state"
 import { sshConnectionKey, sshServerLabel } from "@/ssh/target"
@@ -2719,6 +2725,8 @@ export default function Layout(props: ParentProps) {
     if (!matched) throw new Error(`Timed out selecting server ${key}`)
   }
 
+  const promotedDraftBySession = new Map<string, string>()
+
   const sessionTabs = createSessionTabsCoordinator({
     store: {
       all: layout.sessionBar.all,
@@ -2727,7 +2735,14 @@ export default function Layout(props: ParentProps) {
       closeAll: layout.sessionBar.closeAll,
       openDraft: layout.sessionBar.openDraft,
       closeDraft: layout.sessionBar.closeDraft,
-      moveDraftTabs: layout.sessionBar.moveDraftTabs,
+      moveDraftTabs: (draft, tab) => {
+        promotedDraftBySession.set(tab.id, draft.id)
+        if (promotedDraftBySession.size > 32) {
+          const oldest = promotedDraftBySession.keys().next().value
+          if (oldest !== undefined) promotedDraftBySession.delete(oldest)
+        }
+        layout.sessionBar.moveDraftTabs(draft, tab)
+      },
       setInfo: layout.sessionBar.setInfo,
     },
     route: currentSessionTabsRoute,
@@ -4175,6 +4190,95 @@ export default function Layout(props: ParentProps) {
   )
 
   const sessionCurrentProject = createMemo(() => (onConfigRoute() ? undefined : currentProject()?.root))
+  const [sessionSwitchEvent, setSessionSwitchEvent] = createSignal<SessionSwitchEvent | undefined>(undefined)
+  let sessionSwitchTracker = createSessionSwitchTrackerState()
+  let preview: string | undefined
+  let cancelNavigation: (() => void) | undefined
+  let resuming = false
+
+  // Give the rail a paint before the router replaces the directory subtree.
+  useBeforeLeave((event) => {
+    if (resuming) return
+    cancelNavigation?.()
+    if (preview) setSessionSwitchEvent(undefined)
+    preview = undefined
+    if (event.defaultPrevented || typeof event.to !== "string" || event.options?.replace) return
+    if (!onSessionRoute() || (!params.id && !params.draftID) || document.hidden || !sessionSwitchTracker.initialized) return
+    const match = /^\/([^/]+)\/session\/(ses_[^/?#]+)\/?(?:[?#]|$)/.exec(event.to)
+    if (!match || match[2] === params.id) return
+    const directory = decode64(match[1])
+    if (!directory) return
+    const sessionID = match[2]
+    const root = projectRoot(directory)
+    if (!document.querySelector(`[data-action="project-switch"][data-project="${base64Encode(root)}"]`)) return
+    preview = `session:${sessionID}`
+    const seq = sessionSwitchTracker.seq + 1
+    sessionSwitchTracker = { ...sessionSwitchTracker, seq }
+    console.debug(`[sidebar-project-cue] preview seq=${seq}`)
+    setSessionSwitchEvent({ seq, directory, projectRoot: root, sessionKey: preview, sessionID, draft: false })
+    event.preventDefault()
+    const resume = () => {
+      cancelNavigation?.()
+      console.debug(`[sidebar-project-cue] resume seq=${seq}`)
+      resuming = true
+      try {
+        event.retry()
+      } finally {
+        resuming = false
+      }
+    }
+    // A hidden or throttled window may stop delivering animation frames.
+    let timer = window.setTimeout(resume, 50)
+    const frame = requestAnimationFrame(() => {
+      clearTimeout(timer)
+      timer = window.setTimeout(resume, 0)
+    })
+    cancelNavigation = () => {
+      cancelAnimationFrame(frame)
+      clearTimeout(timer)
+      cancelNavigation = undefined
+    }
+  })
+  onCleanup(() => cancelNavigation?.())
+  const onProjectIndexRoute = createMemo(
+    () =>
+      !!params.dir &&
+      !params.id &&
+      !params.draftID &&
+      !onConfigRoute() &&
+      !/\/(?:scheduled|project-tasks)(?:\/|$)/.test(location.pathname),
+  )
+
+  createEffect(() => {
+    const ready = pageReady() && layoutReady()
+    const id = params.id
+    const draftID = params.draftID
+    const promotedFromDraftID = id ? promotedDraftBySession.get(id) : undefined
+    const next = stepSessionSwitchTracker(sessionSwitchTracker, {
+      ready,
+      onSessionRoute: onSessionRoute(),
+      onConfigRoute: onConfigRoute(),
+      pendingProjectIndex: onProjectIndexRoute(),
+      projectRoot: sessionCurrentProject(),
+      directory: routeDir() || undefined,
+      sessionID: id,
+      draftID,
+      promotedFromDraftID,
+    })
+    sessionSwitchTracker = next.state
+    if (promotedFromDraftID && id) promotedDraftBySession.delete(id)
+    if (!next.event) return
+    if (preview === next.event.sessionKey) {
+      console.debug(`[sidebar-project-cue] confirmed key=${preview}`)
+      preview = undefined
+      return
+    }
+    preview = undefined
+    console.debug(
+      `[sidebar-project-cue] switch seq=${next.event.seq} root=${next.event.projectRoot} dir=${next.event.directory} key=${next.event.sessionKey} draft=${next.event.draft ? 1 : 0}`,
+    )
+    setSessionSwitchEvent(next.event)
+  })
 
   const sidebarProjectDirs = createMemo(() => {
     const project = sidebarProject()
@@ -4510,6 +4614,7 @@ export default function Layout(props: ParentProps) {
 
   const projectSidebarCtx: ProjectSidebarContext = {
     sessionCurrent: sessionCurrentProject,
+    sessionSwitch: sessionSwitchEvent,
     sidebarExpanded: () => (layout.sidebar.opened() ? sidebarProject()?.root : undefined),
     sidebarReduced,
     consumeProjectClick,
@@ -5119,10 +5224,10 @@ export default function Layout(props: ParentProps) {
       }}
       projects={projects}
       renderProject={(project) =>
-        project.railServer && !project.railServer.active ? (
-          <RemoteServerProject ctx={projectSidebarCtx} project={project} mobile={mobile} />
+        project().railServer?.active === false ? (
+          <RemoteServerProject ctx={projectSidebarCtx} project={project()} mobile={mobile} />
         ) : (
-          <SortableProject ctx={projectSidebarCtx} project={project} mobile={mobile} />
+          <SortableProject ctx={projectSidebarCtx} project={project()} mobile={mobile} />
         )
       }
       handleDragStart={handleDragStart}
@@ -5247,6 +5352,15 @@ export default function Layout(props: ParentProps) {
 
   return (
     <SessionTabsProvider value={sessionTabs}>
+      <Show when={sessionSwitchEvent()} keyed>
+        {(event) => (
+          <ProjectSessionSwitchCue
+            event={() => event}
+            reduced={sidebarReduced}
+            dismiss={() => setSessionSwitchEvent(undefined)}
+          />
+        )}
+      </Show>
       {/* Captures a dialog handle from inside SessionTabsProvider: stashed editor
           dialogs must restore with the same context they were opened from. */}
       <DialogRestoreHost onReady={(dialog) => (stashDialog = dialog)} />

@@ -53,6 +53,7 @@ import {
   workingSessionTreeIDs,
   workspaceKey,
 } from "./helpers"
+import { projectColorKey } from "./sidebar-project-helpers"
 
 const OPENCODE_PROJECT_ID = "4b0ea68d7af9a6031a7ffda7ad66e0cb83315750"
 const projectActivityPulseInterval = 6_000
@@ -265,13 +266,26 @@ const pulseTitleShimmer = (sessionID: string, ms = 3600) => {
   )
 }
 
-export const ProjectIcon = (props: { project: LocalProject; class?: string; notify?: boolean }): JSX.Element | null => {
+export const ProjectIcon = (props: {
+  project: LocalProject
+  class?: string
+  notify?: boolean
+  expanded?: boolean
+}): JSX.Element | null => {
   if (!props.project?.worktree) return null
   const globalSync = useGlobalSync()
   const notification = useNotification()
   const permission = usePermission()
   const dirs = createMemo(() => [props.project.worktree, ...(props.project.sandboxes ?? [])])
   const loaded = createMemo(() => dirs().some((directory) => globalSync.loaded(directory)))
+  const colorKey = createMemo(() => projectColorKey(props.project.icon?.color))
+  const src = createMemo(() =>
+    loaded() && props.project.id === OPENCODE_PROJECT_ID
+      ? "https://opencode.ai/favicon.svg"
+      : loaded()
+        ? props.project.icon?.override
+        : undefined,
+  )
   const hasActiveSession = createMemo(() =>
     dirs().some((directory) => {
       const [store] = globalSync.child(directory, { bootstrap: false })
@@ -350,18 +364,15 @@ export const ProjectIcon = (props: { project: LocalProject; class?: string; noti
     <div
       data-slot="project-icon"
       data-loaded={loaded() ? "true" : "false"}
-      class={`relative size-8 shrink-0 ${props.class ?? ""}`}
+      data-expanded={props.expanded ? "true" : "false"}
+      data-has-image={src() ? "true" : "false"}
+      data-project-color={colorKey()}
+      class={`relative z-[1] size-8 shrink-0 ${props.class ?? ""}`}
     >
       <div data-slot="project-avatar-clip" class="size-full rounded-full overflow-clip">
         <Avatar
           fallback={name()}
-          src={
-            loaded() && props.project.id === OPENCODE_PROJECT_ID
-              ? "https://opencode.ai/favicon.svg"
-              : loaded()
-                ? props.project.icon?.override
-                : undefined
-          }
+          src={src()}
           {...(loaded()
             ? getAvatarColors(props.project.icon?.color)
             : {

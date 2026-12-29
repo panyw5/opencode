@@ -49,7 +49,7 @@ export const SidebarContent = (props: {
   scheduledLabel: Accessor<string>
   onOpenScheduled: () => void
   projects: Accessor<LocalProject[]>
-  renderProject: (project: LocalProject) => JSX.Element
+  renderProject: (project: Accessor<LocalProject>) => JSX.Element
   handleDragStart: (event: unknown) => void
   handleDragOver: (event: DragEvent) => void
   handleDragEnd: (event: DragEvent) => void
@@ -83,6 +83,12 @@ export const SidebarContent = (props: {
   renderPanel: () => JSX.Element
 }): JSX.Element => {
   const expanded = createMemo(() => !!props.mobile || props.opened())
+  // Metadata refreshes create new objects. Keep tiles mounted across those updates,
+  // but change identity when a remote shortcut becomes a sortable local tile.
+  const tiles = createMemo(() => new Map(props.projects().map((project) => {
+    const server = project.railServer
+    return [JSON.stringify([server?.key, server?.active, project.worktree]), project] as const
+  })))
   const placement = () => (props.mobile ? "bottom" : "right")
   let panel: HTMLDivElement | undefined
 
@@ -361,7 +367,9 @@ export const SidebarContent = (props: {
                   .filter((p) => !p.railServer || p.railServer.active)
                   .map((p) => p.worktree)}
               >
-                <For each={props.projects()}>{(project) => props.renderProject(project)}</For>
+                <For each={Array.from(tiles().keys())}>
+                  {(key) => props.renderProject(() => tiles().get(key)!)}
+                </For>
               </SortableProvider>
               <div class="py-1.5">
                 <RailTooltip
