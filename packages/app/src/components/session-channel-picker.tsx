@@ -36,6 +36,8 @@ import {
 } from "@/context/channel-options-cache"
 import {
   channelTargetKey,
+  formatChannelError,
+  hydrateChannelOptions,
   isTargetResponseCurrent,
   reconcileChannelOptions,
   resolveChannelTargetPlan,
@@ -651,18 +653,26 @@ export function ChannelModelSelect(props: {
       if (prevKey) setOpen(false)
 
       if (plan.kind === "warm-session") {
+        const patch = hydrateChannelOptions(
+          {
+            options: state.options,
+            modes: state.modes,
+            current: state.current,
+            currentMode: state.currentMode,
+          },
+          plan.snapshot,
+        )
         batch(() => {
           props.onImportSupport?.(plan.snapshot.sessionImport)
           setState({
             loading: false,
             loaded: true,
             failed: false,
-            options: plan.snapshot.models ?? [],
-            current: plan.snapshot.model,
-            modes: plan.snapshot.modes ?? [],
-            currentMode: plan.snapshot.mode,
+            ...patch,
           })
-          setRevision((value) => value + 1)
+          if ("options" in patch || "current" in patch || "currentMode" in patch) {
+            setRevision((value) => value + 1)
+          }
           props.onReadyChange?.(nextKey, true)
         })
         fetchTargetOptions(nextKey, requestID, {
@@ -676,18 +686,27 @@ export function ChannelModelSelect(props: {
       }
 
       if (plan.kind === "warm-draft") {
+        const patch = hydrateChannelOptions(
+          {
+            options: state.options,
+            modes: state.modes,
+            current: state.current,
+            currentMode: state.currentMode,
+          },
+          plan.snapshot,
+          { model: props.draftModel, mode: props.draftMode },
+        )
         batch(() => {
           props.onImportSupport?.(plan.snapshot.sessionImport)
           setState({
             loading: false,
             loaded: true,
             failed: false,
-            options: plan.snapshot.models ?? [],
-            current: props.draftModel ?? plan.snapshot.model,
-            modes: plan.snapshot.modes ?? [],
-            currentMode: props.draftMode ?? plan.snapshot.mode,
+            ...patch,
           })
-          setRevision((value) => value + 1)
+          if ("options" in patch || "current" in patch || "currentMode" in patch) {
+            setRevision((value) => value + 1)
+          }
           props.onReadyChange?.(nextKey, true)
         })
         return
@@ -717,7 +736,7 @@ export function ChannelModelSelect(props: {
   })
 
   const select = async (model: string | undefined) => {
-    if (!model) return
+    if (!model || model === selected()) return
     if (!props.sessionID || !sdk) {
       props.onSelectModel?.(model)
       return
@@ -757,7 +776,7 @@ export function ChannelModelSelect(props: {
   }
 
   const selectMode = async (mode: string | undefined) => {
-    if (!mode || state.savingMode || !state.modes.some((option) => option.id === mode)) return
+    if (!mode || mode === selectedMode() || state.savingMode || !state.modes.some((option) => option.id === mode)) return
     if (!props.sessionID || !sdk) {
       props.onSelectMode?.(mode)
       return
@@ -792,8 +811,9 @@ export function ChannelModelSelect(props: {
       }
       console.debug(`[channel] mode updated session=${sessionID} mode=${mode}`)
     } catch (error) {
+      const message = formatChannelError(error)
       console.warn(`[channel] mode update failed session=${sessionID} mode=${mode} error=${String(error)}`)
-      if (props.sessionID === sessionID) showToast({ title: language.t("prompt.channel.mode"), description: String(error) })
+      if (props.sessionID === sessionID) showToast({ title: language.t("prompt.channel.mode"), description: message })
     } finally {
       setState("savingMode", false)
     }
@@ -803,10 +823,7 @@ export function ChannelModelSelect(props: {
     revision()
     return state.options
   })
-  const modes = createMemo(() => {
-    revision()
-    return state.modes
-  })
+  const modes = createMemo(() => state.modes)
   const selected = () => (props.sessionID ? state.current : (props.draftModel ?? state.current))
   const current = createMemo(() => {
     revision()

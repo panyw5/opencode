@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test"
 import type { ChannelOptions } from "@opencode-ai/sdk/v2/client"
 import {
   channelTargetKey,
+  formatChannelError,
+  hydrateChannelOptions,
   isChannelToolbarReady,
   isTargetResponseCurrent,
   reconcileChannelOptions,
@@ -209,5 +211,52 @@ describe("fast-switch guards and toolbar readiness", () => {
     // Clearing the currently active target resets it cleanly.
     readyTarget = updateReadyChannelTarget(readyTarget, codex, false)
     expect(readyTarget).toBe("")
+  })
+})
+
+describe("hydrateChannelOptions", () => {
+  test("preserves identical options and modes references when switching warm sessions of the same advisor", () => {
+    const snap = agOptions()
+    const patch = hydrateChannelOptions(
+      {
+        options: snap.models,
+        modes: snap.modes,
+        current: snap.model,
+        currentMode: snap.mode,
+      },
+      agOptions(),
+    )
+    expect(patch).toEqual({})
+  })
+
+  test("only patches changed selection fields and clears undefined values without churning modes", () => {
+    const snap = agOptions()
+    const patch = hydrateChannelOptions(
+      {
+        options: snap.models,
+        modes: snap.modes,
+        current: "gemini-2.5-pro",
+        currentMode: "default",
+      },
+      {
+        models: [...snap.models],
+        modes: [...snap.modes],
+        model: undefined,
+        mode: "default",
+      },
+    )
+    expect(patch).toEqual({ current: undefined })
+    expect("modes" in patch).toBe(false)
+    expect("options" in patch).toBe(false)
+  })
+})
+
+describe("formatChannelError", () => {
+  test("strips multiline stack traces and extracts readable messages", () => {
+    expect(formatChannelError(new Error("ACP session is busy or changed location\n    at Array.<anonymous>"))).toBe(
+      "ACP session is busy or changed location",
+    )
+    expect(formatChannelError({ data: { message: "ACP session is busy\n    at foo" } })).toBe("ACP session is busy")
+    expect(formatChannelError({ message: "Channel update rejected" })).toBe("Channel update rejected")
   })
 })

@@ -107,6 +107,13 @@ import * as SessionError from "./session-errors"
 
 const log = Log.create({ service: "session.http" })
 
+function causeMessage(cause: Cause.Cause<unknown>): string {
+  const error = Cause.squash(cause)
+  if (error instanceof Error && error.message) return error.message
+  if (typeof error === "string" && error) return error
+  return Cause.pretty(cause).split("\n")[0] || "Unknown error"
+}
+
 function promptAsyncErrorDetails(cause: Cause.Cause<unknown>): Record<string, unknown> {
   const error = Cause.squash(cause)
   return {
@@ -1500,9 +1507,17 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       const current = yield* requireSession(ctx.params.sessionID)
       if (!current.channel)
         return yield* new InvalidRequestError({ message: "Session is not bound to an external channel" })
-      yield* channelSvc
-        .update({ sessionID: ctx.params.sessionID, ...ctx.payload })
-        .pipe(Effect.catchCause((cause) => Effect.fail(new InvalidRequestError({ message: Cause.pretty(cause) }))))
+      yield* channelSvc.update({ sessionID: ctx.params.sessionID, ...ctx.payload }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.gen(function* () {
+            const message = causeMessage(cause)
+            yield* Effect.logWarning("session channel update failed").pipe(
+              Effect.annotateLogs({ sessionID: ctx.params.sessionID, message, cause: Cause.pretty(cause) }),
+            )
+            return yield* Effect.fail(new InvalidRequestError({ message }))
+          }),
+        ),
+      )
       return true
     })
 

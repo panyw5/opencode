@@ -111,8 +111,45 @@ export function resolveChannelTargetPlan(input: {
   }
 }
 
-function sameOptionList(a: readonly ChannelOptionItem[], b: readonly ChannelOptionItem[]) {
+export function sameOptionList(a: readonly ChannelOptionItem[], b: readonly ChannelOptionItem[]) {
   return a.length === b.length && a.every((item, index) => item.id === b[index]?.id && item.name === b[index]?.name)
+}
+
+/**
+ * Compute minimal diff when hydrating a warm cached snapshot on session switch.
+ * Preserving identical `options`/`modes` array references avoids unnecessary
+ * downstream Select option churn when switching between sessions of the same advisor.
+ */
+export function hydrateChannelOptions(
+  current: ChannelModelSnapshot,
+  incoming: Pick<ChannelOptions, "models" | "modes" | "model" | "mode">,
+  override?: { model?: string; mode?: string },
+): Partial<ChannelModelSnapshot> {
+  const nextOptions = incoming.models ?? []
+  const nextModes = incoming.modes ?? []
+  const nextModel = override?.model ?? incoming.model
+  const nextMode = override?.mode ?? incoming.mode
+  return {
+    ...(!sameOptionList(current.options, nextOptions) ? { options: nextOptions } : {}),
+    ...(!sameOptionList(current.modes, nextModes) ? { modes: nextModes } : {}),
+    ...(nextModel !== current.current ? { current: nextModel } : {}),
+    ...(nextMode !== current.currentMode ? { currentMode: nextMode } : {}),
+  }
+}
+
+export function formatChannelError(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message.split("\n")[0] || error.message
+  if (error && typeof error === "object") {
+    const data = "data" in error ? (error as { data?: unknown }).data : undefined
+    if (data && typeof data === "object" && "message" in data && typeof data.message === "string" && data.message) {
+      return data.message.split("\n")[0] || data.message
+    }
+    if ("message" in error && typeof error.message === "string" && error.message) {
+      return error.message.split("\n")[0] || error.message
+    }
+  }
+  const text = String(error ?? "")
+  return text.split("\n")[0] || "Unknown error"
 }
 
 /**
