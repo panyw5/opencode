@@ -225,6 +225,7 @@ async function main() {
   const pkg = JSON.parse(fs.readFileSync(path.join(src, "package.json"), "utf8")) as {
     name: string
     version: string
+    exports?: Record<string, string>
     opencode?: { id: string; displayName?: string; description?: string }
   }
   const version = pkg.version
@@ -257,8 +258,12 @@ async function main() {
     console.log("\n--- build ---")
     await $`bun run build`.cwd(src)
   }
-  if (!fs.existsSync(path.join(src, "dist", "server.js")))
-    throw new Error(`${name}: dist/server.js missing; run without --no-build`)
+  // Every declared entry must exist after the build; web-only extensions
+  // have no server bundle.
+  for (const entry of Object.values(pkg.exports ?? {})) {
+    if (!fs.existsSync(path.join(src, entry)))
+      throw new Error(`${name}: ${entry} missing; run without --no-build`)
+  }
 
   let repoDir = path.resolve(values["repo-dir"] ?? path.join(ROOT, "..", "open-extensions"))
   if (!fs.existsSync(path.join(repoDir, ".git"))) {
