@@ -2,7 +2,8 @@ import { expect } from "bun:test"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { Path } from "@opencode-ai/core/util/path"
 import { $ } from "bun"
-import { Context, Deferred, Duration, Effect, Exit, Fiber, Layer } from "effect"
+import { Cause, Context, Deferred, Duration, Effect, Exit, Fiber, Layer } from "effect"
+import { HttpServerError } from "effect/unstable/http"
 import { InstanceState } from "@/effect/instance-state"
 import { localPathContext } from "@/project/instance-context"
 import {
@@ -41,6 +42,93 @@ it.live("cancelled initialization is retried rather than cached", () =>
     yield* Fiber.interrupt(first)
     expect(yield* access(state, dir)).toBe("recovered")
     expect(yield* access(state, dir)).toBe("recovered")
+    expect(attempts).toBe(2)
+  }),
+)
+
+it.live("client abort on first caller does not poison concurrent waiter", () =>
+  Effect.gen(function* () {
+    const dir = yield* tmpdirScoped()
+    const started = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    let attempts = 0
+    const state = yield* InstanceState.make(() =>
+      Effect.gen(function* () {
+        attempts++
+        yield* Deferred.succeed(started, undefined)
+        yield* Deferred.await(release)
+        return { value: "initialized", attempts }
+      }),
+    )
+
+    const first = yield* access(state, dir).pipe(Effect.forkChild)
+    yield* Deferred.await(started)
+
+    // Second caller joins while the first caller's initialization is still in flight.
+    const second = yield* access(state, dir).pipe(Effect.forkChild)
+    // Yield so the second fiber registers itself as a waiter on the shared inflight entry.
+    yield* Effect.yieldNow
+    yield* Effect.sleep(Duration.millis(10))
+
+    // Simulate NodeHttpServer aborting the first HTTP request with ClientAbort.annotation.
+    first.interruptUnsafe(undefined, HttpServerError.ClientAbort.annotation)
+    const firstExit = yield* Fiber.await(first)
+    expect(Exit.isFailure(firstExit)).toBe(true)
+    if (Exit.isFailure(firstExit)) {
+      expect(Cause.hasInterruptsOnly(firstExit.cause)).toBe(true)
+    }
+
+    // Release initialization; the concurrent waiter must succeed without receiving ClientAbort (499).
+    yield* Deferred.succeed(release, undefined)
+    const secondExit = yield* Fiber.await(second)
+    expect(Exit.isSuccess(secondExit)).toBe(true)
+    if (Exit.isSuccess(secondExit)) {
+      expect(secondExit.value).toEqual({ value: "initialized", attempts: 1 })
+    }
+    expect(attempts).toBe(1)
+  }),
+)
+
+it.live("waiter arriving during last-caller cancellation starts fresh initialization", () =>
+  Effect.gen(function* () {
+    const dir = yield* tmpdirScoped()
+    const started = yield* Deferred.make<void>()
+    const cleanupStarted = yield* Deferred.make<void>()
+    const finishCleanup = yield* Deferred.make<void>()
+    let attempts = 0
+    const state = yield* InstanceState.make(() =>
+      Effect.gen(function* () {
+        attempts++
+        if (attempts === 1) {
+          yield* Deferred.succeed(started, undefined)
+          return yield* Effect.never.pipe(
+            Effect.onInterrupt(() =>
+              Effect.gen(function* () {
+                yield* Deferred.succeed(cleanupStarted, undefined)
+                yield* Deferred.await(finishCleanup)
+              }),
+            ),
+          )
+        }
+        return "fresh"
+      }),
+    )
+
+    const first = yield* access(state, dir).pipe(Effect.forkChild)
+    yield* Deferred.await(started)
+
+    // Interrupt the sole waiter; its cleanup pauses while `cancelling === true`.
+    const cancelling = yield* Fiber.interrupt(first).pipe(Effect.forkChild)
+    yield* Deferred.await(cleanupStarted)
+
+    // A new caller arrives while the previous initialization is still cancelling.
+    const second = yield* access(state, dir).pipe(Effect.forkChild)
+    yield* Effect.sleep(Duration.millis(10))
+
+    // Let cleanup complete; the new caller should retry and succeed.
+    yield* Deferred.succeed(finishCleanup, undefined)
+    yield* Fiber.await(cancelling)
+    expect(yield* Fiber.join(second)).toBe("fresh")
     expect(attempts).toBe(2)
   }),
 )
