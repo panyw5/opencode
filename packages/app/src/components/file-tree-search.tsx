@@ -81,7 +81,7 @@ export default function FileTreeSearch(props: ParentProps<{ onFileClick: (path: 
     <div data-component="filetree-search" class="flex h-full flex-col">
       <div class="sticky top-0 z-10 shrink-0 bg-background-stronger pb-2 pt-3">
         <div class="relative flex items-center">
-          <div class="pointer-events-none absolute left-2 flex size-4 items-center justify-center text-icon-weak">
+          <div class="pointer-events-none absolute left-2.5 flex size-4 items-center justify-center text-icon-weak">
             <Icon name="magnifying-glass" size="small" />
           </div>
           <input
@@ -91,7 +91,7 @@ export default function FileTreeSearch(props: ParentProps<{ onFileClick: (path: 
             autocomplete="off"
             placeholder={language.t("session.files.search")}
             data-slot="filetree-search-input"
-            class="h-7 w-full rounded-md border border-border-weak-base bg-background-base pl-7 pr-7 text-12-regular text-text-strong outline-none transition-colors placeholder:text-text-weak focus:border-border-focus"
+            class="h-8 w-full rounded-lg border border-border-weak-base bg-background-base pl-8 pr-7 text-12-regular text-text-strong outline-none transition-colors placeholder:text-text-weak focus:border-border-focus"
             onInput={(event) => onInput(event.currentTarget.value)}
             onKeyDown={(event) => {
               if (event.key === "Escape" && query()) {
@@ -113,7 +113,7 @@ export default function FileTreeSearch(props: ParentProps<{ onFileClick: (path: 
         </div>
       </div>
       <Show when={query().trim()} fallback={props.children}>
-        <div class="flex flex-col gap-0.5 pb-3">
+        <div class="flex flex-col pb-3">
           <Show when={!loading() && results().length === 0}>
             <div class="px-2 py-1 text-12-regular text-text-weak">{language.t("palette.empty")}</div>
           </Show>
@@ -130,12 +130,11 @@ export default function FileTreeSearch(props: ParentProps<{ onFileClick: (path: 
                 <button
                   type="button"
                   data-component="file-tree-node"
-                  class="w-full min-w-0 h-6 flex items-center justify-start gap-x-1.5 rounded-md px-1.5 py-0 text-left cursor-pointer [contain:layout_style_paint]"
+                  class="w-full min-w-0 h-[27px] flex items-center justify-start gap-x-1.5 rounded-md pl-1.5 pr-1.5 py-0 text-left cursor-pointer"
                   onClick={() => props.onFileClick(path)}
                 >
-                  <div class="w-4 shrink-0" />
                   <FileIcon node={node()} class="size-4 shrink-0 filetree-icon filetree-icon--color" />
-                  <span class="shrink-0 text-12-medium text-text-strong">{leaf(path)}</span>
+                  <span data-slot="filetree-name" class="shrink-0 text-12-medium text-text-strong">{leaf(path)}</span>
                   <span class="min-w-0 truncate text-12-regular text-text-weaker">{dir(path)}</span>
                 </button>
               )

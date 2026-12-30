@@ -63,6 +63,9 @@
   [data-component="file-tree-node"] {
     /* Theme surface hover tokens can be indistinguishable from the panel. */
     --file-tree-ink: var(--text-strong);
+    /* Off-screen rows skip layout/paint; large expanded folders stay cheap. */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 27px;
     transition:
       background-color 120ms ease-out,
       box-shadow 120ms ease-out;
@@ -1783,4 +1786,14 @@ html[data-theme="arc"]
   [data-component="avatar"]:not([data-has-image]) {
   color: var(--project-accent-fg);
   font-weight: 700;
+}
+
+/*
+  File tree text: between the 13px and 14px text tokens. Unlayered so it wins
+  over the unlayered text-12-* utilities on the same elements.
+*/
+[data-component="file-tree-node"] [data-slot="filetree-name"],
+[data-component="file-tree-node"] [data-slot="filetree-kind"],
+[data-component="filetree-search"] [data-slot="filetree-search-input"] {
+  font-size: 13.5px;
 }

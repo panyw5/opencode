@@ -122,25 +122,38 @@
 
   &[data-variant="ghost"][data-scope="filetree"] {
     > [data-slot="collapsible-trigger"] {
-      height: 24px;
+      height: 27px;
+    }
+
+    /* Expand animation. Collapse is animated in file-tree.tsx (WAAPI). */
+    > [data-slot="collapsible-content"] {
+      overflow: hidden;
+
+      &[data-expanded] {
+        overflow: hidden;
+        animation: filetreeSlideDown 160ms cubic-bezier(0.32, 0.72, 0, 1);
+      }
+
+      &[data-animate="false"] {
+        animation: none;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        &[data-expanded] {
+          animation: none;
+        }
+      }
     }
   }
 }
 
-@keyframes slideDown {
+@keyframes filetreeSlideDown {
   from {
     height: 0;
+    opacity: 0.4;
   }
   to {
     height: var(--kb-collapsible-content-height);
-  }
-}
-
-@keyframes slideUp {
-  from {
-    height: var(--kb-collapsible-content-height);
-  }
-  to {
-    height: 0;
+    opacity: 1;
   }
 }

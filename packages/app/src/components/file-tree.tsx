@@ -2,7 +2,6 @@ import { useFile } from "@/context/file"
 import { encodeFilePath } from "@/context/file/path"
 import { Collapsible } from "@opencode-ai/ui/collapsible"
 import { FileIcon } from "@opencode-ai/ui/file-icon"
-import { Icon } from "@opencode-ai/ui/icon"
 import {
   createEffect,
   createMemo,
@@ -21,6 +20,40 @@ import { Dynamic } from "solid-js/web"
 import type { FileNode } from "@opencode-ai/sdk/v2"
 
 const MAX_DEPTH = 128
+// Row geometry: [icon 16][gap 6][name]. Children indent by INDENT so the guide
+// line under a folder sits at the center of that folder's icon.
+const BASE = 6
+const INDENT = 14
+// Above this many children the expand/collapse height animation is skipped:
+// animating the clip of a huge subtree costs more than it is worth.
+const ANIMATE_LIMIT = 400
+
+const indent = (level: number) => BASE + level * INDENT
+
+const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false
+
+/**
+ * Collapse animation. Kobalte's presence check unmounts the content in the same
+ * tick as the close, before a CSS keyframe can start, so the height is animated
+ * here first and the folder is marked collapsed when it finishes.
+ */
+const collapse = (el: HTMLElement | undefined, done: () => void) => {
+  if (!el || !el.isConnected || el.dataset.animate === "false" || reducedMotion()) {
+    done()
+    return
+  }
+  const anim = el.animate(
+    [
+      { height: `${el.offsetHeight}px`, opacity: 1 },
+      { height: "0px", opacity: 0.4 },
+    ],
+    // fill keeps the 0 height for the frame between finish and unmount.
+    { duration: 160, easing: "cubic-bezier(0.32, 0.72, 0, 1)", fill: "forwards" },
+  )
+  // A cancelled animation (folder re-opened mid-collapse) rejects `finished`.
+  anim.finished.then(done, () => undefined)
+  return anim
+}
 
 function pathToFileUrl(filepath: string): string {
   return `file://${encodeFilePath(filepath)}`
@@ -91,8 +124,11 @@ const visibleKind = (node: FileNode, kinds?: ReadonlyMap<string, Kind>, marks?: 
 }
 
 const buildDragImage = (target: HTMLElement) => {
-  const icon = target.querySelector('[data-component="file-icon"]') ?? target.querySelector("svg")
-  const text = target.querySelector("span")
+  const icon =
+    target.querySelector(".filetree-icon--mono") ??
+    target.querySelector('[data-component="file-icon"]') ??
+    target.querySelector("svg")
+  const text = target.querySelector('[data-slot="filetree-name"]')
   if (!icon || !text) return
 
   const image = document.createElement("div")
@@ -100,7 +136,7 @@ const buildDragImage = (target: HTMLElement) => {
     "flex items-center gap-x-2 px-2 py-1 bg-surface-raised-base rounded-md border border-border-base text-12-regular text-text-strong"
   image.style.position = "absolute"
   image.style.top = "-1000px"
-  image.innerHTML = (icon as SVGElement).outerHTML + (text as HTMLSpanElement).outerHTML
+  image.innerHTML = icon.outerHTML + text.outerHTML
   return image
 }
 
@@ -111,6 +147,52 @@ const withFileDragImage = (event: DragEvent) => {
   event.dataTransfer?.setDragImage(image, 0, 12)
   setTimeout(() => document.body.removeChild(image), 0)
 }
+
+/**
+ * Mono icon by default, original colors while the panel is hovered. Folders
+ * use the folder / folder-open icon (expanded state) and carry the change
+ * marker as a badge dot on the icon instead of a trailing dot.
+ */
+const TreeIcon = (props: { node: FileNode; expanded?: boolean; kind?: Kind }) => (
+  <span class="filetree-iconpair size-4 shrink-0">
+    <Switch>
+      <Match when={props.node.ignored}>
+        <FileIcon
+          node={props.node}
+          expanded={props.expanded}
+          class="size-4 filetree-icon filetree-icon--mono"
+          style="color: var(--icon-weak-base)"
+          mono
+        />
+      </Match>
+      <Match when={props.kind && props.node.type === "file"}>
+        <FileIcon
+          node={props.node}
+          expanded={props.expanded}
+          class="size-4 filetree-icon filetree-icon--mono"
+          style={kindTextColor(props.kind!)}
+          mono
+        />
+      </Match>
+      <Match when={true}>
+        <FileIcon
+          node={props.node}
+          expanded={props.expanded}
+          class="size-4 filetree-icon filetree-icon--color opacity-0 group-hover/filetree:opacity-100"
+        />
+        <FileIcon
+          node={props.node}
+          expanded={props.expanded}
+          class="size-4 filetree-icon filetree-icon--mono group-hover/filetree:opacity-0"
+          mono
+        />
+      </Match>
+    </Switch>
+    <Show when={props.kind && props.node.type === "directory" && !props.node.ignored}>
+      <span data-slot="filetree-badge" style={kindDotColor(props.kind!)} />
+    </Show>
+  </span>
+)
 
 const FileTreeNode = (
   p: ParentProps &
@@ -153,12 +235,12 @@ const FileTreeNode = (
       data-component="file-tree-node"
       data-active={local.node.path === local.active}
       classList={{
-        "w-full min-w-0 h-6 flex items-center justify-start gap-x-1.5 rounded-md px-1.5 py-0 text-left cursor-pointer [contain:layout_style_paint]": true,
+        "w-full min-w-0 h-[27px] flex items-center justify-start gap-x-1.5 rounded-md pr-1.5 py-0 text-left cursor-pointer": true,
         ...(local.classList ?? {}),
         [local.class ?? ""]: !!local.class,
         [local.nodeClass ?? ""]: !!local.nodeClass,
       }}
-      style={`padding-left: ${Math.max(0, 8 + local.level * 12 - (local.node.type === "file" ? 24 : 4))}px`}
+      style={`padding-left: ${indent(local.level)}px`}
       draggable={local.draggable}
       onDragStart={(event: DragEvent) => {
         if (!local.draggable) return
@@ -171,6 +253,7 @@ const FileTreeNode = (
     >
       {local.children}
       <span
+        data-slot="filetree-name"
         classList={{
           "flex-1 min-w-0 text-12-medium whitespace-nowrap truncate": true,
           "text-text-weaker": local.node.ignored,
@@ -183,14 +266,12 @@ const FileTreeNode = (
       {(() => {
         const value = kind()
         if (!value) return null
-        if (local.node.type === "file") {
-          return (
-            <span class="shrink-0 w-4 text-center text-12-medium" style={kindTextColor(value)}>
-              {kindLabel(value)}
-            </span>
-          )
-        }
-        return <div class="shrink-0 size-1.5 mr-1.5 rounded-full" style={kindDotColor(value)} />
+        if (local.node.type !== "file") return null
+        return (
+          <span data-slot="filetree-kind" class="shrink-0 w-4 text-center text-12-medium" style={kindTextColor(value)}>
+            {kindLabel(value)}
+          </span>
+        )
       })()}
     </Dynamic>
   )
@@ -210,7 +291,6 @@ export default function FileTree(props: {
 
   _filter?: Filter
   _marks?: Set<string>
-  _deeps?: Map<string, number>
   _kinds?: ReadonlyMap<string, Kind>
   _chain?: readonly string[]
 }) {
@@ -259,53 +339,6 @@ export default function FileTree(props: {
   const kinds = createMemo(() => {
     if (props._kinds) return props._kinds
     return props.kinds
-  })
-
-  const deeps = createMemo(() => {
-    if (props._deeps) return props._deeps
-
-    const out = new Map<string, number>()
-
-    const root = props.path
-    if (!(file.tree.state(root)?.expanded ?? false)) return out
-
-    const seen = new Set<string>()
-    const stack: { dir: string; lvl: number; i: number; kids: string[]; max: number }[] = []
-
-    const push = (dir: string, lvl: number) => {
-      const id = key(dir)
-      if (seen.has(id)) return
-      seen.add(id)
-
-      const kids = file.tree
-        .children(dir)
-        .filter((node) => node.type === "directory" && (file.tree.state(node.path)?.expanded ?? false))
-        .map((node) => node.path)
-
-      stack.push({ dir, lvl, i: 0, kids, max: lvl })
-    }
-
-    push(root, level - 1)
-
-    while (stack.length > 0) {
-      const top = stack[stack.length - 1]!
-
-      if (top.i < top.kids.length) {
-        const next = top.kids[top.i]!
-        top.i++
-        push(next, top.lvl + 1)
-        continue
-      }
-
-      out.set(top.dir, top.max)
-      stack.pop()
-
-      const parent = stack[stack.length - 1]
-      if (!parent) continue
-      parent.max = Math.max(parent.max, top.max)
-    }
-
-    return out
   })
 
   createEffect(() => {
@@ -394,13 +427,13 @@ export default function FileTree(props: {
   })
 
   return (
-    <div data-component="filetree" class={`flex flex-col gap-0.5 ${props.class ?? ""}`}>
+    <div data-component="filetree" class={`flex flex-col ${props.class ?? ""}`}>
       <For each={nodes()}>
         {(node) => {
           const expanded = () => file.tree.state(node.path)?.expanded ?? false
-          const deep = () => deeps().get(node.path) ?? -1
           const kind = () => visibleKind(node, kinds(), marks())
-          const active = () => !!kind() && !node.ignored
+          let content: HTMLElement | undefined
+          let closing: Animation | undefined
 
           return (
             <Switch>
@@ -411,7 +444,19 @@ export default function FileTree(props: {
                   data-scope="filetree"
                   forceMount={false}
                   open={expanded()}
-                  onOpenChange={(open) => (open ? file.tree.expand(node.path) : file.tree.collapse(node.path))}
+                  onOpenChange={(open) => {
+                    if (open) return file.tree.expand(node.path)
+                    // Clicking again while the collapse runs reverses it.
+                    if (closing) {
+                      closing.cancel()
+                      closing = undefined
+                      return
+                    }
+                    closing = collapse(content, () => {
+                      closing = undefined
+                      file.tree.collapse(node.path)
+                    })
+                  }}
                 >
                   <Collapsible.Trigger>
                     <FileTreeNode
@@ -423,19 +468,18 @@ export default function FileTree(props: {
                       kinds={kinds()}
                       marks={marks()}
                     >
-                      <div class="size-4 flex items-center justify-center text-icon-weak">
-                        <Icon name={expanded() ? "chevron-down" : "chevron-right"} size="small" />
-                      </div>
+                      <TreeIcon node={node} expanded={expanded()} kind={kind()} />
                     </FileTreeNode>
                   </Collapsible.Trigger>
-                  <Collapsible.Content class="relative pt-0.5">
+                  <Collapsible.Content
+                    ref={content}
+                    class="relative"
+                    data-animate={file.tree.children(node.path).length <= ANIMATE_LIMIT}
+                  >
                     <div
-                      classList={{
-                        "absolute top-0 bottom-0 w-px pointer-events-none bg-border-weak-base opacity-0 transition-opacity duration-150 ease-out motion-reduce:transition-none": true,
-                        "group-hover/filetree:opacity-100": expanded() && deep() === level,
-                        "group-hover/filetree:opacity-50": !(expanded() && deep() === level),
-                      }}
-                      style={`left: ${Math.max(0, 8 + level * 12 - 4) + 8}px`}
+                      data-slot="filetree-guide"
+                      class="absolute top-0 bottom-0 w-px pointer-events-none"
+                      style={`left: ${indent(level) + 7}px`}
                     />
                     <Show
                       when={level < MAX_DEPTH && !chain.includes(key(node.path))}
@@ -452,7 +496,6 @@ export default function FileTree(props: {
                         onFileClick={props.onFileClick}
                         _filter={filter()}
                         _marks={marks()}
-                        _deeps={deeps()}
                         _kinds={kinds()}
                         _chain={chain}
                       />
@@ -473,38 +516,7 @@ export default function FileTree(props: {
                   type="button"
                   onClick={() => props.onFileClick?.(node)}
                 >
-                  <div class="w-4 shrink-0" />
-                  <Switch>
-                    <Match when={node.ignored}>
-                      <FileIcon
-                        node={node}
-                        class="size-4 filetree-icon filetree-icon--mono"
-                        style="color: var(--icon-weak-base)"
-                        mono
-                      />
-                    </Match>
-                    <Match when={active()}>
-                      <FileIcon
-                        node={node}
-                        class="size-4 filetree-icon filetree-icon--mono"
-                        style={kindTextColor(kind()!)}
-                        mono
-                      />
-                    </Match>
-                    <Match when={!node.ignored}>
-                      <span class="filetree-iconpair size-4">
-                        <FileIcon
-                          node={node}
-                          class="size-4 filetree-icon filetree-icon--color opacity-0 group-hover/filetree:opacity-100"
-                        />
-                        <FileIcon
-                          node={node}
-                          class="size-4 filetree-icon filetree-icon--mono group-hover/filetree:opacity-0"
-                          mono
-                        />
-                      </span>
-                    </Match>
-                  </Switch>
+                  <TreeIcon node={node} kind={kind() && !node.ignored ? kind() : undefined} />
                 </FileTreeNode>
               </Match>
             </Switch>

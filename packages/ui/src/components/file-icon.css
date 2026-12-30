@@ -24,3 +24,24 @@
   position: absolute;
   inset: 0;
 }
+
+/* Change marker on folder icons (bottom-right badge). */
+[data-component="filetree"] [data-slot="filetree-badge"] {
+  position: absolute;
+  right: -2px;
+  bottom: -1px;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  box-shadow: 0 0 0 1.5px var(--background-stronger);
+}
+
+/* Indent guide under an expanded folder, centered on its icon. */
+[data-component="filetree"] [data-slot="filetree-guide"] {
+  background-color: var(--border-weak-base);
+  transition: background-color 150ms ease-out;
+}
+
+[data-component="filetree"] [data-slot="collapsible-content"]:hover > [data-slot="filetree-guide"] {
+  background-color: var(--border-base);
+}
