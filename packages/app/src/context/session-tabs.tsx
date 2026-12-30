@@ -669,7 +669,13 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
     const tombstone = lifecycleTombstones.get(key)
     if (tombstone) {
       const workspaceEpoch = workspaceEpochs.get(workspaceKey(canonical(tab.directory))) ?? 0
-      if (tombstone.reason === "workspace-removed" && (tombstone.workspaceEpoch ?? 0) < workspaceEpoch) {
+      if (!sameWorkspacePath(canonical(tombstone.directory), canonical(tab.directory))) {
+        // Session IDs are global: a tombstone from another directory means the session was transferred.
+        lifecycleTombstones.delete(key)
+        console.debug(
+          `[session-tabs] ensure open cleared moved-session tombstone key=${key} ownerToken=${tombstone.token} reason=${tombstone.reason} from=${tombstone.directory} to=${tab.directory}`,
+        )
+      } else if (tombstone.reason === "workspace-removed" && (tombstone.workspaceEpoch ?? 0) < workspaceEpoch) {
         lifecycleTombstones.delete(key)
         console.debug(
           `[session-tabs] ensure open cleared stale workspace tombstone key=${key} ownerToken=${tombstone.token} tombstoneEpoch=${tombstone.workspaceEpoch ?? 0} workspaceEpoch=${workspaceEpoch}`,
@@ -1001,6 +1007,14 @@ export function createSessionTabsCoordinator(ports: SessionTabsPorts): SessionTa
     },
     async remove(tab, reason, options) {
       const key = sessionBarKey(tab)
+      const open = ports.store.all().find((item) => sessionBarKey(item) === key)
+      if (open && !sameWorkspacePath(canonical(open.directory), canonical(tab.directory))) {
+        // A transfer publishes session.deleted in the source directory after the tab already moved.
+        console.debug(
+          `[session-tabs] lifecycle remove ignored moved session key=${key} reason=${reason} event-directory=${tab.directory} tab-directory=${open.directory}`,
+        )
+        return
+      }
       const existing = lifecycleTombstones.get(key)
       if (existing) {
         if (lifecycleReasonRank[reason] > lifecycleReasonRank[existing.reason]) {

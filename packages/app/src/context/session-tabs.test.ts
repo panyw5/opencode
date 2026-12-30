@@ -859,6 +859,24 @@ describe("session tabs coordinator", () => {
     h.dispose()
   })
 
+  test("transfer source deletion does not close the moved tab", async () => {
+    const moved = tab("moved-late", "/target")
+    const h = harness({ tabs: [moved], route: { directory: "/target", id: moved.id, session: true } })
+    await h.coordinator.remove(tab(moved.id, "/source"), "deleted")
+    expect(h.tabs().map((item) => item.id)).toEqual([moved.id])
+    h.dispose()
+  })
+
+  test("source tombstone does not block opening a moved session in its new directory", async () => {
+    const source = tab("moved-early", "/source")
+    const h = harness({ tabs: [source], route: { directory: "/source", id: source.id, session: true } })
+    await h.coordinator.remove(source, "deleted")
+    expect(h.tabs()).toEqual([])
+    h.coordinator.observeRoute({ directory: "/target", id: source.id, session: true })
+    expect(h.tabs().map((item) => [item.directory, item.id])).toEqual([["/target", source.id]])
+    h.dispose()
+  })
+
   test("authoritative lifecycle removal supersedes an in-flight user close", async () => {
     const fallback = tab("close-race-one")
     const victim = tab("close-race-two")

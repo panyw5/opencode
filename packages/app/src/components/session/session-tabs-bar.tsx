@@ -770,7 +770,7 @@ export function SessionTabsBar() {
       data-component="session-tabs-bar"
       role="toolbar"
       aria-label={language.t("session.tabs.bar.label")}
-      class="flex h-full min-w-0 flex-1 items-center gap-1 px-1"
+      class="flex h-full min-w-0 flex-1 items-center gap-1 px-1 xl:pr-6"
       style={{ "--tabs-bar-height": "36px" }}
     >
       <Show when={onSessionRoute()}>
