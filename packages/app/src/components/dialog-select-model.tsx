@@ -263,8 +263,8 @@ const ModelVariantRow: Component<{
       ref={row}
       data-model-variant-row={props.rowKey}
       data-variant-open={props.open ? "" : undefined}
-      class={`relative w-full [&>[data-slot=list-item]]:pl-[34px] [&>[data-slot=list-item]>[data-slot=list-item-selected-icon]]:hidden ${
-        props.hasVariant ? "[&>[data-slot=list-item]]:pr-[34px]" : "[&>[data-slot=list-item]]:pr-[10px]"
+      class={`relative w-full [&_[data-slot=list-item]]:pl-[34px] [&_[data-slot=list-item-selected-icon]]:hidden ${
+        props.hasVariant ? "[&_[data-slot=list-item]]:pr-[34px]" : "[&_[data-slot=list-item]]:pr-[10px]"
       }`}
       onPointerEnter={() => props.onEnter(row)}
       onPointerLeave={() => props.onLeave()}
