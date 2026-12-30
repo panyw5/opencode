@@ -104,7 +104,9 @@
 
     > [data-component="text-shimmer"] {
       --text-shimmer-base-color: var(--text-interactive-base);
-      --text-shimmer-peak-color: var(--text-strong);
+      /* Sweep in the same hue: the dimmed base lights up to full accent color,
+         so light themes get a bright band instead of a near-black one. */
+      --text-shimmer-peak-color: var(--text-interactive-base);
       /* The status label must stay readable; only the description may shrink. */
       flex: 0 0 auto;
       max-width: 60%;

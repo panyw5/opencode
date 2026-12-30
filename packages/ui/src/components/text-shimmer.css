@@ -137,14 +137,16 @@
     animation: none !important;
   }
 
-  /* Keep live thinking indicators sweeping even with reduced motion. */
+  /* Keep live thinking and running-tool indicators sweeping even with reduced motion. */
   [data-slot="session-turn-thinking"] [data-component="text-shimmer"][data-active="true"] [data-slot="text-shimmer-char-base"],
-  [data-slot="reasoning-trigger-label"] [data-component="text-shimmer"][data-active="true"] [data-slot="text-shimmer-char-base"] {
+  [data-slot="reasoning-trigger-label"] [data-component="text-shimmer"][data-active="true"] [data-slot="text-shimmer-char-base"],
+  [data-component="tool-activity-group-trigger"] [data-component="text-shimmer"][data-active="true"] [data-slot="text-shimmer-char-base"] {
     opacity: 0.55 !important;
   }
 
   [data-slot="session-turn-thinking"] [data-component="text-shimmer"][data-active="true"] [data-slot="text-shimmer-char-shimmer"],
-  [data-slot="reasoning-trigger-label"] [data-component="text-shimmer"][data-active="true"] [data-slot="text-shimmer-char-shimmer"] {
+  [data-slot="reasoning-trigger-label"] [data-component="text-shimmer"][data-active="true"] [data-slot="text-shimmer-char-shimmer"],
+  [data-component="tool-activity-group-trigger"] [data-component="text-shimmer"][data-active="true"] [data-slot="text-shimmer-char-shimmer"] {
     animation-name: text-shimmer-sweep !important;
     animation-duration: var(--text-shimmer-duration) !important;
     animation-iteration-count: infinite !important;
@@ -158,6 +160,9 @@
     [data-component="text-shimmer"][data-active="true"]
     [data-slot="text-shimmer-char-shimmer-text"],
   [data-slot="reasoning-trigger-label"]
+    [data-component="text-shimmer"][data-active="true"]
+    [data-slot="text-shimmer-char-shimmer-text"],
+  [data-component="tool-activity-group-trigger"]
     [data-component="text-shimmer"][data-active="true"]
     [data-slot="text-shimmer-char-shimmer-text"] {
     animation-name: text-shimmer-sweep-counter !important;
