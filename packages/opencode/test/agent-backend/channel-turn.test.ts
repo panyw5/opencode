@@ -18,7 +18,7 @@ import { Question } from "@/question"
 import type { QuestionID } from "@/question/schema"
 import { ScheduledTaskUnattended } from "@/scheduled-task/unattended"
 import type { MessageV2 } from "@/session/message-v2"
-import { SessionID } from "@/session/schema"
+import { MessageID, PartID, SessionID } from "@/session/schema"
 import { Session } from "@/session/session"
 import { SessionStatus } from "@/session/status"
 import { ToolRegistry } from "@/tool/registry"
@@ -184,7 +184,7 @@ describe("SessionChannel turn lifecycle", () => {
   })
 
   it.instance(
-    "persists image attachments as file parts on the user message",
+    "persists the client's input parts under their client IDs",
     () =>
       Effect.gen(function* () {
         const ctx = yield* requireInstance
@@ -192,21 +192,27 @@ describe("SessionChannel turn lifecycle", () => {
         const channel = yield* SessionChannel.Service
         const session = yield* sessions.create({ channel: { kind: "acp", advisor: "antigravity" } })
         const url = "data:image/png;base64,iVBORw0KGgo="
+        const messageID = MessageID.ascending()
+        const parts = [
+          { id: PartID.ascending(), type: "text" as const, text: "pid" },
+          { id: PartID.ascending(), type: "file" as const, mime: "image/png", filename: "a.png", url },
+          { id: PartID.ascending(), type: "file" as const, mime: "image/png", filename: "b.png", url },
+          {
+            id: PartID.ascending(),
+            type: "text" as const,
+            text: "comment note",
+            synthetic: true,
+            metadata: { kind: "comment" },
+          },
+        ]
 
-        yield* channel.prompt({
-          sessionID: session.id,
-          parts: [
-            { type: "text", text: "pid" },
-            { type: "file", mime: "image/png", filename: "shot.png", url },
-          ],
-        })
+        yield* channel.prompt({ sessionID: session.id, messageID, parts })
 
-        const user = (yield* sessions.messages({ sessionID: session.id })).find((item) => item.info.role === "user")!
-        expect(text(user)).toBe("pid")
-        expect(user.parts.flatMap((part) => (part.type === "file" ? [[part.mime, part.filename, part.url]] : []))).toEqual(
-          [["image/png", "shot.png", url]],
-        )
-        expect(prompts(yield* records(ctx.directory))).toEqual(["pid\n\nReferenced files:\n- shot.png"])
+        const users = (yield* sessions.messages({ sessionID: session.id })).filter((item) => item.info.role === "user")
+        expect(users.map((item) => item.info.id)).toEqual([messageID])
+        // The optimistic message the client rendered is exactly what was persisted.
+        expect(users[0].parts.map(({ sessionID: _s, messageID: _m, ...part }) => part)).toEqual(parts)
+        expect(prompts(yield* records(ctx.directory))).toEqual(["pid\n\nReferenced files:\n- a.png\n- b.png"])
         yield* channel.dispose(session.id)
       }),
     { git: true, config: fixtureConfig },

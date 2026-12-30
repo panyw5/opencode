@@ -767,13 +767,14 @@ export const layer = Layer.effect(
     })
 
     /**
-     * Writes the user's message for a channel turn. Persists what the user typed
-     * plus the original file parts, as normal sessions do, so attachments render
-     * as thumbnails. The agent-facing prompt text keeps its "Referenced files" list.
+     * The only writer of a channel turn's user message. Every input part is stored
+     * as sent, under the ID the client minted for it (as native sessions do), so
+     * the optimistic message and the persisted one are the same parts and live
+     * updates replace them in place. The agent-facing prompt (`promptText`) is
+     * derived separately and is never persisted.
      */
     const persistUser = Effect.fnUntraced(function* (session: Session.Info, input: PromptInput, liveModel?: string) {
       const channel = session.channel!
-      const text = promptText(input.parts)
       const userID = input.messageID ?? MessageID.ascending()
       const user: MessageV2.User = {
         id: userID,
@@ -787,29 +788,14 @@ export const layer = Layer.effect(
         time: { created: Date.now() },
       }
       yield* sessions.updateMessage(user)
-      const files = input.parts.flatMap((part) => (part.type === "file" ? [part] : []))
-      const visible = userText(input.parts)
-      if (visible || !files.length)
-        yield* sessions.updatePart({
-          id: PartID.ascending(),
-          sessionID: session.id,
-          messageID: userID,
-          type: "text",
-          text: visible || text,
-        })
-      for (const file of files)
-        yield* sessions.updatePart({
-          id: PartID.ascending(),
-          sessionID: session.id,
-          messageID: userID,
-          type: "file",
-          mime: file.mime,
-          filename: file.filename,
-          url: file.url,
-          ...(file.source ? { source: file.source } : {}),
-        })
+      const ids = []
+      for (const part of input.parts) {
+        const id = part.id ? PartID.make(part.id) : PartID.ascending()
+        ids.push(`${part.type}:${id}${part.id ? "" : "(new)"}`)
+        yield* sessions.updatePart({ ...part, id, sessionID: session.id, messageID: userID })
+      }
       log.info(
-        `user message persisted session=${session.id} message=${userID} model=${user.model.modelID} text=${visible.length} files=${files.length}`,
+        `user message persisted session=${session.id} message=${userID} model=${user.model.modelID} parts=[${ids.join(",")}]`,
       )
       return user
     })
@@ -949,12 +935,13 @@ export const layer = Layer.effect(
       session: Session.Info,
       input: PromptInput,
       failure: { message: string; reason: string; aborted?: boolean },
-      persisted?: MessageV2.User,
+      admitted?: MessageV2.User,
     ) {
       const channel = session.channel!
       log.info(
-        `start failure recording session=${session.id} advisor=${channel.advisor} message=${persisted?.id ?? input.messageID ?? "new"} persisted=${Boolean(persisted)} reason=${failure.reason}`,
+        `start failure recording session=${session.id} advisor=${channel.advisor} message=${admitted?.id ?? input.messageID ?? "new"} persisted=${Boolean(admitted)} reason=${failure.reason}`,
       )
+      const persisted = admitted ?? (yield* persistUser(session, input))
       const projector = makeTranscriptProjector({
         sessions,
         statuses: status,
@@ -964,10 +951,10 @@ export const layer = Layer.effect(
           providerID: ProviderID.make(`external-${channel.advisor}`),
           modelID: ModelID.make(channel.model ?? "default"),
         },
-        initialText: promptText(input.parts),
-        initialMessageID: persisted?.id ?? input.messageID,
-        // The admission already wrote the user message; only add the errored reply.
-        writeInitialUser: !persisted,
+        initialText: "",
+        initialMessageID: persisted.id,
+        // persistUser wrote the user message; only add the errored reply.
+        writeInitialUser: false,
         userItems: "ignore",
         finalIdle: false,
       })

@@ -857,14 +857,19 @@ describe("channel creation and startup cancellation", () => {
         expect(created.status).toBe(200)
         const sessionID = created.body.id as string
         const messageID = MessageID.ascending()
+        const parts = [
+          textPart("start will fail"),
+          { id: PartID.ascending(), type: "file", mime: "image/png", filename: "a.png", url: "data:image/png;base64,AA==" },
+        ]
         yield* call(instance, `/session/${sessionID}/message`, {
           method: "POST",
-          body: { messageID, parts: [textPart("start will fail")] },
+          body: { messageID, parts },
         })
         const history = yield* messages(instance, sessionID)
         const users = history.filter((message: any) => message.info.role === "user")
         expect(users.map((message: any) => message.info.id)).toEqual([messageID])
         expect(textOf(users[0])).toBe("start will fail")
+        expect(users[0].parts.map((part: any) => part.id)).toEqual(parts.map((part) => part.id))
         const replies = history.filter((message: any) => message.info.role === "assistant")
         expect(replies).toHaveLength(1)
         expect(replies[0].info.parentID).toBe(messageID)
