@@ -760,6 +760,10 @@ export function MessageTimeline(props: {
     if (!target || target.kind === "reading" || target.kind === "live") return undefined
     return props.navigationState().viewportTarget ?? target
   }
+  const activeFindRowKey = () => {
+    const target = activeNavigation()
+    return target?.kind === "find" ? target.rowKey : undefined
+  }
   const bottomMotion = typeof window === "undefined" ? undefined : window.matchMedia("(prefers-reduced-motion: reduce)")
   const bottomElasticity = createBottomElasticity({
     root: listRoot,
@@ -1412,12 +1416,18 @@ export function MessageTimeline(props: {
         sizeOf: rowSizeAt,
       })
       const active = activeAssistantRowIndex()
+      const findKey = activeFindRowKey()
+      const findIndex = findKey ? timelineIndexByKey().get(findKey) : undefined
       const lastIndex = rows.length - 1
       return [
         ...new Set([
           ...resizePinnedIndexes,
           ...trimmed,
           ...(active === undefined ? [] : [active]),
+          // Keep the active find target row mounted while positioning a match so
+          // scrolling deep into a tall row before its measured height commits
+          // cannot evict the row and trigger a mount/unmount oscillation loop.
+          ...(findIndex === undefined ? [] : [findIndex]),
           // While pinned to the bottom the tail row must stay mounted so the
           // follow scroll and its live measurement never unmount.
           ...(lastIndex >= 0 && props.navigationState().following ? [lastIndex] : []),
@@ -2922,6 +2932,7 @@ export function MessageTimeline(props: {
           visibleEndIndex: visibleRange.end,
           margin: ROW_VISIBILITY_MARGIN,
           prewarmed: prewarm.key === input.rowKey,
+          pinned: activeFindRowKey() === input.rowKey,
         }).value,
     )
     // Visibility and streaming state are separate concerns. The last row stays

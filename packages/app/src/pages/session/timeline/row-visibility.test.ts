@@ -8,6 +8,7 @@ const base = {
   visibleEndIndex: 10,
   margin: 2,
   prewarmed: false,
+  pinned: false,
 }
 const decide = (index: number, input: Partial<typeof base> = {}) => decideRowVisibility({ ...base, ...input, index })
 
@@ -26,5 +27,10 @@ describe("decideRowVisibility", () => {
   test("prewarm only adds visibility", () => {
     expect(decide(3, { prewarmed: true })).toEqual({ value: "visible", reason: "prewarm" })
     expect(decide(9, { prewarmed: true }).value).toBe("visible")
+  })
+
+  test("pinned rows stay rendered offscreen", () => {
+    expect(decide(3, { pinned: true })).toEqual({ value: "visible", reason: "pinned" })
+    expect(decide(9, { pinned: true }).value).toBe("visible")
   })
 })

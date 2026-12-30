@@ -4,6 +4,13 @@ import { write as writeLog } from "./logging"
 const sampleInterval = 1000
 const samplePeriod = 15000
 
+export function safeWindowURL(win: BrowserWindow) {
+  if (win.isDestroyed()) return "<destroyed>"
+  const contents = win.webContents
+  if (contents.isDestroyed()) return "<destroyed>"
+  return contents.getURL()
+}
+
 export function createUnresponsiveSampler(win: BrowserWindow, name: string) {
   let sampleTimer: ReturnType<typeof setTimeout> | undefined
   let stopTimer: ReturnType<typeof setTimeout> | undefined
@@ -46,7 +53,7 @@ export function createUnresponsiveSampler(win: BrowserWindow, name: string) {
     const message = [
       "renderer unresponsive samples",
       `Window: ${name}`,
-      `URL: ${win.isDestroyed() ? "<destroyed>" : win.webContents.getURL()}`,
+      `URL: ${safeWindowURL(win)}`,
       ...entries.map((entry) => `<${entry[1]}> ${entry[0]}`),
       `Total Samples: ${total}`,
     ].join("\n")

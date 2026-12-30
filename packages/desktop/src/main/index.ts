@@ -338,7 +338,12 @@ const main = Effect.gen(function* () {
   })
 
   app.on("render-process-gone", (_event, webContents, details) => {
-    writeLog("window", "app render process gone", { url: webContents.getURL(), details }, "error")
+    writeLog(
+      "window",
+      "app render process gone",
+      { url: webContents.isDestroyed() ? "<destroyed>" : webContents.getURL(), details },
+      "error",
+    )
   })
 
   setRelaunchHandler(() => {
