@@ -34,6 +34,12 @@ import {
   workspaceKey,
 } from "./helpers"
 
+const sameIDs = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((id, index) => id === b[index])
+
+const sameSessions = (a: readonly Session[] | undefined, b: readonly Session[] | undefined) =>
+  !!a && !!b && a.length === b.length && a.every((session, index) => session === b[index])
+
 type InlineEditorComponent = (props: {
   id: string
   value: Accessor<string>
@@ -289,6 +295,15 @@ const WorkspaceSessionList = (props: {
   const [expandedForkRoots, setExpandedForkRoots] = createSignal<Record<string, boolean>>({})
   const boundaries = createMemo(() => sessionForkGroupBoundaries(props.groups(), props.sortNow()))
   const flatSessions = createMemo(() => props.groups().flatMap((group) => [group.session, ...group.forks]))
+  const groupByID = createMemo(() => new Map(props.groups().map((group) => [group.session.id, group])))
+  const groupIDs = createMemo(() => props.groups().map((group) => group.session.id), [], { equals: sameIDs })
+  let loggedGroupIDs = ""
+  createEffect(() => {
+    const next = groupIDs().join(",")
+    if (next === loggedGroupIDs) return
+    loggedGroupIDs = next
+    console.debug(`[sidebar-session] list rows=${groupIDs().length} order=${next.slice(0, 200)}`)
+  })
   const allForksByRoot = createMemo(() => {
     const map = new Map<string, Session[]>()
     for (const group of props.allGroups?.() ?? props.groups()) {
@@ -376,17 +391,24 @@ const WorkspaceSessionList = (props: {
       <Show when={!props.loading() && props.issue()}>
         {(value) => <div class="px-2 py-1 text-14-regular text-text-weak">{value()}</div>}
       </Show>
-      <For each={props.groups()}>
-        {(group) => {
-          const key = () => boundaries().get(group.session.id)
-          const expanded = () => isForkGroupExpanded(group.session.id)
+      <For each={groupIDs()}>
+        {(rootID) => {
+          // Rows are keyed by session id: group wrappers are rebuilt on every list
+          // recompute (e.g. each session.updated while streaming), and keying by
+          // object identity would remount every row and its hover card.
+          const initial = groupByID().get(rootID)!
+          // Keep the last known group while the id list catches up on removal.
+          const group = createMemo<SessionForkGroup>((prev) => groupByID().get(rootID) ?? prev, initial)
+          const forks = createMemo(() => group().forks, undefined, { equals: sameSessions })
+          const key = () => boundaries().get(rootID)
+          const expanded = () => isForkGroupExpanded(rootID)
           return (
-            <div data-slot="sidebar-session-entry" data-root-session-id={group.session.id}>
+            <div data-slot="sidebar-session-entry" data-root-session-id={rootID}>
               <Show when={key()}>
                 {(value) => <SessionGroupHeader label={props.language.t(GROUP_LABEL_KEYS[value()])} />}
               </Show>
               <SessionItem
-                session={group.session}
+                session={group().session}
                 list={flatSessions()}
                 navList={props.ctx.navList}
                 slug={props.slug()}
@@ -402,18 +424,18 @@ const WorkspaceSessionList = (props: {
                 editorOpen={props.ctx.editorOpen}
                 openEditor={props.ctx.openEditor}
                 InlineEditor={props.ctx.InlineEditor}
-                forkCount={group.forks.length}
-                forkSessions={allForksByRoot().get(group.session.id) ?? group.forks}
+                forkCount={forks().length}
+                forkSessions={allForksByRoot().get(rootID) ?? forks()}
                 forksExpanded={expanded()}
-                onToggleForks={() => toggleForkGroup(group.session.id)}
+                onToggleForks={() => toggleForkGroup(rootID)}
               />
-              <Show when={group.forks.length > 0 && expanded()}>
+              <Show when={forks().length > 0 && expanded()}>
                 <div
                   data-slot="sidebar-session-forks"
-                  data-root-session-id={group.session.id}
+                  data-root-session-id={rootID}
                   class="ml-5 pl-2 mt-0.5 flex flex-col gap-0.5 border-l border-border-weak-base/70"
                 >
-                  <For each={group.forks}>
+                  <For each={forks()}>
                     {(forkSession) => (
                       <SessionItem
                         session={forkSession}
